@@ -5,7 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { AppError } from '../../lib/errors.js';
 import { dateColumnDayStart, dateColumnDayEnd } from '../../lib/date-range-guard.js';
-import { loadFilterSlots, settleMembers } from '../assets/filter-slots.js';
+import { loadFilterSlots, settleMembers, type SlotFilter } from '../assets/filter-slots.js';
 
 /**
  * The `pm-schedule-settings` value, unwrapped. Every site stores it flat
@@ -146,18 +146,30 @@ export async function loadCountedFilters(ahuIds: string[]): Promise<Map<string, 
     byAhu.get(f.parentId)!.push({ id: f.id, name: f.name, filterSet: f.filterDetails?.filterSet ?? null });
   }
   const out = new Map<string, CountedAhu>();
-  for (const a of ahus) {
-    const attrs = (a.customAttributes as any) ?? {};
-    const mode: CountedAhu['mode'] =
-      attrs.pmFilterSetMode === 'SET_A' || attrs.pmFilterSetMode === 'SET_B' || attrs.pmFilterSetMode === 'DISABLED'
-        ? attrs.pmFilterSetMode
-        : 'BOTH';
-    let filters = byAhu.get(a.id) ?? [];
-    if (mode === 'SET_A') filters = filters.filter((f) => f.filterSet === 'SET_A');
-    else if (mode === 'SET_B') filters = filters.filter((f) => f.filterSet === 'SET_B');
-    out.set(a.id, { ahuId: a.id, ahuName: a.name, mode, filters: filters.map((f) => ({ id: f.id, name: f.name })) });
-  }
+  for (const a of ahus) out.set(a.id, countedAhuFrom(a, byAhu.get(a.id) ?? []));
   return out;
+}
+
+/**
+ * One AHU's counted filters from rows already loaded: its filter-set mode
+ * (customAttributes.pmFilterSetMode, default BOTH) applied to its counted child
+ * filters (COUNTED_FILTER_WHERE). The ONE place the mode is applied for
+ * loadCountedFilters and for a caller that hands settlePmVisits its own rows.
+ * DISABLED keeps every filter; callers skip a DISABLED AHU themselves.
+ */
+export function countedAhuFrom(
+  ahu: { id: string; name: string; customAttributes: unknown },
+  children: ReadonlyArray<{ id: string; name: string; filterSet: string | null }>,
+): CountedAhu {
+  const attrs = (ahu.customAttributes as any) ?? {};
+  const mode: CountedAhu['mode'] =
+    attrs.pmFilterSetMode === 'SET_A' || attrs.pmFilterSetMode === 'SET_B' || attrs.pmFilterSetMode === 'DISABLED'
+      ? attrs.pmFilterSetMode
+      : 'BOTH';
+  let filters = children;
+  if (mode === 'SET_A') filters = filters.filter((f) => f.filterSet === 'SET_A');
+  else if (mode === 'SET_B') filters = filters.filter((f) => f.filterSet === 'SET_B');
+  return { ahuId: ahu.id, ahuName: ahu.name, mode, filters: filters.map((f) => ({ id: f.id, name: f.name })) };
 }
 
 export interface PmVisitMember {
@@ -179,6 +191,27 @@ export interface PmVisitProgress {
 }
 
 /**
+ * Rows a caller of settlePmVisits already holds, handed over so they are not
+ * read twice (F-01, 2026-11-17: My Tasks re-read the AHUs, filters and cycles it
+ * had just loaded, which doubled the cost of `/api/pm-schedules/due` and cut the
+ * 100-user capacity). They change where the rows come from, never the rule.
+ */
+export interface PmVisitPreload {
+  /** loadCountedFilters' answer for the entries' AHUs, built with countedAhuFrom. */
+  counted: Map<string, CountedAhu>;
+  /** id / parentId / createdAt / approvedAt of the counted filters (a missing one is read). */
+  filterRows: SlotFilter[];
+  /**
+   * Cycles of the filters in `cycleFilterIds`: at least every one that completed
+   * on or after the earliest window opening among the entries. Any status and any
+   * reason; settlePmVisits keeps the PM completions itself.
+   */
+  cycles: ReadonlyArray<{ filterId: string; status: string; cleaningReasonKey: string; completedAt: Date | null }>;
+  /** The filters whose cycles `cycles` holds in full for that period. Any other filter (a replaced one) is read. */
+  cycleFilterIds: Iterable<string>;
+}
+
+/**
  * THE PM "done" rule (2026-10-26) — My Tasks, the missed-PM gate (and so the
  * tablet's cache of it) and the deviation sweep all read it.
  *
@@ -194,34 +227,57 @@ export interface PmVisitProgress {
  * overdue visit demanded filters fitted after its window closed.
  *
  * `pmReasonKeys`: resolvePmReasonKeys() (null = any reason counts).
+ * `preload`: optional rows the caller already holds (PmVisitPreload).
  */
 export async function settlePmVisits(
   entries: Array<{ id: string; ahuId: string; windowStart: Date; windowEnd: Date }>,
   pmReasonKeys: Set<string> | null,
   now: Date = new Date(),
+  preload?: PmVisitPreload,
 ): Promise<Map<string, PmVisitProgress>> {
   const out = new Map<string, PmVisitProgress>();
   if (entries.length === 0) return out;
-  const counted = await loadCountedFilters([...new Set(entries.map((e) => e.ahuId))]);
+  const counted = preload?.counted ?? await loadCountedFilters([...new Set(entries.map((e) => e.ahuId))]);
   const filterIds = [...counted.values()].flatMap((a) => a.filters.map((f) => f.id));
   const since = entries.reduce((min, e) => {
     const { opensAt } = pmWindowBounds(e);
     return opensAt < min ? opensAt : min;
   }, pmWindowBounds(entries[0]).opensAt);
-  const rows = filterIds.length
-    ? await prisma.assetInstance.findMany({ where: { id: { in: filterIds } }, select: { id: true, parentId: true, createdAt: true, approvedAt: true } })
-    : [];
+
+  // The counted filters' own rows: handed over, or read (all of them without a preload).
+  const wanted = new Set(filterIds);
+  let rows: SlotFilter[] = preload ? preload.filterRows.filter((r) => wanted.has(r.id)) : [];
+  const have = new Set(rows.map((r) => r.id));
+  const unreadRows = filterIds.filter((id) => !have.has(id));
+  if (unreadRows.length) {
+    rows = rows.concat(await prisma.assetInstance.findMany({
+      where: { id: { in: unreadRows } },
+      select: { id: true, parentId: true, createdAt: true, approvedAt: true },
+    }));
+  }
   const slots = await loadFilterSlots(rows, since);
+
+  // PM completions since the earliest window opened, on every filter of every
+  // slot's lineage: the handed-over cycles cover the current filters, the
+  // filters they replaced are read.
+  const isPmCompletion = (c: { status: string; cleaningReasonKey: string; completedAt: Date | null }) =>
+    c.status === 'COMPLETED' && c.completedAt != null && c.completedAt >= since
+    && (!pmReasonKeys || pmReasonKeys.has(c.cleaningReasonKey));
+  const held = new Set(preload?.cycleFilterIds ?? []);
   const lineageIds = [...new Set([...slots.values()].flatMap((s) => s.lineage))];
-  const cycles = lineageIds.length
-    ? await prisma.cleaningCycle.findMany({
-        where: {
-          filterId: { in: lineageIds }, status: 'COMPLETED', completedAt: { gte: since },
-          ...(pmReasonKeys ? { cleaningReasonKey: { in: [...pmReasonKeys] } } : {}),
-        },
-        select: { filterId: true, completedAt: true },
-      })
-    : [];
+  const unreadCycles = lineageIds.filter((id) => !held.has(id));
+  const cycles: Array<{ filterId: string; completedAt: Date | null }> = [
+    ...(preload ? preload.cycles.filter((c) => held.has(c.filterId) && isPmCompletion(c)) : []),
+    ...(unreadCycles.length
+      ? await prisma.cleaningCycle.findMany({
+          where: {
+            filterId: { in: unreadCycles }, status: 'COMPLETED', completedAt: { gte: since },
+            ...(pmReasonKeys ? { cleaningReasonKey: { in: [...pmReasonKeys] } } : {}),
+          },
+          select: { filterId: true, completedAt: true },
+        })
+      : []),
+  ];
   const completionsByFilter = new Map<string, Date[]>();
   for (const c of cycles) {
     if (!c.completedAt) continue;

@@ -14,7 +14,7 @@ import { prisma } from '../../lib/prisma.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { AppError } from '../../lib/errors.js';
 import { rangeStartOrThrow, rangeEndOrThrow, toDateColumnDay } from '../../lib/date-range-guard.js';
-import { checkPmEnabled, resolvePmReasonKeys, readPmSettings, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, settlePmVisits } from './pm-shared.js';
+import { checkPmEnabled, resolvePmReasonKeys, readPmSettings, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, settlePmVisits, countedAhuFrom } from './pm-shared.js';
 import { getDeviationContextForEntries } from './pm-deviations.js';
 import type { DueFilterRow, DueFilterStatus, DueOverallStatus, DueTaskRow } from './pm-types.js';
 
@@ -153,7 +153,9 @@ export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; 
     // The one counted-filter predicate (filter-workflow.ts): a filter waiting in
     // the creation workflow is not one of the visit's "y" (D03-05).
     where: { parentId: { in: ahus.map(a => a.id) }, ...COUNTED_FILTER_WHERE },
-    select: { id: true, name: true, parentId: true, filterDetails: { select: { filterSet: true, currentLifecycleState: true } } },
+    // createdAt / approvedAt: the filter's slot (when its place in the AHU began),
+    // handed to settlePmVisits below so it does not read these filters again.
+    select: { id: true, name: true, parentId: true, createdAt: true, approvedAt: true, filterDetails: { select: { filterSet: true, currentLifecycleState: true } } },
   });
   const allChildFilters = allChildFiltersRaw.map(f => ({
     id: f.id, name: f.name, parentId: f.parentId,
@@ -208,10 +210,20 @@ export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; 
   // Which filters each visit covers, and which are PM-cleaned for it: THE done
   // rule (settlePmVisits, 2026-10-26), shared with the gate and the sweep. A
   // finished visit keeps its filters; an overdue one takes no new ones.
+  // It is handed the AHUs, filters and cycles read above (F-01, 2026-11-17):
+  // reading them a second time doubled this endpoint's cost. recentCycles holds
+  // every cycle of these filters completed since the earliest window opened,
+  // which is all settlePmVisits needs of them; it reads the replaced filters.
   const visits = await settlePmVisits(
     entries.filter(e => ahuById.has(e.schedule.entityId)).map(e => ({ id: e.id, ahuId: e.schedule.entityId, windowStart: e.windowStart, windowEnd: e.windowEnd })),
     pmReasonKeys,
     now,
+    {
+      counted: new Map(ahus.map(a => [a.id, countedAhuFrom(a, filtersByAhu.get(a.id) ?? [])])),
+      filterRows: allChildFiltersRaw.map(f => ({ id: f.id, parentId: f.parentId, createdAt: f.createdAt, approvedAt: f.approvedAt })),
+      cycles: recentCycles,
+      cycleFilterIds: filterIds,
+    },
   );
 
   // Build result rows (types live in pm-types.ts)

@@ -6,6 +6,65 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-11-17 (evening) - F-01: My Tasks `/api/pm-schedules/due` no longer reads its data twice (operator: "fix the pm due endpoint first")
+
+The first fix from the 2026-11-17 performance audit (`docs/production-readiness/2026-11-17-delta/README.md`
+§5 row 1, double-read part only). **Output unchanged.** Committed 2026-12-01 after a re-run on the current tree:
+`tsc` clean, 22 files / 475 tests green (PM module, My Tasks, "Qty follows the AHU", deviations, missed-PM
+gate, filter slots, replacement coverage, start-cycle, AHU completion).
+
+- **Cause, measured.** On the go-live copy, a call cost about 430 ms, of which only about 80 ms was
+  database time. The rest was CPU, mostly inside Prisma's query engine: building and converting queries
+  with 3,000-id `IN (...)` lists. Since `43eb1a9` ("Qty follows the AHU"), `settlePmVisits` re-ran four
+  such queries the endpoint had just run. Per call:
+  - the AHUs and their filters (`loadCountedFilters`): ~95 ms;
+  - the filters' created / approved dates: ~48 ms;
+  - the completed PM cleanings: ~22 ms.
+- **Fix.**
+  - `settlePmVisits` (`pm-shared.ts`) takes an optional `preload` (`PmVisitPreload`): the counted
+    AHUs, the filter rows and the cycles the caller already holds. It still reads what it is not
+    handed, i.e. the cleanings of filters a replacement retired, and any filter row missing from
+    the preload.
+  - `getDueTasks` (`pm-due-tasks.ts`) passes its own rows. It now selects `createdAt` /
+    `approvedAt` in its existing child-filter query.
+  - The SET_A / SET_B / DISABLED rule moved into one pure helper, `countedAhuFrom`, which both
+    `loadCountedFilters` and `getDueTasks` use.
+  - The missed-PM gate, `pending-tasks-map` and the deviation sweep do not pass a preload, so
+    their code path is unchanged.
+- **Same output, checked.**
+  - `tests/performance/equivalence/pm-due-compare.mts` ran the HEAD `getDueTasks` against the new one
+    on both perf copies, covering the default view, every month from Oct 2025 to Nov 2027, two
+    year-long ranges and two single days.
+  - The JSON was identical, apart from the order of visits that share a planned date. HEAD's own
+    query returns those in a different order from one run to the next (`orderBy` is `plannedDate`
+    only), so the comparison sorts them before comparing.
+  - The data includes replaced-filter chains up to 6 deep.
+  - Tests: 20 files, 410 tests, single-fork on `digilog_test_db`. They cover My Tasks, "Qty follows
+    the AHU", the deviation sweep, the missed-PM gate, filter slots and the replacement coverage.
+    `tsc` is clean.
+- **Idle, alternating old and new 12 times each (median):**
+  - go-live copy: 441 → **256 ms** wall, 407 → **250 ms** CPU;
+  - one-year copy: 1,564 → 1,365 ms wall, 657 → **422 ms** CPU. The remaining wall time there is
+    mostly the "latest cycle per filter" sort (F-19, needs an index migration).
+  - over HTTP on the production build, go-live copy, alternating with the 19 Oct build `4ddd2cd`:
+    **294 ms** vs 241 ms. The ~50 ms left is the "Qty follows the AHU" work itself (filter slots and
+    replacement links).
+- **100 users (go-live copy, web-users, 10 min), run L8:** **completed**, 10,714 requests, 1 error
+  (ECONNRESET, 0.009 %), p50 284 ms, p95 2.5 s. Before the fix (L5) the run aborted at 3 min with
+  p95 15.2 s; My Tasks p95 went 25.8 s → 5.9 s.
+  - The 19 Oct build scored p95 1.9 s that morning (L6). L8 is slower on every endpoint,
+    untouched config reads included, which points at the PC.
+  - **Not proven:** the same-sitting L6 rerun was stopped at 140 s because the PC ran out of memory.
+  - Run file: `tests/performance/results/runs/2026-11-17T14-51-38-774Z_web-users_high_100vu.json`.
+- **Not done here (separate steps):**
+  - the F-19 index;
+  - a short shared snapshot of the result (a behaviour change: My Tasks would lag a finished
+    cleaning by its lifetime);
+  - `pending-tasks-map` (F-10), which double-reads the same way.
+- **New finding, older than this fix.** On the one-year copy, a My Tasks date range in the past
+  takes 5–10 s, the same before and after. The cleaning fetch has a lower date bound and no upper one,
+  so a range a year back loads every cleaning since then.
+
 ### 2026-10-31 (later) - IP and SSL certificate changes need no one at the tablets (operator: "do best plan")
 
 Operator: "some times ssl will change, some times ip will change". The rule everything below follows: tablets and
