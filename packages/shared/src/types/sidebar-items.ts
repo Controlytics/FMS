@@ -31,6 +31,11 @@ export const SIDEBAR_ITEMS: SidebarItem[] = [
   { id: 'filter-retirements', label: 'Retirement List', icon: '\u{1F6AB}', description: 'Retired filter inventory' },
   { id: 'filter-replacements', label: 'Replacement List', icon: '\u{1F504}', description: 'Filter replacement history' },
   { id: 'filter-operations', label: 'Filter Operations', icon: '\u{1F527}', description: 'Filter cleaning operations' },
+  // 2026-12-01 (tasks/AHU-ONOFF-AND-FCR-PLAN.md): AHU ON/OFF requests and FCR
+  // (Filter Cleaning Requests). Visible by the view / request / approve toggles
+  // of their PERMISSION_TREE groups.
+  { id: 'ahu-state', label: 'AHU', icon: '\u{1F300}', description: 'Request an AHU ON or OFF; approve requests; history' },
+  { id: 'fcr', label: 'FCR', icon: '\u{1F9F9}', description: 'Filter Cleaning Requests: request, approve, track progress' },
   // 2026-06-11: rfid-track-record + quality-notifications are real Reports-group
   // sidebar items that were missing from this configurable list — so the moment
   // an admin saved a role's sidebar config, these two got dropped (and admins

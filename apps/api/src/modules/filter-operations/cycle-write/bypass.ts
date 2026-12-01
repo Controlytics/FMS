@@ -37,6 +37,7 @@ import { decideStageEntry } from './stage-entry.js';
 import { superAdminExemptionFields, type SuperAdminExemptGate } from '../../../lib/super-admin-own-work.js';
 import { prepareChecklist, executeChecklistTx } from './submit-checklist.js';
 import type { FilterOperationsService } from '../filter-operations.service.js';
+import { assertAhusNotRunning } from '../../ahu-state/ahu-running-gate.js';
 
 /** @param data - Validated by Fastify JSON schema before reaching this method */
 export async function bypassImpl(
@@ -74,6 +75,10 @@ export async function bypassImpl(
       : await findExistingByClientOpIdInLatestCycle(filterId, clientOpId);
     if (seen) return service.getCurrentState(ctx, filterId);
   }
+  // "AHU is ON" (2026-12-01): refused online (the route asked first, before the
+  // signature); an offline replay is applied and records AHU_RUNNING. After the
+  // dedup above, so a retried op that was already recorded still answers success.
+  await assertAhusNotRunning([filterId], { isOfflineReplay: ctx.isOfflineReplay === true, replayExemptGates });
   throwIfFailed(executor.assertCycleActive(localCtx));
 
   // Audit 2026-05-04 fix C2 parity (start-cycle/advance/submit-checklist

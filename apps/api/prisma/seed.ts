@@ -122,6 +122,36 @@ async function main() {
     console.log(`  Applied baseline role configs (${baseline.roleConfigs.length}) and settings (${baseline.settings.length})`);
   }
 
+  // 1c. The FCR cleaning reason (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md D3):
+  //     only an FCR-reason cleaning completes an FCR task, so every site that
+  //     configures cleaning reasons must have it. Migration
+  //     20261201090000_ahu_running_state_and_fcr appends it to the rows that
+  //     exist when it runs; the install baseline carries it for a fresh install.
+  //     This covers a reasons row that appeared AFTER the migration (a restored
+  //     backup). The one deliberate exception to "create-only": it only ever
+  //     APPENDS the missing FCR entry and never changes or removes another
+  //     reason, an existing FCR entry included. No reasons row -> nothing.
+  {
+    const row = await prisma.systemConfig.findUnique({ where: { configKey: 'filter-cleaning-reasons' } });
+    const value = (row?.configValue as { value?: unknown } | null)?.value;
+    if (row && Array.isArray(value) && !value.some((r: any) => typeof r?.key === 'string' && r.key.toUpperCase() === 'FCR')) {
+      const orders = value.map((r: any) => Number(r?.sortOrder)).filter((n) => Number.isInteger(n));
+      const fcr = {
+        key: 'FCR',
+        name: 'FCR – Filter Cleaning Request',
+        isActive: true,
+        sortOrder: (orders.length ? Math.max(...orders) : 0) + 1,
+        description: 'Cleaning requested and approved through an FCR (Filter Cleaning Request)',
+        requiresJustification: false,
+      };
+      await prisma.systemConfig.update({
+        where: { configKey: 'filter-cleaning-reasons' },
+        data: { configValue: { ...(row.configValue as object), value: [...value, fcr] } as any, updatedBy: 'seed' },
+      });
+      console.log('  Added the FCR cleaning reason');
+    }
+  }
+
   // 2. Create default SUPER_ADMIN
   const defaultPassword = process.env.INITIAL_ADMIN_PASSWORD;
   if (!defaultPassword) {

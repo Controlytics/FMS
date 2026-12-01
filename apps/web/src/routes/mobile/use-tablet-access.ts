@@ -60,6 +60,40 @@ export function canUseStageApprovals(
   return perms.includes(PERMISSIONS.STAGE_APPROVAL_VIEW) || perms.includes(PERMISSIONS.STAGE_APPROVAL_DECIDE);
 }
 
+/** A tablet page: the tablet feature AND any one of the page's permissions (SUPER_ADMIN bypasses). */
+function canUseTabletPage(
+  access: TabletAccessResponse | null | undefined,
+  user: { role?: string; permissions?: string[] } | null | undefined,
+  feature: string,
+  permissions: readonly string[],
+): boolean {
+  if (!tabletFeatureAllowed(access, feature)) return false;
+  if (user?.role === 'SUPER_ADMIN') return true;
+  const perms = user?.permissions ?? [];
+  return permissions.some((p) => perms.includes(p));
+}
+
+/**
+ * The AHU page (AHU ON/OFF requests, 2026-12-01): the tablet feature `ahu_state`
+ * AND AHU_STATE_VIEW, _REQUEST or _APPROVE. The "AHU is ON" popup tells the
+ * operator to raise an OFF request, so the tablet must reach this page.
+ */
+export function canUseAhuState(
+  access: TabletAccessResponse | null | undefined,
+  user: { role?: string; permissions?: string[] } | null | undefined,
+): boolean {
+  return canUseTabletPage(access, user, 'ahu_state',
+    [PERMISSIONS.AHU_STATE_VIEW, PERMISSIONS.AHU_STATE_REQUEST, PERMISSIONS.AHU_STATE_APPROVE]);
+}
+
+/** The FCR page (filter cleaning requests, 2026-12-01): the tablet feature `fcr` AND FCR_VIEW, _REQUEST or _APPROVE. */
+export function canUseFcr(
+  access: TabletAccessResponse | null | undefined,
+  user: { role?: string; permissions?: string[] } | null | undefined,
+): boolean {
+  return canUseTabletPage(access, user, 'fcr', [PERMISSIONS.FCR_VIEW, PERMISSIONS.FCR_REQUEST, PERMISSIONS.FCR_APPROVE]);
+}
+
 /**
  * The list in force: the live answer when there is one, else the last list this
  * user read online on this tablet. Deliberately NOT keyed on the `online` flag

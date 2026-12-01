@@ -19,4 +19,7 @@ export const REPORT_TYPES: ReportType[] = [
   { key: 'replacement-schedule', label: 'Replacement Schedule' },
   { key: 'retirement-list', label: 'Retirement List' },
   { key: 'rfid-track-record', label: 'RFID Track Record' },
+  // 2026-12-01: AHU ON / OFF and FCR request histories.
+  { key: 'ahu-state-requests', label: 'AHU ON / OFF Requests' },
+  { key: 'fcr-requests', label: 'Filter Cleaning Requests (FCR)' },
 ];

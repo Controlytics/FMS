@@ -1,0 +1,765 @@
+/**
+ * FCR — Filter Cleaning Request (operator 2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
+ *
+ * One role REQUESTS cleaning of AHUs (all their filters) or single filters,
+ * another APPROVES; an approval puts a task in My Tasks for each item, done
+ * when every covered filter has a completed FCR-reason cleaning.
+ *
+ *  - Request tab: Block -> Area -> AHU -> Filter dropdowns; select AHUs or
+ *    filters (single or bulk), then "Request cleaning" with mandatory remarks
+ *    (re-auth REQUEST_FCR). An AHU's own filters are covered by the AHU, so they
+ *    cannot be selected beside it; a filter that already has an open FCR is left
+ *    out and named in the dialog.
+ *  - Requests tab (the history too): status filter (Under review / Approved /
+ *    Completed / Rejected / All), a time period, the items and progress
+ *    (done / total filters), approve / reject single and bulk with mandatory
+ *    remarks (re-auth APPROVE_ / REJECT_FCR, approvers only), PDF / Excel export.
+ *
+ * Who may act: the page permission (useCan on the tree node) AND the role set on
+ * Config -> Role Assignments (`fcr-approval`); empty = Super Admin only. Nobody
+ * decides their own request (the server refuses it too).
+ *
+ * The dropdowns come from GET /api/fcr/scope (FCR_VIEW), never the hierarchy's
+ * ASSET_VIEW, so a requester with the FCR permissions alone sees them.
+ */
+import { useMemo, useRef, useState } from 'react';
+import useSWR, { mutate as globalMutate } from 'swr';
+import type { ReportExportName } from '@digilog/shared';
+import { useAuth } from '@/hooks/use-auth';
+import { useCan } from '@/hooks/use-can';
+import { useToast } from '@/hooks/use-toast';
+import { useReauth } from '@/hooks/use-reauth';
+import { useDatetimeFormat } from '@/hooks/use-datetime-format';
+import { useExportLimit } from '@/hooks/use-export-limit';
+import { useReportLabels } from '@/hooks/use-report-labels';
+import { usePageSize } from '@/hooks/use-pagination-config';
+import { api } from '@/lib/api-client';
+import { ReauthPrompt } from '@/components/reauth-prompt';
+import { PageHeader } from '@/components/ui/page-header';
+import { Button } from '@/components/ui/button';
+import { Pagination } from '@/components/ui/pagination';
+import { DateRangeFilter } from '@/components/ui/date-range-filter';
+import { ExportMenu } from '@/components/ExportMenu';
+import {
+  RequestStatusChip, RemarksActionDialog, workflowRoleAllows, requestStatusLabel, isOwnRequest, rowsOf, uniqueOptions,
+  LabeledSelect, TabBar, StatusFilter, refusalText, requestsQuery, useRequestHistoryExport, CHECKBOX_CLS, EXPORT_BUTTON_CLS, LIST_LIMIT_MAX,
+  usePublishBack, type OverlayBackRef,
+} from '@/components/request-workflow';
+
+// ── API shapes (modules/fcr as built by SCHEDULES, 2026-12-01) ──────────────
+export interface FcrScopeAhu {
+  id: string;
+  name: string;
+  areaId: string | null;
+  areaName: string | null;
+  blockId: string | null;
+  blockName: string | null;
+  runningState?: 'ON' | 'OFF';
+  /** The AHU already has an open (PENDING, or APPROVED and not done) AHU item. */
+  openFcr?: boolean;
+}
+export interface FcrScopeFilter {
+  id: string;
+  name: string;
+  ahuId: string | null;
+  /** Already covered by a PENDING or APPROVED, not-done FCR item (a PENDING AHU item marks all its filters). */
+  openFcr?: boolean;
+}
+export interface FcrProgress { done: number; total: number }
+export interface FcrItem {
+  id: string;
+  type?: 'FILTER' | 'AHU';
+  itemType?: 'FILTER' | 'AHU';
+  filterId?: string | null;
+  filterName?: string | null;
+  ahuId?: string | null;
+  ahuName?: string | null;
+  areaName?: string | null;
+  blockName?: string | null;
+  coveredFilterIds?: string[];
+  completedAt?: string | null;
+  /** FILTERS cleaned of the filters this item covers; total 0 until approval froze the coverage. */
+  progress?: FcrProgress | null;
+  filters?: Array<{ filterId: string; filterName?: string | null; done?: boolean; cleanedAt?: string | null; retired?: boolean }>;
+}
+export interface FcrRequest {
+  id: string;
+  requestNumber?: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'COMPLETED';
+  requestedBy?: string | null;
+  requestedByName?: string | null;
+  requestRemarks?: string | null;
+  requestedAt: string;
+  decidedBy?: string | null;
+  decidedByName?: string | null;
+  decisionRemarks?: string | null;
+  decidedAt?: string | null;
+  completedAt?: string | null;
+  superAdminExempt?: boolean;
+  /** ITEMS done of the request's items. */
+  progress?: FcrProgress | null;
+  items?: FcrItem[];
+}
+
+/** The server's report-export name (shared REPORT_EXPORT_ACTIONS -> EXPORT_FCR_REQUESTS). */
+const REPORT_NAME: ReportExportName = 'FCR Requests';
+const REPORT_KEY = 'fcr-requests';
+const LIST_BASE = '/api/fcr/requests';
+export const FCR_REQUEST_REPORT_COLS = [
+  'sNo', 'requestNumber', 'items', 'progress', 'status', 'requestedBy', 'requestedAt', 'requestRemarks', 'decidedBy', 'decidedAt', 'decisionRemarks',
+] as const;
+
+const itemType = (i: FcrItem) => i.type ?? i.itemType ?? (i.filterId ? 'FILTER' : 'AHU');
+
+/** "AHU-01 (whole AHU)" / "F-0001 (AHU-01)": what one item covers, in words. */
+export function fcrItemLabel(i: FcrItem): string {
+  if (itemType(i) === 'AHU') return `${i.ahuName ?? i.ahuId ?? 'AHU'} (whole AHU)`;
+  const f = i.filterName ?? i.filterId ?? 'Filter';
+  return i.ahuName ? `${f} (${i.ahuName})` : f;
+}
+
+/**
+ * A request's progress, once approval froze what it covers: FILTERS cleaned of
+ * the filters covered (the sum of its items), and ITEMS done of its items (the
+ * request's own `progress`). Null before approval or after a rejection.
+ */
+export function fcrProgress(r: FcrRequest): { filters: FcrProgress | null; items: FcrProgress | null } | null {
+  if (r.status !== 'APPROVED' && r.status !== 'COMPLETED') return null;
+  const withProgress = (r.items ?? []).filter((i) => i.progress);
+  const filters = withProgress.length > 0
+    ? withProgress.reduce((acc, i) => ({ done: acc.done + (i.progress!.done ?? 0), total: acc.total + (i.progress!.total ?? 0) }), { done: 0, total: 0 })
+    : null;
+  const items = r.progress ?? null;
+  return filters || items ? { filters, items } : null;
+}
+
+/** "2 / 5 filters, 1 / 2 items" (items only when the request has more than one). */
+export function fcrProgressText(r: FcrRequest): string {
+  const p = fcrProgress(r);
+  if (!p) return '-';
+  const parts: string[] = [];
+  if (p.filters) parts.push(`${p.filters.done} / ${p.filters.total} filters`);
+  if (p.items && (!p.filters || p.items.total > 1)) parts.push(`${p.items.done} / ${p.items.total} items`);
+  return parts.join(', ') || '-';
+}
+
+/** One export row per request, in FCR_REQUEST_REPORT_COLS order; every item named, remarks in full. */
+export function fcrRequestReportRows(items: FcrRequest[], formatDateTime: (s: string) => string): string[][] {
+  return items.map((r, i) => [
+    String(i + 1),
+    r.requestNumber ?? '-',
+    (r.items ?? []).map(fcrItemLabel).join('; ') || '-',
+    fcrProgressText(r),
+    requestStatusLabel(r.status),
+    r.requestedByName ?? '-',
+    r.requestedAt ? formatDateTime(r.requestedAt) : '-',
+    r.requestRemarks?.trim() || '-',
+    r.decidedByName ?? '-',
+    r.decidedAt ? formatDateTime(r.decidedAt) : '-',
+    r.decisionRemarks?.trim() || '-',
+  ]);
+}
+
+/**
+ * What a Request-cleaning click sends: every selected AHU that has filters and
+ * no open AHU request, and every selected filter that is neither covered by a
+ * selected AHU nor already in an open FCR. The rest is returned so the dialog
+ * can name it (the server would refuse it: FCR_AHU_EMPTY / FCR_ALREADY_OPEN).
+ */
+export function buildFcrItems(
+  ahuIds: Iterable<string>,
+  filterIds: Iterable<string>,
+  filters: FcrScopeFilter[],
+  ahus: FcrScopeAhu[],
+): {
+  items: Array<{ type: 'AHU'; ahuId: string } | { type: 'FILTER'; filterId: string }>;
+  ahus: FcrScopeAhu[];
+  filters: FcrScopeFilter[];
+  coveredByAhu: FcrScopeFilter[];
+  alreadyOpen: FcrScopeFilter[];
+  ahusAlreadyOpen: FcrScopeAhu[];
+  ahusEmpty: FcrScopeAhu[];
+} {
+  const ahuById = new Map(ahus.map((a) => [a.id, a]));
+  const filterById = new Map(filters.map((f) => [f.id, f]));
+  const counted = new Set(filters.map((f) => f.ahuId).filter(Boolean));
+  const picked = [...new Set(ahuIds)].map((id) => ahuById.get(id)).filter((a): a is FcrScopeAhu => !!a);
+  const ahusAlreadyOpen = picked.filter((a) => a.openFcr);
+  const ahusEmpty = picked.filter((a) => !a.openFcr && !counted.has(a.id));
+  const chosenAhus = picked.filter((a) => !a.openFcr && counted.has(a.id));
+  // A filter is covered by any AHU the operator picked, even one left out:
+  // asking for it separately would still duplicate that AHU's open request.
+  const ahuSet = new Set(picked.map((a) => a.id));
+  const chosenFilters: FcrScopeFilter[] = [];
+  const coveredByAhu: FcrScopeFilter[] = [];
+  const alreadyOpen: FcrScopeFilter[] = [];
+  for (const id of filterIds) {
+    const f = filterById.get(id);
+    if (!f) continue;
+    if (f.ahuId && ahuSet.has(f.ahuId)) coveredByAhu.push(f);
+    else if (f.openFcr) alreadyOpen.push(f);
+    else chosenFilters.push(f);
+  }
+  return {
+    items: [
+      ...chosenAhus.map((a) => ({ type: 'AHU' as const, ahuId: a.id })),
+      ...chosenFilters.map((f) => ({ type: 'FILTER' as const, filterId: f.id })),
+    ],
+    ahus: chosenAhus,
+    filters: chosenFilters,
+    coveredByAhu,
+    alreadyOpen,
+    ahusAlreadyOpen,
+    ahusEmpty,
+  };
+}
+
+/** What the dialog names as not sent, and why. */
+function leftOut(plan: ReturnType<typeof buildFcrItems>): string[] {
+  return [
+    ...plan.ahusAlreadyOpen.map((a) => `${a.name} (already in an open FCR)`),
+    ...plan.ahusEmpty.map((a) => `${a.name} (no filters)`),
+    ...plan.coveredByAhu.map((f) => `${f.name} (covered by its AHU)`),
+    ...plan.alreadyOpen.map((f) => `${f.name} (already in an open FCR)`),
+  ];
+}
+
+type Reauth = ReturnType<typeof useReauth>;
+type Toast = ReturnType<typeof useToast>['toast'];
+type Me = { id?: string; username?: string } | null | undefined;
+
+/** Every SWR key this page reads, refreshed after a request or a decision. */
+const refreshAll = () => globalMutate((key) => typeof key === 'string' && key.startsWith('/api/fcr/'));
+
+export interface FcrPageProps {
+  /** Tablet only: the /m wrapper's Android-back hook (see usePublishBack). */
+  overlayBackRef?: OverlayBackRef;
+}
+
+export function FcrPage({ overlayBackRef }: FcrPageProps = {}) {
+  const { user } = useAuth();
+  const can = useCan();
+  const reauth = useReauth();
+  const { toast } = useToast();
+  const { formatDateTime, formatInputDate } = useDatetimeFormat();
+  const { data: cfg } = useSWR<{ requestRoles?: string[]; approveRoles?: string[] }>('/api/config/fcr-approval/current');
+  const canRequest = can('fcr.request') && workflowRoleAllows(user?.role, cfg?.requestRoles);
+  const canApprove = can('fcr.approve') && workflowRoleAllows(user?.role, cfg?.approveRoles);
+  const [tab, setTab] = useState<'request' | 'requests'>('request');
+  // Tablet: Android back closes the password prompt, then the open view's dialog.
+  const viewBack = useRef<(() => boolean) | null>(null);
+  usePublishBack(overlayBackRef, () => {
+    if (reauth.isOpen) { reauth.cancel(); return true; }
+    return viewBack.current?.() ?? false;
+  });
+
+  return (
+    <div className="space-y-5 p-4 sm:p-6">
+      <ReauthPrompt reauth={reauth} actionLabel="Confirm" />
+      <PageHeader
+        title="FCR"
+        subtitle="Filter Cleaning Requests: request cleaning of AHUs or filters. Once approved, the cleaning appears in My Tasks."
+        icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />}
+      />
+      <TabBar label="FCR views" value={tab} onChange={setTab} tabs={[['request', 'Request cleaning'], ['requests', 'Requests']]} />
+      {tab === 'request'
+        ? <RequestView backRef={viewBack} canRequest={canRequest} isSuperAdmin={user?.role === 'SUPER_ADMIN'} reauth={reauth} toast={toast} />
+        : <RequestsView backRef={viewBack} canApprove={canApprove} me={user} reauth={reauth} toast={toast} formatDateTime={formatDateTime} formatInputDate={formatInputDate} />}
+    </div>
+  );
+}
+
+// ── Request cleaning ────────────────────────────────────────────────────────
+function RequestView({ backRef, canRequest, isSuperAdmin, reauth, toast }: { backRef: OverlayBackRef; canRequest: boolean; isSuperAdmin: boolean; reauth: Reauth; toast: Toast }) {
+  const { data, error, isLoading } = useSWR<{ ahus?: FcrScopeAhu[]; filters?: FcrScopeFilter[] }>('/api/fcr/scope');
+  const ahus = useMemo(() => data?.ahus ?? [], [data]);
+  const filters = useMemo(() => data?.filters ?? [], [data]);
+  const ahuById = useMemo(() => new Map(ahus.map((a) => [a.id, a])), [ahus]);
+  const filterCount = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const f of filters) if (f.ahuId) m.set(f.ahuId, (m.get(f.ahuId) ?? 0) + 1);
+    return m;
+  }, [filters]);
+
+  const [mode, setMode] = useState<'AHU' | 'FILTER'>('AHU');
+  const [blockId, setBlockId] = useState('');
+  const [areaId, setAreaId] = useState('');
+  const [ahuId, setAhuId] = useState('');
+  const [filterId, setFilterId] = useState('');
+  const [selAhus, setSelAhus] = useState<Set<string>>(new Set());
+  const [selFilters, setSelFilters] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // A signed request in flight is never abandoned by back.
+  usePublishBack(backRef, () => { if (busy) return true; if (open) { setOpen(false); return true; } return false; });
+
+  const blocks = useMemo(() => uniqueOptions(ahus.map((a) => [a.blockId, a.blockName])), [ahus]);
+  const areas = useMemo(() => uniqueOptions(ahus.filter((a) => !blockId || a.blockId === blockId).map((a) => [a.areaId, a.areaName])), [ahus, blockId]);
+  const ahusInScope = useMemo(() => ahus.filter((a) => (!blockId || a.blockId === blockId) && (!areaId || a.areaId === areaId)), [ahus, blockId, areaId]);
+  const ahuOptions = useMemo(() => uniqueOptions(ahusInScope.map((a) => [a.id, a.name])), [ahusInScope]);
+  const visibleAhus = useMemo(() => ahusInScope.filter((a) => !ahuId || a.id === ahuId), [ahusInScope, ahuId]);
+  const visibleAhuIds = useMemo(() => new Set(visibleAhus.map((a) => a.id)), [visibleAhus]);
+  const filtersInScope = useMemo(() => filters.filter((f) => !!f.ahuId && visibleAhuIds.has(f.ahuId)), [filters, visibleAhuIds]);
+  const filterOptions = useMemo(() => uniqueOptions(filtersInScope.map((f) => [f.id, f.name])), [filtersInScope]);
+  const visibleFilters = useMemo(() => filtersInScope.filter((f) => !filterId || f.id === filterId), [filtersInScope, filterId]);
+
+  const toggleIn = (set: (fn: (s: Set<string>) => Set<string>) => void, id: string) =>
+    set((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  // A filter beside its own AHU would ask for the same cleaning twice.
+  const filterBlocked = (f: FcrScopeFilter) => (f.ahuId && selAhus.has(f.ahuId) ? 'covered' : f.openFcr ? 'open' : null);
+  // The server refuses these before the signature (FCR_ALREADY_OPEN / FCR_AHU_EMPTY).
+  const ahuBlocked = (a: FcrScopeAhu) => (a.openFcr ? 'open' : (filterCount.get(a.id) ?? 0) === 0 ? 'empty' : null);
+
+  const selectableAhus = visibleAhus.filter((a) => !ahuBlocked(a));
+  const allAhusSelected = selectableAhus.length > 0 && selectableAhus.every((a) => selAhus.has(a.id));
+  const selectableFilters = visibleFilters.filter((f) => !filterBlocked(f));
+  const allFiltersSelected = selectableFilters.length > 0 && selectableFilters.every((f) => selFilters.has(f.id));
+  const toggleAllAhus = () => setSelAhus((s) => {
+    const n = new Set(s);
+    if (allAhusSelected) selectableAhus.forEach((a) => n.delete(a.id)); else selectableAhus.forEach((a) => n.add(a.id));
+    return n;
+  });
+  const toggleAllFilters = () => setSelFilters((s) => {
+    const n = new Set(s);
+    if (allFiltersSelected) selectableFilters.forEach((f) => n.delete(f.id)); else selectableFilters.forEach((f) => n.add(f.id));
+    return n;
+  });
+
+  const plan = useMemo(() => buildFcrItems(selAhus, selFilters, filters, ahus), [selAhus, selFilters, filters, ahus]);
+  const selectedCount = selAhus.size + selFilters.size;
+
+  const submit = (remarks: string) => {
+    if (plan.items.length === 0) return;
+    setBusy(true);
+    const body = { items: plan.items, remarks };
+    type Sent = { requestNumber?: string; status?: string; approvedAtOnce?: boolean };
+    reauth.execute('REQUEST_FCR', async (password?: string) => {
+      const res = password
+        ? await api.postWithReauth<Sent>('/api/fcr/requests', body, password)
+        : await api.post<Sent>('/api/fcr/requests', body);
+      // Say what the server DID: a Super Admin's own request is approved at once.
+      const approvedAtOnce = res?.approvedAtOnce ?? res?.status === 'APPROVED';
+      toast.success(
+        res?.requestNumber ? `${res.requestNumber} sent` : 'Request sent',
+        approvedAtOnce
+          ? 'Approved at once (Super Admin). The cleaning is in My Tasks.'
+          : `${plan.items.length} item${plan.items.length === 1 ? '' : 's'} requested. The cleaning appears in My Tasks when the request is approved.`,
+      );
+    }, {
+      onSuccess: () => {
+        setBusy(false);
+        setOpen(false);
+        setSelAhus(new Set());
+        setSelFilters(new Set());
+        void refreshAll();
+      },
+      onError: (e: unknown) => { setBusy(false); toast.error('Request refused', refusalText(e, 'The request was not sent.')); },
+      onCancel: () => setBusy(false),
+    });
+  };
+
+  if (error && !data) {
+    return (
+      <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+        {(error as { status?: number })?.status === 403 ? 'You do not have permission to view the AHUs and filters for FCR.' : ((error as { message?: string })?.message || 'Could not load the AHUs and filters.')}
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <LabeledSelect id="fcr-block" label="Block" value={blockId} onChange={(v) => { setBlockId(v); setAreaId(''); setAhuId(''); setFilterId(''); }} options={blocks} allLabel="All blocks" />
+        <LabeledSelect id="fcr-area" label="Area" value={areaId} onChange={(v) => { setAreaId(v); setAhuId(''); setFilterId(''); }} options={areas} allLabel="All areas" />
+        <LabeledSelect id="fcr-ahu" label="AHU" value={ahuId} onChange={(v) => { setAhuId(v); setFilterId(''); }} options={ahuOptions} allLabel="All AHUs" />
+        <LabeledSelect id="fcr-filter" label="Filter" value={filterId} onChange={(v) => { setFilterId(v); if (v) setMode('FILTER'); }} options={filterOptions} allLabel="All filters" />
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold text-slate-500">Select</span>
+          <StatusFilter label="Select AHUs or filters" options={[['AHU', 'AHUs'], ['FILTER', 'Filters']]} value={mode} onChange={(v) => setMode(v as 'AHU' | 'FILTER')} />
+        </div>
+        {canRequest && (
+          <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
+            {selectedCount > 0 && (
+              <span className="text-[13px] text-slate-500">
+                {selAhus.size} AHU{selAhus.size === 1 ? '' : 's'}, {selFilters.size} filter{selFilters.size === 1 ? '' : 's'} selected
+              </span>
+            )}
+            {selectedCount > 0 && <Button variant="ghost" onClick={() => { setSelAhus(new Set()); setSelFilters(new Set()); }}>Clear</Button>}
+            <Button disabled={selectedCount === 0} onClick={() => setOpen(true)}>Request cleaning</Button>
+          </div>
+        )}
+      </div>
+
+      {isLoading ? (
+        <p className="py-10 text-center text-sm text-slate-400">Loading AHUs and filters…</p>
+      ) : mode === 'AHU' ? (
+        visibleAhus.length === 0 ? <p className="py-10 text-center text-sm text-slate-400">No AHUs match this selection.</p> : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50">
+                <tr>
+                  {canRequest && (
+                    <th className="w-12 px-4 py-2 text-left">
+                      <input type="checkbox" className={CHECKBOX_CLS} aria-label="Select all AHUs shown" checked={allAhusSelected} onChange={toggleAllAhus} />
+                    </th>
+                  )}
+                  <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">AHU</th>
+                  <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Location</th>
+                  <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Filters</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleAhus.map((a) => {
+                  const blocked = ahuBlocked(a);
+                  return (
+                    <tr key={a.id} className={selAhus.has(a.id) ? 'bg-brand-50/40' : 'hover:bg-slate-50'}>
+                      {canRequest && (
+                        <td className="px-4 py-2.5">
+                          <input type="checkbox" className={CHECKBOX_CLS} aria-label={`Select ${a.name}`} disabled={!!blocked && !selAhus.has(a.id)}
+                            checked={selAhus.has(a.id)} onChange={() => toggleIn(setSelAhus, a.id)} />
+                        </td>
+                      )}
+                      <td className="px-4 py-2.5">
+                        <span className="font-semibold text-slate-800">{a.name}</span>
+                        {blocked === 'open' && <span className="ml-2 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">Requested</span>}
+                        {blocked === 'empty' && <span className="ml-2 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">No filters</span>}
+                        {a.runningState === 'ON' && (
+                          <span className="ml-2 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700" title="The AHU must be switched OFF before its filters can be cleaned">AHU ON</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-[13px] text-slate-500">{[a.blockName, a.areaName].filter(Boolean).join(' / ') || '-'}</td>
+                      <td className="px-4 py-2.5 text-[13px] text-slate-600">{filterCount.get(a.id) ?? 0}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : visibleFilters.length === 0 ? <p className="py-10 text-center text-sm text-slate-400">No filters match this selection.</p> : (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50">
+              <tr>
+                {canRequest && (
+                  <th className="w-12 px-4 py-2 text-left">
+                    <input type="checkbox" className={CHECKBOX_CLS} aria-label="Select all filters shown" disabled={selectableFilters.length === 0} checked={allFiltersSelected} onChange={toggleAllFilters} />
+                  </th>
+                )}
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Filter</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">AHU</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Location</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleFilters.map((f) => {
+                const ahu = f.ahuId ? ahuById.get(f.ahuId) : undefined;
+                const blocked = filterBlocked(f);
+                return (
+                  <tr key={f.id} className={selFilters.has(f.id) ? 'bg-brand-50/40' : 'hover:bg-slate-50'}>
+                    {canRequest && (
+                      <td className="px-4 py-2.5">
+                        <input type="checkbox" className={CHECKBOX_CLS} aria-label={`Select ${f.name}`} disabled={!!blocked && !selFilters.has(f.id)}
+                          checked={selFilters.has(f.id)} onChange={() => toggleIn(setSelFilters, f.id)} />
+                      </td>
+                    )}
+                    <td className="px-4 py-2.5">
+                      <span className="font-semibold text-slate-800">{f.name}</span>
+                      {blocked === 'open' && <span className="ml-2 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">Requested</span>}
+                      {blocked === 'covered' && <span className="ml-2 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">Covered by its AHU</span>}
+                    </td>
+                    <td className="px-4 py-2.5 text-[13px] text-slate-600">{ahu?.name ?? '-'}</td>
+                    <td className="px-4 py-2.5 text-[13px] text-slate-500">{ahu ? [ahu.blockName, ahu.areaName].filter(Boolean).join(' / ') || '-' : '-'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {open && (
+        <RemarksActionDialog
+          open
+          title="Request filter cleaning"
+          confirmLabel="Request cleaning"
+          busy={busy}
+          confirmDisabled={plan.items.length === 0}
+          onConfirm={submit}
+          onClose={() => setOpen(false)}
+        >
+          {plan.items.length > 0 ? (
+            <>
+              <p>{isSuperAdmin
+                ? 'Your own request is approved at once: the cleaning appears in My Tasks now.'
+                : 'The cleaning appears in My Tasks once the request is approved.'}</p>
+              <ul className="max-h-48 list-disc overflow-y-auto pl-5" aria-label="Items to request">
+                {plan.ahus.map((a) => <li key={`a-${a.id}`}>{a.name}: whole AHU ({filterCount.get(a.id) ?? 0} filter{filterCount.get(a.id) === 1 ? '' : 's'})</li>)}
+                {plan.filters.map((f) => <li key={`f-${f.id}`}>{f.name}{f.ahuId && ahuById.get(f.ahuId) ? ` (${ahuById.get(f.ahuId)!.name})` : ''}</li>)}
+              </ul>
+            </>
+          ) : (
+            <p>Nothing selected can be requested.</p>
+          )}
+          {leftOut(plan).length > 0 && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-800">
+              Left out: {leftOut(plan).join('; ')}.
+            </p>
+          )}
+        </RemarksActionDialog>
+      )}
+    </div>
+  );
+}
+
+// ── Requests (and their history) ────────────────────────────────────────────
+const STATUS_OPTIONS = [['PENDING', 'Under review'], ['APPROVED', 'Approved'], ['COMPLETED', 'Completed'], ['REJECTED', 'Rejected'], ['', 'All']] as const;
+
+function ItemLine({ i, approved }: { i: FcrItem; approved: boolean }) {
+  return (
+    <div>
+      {fcrItemLabel(i)}
+      {approved && i.progress && i.progress.total > 0 && !i.completedAt && (
+        <span className="ml-1 text-[11px] text-slate-500">{i.progress.done} / {i.progress.total}</span>
+      )}
+      {i.completedAt ? <span className="ml-1 text-[11px] font-semibold text-emerald-700">done</span> : null}
+    </div>
+  );
+}
+
+function ItemsCell({ items, approved }: { items: FcrItem[]; approved: boolean }) {
+  if (items.length === 0) return <span className="text-slate-400">-</span>;
+  return (
+    <div className="space-y-0.5">
+      {items.slice(0, 3).map((i) => <ItemLine key={i.id} i={i} approved={approved} />)}
+      {items.length > 3 && (
+        <details>
+          <summary className="cursor-pointer text-[12px] font-semibold text-brand-700 [@media(pointer:coarse)]:py-2">Show all {items.length}</summary>
+          {items.slice(3).map((i) => <ItemLine key={i.id} i={i} approved={approved} />)}
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ProgressCell({ r }: { r: FcrRequest }) {
+  const p = fcrProgress(r);
+  if (!p) return <span className="text-slate-400">-</span>;
+  // The bar follows the filters cleaned; items done when the request has several.
+  const bar = p.filters ?? p.items!;
+  const pct = bar.total > 0 ? Math.round((bar.done / bar.total) * 100) : 0;
+  const unit = p.filters ? 'filters' : 'items';
+  return (
+    <div className="min-w-[7rem]">
+      <div className="text-[13px] font-semibold text-slate-700">{bar.done} / {bar.total} {unit}</div>
+      <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100" role="progressbar" aria-valuemin={0} aria-valuemax={bar.total} aria-valuenow={bar.done}
+        aria-label={`${bar.done} / ${bar.total} ${unit} cleaned`}>
+        <div className="h-1.5 rounded-full bg-emerald-500" style={{ width: `${pct}%` }} />
+      </div>
+      {p.filters && p.items && p.items.total > 1 && (
+        <div className="mt-1 text-[11px] text-slate-500">{p.items.done} of {p.items.total} items done</div>
+      )}
+    </div>
+  );
+}
+
+function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, formatInputDate }: {
+  backRef: OverlayBackRef; canApprove: boolean; me: Me; reauth: Reauth; toast: Toast; formatDateTime: (s: string) => string; formatInputDate: (d: string) => string;
+}) {
+  const exportLimit = useExportLimit();
+  const { labelsFor } = useReportLabels();
+  const reportL = labelsFor(REPORT_KEY);
+  const [status, setStatus] = useState<string>('PENDING');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [pickedPageSize, setPageSize] = usePageSize();
+  // A configured page size above the list's maximum would be refused (400).
+  const pageSize = Math.min(pickedPageSize, LIST_LIMIT_MAX);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [decision, setDecision] = useState<{ action: 'APPROVE' | 'REJECT'; ids: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  usePublishBack(backRef, () => { if (busy) return true; if (decision) { setDecision(null); return true; } return false; });
+
+  const { data, error, isLoading } = useSWR<{ items?: FcrRequest[]; total?: number }>(requestsQuery(LIST_BASE, { status, from, to, page, limit: pageSize }));
+  const items = useMemo(() => rowsOf<FcrRequest>(data), [data]);
+  const total = data?.total ?? items.length;
+
+  const decidable = (r: FcrRequest) => canApprove && r.status === 'PENDING' && !isOwnRequest(r.requestedBy, me);
+  const shownDecidable = items.filter(decidable);
+  const allSelected = shownDecidable.length > 0 && shownDecidable.every((r) => selected.has(r.id));
+  const reset = () => { setPage(1); setSelected(new Set()); };
+
+  const decide = (action: 'APPROVE' | 'REJECT', ids: string[], remarks: string) => {
+    setBusy(true);
+    const body = { requestIds: ids, action, remarks };
+    type Decided = { processed?: number };
+    reauth.execute(action === 'APPROVE' ? 'APPROVE_FCR' : 'REJECT_FCR', async (password?: string) => {
+      const res = password
+        ? await api.postWithReauth<Decided>('/api/fcr/requests/decide', body, password)
+        : await api.post<Decided>('/api/fcr/requests/decide', body);
+      // The server's own count (all-or-nothing today, SCHEDULES 2026-12-01).
+      const done = res?.processed ?? ids.length;
+      toast.success(action === 'APPROVE' ? 'Approved' : 'Rejected',
+        `${done} request${done === 1 ? '' : 's'} ${action === 'APPROVE' ? 'approved. The cleaning is now in My Tasks.' : 'rejected. No task was created.'}`);
+    }, {
+      onSuccess: () => {
+        setBusy(false);
+        setDecision(null);
+        setSelected(new Set());
+        void refreshAll();
+      },
+      onError: (e: unknown) => { setBusy(false); toast.error('Decision refused', refusalText(e, 'Nothing was changed.')); },
+      onCancel: () => setBusy(false),
+    });
+  };
+
+  const statusText = status ? requestStatusLabel(status) : 'All';
+  const period = from || to ? `${from ? formatInputDate(from) : 'Start'} to ${to ? formatInputDate(to) : 'Now'}` : 'All Time';
+  const { exporting, exportPdf, exportExcel } = useRequestHistoryExport<FcrRequest>({
+    reportName: REPORT_NAME,
+    reportKey: 'fcr-requests',
+    fileBase: 'fcr-requests',
+    sheetName: 'FCR Requests',
+    title: reportL.title,
+    subtitle: (n) => reportL.subtitle || `Status: ${statusText}  |  Period: ${period}  |  Total: ${n} request(s)`,
+    head: FCR_REQUEST_REPORT_COLS.map((k) => reportL.columns[k]),
+    toRows: (all) => fcrRequestReportRows(all, formatDateTime),
+    columnStyles: { 0: { halign: 'center', cellWidth: 10 }, 2: { cellWidth: 50 }, 7: { cellWidth: 40 }, 10: { cellWidth: 40 } },
+    listBase: LIST_BASE,
+    filters: { status, from, to },
+    period,
+    exportFilters: { Status: statusText, From: from ? formatInputDate(from) : '', To: to ? formatInputDate(to) : '' },
+    exportLimit, reauth, toast, formatDateTime,
+  });
+
+  const decisionItems = decision ? items.filter((r) => decision.ids.includes(r.id)) : [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <StatusFilter options={STATUS_OPTIONS} value={status} onChange={(v) => { setStatus(v); reset(); }} />
+        <DateRangeFilter label="Time period" from={from} to={to}
+          onFromChange={(v) => { setFrom(v); reset(); }} onToChange={(v) => { setTo(v); reset(); }}
+          fromAriaLabel="Requests from date" toAriaLabel="Requests to date" />
+        <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
+          {canApprove && selected.size > 0 && (
+            <>
+              <Button variant="success" onClick={() => setDecision({ action: 'APPROVE', ids: [...selected] })}>Approve ({selected.size})</Button>
+              <Button variant="destructive" onClick={() => setDecision({ action: 'REJECT', ids: [...selected] })}>Reject ({selected.size})</Button>
+            </>
+          )}
+          {total > 0 && <ExportMenu surface="fcr" onExportPdf={exportPdf} onExportExcel={exportExcel} busy={exporting} className={EXPORT_BUTTON_CLS} />}
+        </div>
+      </div>
+
+      {error && !data ? (
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          {(error as { status?: number })?.status === 403 ? 'You do not have permission to view FCR requests.' : ((error as { message?: string })?.message || 'Could not load the requests.')}
+        </p>
+      ) : isLoading ? (
+        <p className="py-10 text-center text-sm text-slate-400">Loading requests…</p>
+      ) : items.length === 0 ? (
+        <p className="py-10 text-center text-sm text-slate-400">No requests match this selection.</p>
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50">
+              <tr>
+                {canApprove && (
+                  <th className="w-12 px-4 py-2 text-left">
+                    <input type="checkbox" className={CHECKBOX_CLS} aria-label="Select all requests you can decide" disabled={shownDecidable.length === 0}
+                      checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(shownDecidable.map((r) => r.id)))} />
+                  </th>
+                )}
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">FCR no.</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">AHUs / filters</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Progress</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Status</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Requested by</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Remarks</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Decision</th>
+                {canApprove && <th className="px-4 py-2 text-right text-xs font-semibold text-slate-600">Action</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((r) => (
+                <tr key={r.id} className={selected.has(r.id) ? 'bg-brand-50/40' : 'hover:bg-slate-50'}>
+                  {canApprove && (
+                    <td className="px-4 py-2.5 align-top">
+                      {decidable(r) && (
+                        <input type="checkbox" className={CHECKBOX_CLS} aria-label={`Select ${r.requestNumber ?? 'this request'}`} checked={selected.has(r.id)}
+                          onChange={() => setSelected((s) => { const n = new Set(s); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; })} />
+                      )}
+                    </td>
+                  )}
+                  <td className="px-4 py-2.5 align-top font-mono text-[13px] font-semibold text-slate-800 whitespace-nowrap">{r.requestNumber ?? '-'}</td>
+                  <td className="min-w-[12rem] px-4 py-2.5 align-top text-[13px] text-slate-700"><ItemsCell items={r.items ?? []} approved={r.status === 'APPROVED' || r.status === 'COMPLETED'} /></td>
+                  <td className="px-4 py-2.5 align-top"><ProgressCell r={r} /></td>
+                  <td className="px-4 py-2.5 align-top">
+                    <RequestStatusChip status={r.status} />
+                    {r.superAdminExempt && <div className="mt-1 text-[11px] text-slate-400">Approved at once (Super Admin)</div>}
+                    {r.status === 'COMPLETED' && r.completedAt && <div className="mt-1 text-[11px] text-slate-400">{formatDateTime(r.completedAt)}</div>}
+                  </td>
+                  <td className="px-4 py-2.5 align-top text-[13px] text-slate-600">
+                    {r.requestedByName ?? '-'}
+                    <div className="text-[11px] text-slate-400">{r.requestedAt ? formatDateTime(r.requestedAt) : ''}</div>
+                  </td>
+                  <td className="min-w-[12rem] max-w-sm px-4 py-2.5 align-top text-[13px] text-slate-700 whitespace-pre-wrap break-words">{r.requestRemarks || '-'}</td>
+                  <td className="min-w-[12rem] max-w-sm px-4 py-2.5 align-top text-[13px] text-slate-600">
+                    {r.decidedByName ? (
+                      <>
+                        <div>{r.decidedByName}{r.decidedAt ? <span className="text-[11px] text-slate-400"> · {formatDateTime(r.decidedAt)}</span> : null}</div>
+                        {r.decisionRemarks && <div className="whitespace-pre-wrap break-words text-slate-700">{r.decisionRemarks}</div>}
+                      </>
+                    ) : <span className="text-slate-400">Not decided</span>}
+                  </td>
+                  {canApprove && (
+                    <td className="px-4 py-2.5 text-right align-top">
+                      {decidable(r) ? (
+                        <div className="flex justify-end gap-1.5">
+                          <Button size="sm" variant="success" onClick={() => setDecision({ action: 'APPROVE', ids: [r.id] })}>Approve</Button>
+                          <Button size="sm" variant="destructive" onClick={() => setDecision({ action: 'REJECT', ids: [r.id] })}>Reject</Button>
+                        </div>
+                      ) : r.status === 'PENDING' && isOwnRequest(r.requestedBy, me) ? (
+                        <span className="text-[11px] text-slate-500">Your request. Another approver decides it.</span>
+                      ) : null}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <Pagination className="border-t border-slate-200 bg-slate-50/50" page={page} pageSize={pageSize} totalItems={total}
+            onPageChange={(p) => { setPage(p); setSelected(new Set()); }} onPageSizeChange={(s) => { setPageSize(s); reset(); }} />
+        </div>
+      )}
+
+      {decision && (
+        <RemarksActionDialog
+          open
+          title={`${decision.action === 'APPROVE' ? 'Approve' : 'Reject'} ${decision.ids.length} request${decision.ids.length === 1 ? '' : 's'}`}
+          remarksLabel={decision.action === 'APPROVE' ? 'Approval remarks' : 'Rejection reason'}
+          confirmLabel={decision.action === 'APPROVE' ? 'Approve' : 'Reject'}
+          confirmVariant={decision.action === 'APPROVE' ? 'success' : 'destructive'}
+          busy={busy}
+          onConfirm={(remarks) => decide(decision.action, decision.ids, remarks)}
+          onClose={() => setDecision(null)}
+        >
+          <p>{decision.action === 'APPROVE'
+            ? 'Approving fixes the filters each AHU covers now and puts the cleaning in My Tasks.'
+            : 'Rejecting creates no task.'}</p>
+          <ul className="max-h-48 list-disc overflow-y-auto pl-5" aria-label="Requests to decide">
+            {decisionItems.map((r) => (
+              <li key={r.id}>{r.requestNumber ?? r.id}: {(r.items ?? []).map(fcrItemLabel).join('; ') || '-'} (requested by {r.requestedByName ?? '-'})</li>
+            ))}
+          </ul>
+        </RemarksActionDialog>
+      )}
+    </div>
+  );
+}
+
+export default FcrPage;

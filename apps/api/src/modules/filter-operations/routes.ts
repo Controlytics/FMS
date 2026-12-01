@@ -20,6 +20,30 @@ import { computeAhuCompletionStatus, computeAhuBatchStatus, computeAhuSetAvailab
 import { reauthActionsForItems, type BulkOpItem } from './cycle-write/bulk-operate.js';
 import { stageRemarkFor, stageRemarkPayloads } from './stage-remarks.js';
 import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+import { assertAhusNotRunning } from '../ahu-state/ahu-running-gate.js';
+import { assertFcrStartAllowed } from '../fcr/fcr-cycle.js';
+
+/**
+ * "AHU is ON" (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md): a write to a filter
+ * of an ON AHU is refused with 409 AHU_RUNNING BEFORE the signature (D03-09), so
+ * it costs no password and writes no REAUTH_* row. The write runs the same gate
+ * again; an offline replay is let through there and recorded
+ * (replayExemptGates AHU_RUNNING), so nothing is checked here for it.
+ */
+async function assertAhuOffBeforeSign(filterIds: string[], isOfflineReplay: boolean): Promise<void> {
+  if (!isOfflineReplay) await assertAhusNotRunning(filterIds);
+}
+
+/**
+ * The FCR cleaning reason (D3, 2026-12-01) needs an open, approved FCR item for
+ * the filter: 400 FCR_TASK_REQUIRED before the signature. start-cycle checks it
+ * again in its transaction, where it links the cycle to the item; a replay is
+ * exempt there and recorded.
+ */
+async function assertFcrBeforeSign(filterId: string, body: unknown, isOfflineReplay: boolean): Promise<void> {
+  if (isOfflineReplay) return;
+  await assertFcrStartAllowed(filterId, (body as { cleaningReasonKey?: string } | undefined)?.cleaningReasonKey);
+}
 
 /**
  * Missed-PM write-off answers (2026-08-27) — read by start-cycle.ts from the
@@ -370,6 +394,11 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
     // checked before the signature. Offline replay is not gated by the block
     // check at all (validateBlockChange), so not here either.
     assertAckReason(req.body, req.offlineReplayVerified === true);
+    {
+      const { id } = req.params as { id: string };
+      await assertAhuOffBeforeSign([id], req.offlineReplayVerified === true);
+      await assertFcrBeforeSign(id, req.body, req.offlineReplayVerified === true);
+    }
     const { ok } = await enforceReauth('START_CLEANING_CYCLE', req, reply);
     if (!ok) return;
 
@@ -454,6 +483,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
     // will be refused for a missing remark costs no password and writes no
     // REAUTH_* row. The same check runs again in prepareAdvance.
     stageRemarkFor((req.body as { remarks?: unknown }).remarks, req.offlineReplayVerified === true);
+    await assertAhuOffBeforeSign([(req.params as { id: string }).id], req.offlineReplayVerified === true);
     // Generic row + the station row for the target stage (2026-09-24): the
     // operator may require a signature on one station only.
     const { ok } = await enforceReauth(withStageAction(['ADVANCE_FILTER_STAGE'], req.body), req, reply);
@@ -553,6 +583,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     // The stage remark before the signature (2026-12-01, D03-09), as on /advance.
     stageRemarkFor((req.body as { remarks?: unknown }).remarks, req.offlineReplayVerified === true);
+    await assertAhuOffBeforeSign([(req.params as { id: string }).id], req.offlineReplayVerified === true);
     // Both actions — this op performs both writes, so it must clear both gates
     // (+ the station row for the target stage, 2026-09-24).
     const { ok } = await enforceReauth(withStageAction(['ADVANCE_FILTER_STAGE', 'SUBMIT_CHECKLIST_WITH_SIGNATURE'], req.body), req, reply);
@@ -625,6 +656,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    await assertAhuOffBeforeSign([(req.params as { id: string }).id], req.offlineReplayVerified === true);
     const { ok } = await enforceReauth('SUBMIT_CHECKLIST_WITH_SIGNATURE', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
@@ -700,6 +732,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
     // Carrying the checklist performs both writes, so it clears both gates —
     // the same pair advance-with-checklist enforces for its checklist half.
     const carries = !!(req.body as { answers?: unknown }).answers;
+    await assertAhuOffBeforeSign([(req.params as { id: string }).id], req.offlineReplayVerified === true);
     const { ok } = await enforceReauth(carries ? ['BYPASS_FILTER_STAGE', 'SUBMIT_CHECKLIST_WITH_SIGNATURE'] : 'BYPASS_FILTER_STAGE', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
@@ -764,6 +797,11 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
     // required here; prepareAdvance checks each item again.
     for (const remark of stageRemarkPayloads(items)) stageRemarkFor(remark, false);
     for (const it of items) if (it.kind === 'start-and-advance') assertAckReason(it.cyclePayload, false);
+    // "AHU is ON" for the WHOLE batch before the signature: one 409 names every
+    // ON AHU (the tablet holds such filters back from its cached map first, so
+    // this is the backstop). Each item's write runs the gate again.
+    await assertAhuOffBeforeSign(items.map((it) => it.filterId), false);
+    for (const it of items) if (it.kind === 'start-and-advance') await assertFcrBeforeSign(it.filterId, it.cyclePayload, false);
     const { ok } = await enforceReauth(reauthActionsForItems(items), req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
@@ -945,6 +983,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    await assertAhuOffBeforeSign([(req.params as { id: string }).id], req.offlineReplayVerified === true);
     const { ok } = await enforceReauth('TERMINATE_CLEANING_CYCLE', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);

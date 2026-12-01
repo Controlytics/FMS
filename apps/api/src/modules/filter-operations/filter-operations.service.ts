@@ -10,6 +10,8 @@ import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
+import { assertAhusNotRunning } from '../ahu-state/ahu-running-gate.js';
+import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 import { assertFilterOperable } from '../assets/filter-workflow.js';
 import { computeChecksum } from './helpers.js';
 import {
@@ -859,6 +861,9 @@ export class FilterOperationsService {
     if (filter.currentLifecycleState === 'RETIRED') {
       throw new AppError(400, 'ALREADY_RETIRED', 'Filter is already retired');
     }
+    // "AHU is ON" (2026-12-01): its filters are fixed in the AHU, so none is
+    // retired until the AHU is switched OFF (409 AHU_RUNNING, before the signature).
+    await assertAhusNotRunning([filterId]);
     return filter;
   }
 
@@ -874,6 +879,15 @@ export class FilterOperationsService {
     // filter with no record).
     await prisma.$transaction(async (tx) => {
       await this.retireInTx(tx, ctx, filter, remarks, terminationReason);
+    });
+
+    // FCR (2026-12-01, "Qty follows the AHU"): a retired filter's place drops out
+    // of its AHU, so an open FCR item whose remaining places are all cleaned — or
+    // which has none left — completes now. AFTER the commit (it reads committed
+    // rows) and never inside retireInTx, which replace() also runs: there the new
+    // filter inherits the place. Best-effort: it logs and never throws.
+    await reconcileFcrForAhus([filter.parentId], {
+      userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
 
     return { success: true };
@@ -1021,6 +1035,10 @@ export class FilterOperationsService {
     if (resolved.currentLifecycleState === 'RETIRED') {
       throw new AppError(400, 'ALREADY_RETIRED', 'Filter is already retired');
     }
+    // "AHU is ON" (2026-12-01): no replacement of a filter fixed in an ON AHU
+    // (409 AHU_RUNNING, before the signature; the replacement-schedule execute
+    // reaches here too).
+    await assertAhusNotRunning([filterId]);
     return { instance, oldName, newName, resolved };
   }
 

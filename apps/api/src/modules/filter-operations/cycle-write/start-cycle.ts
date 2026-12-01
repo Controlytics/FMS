@@ -27,6 +27,8 @@ import { getPendingEarlierPmTasks, applyPmSkips, MIN_SKIP_REASON } from '../../p
 import { resolvePmReasonKeys } from '../../pm-schedules/pm-shared.js';
 import { assertFilterOperable } from '../../assets/filter-workflow.js';
 import { assertFilterNotRetired } from '../local-context.js';
+import { assertAhusNotRunning, assertAhuNotRunningTx } from '../../ahu-state/ahu-running-gate.js';
+import { assertFcrStartAllowed } from '../../fcr/fcr-cycle.js';
 
 /** True when this cleaning reason is one of the configured PM reasons. */
 async function isPmReasonKey(key: string): Promise<boolean> {
@@ -116,6 +118,10 @@ export async function startCycleImpl(
   assertFilterOperable(approvalStatus, filter.name);
   // Audit 2026-09-24 (C-F2): no cycle on a retired filter (see local-context.ts).
   assertFilterNotRetired(filter.currentLifecycleState, isActive, filter.name);
+  // "AHU is ON" (2026-12-01): refused online (the route asked first, before the
+  // signature); an offline replay is applied and records AHU_RUNNING. Checked
+  // again in the transaction below, under a share lock on the AHU row.
+  await assertAhusNotRunning([filterId], { isOfflineReplay: ctx.isOfflineReplay === true, replayExemptGates });
 
   const resolvedProfileIdForCycle = await resolveFilterProfile(filter);
   if (!resolvedProfileIdForCycle) throw new AppError(400, 'NO_PROFILE', 'Filter has no assigned profile');
@@ -215,6 +221,11 @@ export async function startCycleImpl(
   }
 
   if (!reason) throw new AppError(400, 'INVALID_REASON', `Invalid cleaning reason: ${cleaningReasonKey}`);
+  // The FCR reason (D3, 2026-12-01) is for a filter on an open, approved FCR:
+  // 400 FCR_TASK_REQUIRED online; a replay starts unlinked, recorded. The item is
+  // read again in the transaction, where the cycle is linked to it.
+  const fcrStart = await assertFcrStartAllowed(filterId, cleaningReasonKey, { isReplay: ctx.isOfflineReplay === true });
+  if (fcrStart?.replayExempt && !replayExemptGates.includes('FCR_TASK_REQUIRED')) replayExemptGates.push('FCR_TASK_REQUIRED');
   if (reason.requiresJustification && (!cleaningJustification || cleaningJustification.length < 10)) {
     throw new AppError(400, 'JUSTIFICATION_REQUIRED', 'Justification required (min 10 characters) for this cleaning reason');
   }
@@ -298,6 +309,18 @@ export async function startCycleImpl(
       const active = await tx.cleaningCycle.findFirst({ where: { id: lockedCurrentCycleId, status: 'IN_PROGRESS' } });
       if (active) throw new AppError(409, 'CYCLE_ACTIVE', 'Filter already has an active cleaning cycle');
     }
+
+    // "AHU is ON", under a SHARE lock on the AHU row: an approval switching the
+    // AHU ON takes FOR UPDATE on it, so the two serialise — under the REFUSE
+    // policy no cycle can start beside an ON approval (ahu-running-gate.ts).
+    await assertAhuNotRunningTx(tx, filterId, { isOfflineReplay: ctx.isOfflineReplay === true, replayExemptGates });
+    // The FCR item this cleaning is for, read in this transaction (another
+    // cleaning may have just finished the item's part for this filter).
+    const fcrLink = fcrStart
+      ? await assertFcrStartAllowed(filterId, cleaningReasonKey, { db: tx, isReplay: ctx.isOfflineReplay === true })
+      : null;
+    if (fcrLink?.replayExempt && !replayExemptGates.includes('FCR_TASK_REQUIRED')) replayExemptGates.push('FCR_TASK_REQUIRED');
+    const fcrItemId = fcrLink?.fcrItemId ?? null;
 
     // Spend the block-change approval under the same lock as the cycle insert.
     // An approval is single-use: before this, hasApproval() only ever READ the
@@ -384,6 +407,7 @@ export async function startCycleImpl(
         cleaningAreaId: cleaningAreaId ?? null,
         equipmentGroupId: boundEquipmentGroupId, // #eqpin: block's sole group auto-bound at start
         equipmentGroupVersionPin, // P1: version frozen at start (null only when no group resolvable)
+        fcrItemId, // FCR task this cleaning is for (2026-12-01), null otherwise
         ...(offlineTime && { startedAt: offlineTime }),
       },
     });
@@ -397,6 +421,7 @@ export async function startCycleImpl(
           ...(clientOpId ? { clientOpId } : {}),
           // 2026-12-01: the reason the operator gave for cleaning it in another block (CONFIRM mode).
           ...(blockClearance.confirmed ? { blockChangeReason: blockClearance.confirmed.reason } : {}),
+          ...(fcrItemId ? { fcrItemId } : {}),
           // 2026-09-25: which gates this replay skipped (REAUTH, BLOCK_CHANGE,
           // AHU_REPLACEMENT_OVERDUE, MISSED_PM) — visible, not silent.
           ...(replayExemptGates.length ? { replayExemptGates } : {}),
@@ -439,6 +464,7 @@ export async function startCycleImpl(
         filterId,
         filterName: filter.name,
         ...(blockClearance.confirmed ? { blockChange: blockClearance.confirmed } : {}),
+        ...(fcrItemId ? { fcrItemId } : {}),
         ...(replayExemptGates.length ? { offlineReplay: true, replayExemptGates } : {}),
       },
       // What the operator typed, in the row's own reason column (2026-12-01;

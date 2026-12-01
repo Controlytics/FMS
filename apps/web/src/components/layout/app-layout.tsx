@@ -11,6 +11,7 @@ import { HardCutoffBlocker } from '@/components/hard-cutoff-blocker';
 import { SuperAdminLockdownScreen } from '@/components/super-admin-api-access';
 import { useSuperAdminLock } from '@/hooks/use-super-admin-lock';
 import { FailedOpsPanel } from '@/components/failed-ops-panel';
+import { AhuRunningDialog } from '@/components/ahu-running-dialog';
 import { Sidebar } from './sidebar';
 import { Header } from './header';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
@@ -204,6 +205,10 @@ export function AppLayout() {
       {/* Floating "couldn't sync" review panel — appears only when there are
           terminal-failed offline operations to retry or dismiss. */}
       <FailedOpsPanel />
+
+      {/* "AHU is ON" (2026-12-01): one popup for every refused write on any
+          page (api-client 409 AHU_RUNNING). Renders nothing until then. */}
+      <AhuRunningDialog />
 
       {/* Session Timeout Warning Dialog */}
       <Dialog open={showWarning} onClose={continueSession}>

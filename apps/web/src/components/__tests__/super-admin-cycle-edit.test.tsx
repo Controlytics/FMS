@@ -316,6 +316,20 @@ describe('saving', () => {
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
+  it('"AHU is ON" (409 AHU_RUNNING): the global popup explains it, so the dialog adds no second message', async () => {
+    const api = setupApi([], [{ method: 'PUT', path: '/api/super-admin/data/cleaning-cycles/c1', status: 409,
+      body: { error: 'AHU_RUNNING', message: 'AHU is ON — filters are fixed to the AHU in the area now.', details: { ahus: [{ id: 'a1', name: 'AHU-01' }] } }, times: 1 }]);
+    const { props } = open({}, api);
+    await settle(api);
+    fireEvent.change(field('Cleaning reason'), { target: { value: 'Breakdown' } });
+    fireEvent.change(reason(), { target: { value: 'wrong reason picked' } });
+    fireEvent.click(save());
+    await waitFor(() => expect(api.requests.filter((r) => r.method === 'PUT')).toHaveLength(1));
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.queryByText(/AHU is ON/)).not.toBeInTheDocument();
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
   it('a failure with no message reads "Save failed"', async () => {
     const { api } = open();
     await settle(api);

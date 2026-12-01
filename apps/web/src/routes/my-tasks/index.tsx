@@ -2,6 +2,8 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useSWR, { mutate } from 'swr';
 import { useCan } from '@/hooks/use-can';
+import { useAuth } from '@/hooks/use-auth';
+import { FcrTaskCard, fcrTaskTitle, type FcrTask } from '@/components/fcr-task-card';
 import { usePageSize } from '@/hooks/use-pagination-config';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { Pagination } from '@/components/ui/pagination';
@@ -86,25 +88,52 @@ const FILTER_STATUS_META: Record<FilterRow['status'], { label: string; cls: stri
 export function MyTasksPage() {
   const navigate = useNavigate();
   const can = useCan();
+  const { user, isLoading: userLoading } = useAuth();
   const { formatDate, formatDateTime } = useDatetimeFormat();
+  // Two kinds of task (2026-12-01): PM visits for PM roles, and approved filter
+  // cleaning requests (FCR) for every role that can clean filters, Super Admin
+  // included (operator decision D4). Each list is read only by a role that may
+  // see it, so an FCR-only operator never calls the PM feed (it would 403).
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const perms = user?.permissions ?? [];
+  const showPm = isSuperAdmin || ['PM_READ', 'PM_EXECUTE', 'PM_APPROVE'].some((p) => perms.includes(p));
+  const showFcr = can('filters.operate');
   // Time-period filter (My Tasks). Empty = default "due now + overdue" view.
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const dueKey = (() => {
+  const rangeQs = (() => {
     const qs = new URLSearchParams();
     if (from) qs.set('from', from);
     if (to) qs.set('to', to);
     const s = qs.toString();
-    return `/api/pm-schedules/due${s ? `?${s}` : ''}`;
+    return s ? `?${s}` : '';
   })();
-  const { data, error, isLoading } = useSWR<DueResponse>(dueKey, { refreshInterval: 30000 });
+  const dueKey = `/api/pm-schedules/due${rangeQs}`;
+  const { data, error, isLoading: pmLoading } = useSWR<DueResponse>(showPm ? dueKey : null, { refreshInterval: 30000 });
+  const fcrKey = `/api/fcr/tasks${rangeQs}`;
+  const { data: fcrData, error: fcrError, isLoading: fcrLoading } = useSWR<{ tasks: FcrTask[] }>(showFcr ? fcrKey : null, { refreshInterval: 30000 });
+  // Until the signed-in user is known neither list can be chosen: that is loading, not "nothing due".
+  const isLoading = (!user && userLoading) || pmLoading || fcrLoading;
   // Block / Area dropdowns list ALL active blocks/areas (not just those with a
   // due task), so the operator always sees the full set. /areas carries blockId
-  // for the cascade. Tasks are still filtered by id against these.
-  const { data: blocksData } = useSWR<{ data: HierarchyNode[] }>('/api/hierarchy/blocks');
-  const { data: areasData } = useSWR<{ data: HierarchyNode[] }>('/api/hierarchy/areas');
-  const allBlocks = blocksData?.data ?? [];
-  const allAreas = areasData?.data ?? [];
+  // for the cascade. Tasks are still filtered by id against these. They need
+  // ASSET_VIEW, which a PM role holds; an FCR-only operator gets the blocks and
+  // areas of its own tasks instead of a 403.
+  const { data: blocksData } = useSWR<{ data: HierarchyNode[] }>(showPm ? '/api/hierarchy/blocks' : null);
+  const { data: areasData } = useSWR<{ data: HierarchyNode[] }>(showPm ? '/api/hierarchy/areas' : null);
+  const fcrTasks = fcrData?.tasks ?? [];
+  const allBlocks = useMemo<HierarchyNode[]>(() => {
+    if (blocksData?.data) return blocksData.data;
+    const m = new Map<string, HierarchyNode>();
+    for (const t of fcrTasks) if (t.blockId && t.blockName) m.set(t.blockId, { id: t.blockId, name: t.blockName });
+    return [...m.values()];
+  }, [blocksData, fcrTasks]);
+  const allAreas = useMemo<HierarchyNode[]>(() => {
+    if (areasData?.data) return areasData.data;
+    const m = new Map<string, HierarchyNode>();
+    for (const t of fcrTasks) if (t.areaId && t.areaName) m.set(t.areaId, { id: t.areaId, name: t.areaName, blockId: t.blockId ?? undefined });
+    return [...m.values()];
+  }, [areasData, fcrTasks]);
 
   const [search, setSearch] = useState('');
   const [blockFilter, setBlockFilter] = useState(''); // block id
@@ -146,6 +175,22 @@ export function MyTasksPage() {
 
   const filteredTasks = useMemo(() => applyFilters(tasks), [tasks, search, blockFilter, areaFilter, statusFilter]);
   const filteredOverdue = useMemo(() => applyFilters(overdueTasks), [overdueTasks, search, blockFilter, areaFilter, statusFilter]);
+  // FCR tasks take the same search / block / area filters. Their status is open
+  // or done: "Completed" shows the done ones, Pending / In Progress the open ones,
+  // and the PM-only statuses (Overdue, Not Performed) none.
+  const filteredFcr = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return fcrTasks.filter((t) => {
+      if (q && ![fcrTaskTitle(t), t.ahuName ?? '', t.blockName ?? '', t.areaName ?? '', t.requestNumber].some((v) => v.toLowerCase().includes(q))) return false;
+      if (blockFilter && t.blockId !== blockFilter) return false;
+      if (areaFilter && t.areaId !== areaFilter) return false;
+      if (statusFilter === 'complete') return t.status === 'done';
+      if (statusFilter === 'pending' || statusFilter === 'in_progress') return t.status === 'open';
+      if (statusFilter) return false;
+      return true;
+    });
+  }, [fcrTasks, search, blockFilter, areaFilter, statusFilter]);
+  const fcrOpenCount = fcrTasks.filter((t) => t.status === 'open').length;
 
   // Pagination — each list keeps its own page index (they render stacked, not tabbed),
   // but share a single rows-per-page selector. Reset both to page 1 when filters change.
@@ -194,6 +239,15 @@ export function MyTasksPage() {
   const goToOps = (task: TaskRow) => {
     navigate(`/filters?ahuId=${encodeURIComponent(task.ahuId)}`);
   };
+  // An FCR task is cleaned with the FCR reason (D3): the operations page opens on
+  // the AHU (and the filter, for a filter task) with that reason chosen.
+  const cleanFcr = (t: FcrTask) => {
+    const qs = new URLSearchParams();
+    if (t.ahuId) qs.set('ahuId', t.ahuId);
+    if (t.itemType === 'FILTER' && t.filterId) qs.set('filterId', t.filterId);
+    qs.set('reason', 'FCR');
+    navigate(`/filters?${qs.toString()}`);
+  };
 
   const onPerform = (task: TaskRow) => {
     // Overdue + a still-unacknowledged deviation → require password confirmation
@@ -211,11 +265,12 @@ export function MyTasksPage() {
       {/* ─── Header ─── */}
       <PageHeader
         title="My Tasks"
-        subtitle="AHUs due for cleaning per PM schedules — pick a period and status, or leave blank for what's due now"
+        subtitle="AHUs due for cleaning per PM schedules, and approved filter cleaning requests (FCR) — pick a period and status, or leave blank for what's due now"
         icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />}
       />
 
-      {/* ─── Stat Cards ─── */}
+      {/* ─── Stat Cards (PM visits) ─── */}
+      {showPm && (
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="Due Now" value={tasks.length} icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
@@ -230,6 +285,7 @@ export function MyTasksPage() {
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
         } />
       </div>
+      )}
 
       {/* ─── Filter toolbar ─── */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-xs p-4">
@@ -287,8 +343,8 @@ export function MyTasksPage() {
           )}
         </div>
         <div className="mt-3 text-xs text-slate-400">
-          Showing <span className="font-semibold text-slate-600">{filteredTasks.length + filteredOverdue.length}</span>
-          {' '}of {tasks.length + overdueTasks.length} task{tasks.length + overdueTasks.length === 1 ? '' : 's'}
+          Showing <span className="font-semibold text-slate-600">{filteredTasks.length + filteredOverdue.length + filteredFcr.length}</span>
+          {' '}of {tasks.length + overdueTasks.length + fcrTasks.length} task{tasks.length + overdueTasks.length + fcrTasks.length === 1 ? '' : 's'}
           {hasActiveFilters && <span className="text-cyan-600"> · filtered</span>}
         </div>
       </div>
@@ -311,8 +367,14 @@ export function MyTasksPage() {
         );
       })()}
 
+      {fcrError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-4 text-sm">
+          Failed to load filter cleaning request tasks: {(fcrError as any)?.message ?? 'unknown error'}
+        </div>
+      )}
+
       {/* ─── Loading skeleton ─── */}
-      {isLoading && !data && (
+      {isLoading && !data && !fcrData && (
         <div className="space-y-3">
           {Array.from({ length: 3 }).map((_, i) => (
             <div key={i} className="bg-white border border-slate-200 rounded-2xl h-28 animate-pulse" />
@@ -321,7 +383,7 @@ export function MyTasksPage() {
       )}
 
       {/* ─── Main tasks list ─── */}
-      {!isLoading && filteredTasks.length === 0 && filteredOverdue.length === 0 && (
+      {!isLoading && filteredTasks.length === 0 && filteredOverdue.length === 0 && filteredFcr.length === 0 && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
           <div className="p-16 text-center">
             <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-brand-50 flex items-center justify-center">
@@ -399,6 +461,21 @@ export function MyTasksPage() {
             />
           </div>
         </div>
+      )}
+
+      {/* ─── FCR: approved filter cleaning requests (2026-12-01) ─── */}
+      {showFcr && filteredFcr.length > 0 && (
+        <section className="space-y-3" aria-labelledby="my-tasks-fcr-heading" data-testid="my-tasks-fcr">
+          <div className="flex items-center gap-2 mt-8 flex-wrap">
+            <h2 id="my-tasks-fcr-heading" className="text-base font-bold text-slate-800">Filter cleaning requests (FCR)</h2>
+            <span className="text-xs text-slate-500">
+              ({fcrOpenCount} open · {fcrTasks.length - fcrOpenCount} done; clean with the FCR reason)
+            </span>
+          </div>
+          {filteredFcr.map((t) => (
+            <FcrTaskCard key={t.id} task={t} onClean={cleanFcr} canClean={can('filters.operate')} />
+          ))}
+        </section>
       )}
 
       {/* ─── Overdue acknowledge (password) dialog ─── */}

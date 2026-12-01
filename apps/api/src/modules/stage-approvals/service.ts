@@ -41,6 +41,7 @@ import { prettyStage, roleDisplayName } from '../filter-operations/stage-interlo
 import { createNotification } from '../notifications/notification.service.js';
 import { getLogger } from '../../lib/logger.js';
 import { collectStageDetails, type StageDetails } from './stage-details.js';
+import { assertAhusNotRunning, findRunningAhus } from '../ahu-state/ahu-running-gate.js';
 
 const stageApprovalLog = getLogger('stage-approvals', 'application');
 
@@ -258,6 +259,29 @@ async function approvalCompletesCycle(
 
 export const stageApprovalService = {
   /**
+   * AHU ON/OFF (2026-12-01): a decision on a stage of a filter whose AHU is ON is
+   * activity on that filter — under the FREEZE policy an approve can even complete
+   * the frozen cycle — so it is refused with 409 AHU_RUNNING, BEFORE the always-on
+   * signature (the routes call this) and again in approve() / reject().
+   *  - 'any': a single decision, refused when its AHU is ON;
+   *  - 'all': a bulk decision decides item by item (partial success, the ON items
+   *    fail AHU_RUNNING inside bulkDecide), so it is refused up front only when
+   *    EVERY item is on an ON AHU and the signature could buy nothing.
+   * Unknown ids are left to the decision itself (404 per item).
+   */
+  async assertAhusOffForDecision(ids: string[], mode: 'any' | 'all'): Promise<void> {
+    const rows = await prisma.cleaningStageApproval.findMany({ where: { id: { in: ids } }, select: { id: true, filterId: true } });
+    if (rows.length === 0) return;
+    if (mode === 'any') {
+      await assertAhusNotRunning(rows.map((r) => r.filterId));
+      return;
+    }
+    if (rows.length < ids.length) return;
+    for (const r of rows) if ((await findRunningAhus([r.filterId])).length === 0) return;
+    await assertAhusNotRunning(rows.map((r) => r.filterId));
+  },
+
+  /**
    * PENDING items the current user can act on (their role, or all for SUPER_ADMIN).
    *
    * Orphaned rows are closed as SUPERSEDED here rather than merely hidden. The
@@ -371,6 +395,8 @@ export const stageApprovalService = {
     if (row.status !== 'PENDING') throw new AppError(400, 'INVALID_STATUS', 'This stage approval is not pending.');
     await assertRoleAllowed(ctx, row.approverRole);
     await assertDifferentApprover(ctx, row.requestedBy, 'approve');
+    // The filter's AHU must be OFF (2026-12-01; the route checked it before the signature).
+    await assertAhusNotRunning([row.filterId]);
     // Refuse a stale orphan (filter already advanced past the gate offline).
     await assertFilterStillAtGate(row);
 
@@ -510,6 +536,8 @@ export const stageApprovalService = {
     if (row.status !== 'PENDING') throw new AppError(400, 'INVALID_STATUS', 'This stage approval is not pending.');
     await assertRoleAllowed(ctx, row.approverRole);
     await assertDifferentApprover(ctx, row.requestedBy, 'reject');
+    // The filter's AHU must be OFF (2026-12-01; the route checked it before the signature).
+    await assertAhusNotRunning([row.filterId]);
     // Refuse a stale orphan — rejecting after the filter advanced past the gate
     // offline would yank an already-progressed filter back to WASH_IN / DRY_IN.
     await assertFilterStillAtGate(row);

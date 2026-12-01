@@ -6,10 +6,11 @@
  * the shell hands it.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import type { MockRequest } from '@/test-utils/page-harness';
 import { useMobileLifecycle, flush, seedCache, cachedValue, OPERATOR } from './support/mobile-kit';
 import { renderWrapper, gateFetch } from './support/wrapper-harness';
+import { back } from './support/fakes';
 
 vi.mock('@/lib/connectivity', async () => (await import('./support/fakes')).connectivityModule);
 vi.mock('@/lib/sync-engine', async () => (await import('./support/fakes')).syncEngineModule);
@@ -17,7 +18,7 @@ vi.mock('@/lib/sync-since', async () => (await import('./support/fakes')).syncSi
 vi.mock('@/lib/offline-sync-service', async (orig) => ({ ...(await orig() as any), syncAllDataForOffline: (await import('./support/fakes')).fakeSyncAllDataForOffline }));
 vi.mock('@capacitor/app', async () => (await import('./support/fakes')).capacitorAppModule);
 vi.mock('../mobile-operations', () => ({
-  MobileOperationsPage: (p: any) => <div data-testid="ops">ops stage={p.initialStageKey} block={p.initialBlockId ?? '-'}</div>,
+  MobileOperationsPage: (p: any) => <div data-testid="ops">ops stage={p.initialStageKey} block={p.initialBlockId ?? '-'} reason={p.initialReasonKey ?? '-'}</div>,
 }));
 
 useMobileLifecycle();
@@ -290,5 +291,89 @@ describe('My Tasks — overdue confirmation (OQ-06)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Perform (overdue) →' }));
     expect(await screen.findByTestId('ops')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+// ─── FCR tasks (2026-12-01, AHU ON/OFF + FCR) ─────────────────────────────
+// Approved filter cleaning requests show in My Tasks for every role that can
+// clean filters (D4), through the ONE card the web renders
+// (components/fcr-task-card.tsx). Clean opens the AHU's first station like a PM
+// task and asks for the FCR cleaning reason (D3).
+describe('My Tasks — FCR tasks', () => {
+  const FCR_OPEN = {
+    id: 'fi1', itemType: 'FILTER', filterId: 'f101', filterName: 'F-101', ahuId: 'h1', ahuName: 'AHU-01', areaId: 'a1', areaName: 'Clean Room A',
+    blockId: 'b1', blockName: 'North', requestId: 'r1', requestNumber: 'FCR-000001', requestedByName: 'qa1', requestRemarks: 'visible dust',
+    approvedByName: 'mgr1', approvedAt: '2026-11-30T10:00:00.000Z', completedAt: null, status: 'open', progress: { done: 0, total: 1 },
+    filters: [{ filterId: 'f101', filterName: 'F-101', done: false, cleanedAt: null }],
+  };
+  const FCR_DONE = {
+    ...FCR_OPEN, id: 'fi2', itemType: 'AHU', filterId: null, filterName: null, ahuId: 'h5', ahuName: 'AHU-55', areaId: 'a2', areaName: 'Pack Hall',
+    blockId: 'b2', blockName: 'South', requestId: 'r2', requestNumber: 'FCR-000002', status: 'done', completedAt: '2026-11-30T12:00:00.000Z',
+    progress: { done: 2, total: 2 },
+    filters: [{ filterId: 'f501', filterName: 'F-501', done: true, cleanedAt: '2026-11-30T11:00:00.000Z' }, { filterId: 'f502', filterName: 'F-502', done: true, cleanedAt: '2026-11-30T12:00:00.000Z' }],
+  };
+  const fcrCards = () => screen.queryAllByTestId('fcr-task-card');
+  const fcrTitles = () => fcrCards().map((c) => within(c).getByRole('heading', { level: 3 }).textContent);
+
+  it('lists them with the shared card; the toggles count them (open = Pending, done = Completed, never Overdue)', async () => {
+    const { api } = await openTasks({ fcrTasks: [FCR_OPEN, FCR_DONE] });
+    await waitFor(() => expect(fcrTitles()).toEqual(['F-101', 'AHU-55']));
+    expect(api.calls('GET', '/api/fcr/tasks')[0].url).toBe('/api/fcr/tasks');
+    expect(screen.getByTestId('m-fcr-tasks')).toHaveTextContent('Filter cleaning requests (FCR)');
+    expect(fcrCards()[0]).toHaveTextContent('FCR-000001');
+    expect(fcrCards()[0]).toHaveTextContent('0 of 1 filter cleaned');
+    expect(within(fcrCards()[0]).getByRole('button', { name: 'Clean' })).toBeInTheDocument();
+    expect(fcrCards()[1]).toHaveTextContent('2 of 2 filters cleaned');
+    expect(within(fcrCards()[1]).queryByRole('button', { name: 'Clean' })).toBeNull();
+    // the 7 PM tasks + 2 FCR
+    expect(toggle('All')).toHaveTextContent('9');
+    expect(toggle('Pending')).toHaveTextContent('3');
+    expect(toggle('Completed')).toHaveTextContent('2');
+    expect(toggle('Overdue')).toHaveTextContent('2');
+    fireEvent.click(toggle('Pending'));
+    expect(fcrTitles()).toEqual(['F-101']);
+    fireEvent.click(toggle('Completed'));
+    expect(fcrTitles()).toEqual(['AHU-55']);
+    fireEvent.click(toggle('Overdue'));
+    expect(fcrTitles()).toEqual([]);
+  });
+
+  it('search and the block filter narrow them too; the request number is searchable', async () => {
+    await openTasks({ fcrTasks: [FCR_OPEN, FCR_DONE] });
+    await waitFor(() => expect(fcrTitles()).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('Search tasks by AHU, block or area'), { target: { value: 'fcr-000002' } });
+    expect(fcrTitles()).toEqual(['AHU-55']);
+    fireEvent.change(screen.getByLabelText('Search tasks by AHU, block or area'), { target: { value: 'pack hall' } });
+    expect(fcrTitles()).toEqual(['AHU-55']);
+  });
+
+  it('Clean opens the AHU\'s first station with the FCR reason chosen; a PM Perform afterwards opens it with none', async () => {
+    await openTasks({ fcrTasks: [FCR_OPEN], routes: [{ path: '/api/filter-cleaning-profiles/p1', body: DRY_FIRST }] });
+    await waitFor(() => expect(fcrTitles()).toEqual(['F-101']));
+    fireEvent.click(within(fcrCards()[0]).getByRole('button', { name: 'Clean' }));
+    // CLEANING's MobileOperationsPage `initialReasonKey` (2026-12-01).
+    expect(await screen.findByTestId('ops')).toHaveTextContent('ops stage=DRY_IN block=b1 reason=FCR');
+    expect(screen.getByText('Ready to clean F-101 for FCR-000001. Use the cleaning reason "FCR". Scan each filter now.', { exact: false })).toBeInTheDocument();
+    // Back Home (Android back), then My Tasks: the PM task's Perform must not inherit the FCR reason.
+    await waitFor(() => expect(back.handler).toBeTypeOf('function'));
+    await act(async () => { back.handler!(); });
+    fireEvent.click(await screen.findByRole('button', { name: /My Tasks/ }));
+    await screen.findByRole('heading', { name: 'My Tasks' });
+    fireEvent.click(within(card('AHU-01')).getByRole('button', { name: 'Perform →' }));
+    expect(await screen.findByTestId('ops')).toHaveTextContent('ops stage=DRY_IN block=b1 reason=-');
+  });
+
+  it('only FCR tasks: "Nothing due" is not shown', async () => {
+    await openTasks({ due: { tasks: [], overdue: [] }, fcrTasks: [FCR_OPEN] });
+    await waitFor(() => expect(fcrTitles()).toEqual(['F-101']));
+    expect(screen.queryByText('Nothing due right now')).toBeNull();
+  });
+
+  it('a role that cannot clean filters never asks for them', async () => {
+    const { api } = await openTasks({ user: { ...OPERATOR, permissions: ['ASSET_READ', 'PM_READ'] }, fcrTasks: [FCR_OPEN] });
+    await waitFor(() => expect(ahuNames().length).toBeGreaterThan(0));
+    await flush();
+    expect(api.calls('GET', '/api/fcr/tasks')).toEqual([]);
+    expect(screen.queryByTestId('m-fcr-tasks')).toBeNull();
   });
 });

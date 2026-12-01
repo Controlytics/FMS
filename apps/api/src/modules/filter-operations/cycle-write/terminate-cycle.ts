@@ -16,6 +16,7 @@ import * as executor from '@digilog/shared';
 import { computeChecksum } from '../helpers.js';
 import { lockAndVerifyFilterState } from './locking.js';
 import type { FilterOperationsService } from '../filter-operations.service.js';
+import { assertAhusNotRunning } from '../../ahu-state/ahu-running-gate.js';
 
 export async function terminateCycleImpl(
   service: FilterOperationsService,
@@ -50,6 +51,10 @@ export async function terminateCycleImpl(
       : await findExistingByClientOpIdInLatestCycle(filterId, clientOpId);
     if (seen) return service.getCurrentState(ctx, filterId);
   }
+  // "AHU is ON" (2026-12-01): refused online (the route asked first, before the
+  // signature); an offline replay is applied and records AHU_RUNNING. After the
+  // dedup above, so a retried op that was already recorded still answers success.
+  await assertAhusNotRunning([filterId], { isOfflineReplay: ctx.isOfflineReplay === true, replayExemptGates });
   throwIfFailed(executor.assertCycleActive(localCtx));
 
   // Audit 2026-05-04 fix C2 parity: validate offlinePerformedAt with

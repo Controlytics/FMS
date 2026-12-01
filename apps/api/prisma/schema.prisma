@@ -368,6 +368,14 @@ enum NotificationType {
   BLOCK_CHANGE_REQUESTED
   BLOCK_CHANGE_APPROVED
   BLOCK_CHANGE_REJECTED
+  // AHU ON/OFF + FCR request / decision (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md;
+  // lib/request-notify.ts). Migration 20261201091000_ahu_fcr_notification_types.
+  AHU_STATE_REQUESTED
+  AHU_STATE_APPROVED
+  AHU_STATE_REJECTED
+  FCR_REQUESTED
+  FCR_APPROVED
+  FCR_REJECTED
 }
 
 model Notification {
@@ -528,16 +536,108 @@ model Ahu {
   createdBy        String?  @map("created_by") @db.VarChar(50)
   updatedBy        String?  @map("updated_by") @db.VarChar(50)
 
-  area    Area?    @relation(fields: [areaId], references: [id])
-  block   Block?   @relation(fields: [blockId], references: [id])
-  filters Filter[]
+  // AHU ON/OFF (operator 2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md). While an
+  // AHU is ON its filters are fixed in the area: no cleaning, retire, replace,
+  // RFID or move (modules/ahu-state/ahu-running-gate.ts, 409 AHU_RUNNING). It
+  // changes only through an approved ahu_state_requests row. Every AHU starts
+  // OFF (D1). CHECK running_state IN ('ON','OFF') is in the migration (not
+  // expressible here).
+  runningState              String    @default("OFF") @map("running_state") @db.VarChar(3)
+  runningStateChangedAt     DateTime? @map("running_state_changed_at") @db.Timestamptz
+  runningStateChangedBy     String?   @map("running_state_changed_by") @db.Uuid
+  runningStateChangedByName String?   @map("running_state_changed_by_name") @db.VarChar(255)
+
+  area          Area?             @relation(fields: [areaId], references: [id])
+  block         Block?            @relation(fields: [blockId], references: [id])
+  filters       Filter[]
+  stateRequests AhuStateRequest[]
 
   @@index([areaId])
   @@index([blockId])
   @@index([status])
   @@index([name])
   @@index([isActive])
+  @@index([runningState])
   @@map("ahus")
+}
+
+// AHU ON/OFF requests (2026-12-01): one row per AHU, a bulk request shares a
+// batchId. status PENDING -> APPROVED | REJECTED. At most ONE PENDING request
+// per AHU: partial unique index ahu_state_requests_one_pending_per_ahu
+// (migration only). CHECKs on target_state / status are in the migration too.
+// A Super Admin's own request is applied at once (superAdminExempt = true).
+model AhuStateRequest {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  batchId          String    @map("batch_id") @db.Uuid
+  ahuId            String    @map("ahu_id") @db.Uuid
+  targetState      String    @map("target_state") @db.VarChar(3)
+  status           String    @default("PENDING") @db.VarChar(10)
+  requestedBy      String    @map("requested_by") @db.Uuid
+  requestedByName  String    @map("requested_by_name") @db.VarChar(255)
+  requestRemarks   String    @map("request_remarks")
+  requestedAt      DateTime  @default(now()) @map("requested_at") @db.Timestamptz
+  decidedBy        String?   @map("decided_by") @db.Uuid
+  decidedByName    String?   @map("decided_by_name") @db.VarChar(255)
+  decisionRemarks  String?   @map("decision_remarks")
+  decidedAt        DateTime? @map("decided_at") @db.Timestamptz
+  superAdminExempt Boolean   @default(false) @map("super_admin_exempt")
+
+  ahu Ahu @relation(fields: [ahuId], references: [id], onDelete: Cascade)
+
+  @@index([ahuId, status])
+  @@index([requestedAt])
+  @@index([batchId])
+  @@map("ahu_state_requests")
+}
+
+// FCR — Filter Cleaning Request (2026-12-01). request_number FCR-000001 from
+// sequence fcr_seq. status PENDING -> APPROVED | REJECTED, APPROVED -> COMPLETED
+// when every item is done (CHECK in the migration). Items: fcr_items.
+model FcrRequest {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestNumber    String    @unique @default(dbgenerated("('FCR-' || lpad((nextval('fcr_seq'))::text, 6, '0'))")) @map("request_number") @db.VarChar(20)
+  status           String    @default("PENDING") @db.VarChar(10)
+  requestedBy      String    @map("requested_by") @db.Uuid
+  requestedByName  String    @map("requested_by_name") @db.VarChar(255)
+  requestRemarks   String    @map("request_remarks")
+  requestedAt      DateTime  @default(now()) @map("requested_at") @db.Timestamptz
+  decidedBy        String?   @map("decided_by") @db.Uuid
+  decidedByName    String?   @map("decided_by_name") @db.VarChar(255)
+  decisionRemarks  String?   @map("decision_remarks")
+  decidedAt        DateTime? @map("decided_at") @db.Timestamptz
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz
+  superAdminExempt Boolean   @default(false) @map("super_admin_exempt")
+
+  items FcrItem[]
+
+  @@index([status])
+  @@index([requestedAt])
+  @@index([requestedBy])
+  @@map("fcr_requests")
+}
+
+// One selected filter or AHU of an FCR. coveredFilterIds is frozen at approval:
+// [filterId] for a FILTER item, the AHU's counted filters for an AHU item. The
+// item is done (completedAt) when every covered filter has a COMPLETED cycle
+// with reason FCR linked to this item (cleaning_cycles.fcr_item_id). CHECK on
+// item_type and its id column is in the migration.
+model FcrItem {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId        String    @map("request_id") @db.Uuid
+  itemType         String    @map("item_type") @db.VarChar(10)
+  filterId         String?   @map("filter_id") @db.Uuid
+  ahuId            String?   @map("ahu_id") @db.Uuid
+  coveredFilterIds Json      @default("[]") @map("covered_filter_ids") @db.JsonB
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  request FcrRequest      @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  cycles  CleaningCycle[]
+
+  @@index([requestId])
+  @@index([filterId])
+  @@index([ahuId])
+  @@map("fcr_items")
 }
 
 model Filter {
@@ -1653,9 +1753,14 @@ model CleaningCycle {
   // before this column existed (fallback to live profile).
   checklistVersionPins Json @default("{}") @map("checklist_version_pins") @db.JsonB
 
+  // FCR (2026-12-01): the approved FCR item this cleaning was started for (reason
+  // key FCR). NULL for every other cleaning. Completing the cycle credits the item.
+  fcrItemId String? @map("fcr_item_id") @db.Uuid
+
   events              FilterEvent[]
   equipmentGroup      EquipmentGroup?        @relation(fields: [equipmentGroupId], references: [id])
   profile             FilterCleaningProfile? @relation(fields: [profileId], references: [id])
+  fcrItem             FcrItem?               @relation(fields: [fcrItemId], references: [id], onDelete: SetNull)
   activeFilterDetails FilterDetails[]        @relation("CurrentCycleFilterDetails")
   // Phase 5b.5 invariant (DB-side, not Prisma-expressible): at most ONE
   // IN_PROGRESS cycle per filter, enforced by partial unique index applied
@@ -1670,6 +1775,7 @@ model CleaningCycle {
   @@index([filterId, status, startedAt(sort: Desc)])
   @@index([equipmentGroupId]) // audit 2026-06-08: FK scanned on group edit/delete
   @@index([profileId])        // audit 2026-06-08: FK scanned on profile in-use checks
+  @@index([fcrItemId])        // FCR task progress (2026-12-01)
   @@map("cleaning_cycles")
 }
 

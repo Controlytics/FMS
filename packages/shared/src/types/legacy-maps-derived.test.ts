@@ -18,15 +18,15 @@ import {
 } from './__snapshots__/legacy-maps-snapshot.js';
 
 describe('Phase 5E: derived maps === original snapshots', () => {
-  it('FEATURE_PRIVILEGES (87 entries) matches snapshot exactly — order-sensitive', () => {
+  it('FEATURE_PRIVILEGES (93 entries) matches snapshot exactly — order-sensitive', () => {
     expect(FEATURE_PRIVILEGES).toEqual(FEATURE_PRIVILEGES_SNAPSHOT);
   });
 
-  it('FEATURE_TO_PERMISSION_MAP (87 keys) matches snapshot exactly — per-key array equality', () => {
+  it('FEATURE_TO_PERMISSION_MAP (93 keys) matches snapshot exactly — per-key array equality', () => {
     expect(FEATURE_TO_PERMISSION_MAP).toEqual(FEATURE_TO_PERMISSION_MAP_SNAPSHOT);
   });
 
-  it('SIDEBAR_PRIVILEGE_MAP (24 sections): sidebarIds match snapshot in order', () => {
+  it('SIDEBAR_PRIVILEGE_MAP (26 sections): sidebarIds match snapshot in order', () => {
     expect(SIDEBAR_PRIVILEGE_MAP.map(s => s.sidebarId))
       .toEqual(SIDEBAR_PRIVILEGE_MAP_SNAPSHOT.map(s => s.sidebarId));
   });
@@ -40,7 +40,9 @@ describe('Phase 5E: derived maps === original snapshots', () => {
     }
   });
 
-  it('configurable node count is exactly 87', () => {
+  it('configurable node count is exactly 93', () => {
+    // 93 = 87 + ahu_state.view / .request / .approve + fcr.view / .request / .approve
+    // (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md — two new sidebar pages).
     // 87 = 85 + retirement.view / replacement.view (2026-10-01 — the two list
     // pages got their own View toggle; both nodes existed, enforced-only).
     // 85 = 83 + filters.review / filters.approve (2026-09-04, the filter
@@ -54,18 +56,19 @@ describe('Phase 5E: derived maps === original snapshots', () => {
     // checklists.submit/toggle + cleaning_profiles.toggle; 92 = 96 minus RFID/relationship nodes;
     // 96 = 99 minus assets.create/edit/delete.
     const count = PERMISSION_TREE.flatMap(g => g.nodes).filter(n => n.configurable === true).length;
-    expect(count).toBe(87);
+    expect(count).toBe(93);
   });
 
-  it('FEATURE_PRIVILEGES has exactly 87 entries', () => {
-    expect(FEATURE_PRIVILEGES).toHaveLength(87);
+  it('FEATURE_PRIVILEGES has exactly 93 entries', () => {
+    expect(FEATURE_PRIVILEGES).toHaveLength(93);
   });
 
-  it('FEATURE_TO_PERMISSION_MAP has exactly 87 keys', () => {
-    expect(Object.keys(FEATURE_TO_PERMISSION_MAP)).toHaveLength(87);
+  it('FEATURE_TO_PERMISSION_MAP has exactly 93 keys', () => {
+    expect(Object.keys(FEATURE_TO_PERMISSION_MAP)).toHaveLength(93);
   });
 
-  it('SIDEBAR_PRIVILEGE_MAP has exactly 24 sections', () => {
-    expect(SIDEBAR_PRIVILEGE_MAP).toHaveLength(24);
+  it('SIDEBAR_PRIVILEGE_MAP has exactly 26 sections', () => {
+    // 26 = 24 + ahu-state + fcr (2026-12-01).
+    expect(SIDEBAR_PRIVILEGE_MAP).toHaveLength(26);
   });
 });

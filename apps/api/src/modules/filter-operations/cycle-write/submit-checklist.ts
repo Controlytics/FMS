@@ -45,6 +45,7 @@ import type { FilterOperationsService } from '../filter-operations.service.js';
 import { assertAhuInterlockSatisfied } from '../ahu-completion-gate.js';
 import { isSuperAdminOwnWork, superAdminExemptionFields, type SuperAdminExemptGate } from '../../../lib/super-admin-own-work.js';
 import { getInterlockConfig, isInterlockStage, assertStageApprovedToLeave } from '../stage-interlock.js';
+import { assertAhusNotRunning } from '../../ahu-state/ahu-running-gate.js';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -133,6 +134,10 @@ export async function prepareChecklist(
       : await findExistingByClientOpIdInLatestCycle(filterId, clientOpId);
     if (seen) return { kind: 'dedup' };
   }
+  // "AHU is ON" (2026-12-01): refused online (the route asked first, before the
+  // signature); an offline replay is applied and records AHU_RUNNING. After the
+  // dedup above, so a retried op that was already recorded still answers success.
+  await assertAhusNotRunning([filterId], { isOfflineReplay: ctx.isOfflineReplay === true, replayExemptGates });
 
   // Server-only: cycle exists guard (covers `NO_CYCLE`).
   throwIfFailed(executor.assertCycleActive(localCtx));

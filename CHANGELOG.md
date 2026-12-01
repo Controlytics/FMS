@@ -6,6 +6,83 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-01 (evening) - AHU ON/OFF requests + FCR (Filter Cleaning Request): two new sidebar pages
+
+The operator asked for two new pages, "AHU" and "FCR", each with a request → approve workflow. Plan, decisions
+and contracts: `tasks/AHU-ONOFF-AND-FCR-PLAN.md`.
+
+Operator decisions:
+- D1: every AHU starts OFF.
+- D2: an ON request while a filter is mid-cleaning is a Super Admin setting, `midCleaningOnPolicy` REFUSE (default)
+  or FREEZE.
+- D3: only an FCR-reason cleaning completes an FCR task.
+- D4: FCR tasks go to every role that cleans filters.
+
+**AHU page (`/ahu-state`, `modules/ahu-state`):**
+- Block / Area / AHU / State filters, and each AHU's ON/OFF state with who changed it and when.
+- Single or bulk "Request ON / OFF" with mandatory remarks.
+- Approve / reject, single or bulk, with remarks. Nobody decides their own request. A Super Admin's own request is
+  applied at once, recorded as `superAdminExemptGates`.
+- Status chips (Under review / Approved / Rejected), a time period filter, and a PDF / Excel export.
+
+**While an AHU is ON, its filters are frozen.** The following are refused with 409 `AHU_RUNNING` before any
+password is asked:
+- every cycle write: start, advance, checklist, bypass, terminate, bulk, and QA stage approvals;
+- retire, replace, and the replacement-schedule execute;
+- RFID assign / unassign / re-tag;
+- status and lifecycle moves;
+- filter create (bulk upload refuses the row), edit, move and delete;
+- deleting an AHU / Area / Block that cascades onto its filters;
+- Super Admin cycle / event CRUD.
+
+The popup message is shown on web and tablet: "AHU is ON — filters are fixed to the AHU in the area now. To do
+any action, raise a request to switch the AHU OFF."
+- The tablet refuses offline from a cached running map, and holds such filters back in the scan queue. Its RFID /
+  replace screens check the map before asking for a password.
+- Offline replay is exempt and recorded (`AHU_RUNNING`).
+- A start-cycle and an ON approval are serialised (FOR SHARE / FOR UPDATE). A race test asserts that exactly one
+  wins.
+
+**FCR page (`/fcr`, `modules/fcr`):**
+- Block / Area / AHU / Filter dropdowns, from `/api/fcr/scope` so that FCR roles need no ASSET_VIEW.
+- Single or bulk AHUs or filters, "Request cleaning" with remarks, and approve / reject with remarks.
+- Progress per request, history, period and export. Requests are numbered `FCR-000001`.
+- On approval, each item becomes a My Tasks task (web + tablet, `FcrTaskCard`) for FILTER_OPERATE holders.
+- The new cleaning reason `FCR` is allowed only for a filter with an open approved item. The cycle is linked
+  (`cleaning_cycles.fcr_item_id`), and only such a cycle completes the item. An AHU item completes when all its
+  covered filters are done.
+- Covered places follow `filter-slots.ts`: a replacement inherits the place, and a retired or deleted filter drops
+  out. An item whose places have all dropped out completes "by retirement".
+- "Clean" in My Tasks opens Filter Operations narrowed to that AHU / filter with FCR preselected. The tablet does
+  the same.
+
+**Configuration (Super Admin):**
+- Role Assignments gains `ahu-state-approval` (request / approve roles, mid-cleaning policy) and `fcr-approval`
+  (request / approve roles).
+- Their `/current` endpoints are open to every signed-in user.
+- Approvers are notified in-app of new requests, and requesters of decisions.
+
+**Catalog:**
+- +6 permissions, +6 tree nodes (93 feature privileges), +8 reauth actions including `EXPORT_AHU_STATE_REQUESTS` /
+  `EXPORT_FCR_REQUESTS` (135), +8 audit actions (107).
+- +2 sidebar items (29), +2 config defs (40), +2 routes (79), +2 tablet features (`ahu_state`, `fcr`).
+- Schema: +3 models (64), `ahus.running_state`, +6 NotificationType values. Migrations
+  `20261201090000_ahu_running_state_and_fcr` and `20261201091000_ahu_fcr_notification_types`, drift guard PASS.
+  The FCR reason is appended to existing sites' `filter-cleaning-reasons`.
+- **Go-live step:** a Super Admin ticks AHU / FCR per role on Roles & Access → Sidebar and on Tablet Access.
+  There is deliberately no backfill, because a backfill would re-grant VIEW to every role on its next save.
+
+**Also fixed along the way:**
+- JSON / BAK restore now realigns `fcr_seq`.
+- Opening a stage on Filter Operations dropped the My Tasks link's AHU filter (PM links too).
+
+**Accepted limits:**
+- Desktop-browser offline work is not refused, only recorded on replay.
+- The RFID / edit / delete paths re-check before the signature only, not inside the write transaction (a
+  millisecond window).
+- Old installed APKs see the 409 as a plain error and queue offline work (applied and recorded on replay). A new
+  APK is needed for the tablet tiles, popup and offline refusal.
+
 ### 2026-12-01 (later) - The configured date & time format everywhere: date boxes, server messages, reports, tablet
 
 Operator: "what ever format was there or changed then that format should come in all pages, where date and time

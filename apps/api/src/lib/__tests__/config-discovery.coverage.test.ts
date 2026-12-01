@@ -66,18 +66,19 @@ describe('discoverAndRegisterConfigs', () => {
   it('registers every config def and seeds a default row for each missing key', async () => {
     const reg = await discover();
     const keys = reg.getAll().map((d) => d.moduleKey);
-    expect(reg.size).toBe(38);
+    expect(reg.size).toBe(40); // 38 + ahu-state-approval + fcr-approval (2026-12-01)
     expect(keys).toEqual(expect.arrayContaining([
       'password-policy', 'login-security', 'session', 'action-reauth', 'filter-approval', 'ahu-completion-process', 'export-limit', 'backup-format',
+      'ahu-state-approval', 'fcr-approval',
     ]));
     // Removed defs stay removed.
     expect(keys).not.toContain('uns');
     expect(keys).not.toContain('retention');
     // Empty table: one create per def, typed with the def's category.
-    expect(db.create).toHaveBeenCalledTimes(38);
+    expect(db.create).toHaveBeenCalledTimes(40);
     const pagination = db.create.mock.calls.map((c) => c[0].data).find((d) => d.configKey === 'pagination') as any;
     expect(pagination.configType).toBe(reg.get('pagination')!.category);
-    expect(printed()).toContain('38 config modules registered');
+    expect(printed()).toContain('40 config modules registered');
   });
 
   it('writes nothing when every row exists, and asks to delete exactly the dead keys', async () => {

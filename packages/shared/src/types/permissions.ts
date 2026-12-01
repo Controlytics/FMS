@@ -195,6 +195,19 @@ export const PERMISSIONS = {
   // (in addition to the entity-specific read perms) so a user granted ONLY
   // VERSION_HISTORY_VIEW can browse history without entity edit rights.
   VERSION_HISTORY_VIEW: 'VERSION_HISTORY_VIEW',
+
+  // AHU ON/OFF requests (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md). The
+  // permission opens the page / allows the act; WHICH roles may request or
+  // approve is the `ahu-state-approval` workflow config (as block change).
+  AHU_STATE_VIEW: 'AHU_STATE_VIEW',       // the AHU page: states, requests, history
+  AHU_STATE_REQUEST: 'AHU_STATE_REQUEST', // ask for an AHU to go ON / OFF
+  AHU_STATE_APPROVE: 'AHU_STATE_APPROVE', // approve / reject an ON / OFF request
+
+  // FCR — Filter Cleaning Request (2026-12-01). Same split; roles in the
+  // `fcr-approval` workflow config.
+  FCR_VIEW: 'FCR_VIEW',       // the FCR page: requests, progress, history
+  FCR_REQUEST: 'FCR_REQUEST', // request cleaning of filters / AHUs
+  FCR_APPROVE: 'FCR_APPROVE', // approve / reject a cleaning request
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

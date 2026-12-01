@@ -52,6 +52,9 @@ const FilterOperationsPage = lazy(() => import('./routes/filter-management/filte
 const AuditTrailPage = lazy(() => import('./routes/audit/index').then(m => ({ default: m.AuditTrailPage })));
 const ReportReviewsPage = lazy(() => import('./routes/report-reviews/index').then(m => ({ default: m.ReportReviewsPage })));
 const StageApprovalsPage = lazy(() => import('./routes/stage-approvals/index').then(m => ({ default: m.StageApprovalsPage })));
+// AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
+const AhuStatePage = lazy(() => import('./routes/ahu-state/index').then(m => ({ default: m.AhuStatePage })));
+const FcrPage = lazy(() => import('./routes/fcr/index').then(m => ({ default: m.FcrPage })));
 
 const HelpArticlesPage = lazy(() => import('./routes/config/help').then(m => ({ default: m.HelpArticlesPage })));
 
@@ -278,12 +281,16 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/config/ahu-filter-set-config" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.ASSET_VIEW]}><Suspense fallback={<LazyFallback />}><AhuFilterSetConfigPage /></Suspense></RequireRole>} />
             <Route path="/pm-schedules" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.PM_CREATE, PERMISSIONS.PM_UPDATE, PERMISSIONS.PM_DELETE, PERMISSIONS.PM_EXECUTE, PERMISSIONS.PM_APPROVE]}><Suspense fallback={<LazyFallback />}><PmScheduleListPage /></Suspense></RequireRole>} />
             <Route path="/pm-schedules/:entityId" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.PM_CREATE, PERMISSIONS.PM_UPDATE, PERMISSIONS.PM_DELETE, PERMISSIONS.PM_EXECUTE, PERMISSIONS.PM_APPROVE]}><Suspense fallback={<LazyFallback />}><PmScheduleDetailPage /></Suspense></RequireRole>} />
-            <Route path="/my-tasks" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.PM_EXECUTE, PERMISSIONS.PM_APPROVE]}><Suspense fallback={<LazyFallback />}><MyTasksPage /></Suspense></RequireRole>} />
+            {/* FILTER_OPERATE (2026-12-01, FCR D4): FCR cleaning tasks reach every role that cleans filters. */}
+            <Route path="/my-tasks" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.PM_EXECUTE, PERMISSIONS.PM_APPROVE, PERMISSIONS.FILTER_OPERATE]}><Suspense fallback={<LazyFallback />}><MyTasksPage /></Suspense></RequireRole>} />
             <Route path="/deviations" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.PM_APPROVE]}><Suspense fallback={<LazyFallback />}><DeviationsPage /></Suspense></RequireRole>} />
             <Route path="/ahus/:id" element={<RequireRole permissions={[PERMISSIONS.ASSET_VIEW]}><Suspense fallback={<LazyFallback />}><AhuDashboardPage /></Suspense></RequireRole>} />
             <Route path="/audit" element={<RequireRole permissions={[PERMISSIONS.AUDIT_READ]}><Suspense fallback={<LazyFallback />}><AuditTrailPage /></Suspense></RequireRole>} />
             <Route path="/report-reviews" element={<RequireRole permissions={[PERMISSIONS.REPORT_REVIEW_SUBMIT, PERMISSIONS.REPORT_REVIEW, PERMISSIONS.REPORT_APPROVE]}><Suspense fallback={<LazyFallback />}><ReportReviewsPage /></Suspense></RequireRole>} />
             <Route path="/stage-approvals" element={<RequireRole permissions={[PERMISSIONS.STAGE_APPROVAL_VIEW, PERMISSIONS.STAGE_APPROVAL_DECIDE]}><Suspense fallback={<LazyFallback />}><StageApprovalsPage /></Suspense></RequireRole>} />
+            {/* AHU ON/OFF + FCR (2026-12-01): any of view / request / approve (the request / approve toggles grant VIEW too). */}
+            <Route path="/ahu-state" element={<RequireRole permissions={[PERMISSIONS.AHU_STATE_VIEW, PERMISSIONS.AHU_STATE_REQUEST, PERMISSIONS.AHU_STATE_APPROVE]}><Suspense fallback={<LazyFallback />}><AhuStatePage /></Suspense></RequireRole>} />
+            <Route path="/fcr" element={<RequireRole permissions={[PERMISSIONS.FCR_VIEW, PERMISSIONS.FCR_REQUEST, PERMISSIONS.FCR_APPROVE]}><Suspense fallback={<LazyFallback />}><FcrPage /></Suspense></RequireRole>} />
             <Route path="/admin-requests" element={<RequireRole permissions={[PERMISSIONS.ADMIN_REQUEST_APPROVE, PERMISSIONS.ADMIN_REQUEST_REJECT]}><Suspense fallback={<LazyFallback />}><AdminRequestsPage /></Suspense></RequireRole>} />
 
             {/* Report Templates + Generated Reports removed from the application (2026-06-08). */}

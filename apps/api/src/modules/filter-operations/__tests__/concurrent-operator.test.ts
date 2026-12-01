@@ -58,6 +58,12 @@ const { mockPrisma, mockAuditLog, mockFindExistingByClientOpId, mockUpsertFilter
 
 vi.mock('../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: mockAuditLog }));
+// "AHU is ON" gate (2026-12-01): its own suites cover it (ahu-running-gate.e2e);
+// this file's prisma mock has no assetInstance / ahu tables, so the AHU is OFF here.
+vi.mock('../../ahu-state/ahu-running-gate.js', () => ({
+  assertAhusNotRunning: vi.fn(async () => ({ running: [], exempt: false })),
+  assertAhuNotRunningTx: vi.fn(async () => ({ running: [], exempt: false })),
+}));
 // `withClientOpId` is a pure pass-through helper (no I/O); preserve the real
 // implementation via importOriginal so cycle-write writers can thread the
 // clientOpId into event attributes. Only the I/O-bound `findExistingByClientOpId`

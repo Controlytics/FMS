@@ -13,7 +13,8 @@ configure({ asyncUtilTimeout: 5_000 });
 afterEach(resetEnv);
 
 const KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications',
-  'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings'];
+  'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
+  'ahu-state-approval', 'fcr-approval'];
 const dyn = (k: string) => `/api/config/dynamic/${k}`;
 
 // The roles feed in every shape the hook accepts; the nameless entry is dropped.
@@ -34,6 +35,8 @@ const BASE: Record<string, any> = {
   'block-change-approval': { mode: 'CONFIRM' },
   'stage-interlock': { enabled: false },
   'pm-schedule-settings': { enabled: false },
+  'ahu-state-approval': { requestRoles: ['OPERATOR'], approveRoles: [] },
+  'fcr-approval': {},
 };
 
 function setup(opts: { cfg?: Record<string, any>; extra?: MockRoute[]; reauth?: string[]; roles?: unknown; failKey?: string } = {}) {
@@ -60,7 +63,7 @@ const saveBtn = () => screen.getByRole('button', { name: /Save All|Saving/ });
 const loaded = () => screen.findByRole('heading', { name: 'Role Assignments' });
 
 describe('Role Assignments page', () => {
-  it('shows a skeleton until all eight sections load, then renders each one from its config key', async () => {
+  it('shows a skeleton until all ten sections load, then renders each one from its config key', async () => {
     const api = setup();
     expect(screen.queryByRole('heading', { name: 'Role Assignments' })).toBeNull();
     await loaded();
@@ -109,6 +112,38 @@ describe('Role Assignments page', () => {
     expect(api.requests.filter((r) => r.method === 'PUT')).toHaveLength(1);
     expect(await ackMessage('Saved')).toContain('1 section updated.');
     await waitFor(() => expect(saveBtn()).toBeDisabled());
+  });
+
+  it('AHU ON/OFF + FCR cards: empty = Super Admin only, REFUSE by default, and Save All writes each key (2026-12-01)', async () => {
+    const api = setup({ extra: ['ahu-state-approval', 'fcr-approval'].map((k): MockRoute => ({ method: 'PUT', path: dyn(k), body: { ok: true } })) });
+    await loaded();
+    const ahu = section('AHU ON/OFF Requests');
+    const fcr = section('Filter Cleaning Requests (FCR)');
+    const [ahuRequest, ahuApprove] = within(ahu).getAllByRole('group', { name: /roles$/ });
+    await waitFor(() => expect(chip(ahuRequest, 'OPERATOR')).toHaveAttribute('aria-pressed', 'true'));
+    expect(chip(ahuApprove, 'OPERATOR')).toHaveAttribute('aria-pressed', 'false');
+    // Stored: request = [OPERATOR], approve = [] ; FCR row empty.
+    expect(within(ahu).getByText('1 role selected, plus Super Admin.')).toBeInTheDocument();
+    expect(within(ahu).getByText('None selected: Super Admin only.')).toBeInTheDocument();
+    expect(within(fcr).getAllByText('None selected: Super Admin only.')).toHaveLength(2);
+    // No stored policy -> REFUSE is shown as the active choice.
+    expect(within(ahu).getByRole('button', { name: 'Refuse ON' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(ahu).getByRole('button', { name: 'Allow ON, cleaning waits' })).toHaveAttribute('aria-pressed', 'false');
+
+    // AHU: approve -> QA, policy -> FREEZE.  FCR: request -> SUPERVISOR, approve -> MANAGER.
+    fireEvent.click(chip(ahuApprove, 'Quality'));
+    fireEvent.click(within(ahu).getByRole('button', { name: 'Allow ON, cleaning waits' }));
+    expect(within(ahu).getByText(/that cleaning cannot continue until the AHU is OFF again/)).toBeInTheDocument();
+    const [fcrRequest, fcrApprove] = within(fcr).getAllByRole('group', { name: /roles$/ });
+    fireEvent.click(chip(fcrRequest, 'SUPERVISOR'));
+    fireEvent.click(chip(fcrApprove, 'MANAGER'));
+
+    await act(async () => { fireEvent.click(saveBtn()); });
+    await waitFor(() => expect(api.calls('PUT', dyn('fcr-approval'))).toHaveLength(1));
+    expect(api.calls('PUT', dyn('ahu-state-approval'))[0].json).toEqual({ requestRoles: ['OPERATOR'], approveRoles: ['QA'], midCleaningOnPolicy: 'FREEZE' });
+    expect(api.calls('PUT', dyn('fcr-approval'))[0].json).toEqual({ requestRoles: ['SUPERVISOR'], approveRoles: ['MANAGER'] });
+    expect(api.requests.filter((r) => r.method === 'PUT')).toHaveLength(2);
+    expect(await ackMessage('Saved')).toContain('2 sections updated.');
   });
 
   it('edits across several sections save each changed key and report the count', async () => {

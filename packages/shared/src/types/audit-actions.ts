@@ -196,6 +196,21 @@ export const AUDIT_ACTIONS = {
   // entry and are registered only in `audit-templates.ts` — a pre-existing gap
   // in this file, not a signal that they are unaudited.
   DEVIATION_OPEN_BLOCKED: 'DEVIATION_OPEN_BLOCKED',
+
+  // AHU ON/OFF (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md). The typed remarks
+  // are in the audit row's `reason` column; afterValue carries `name` (the AHU)
+  // and, for AHU_STATE_CHANGED, `status` = the new running state ('ON' | 'OFF').
+  AHU_STATE_REQUESTED: 'AHU_STATE_REQUESTED',
+  AHU_STATE_APPROVED: 'AHU_STATE_APPROVED',
+  AHU_STATE_REJECTED: 'AHU_STATE_REJECTED',
+  AHU_STATE_CHANGED: 'AHU_STATE_CHANGED',
+
+  // FCR — Filter Cleaning Request (2026-12-01). afterValue carries `name` = the
+  // request number (FCR-000001).
+  FCR_REQUESTED: 'FCR_REQUESTED',
+  FCR_APPROVED: 'FCR_APPROVED',
+  FCR_REJECTED: 'FCR_REJECTED',
+  FCR_TASK_COMPLETED: 'FCR_TASK_COMPLETED',
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];

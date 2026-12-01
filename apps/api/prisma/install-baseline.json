@@ -1496,6 +1496,14 @@
             "sortOrder": 0,
             "description": "Preventive maintenance (scheduled) cleaning",
             "requiresJustification": false
+          },
+          {
+            "key": "FCR",
+            "name": "FCR – Filter Cleaning Request",
+            "isActive": true,
+            "sortOrder": 2,
+            "description": "Cleaning requested and approved through an FCR (Filter Cleaning Request)",
+            "requiresJustification": false
           }
         ]
       },

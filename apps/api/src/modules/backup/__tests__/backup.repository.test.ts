@@ -194,14 +194,26 @@ describe('backup.repository', () => {
   describe('resyncSequencesAfterRestore', () => {
     const tx = () => ({ $executeRawUnsafe: vi.fn().mockResolvedValue(undefined) });
 
-    it('realigns all three manual sequences when their tables were restored', async () => {
+    it('realigns all four manual sequences when their tables were restored', async () => {
       const t = tx();
-      await resyncSequencesAfterRestore(t, ['audit_trail', 'deviations', 'quality_notifications', 'users']);
+      await resyncSequencesAfterRestore(t, ['audit_trail', 'deviations', 'quality_notifications', 'fcr_requests', 'users']);
       const sql = t.$executeRawUnsafe.mock.calls.map((c: any[]) => c[0] as string).join('\n');
       expect(sql).toContain('audit_trail_chain_position_seq');
       expect(sql).toContain('deviation_number_seq');
       expect(sql).toContain('qnn_seq');
-      expect(t.$executeRawUnsafe).toHaveBeenCalledTimes(3);
+      expect(sql).toContain('fcr_seq');
+      expect(t.$executeRawUnsafe).toHaveBeenCalledTimes(4);
+    });
+
+    it('parses the numeric suffix of FCR numbers and ignores malformed values (2026-12-01)', async () => {
+      const t = tx();
+      await resyncSequencesAfterRestore(t, ['fcr_requests']);
+      const sql = t.$executeRawUnsafe.mock.calls[0][0] as string;
+      // 'FCR-000042' -> 42; MAX+1 with is_called=false -> the next request is FCR-000043.
+      expect(sql).toContain("setval('fcr_seq'");
+      expect(sql).toContain("substring(request_number FROM '([0-9]+)$')");
+      expect(sql).toContain("request_number ~ '[0-9]+$'");
+      expect(sql).toMatch(/,\s*false\s*\)/);
     });
 
     it('skips a sequence whose table was not in the backup', async () => {

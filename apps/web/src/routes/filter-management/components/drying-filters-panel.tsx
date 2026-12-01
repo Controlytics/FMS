@@ -22,6 +22,7 @@ import { ReauthPrompt } from '@/components/reauth-prompt';
 import { signOnce, withStageAction } from '@/lib/stage-reauth';
 import { ChecklistDialog } from './checklist-dialog';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { refuseOfflineIfAhuRunning } from '@/lib/ahu-running-cache';
 
 /**
  * "Currently Drying" panel — SHARED by the desktop DRY_IN stage card
@@ -264,6 +265,9 @@ export function DryingFiltersPanel({
     for (const r of targets) {
       let executed: boolean;
       try {
+        // "AHU is ON" offline (2026-12-01): refused from the cached running map,
+        // with the same popup the server's 409 gives online; nothing is queued.
+        if (!online) await refuseOfflineIfAhuRunning([r.filterId]);
         ({ executed } = await executeOrQueue(kind, r.filterId, r.filterName, { ...readingsBody(r), ...extra(r) }, 'DRY_IN', password));
       } catch (e: any) {
         failed.push(`${r.filterName}: ${e?.message ?? 'failed'}`);

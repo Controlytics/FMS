@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mockApi, type MockRequest } from '@/test-utils/page-harness';
 import { apiClient, api } from '../api-client';
 import { onSessionEnded } from '../session-events';
+import { onAhuRunning, type AhuRunningDetail } from '../ahu-running-events';
 
 const CONTACT_KEY = 'digilog_last_server_contact';
 
@@ -209,6 +210,29 @@ describe('error shaping', () => {
     const err: any = await apiClient.post('/api/filters/f1/advance', {}).catch((e) => e);
     expect(err.code).toBe('STALE_TAPE');
     expect(err.currentTapeVersion).toBe(7);
+  });
+
+  // 2026-12-01: "AHU is ON" — any 409 AHU_RUNNING raises the one popup
+  // (components/ahu-running-dialog.tsx) AND is still thrown to the caller.
+  it('a 409 AHU_RUNNING announces the AHUs to the popup and still throws the refusal', async () => {
+    const seen: AhuRunningDetail[] = [];
+    const off = onAhuRunning((d) => seen.push(d));
+    mockApi([
+      { method: 'POST', path: '/api/filters/f1/advance', status: 409, body: {
+        error: 'AHU_RUNNING', message: 'AHU is ON — server text', details: { ahus: [{ id: 'a1', name: 'AHU-01' }] },
+      } },
+      { method: 'POST', path: '/api/filters/f2/advance', status: 409, body: { error: 'CYCLE_ACTIVE', message: 'busy' } },
+      { method: 'POST', path: '/api/filters/f3/advance', status: 400, body: { error: 'AHU_RUNNING', message: 'not a 409' } },
+    ]);
+    const err: any = await apiClient.post('/api/filters/f1/advance', {}).catch((e) => e);
+    expect(err).toMatchObject({ status: 409, code: 'AHU_RUNNING', error: 'AHU_RUNNING', message: 'AHU is ON — server text' });
+    expect(err.connectionInfo).toEqual({ ahus: [{ id: 'a1', name: 'AHU-01' }] });
+    expect(seen).toEqual([{ message: 'AHU is ON — server text', ahus: [{ id: 'a1', name: 'AHU-01' }] }]);
+    // Any other refusal, or the code on another status, does not.
+    await apiClient.post('/api/filters/f2/advance', {}).catch(() => {});
+    await apiClient.post('/api/filters/f3/advance', {}).catch(() => {});
+    expect(seen).toHaveLength(1);
+    off();
   });
 });
 

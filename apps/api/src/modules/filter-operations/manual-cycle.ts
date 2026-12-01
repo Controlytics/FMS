@@ -20,6 +20,7 @@
 import { AppError } from '../../lib/errors.js';
 import { computeChecksum } from './helpers.js';
 import { getCleaningReasons } from './filter-resolver.js';
+import { assertFcrStartAllowed } from '../fcr/fcr-cycle.js';
 
 export interface ManualCycleReasonInput {
   cleaningReasonKey?: string | null;
@@ -31,10 +32,17 @@ export interface ResolvedManualReason {
   justification: string | null;
 }
 
-/** Validate the operator's reason against the filter's profile reasons. */
+/**
+ * Validate the operator's reason against the filter's profile reasons. With
+ * `filterId`, the FCR reason (D3, 2026-12-01) is also checked to have an open,
+ * approved FCR item for that filter (400 FCR_TASK_REQUIRED) — pass it so the
+ * refusal comes before the signature; startManualCycleTx checks it again and
+ * links the cycle to the item.
+ */
 export async function resolveManualCycleReason(
   profileId: string,
   input: ManualCycleReasonInput,
+  filterId?: string,
 ): Promise<ResolvedManualReason> {
   const reasons = await getCleaningReasons(profileId);
   if (!input.cleaningReasonKey) {
@@ -48,6 +56,7 @@ export async function resolveManualCycleReason(
   if (reason.requiresJustification && justification.length < 10) {
     throw new AppError(400, 'JUSTIFICATION_REQUIRED', 'Justification required (min 10 characters) for this cleaning reason.');
   }
+  if (filterId) await assertFcrStartAllowed(filterId, reason.key);
   // Only a reason that requires a justification records one (D03-07, 2026-10-22):
   // a text typed for such a reason and sent with another was stored on the cycle.
   return { key: reason.key, name: reason.name, justification: reason.requiresJustification ? justification || null : null };
@@ -86,6 +95,12 @@ export async function startManualCycleTx(tx: any, opts: {
   const cleaningProfileId = fp ? fp.cleaningProfileId : profileId;
   const cp = await tx.filterCleaningProfile.findUnique({ where: { id: cleaningProfileId } });
 
+  // The FCR task this manual cleaning is for (D3, 2026-12-01): an FCR-reason
+  // cycle needs an open, approved FCR item for the filter (400
+  // FCR_TASK_REQUIRED) and is linked to it, so its completion counts.
+  const fcr = await assertFcrStartAllowed(filterId, reason.key, { db: tx });
+  const fcrItemId = fcr?.fcrItemId ?? null;
+
   const prevCount = await tx.cleaningCycle.count({ where: { filterId } });
   const seq = prevCount + 1;
   const dateStr = at.toISOString().slice(0, 10).replace(/-/g, '');
@@ -100,6 +115,7 @@ export async function startManualCycleTx(tx: any, opts: {
       cleaningReasonKey: reason.key, cleaningReasonLabel: reason.name,
       cleaningJustification: reason.justification,
       cleaningAreaId: null, equipmentGroupId: null, equipmentGroupVersionPin: null,
+      fcrItemId,
       startedAt: at,
     },
   });
@@ -107,7 +123,7 @@ export async function startManualCycleTx(tx: any, opts: {
   const startEvent = {
     filterId, cycleId: newCycle.id, eventType: 'CYCLE_STARTED' as const,
     performedBy,
-    attributes: { cleaningReasonKey: reason.key, cleaningReasonLabel: reason.name, manual: true },
+    attributes: { cleaningReasonKey: reason.key, cleaningReasonLabel: reason.name, manual: true, ...(fcrItemId ? { fcrItemId } : {}) },
     remarks: reason.justification,
   };
   await tx.filterEvent.create({

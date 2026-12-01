@@ -25,6 +25,9 @@ export const EXPORT_SURFACES: ExportSurface[] = [
   // confused with 'replacement' above, which is the Replacement SCHEDULE.
   { key: 'retirement-list', label: 'Retirement List' },
   { key: 'replacement-list', label: 'Replacement List' },
+  // 2026-12-01: the request histories of the AHU ON / OFF and FCR pages.
+  { key: 'ahu-state', label: 'AHU ON / OFF Requests' },
+  { key: 'fcr', label: 'Filter Cleaning Requests (FCR)' },
 ];
 
 /** Resolve a stored format string into PDF/Excel button visibility.

@@ -25,6 +25,8 @@ vi.mock('../../../lib/prisma.js', () => ({
   },
 }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn() }));
+// The AHU ON/OFF gate (2026-12-01) is covered by ahu-running-gate.e2e.test.ts; here every AHU is OFF.
+vi.mock('../../ahu-state/ahu-running-gate.js', () => ({ assertAhusNotRunning: vi.fn(async () => ({ running: [], exempt: false })), findRunningAhus: vi.fn(async () => []) }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: vi.fn(async () => ({})) }));
 vi.mock('../../filter-operations/stage-interlock.js', () => ({ prettyStage: (s: string) => s, roleDisplayName: async (r: string) => r }));
 vi.mock('../../filter-operations/helpers.js', () => ({ computeChecksum: () => 'checksum', activeChecklistIdsAfterStage: async () => [] }));

@@ -40,6 +40,8 @@ import { getCurrentActions } from '@/lib/action-tape';
 import { recomputeAndCacheFilterState, appendChecklistCompletion, cacheServerStateResponse } from '@/lib/offline-cache';
 import { cacheData, getCachedData, clearOfflineCycleId, OFFLINE_TTL_MS } from '@/lib/offline-store';
 import { startChecklistProfileIds } from './batch-plan';
+import { refuseOfflineIfAhuRunning } from '@/lib/ahu-running-cache';
+import { isAhuRunningError } from '@/lib/ahu-running-events';
 
 /**
  * Advance args — accepts the full payload the page constructs.
@@ -535,6 +537,20 @@ export function useFilterOperationsCore(
 
   const clearError = useCallback(() => setError(null), []);
 
+  // Read inside the memoized callbacks below, which do not list `online` as a
+  // dependency: a ref keeps the offline AHU check on the live value.
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
+  /**
+   * "AHU is ON" offline (2026-12-01): a filter whose AHU the cached running map
+   * says is ON is refused before anything is resolved, written or queued, with
+   * the same popup and error the server's 409 AHU_RUNNING gives online
+   * (lib/ahu-running-cache.ts). Online the server is the judge.
+   */
+  const refuseIfAhuRunningOffline = async (filterId: string) => {
+    if (!onlineRef.current) await refuseOfflineIfAhuRunning([filterId]);
+  };
+
   /**
    * advance — single-filter advance with full payload support.
    *
@@ -556,6 +572,7 @@ export function useFilterOperationsCore(
       setIsLoading(true);
       setError(null);
       try {
+        await refuseIfAhuRunningOffline(args.filterId);
         const payload = buildAdvancePayload(args);
 
         // ── Dialog-first: resolve the TARGET stage's checklist before writing ──
@@ -674,7 +691,8 @@ export function useFilterOperationsCore(
       } catch (e: unknown) {
         if (isReauthOrRecompute(e)) throw e;
         const err = e as { message?: string };
-        setError(err?.message ?? 'Advance failed');
+        // The AHU-is-ON popup already says it (lib/ahu-running-events.ts).
+        if (!isAhuRunningError(e)) setError(err?.message ?? 'Advance failed');
         // Re-throw (don't return { executed: false }) — that pre-fix shape
         // was indistinguishable from a genuinely queued offline op, and the
         // caller (mobile/desktop submit handlers) painted the result with a
@@ -707,6 +725,7 @@ export function useFilterOperationsCore(
       setIsLoading(true);
       setError(null);
       try {
+        await refuseIfAhuRunningOffline(args.filterId);
         // Never the compound op for a profile with a checklist before its first
         // stage (2026-10-22): the offline replay exempts START_CHECKLIST, so the
         // checklist would be skipped silently. Such a start goes through
@@ -801,7 +820,8 @@ export function useFilterOperationsCore(
       } catch (e: unknown) {
         if (isReauthOrRecompute(e)) throw e;
         const err = e as { message?: string };
-        setError(err?.message ?? 'Start-and-advance failed');
+        // The AHU-is-ON popup already says it (lib/ahu-running-events.ts).
+        if (!isAhuRunningError(e)) setError(err?.message ?? 'Start-and-advance failed');
         // See `advance` above — re-throw so the caller can surface the real
         // error (was the wash-in JUSTIFICATION_REQUIRED bug reported 5/25).
         throw e;
@@ -830,6 +850,7 @@ export function useFilterOperationsCore(
       setIsLoading(true);
       setError(null);
       try {
+        await refuseIfAhuRunningOffline(args.filterId);
         const start = (extraCycleFields: Record<string, any>) => executeOrQueue(
           'start-cycle',
           args.filterId,
@@ -868,7 +889,8 @@ export function useFilterOperationsCore(
       } catch (e: unknown) {
         if (isReauthOrRecompute(e)) throw e;
         const err = e as { message?: string };
-        setError(err?.message ?? 'Cycle start failed');
+        // The AHU-is-ON popup already says it (lib/ahu-running-events.ts).
+        if (!isAhuRunningError(e)) setError(err?.message ?? 'Cycle start failed');
         throw e;
       } finally {
         setIsLoading(false);
@@ -922,6 +944,7 @@ export function useFilterOperationsCore(
           : undefined);
 
       try {
+        await refuseIfAhuRunningOffline(args.filterId);
         // The combined checklist body, shared by both deferred shapes.
         const combinedAdvanceBody = deferred
           ? {
@@ -1083,7 +1106,8 @@ export function useFilterOperationsCore(
       } catch (e: unknown) {
         if (isReauthOrRecompute(e)) throw e;
         const err = e as { message?: string };
-        setError(err?.message ?? 'Checklist submission failed');
+        // The AHU-is-ON popup already says it (lib/ahu-running-events.ts).
+        if (!isAhuRunningError(e)) setError(err?.message ?? 'Checklist submission failed');
         // See `advance` above — re-throw so the caller can surface the real
         // error instead of mistaking server rejection for a queued op.
         throw e;

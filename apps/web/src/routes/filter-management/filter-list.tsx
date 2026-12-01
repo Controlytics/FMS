@@ -42,6 +42,11 @@ import { BulkUploadDialog } from './filter-list/dialogs/BulkUploadDialog';
 import { FilterApprovalDialog, type ApprovalDialogMode } from './filter-list/dialogs/FilterApprovalDialog';
 import { FilterBulkApprovalDialog, type BulkMode } from './filter-list/dialogs/FilterBulkApprovalDialog';
 import { isRemarkValid } from '@/components/ui/remarks-field';
+// AHU ON/OFF (2026-12-01): a write refused because the filter's AHU is ON is
+// explained by the one global popup (components/ahu-running-dialog.tsx, opened
+// by the api-client). Each handler below stays silent on it instead of adding a
+// second message; a bulk summary names the held filters as "AHU is ON".
+import { isAhuRunningError } from '@/lib/ahu-running-events';
 import { workflowRowActions } from './filter-list/lib/workflow-row-actions';
 import { pendingWorkflowSteps } from './filter-list/lib/pending-workflow-steps';
 import { findMissingRequiredAttributes } from './filter-list/lib/validate-template-attributes';
@@ -425,7 +430,7 @@ export function FilterListPage() {
           setCreating(false);
         },
         onError: (e: any) => {
-          toast.error('Error', e?.message ?? 'Failed');
+          if (!isAhuRunningError(e)) toast.error('Error', e?.message ?? 'Failed');
           setCreating(false);
         },
         // A dismissed password prompt is not a failure: unlock, say nothing.
@@ -454,14 +459,14 @@ export function FilterListPage() {
           setDeletingBlock(false);
         },
         onError: (err: unknown) => {
-          toast.error('Error', (err as any)?.message ?? 'Failed to delete block');
+          if (!isAhuRunningError(err)) toast.error('Error', (err as any)?.message ?? 'Failed to delete block');
           setDeletingBlock(false);
         },
         // A dismissed password prompt is not a failure: unlock, say nothing.
         onCancel: () => setDeletingBlock(false),
       });
     } catch (e: any) {
-      toast.error('Error', e?.message ?? 'Failed to delete block');
+      if (!isAhuRunningError(e)) toast.error('Error', e?.message ?? 'Failed to delete block');
       setDeletingBlock(false);
     }
   };
@@ -645,7 +650,7 @@ export function FilterListPage() {
           mutate((key) => typeof key === 'string' && (key.startsWith('/api/filters/cycles') || key.startsWith('/api/filters/events')));
         },
         onError: (err: any) => {
-          toast.error('Update Failed', err.message ?? 'Something went wrong');
+          if (!isAhuRunningError(err)) toast.error('Update Failed', err.message ?? 'Something went wrong');
           setStatusPanelSubmitting(false);
         },
         // A dismissed password prompt is not a failure: unlock, say nothing.
@@ -715,7 +720,7 @@ export function FilterListPage() {
         setRfidTagValue(''); setRfidReason(''); setRfidSubmitting(false);
         mutate('/api/assets/identifiers');
       },
-      onError: (e: any) => { toast.error('Error', e?.message ?? 'Failed to assign tag'); setRfidSubmitting(false); },
+      onError: (e: any) => { if (!isAhuRunningError(e)) toast.error('Error', e?.message ?? 'Failed to assign tag'); setRfidSubmitting(false); },
       // A dismissed password prompt is not a failure: unlock, say nothing.
       onCancel: () => setRfidSubmitting(false),
     });
@@ -737,7 +742,7 @@ export function FilterListPage() {
         setRfidSubmitting(false);
         mutate('/api/assets/identifiers');
       },
-      onError: (e: any) => { toast.error('Error', e?.message ?? 'Failed to remove tag'); setRfidSubmitting(false); },
+      onError: (e: any) => { if (!isAhuRunningError(e)) toast.error('Error', e?.message ?? 'Failed to remove tag'); setRfidSubmitting(false); },
       // A dismissed password prompt is not a failure: unlock, say nothing.
       onCancel: () => setRfidSubmitting(false),
     });
@@ -759,7 +764,7 @@ export function FilterListPage() {
         mutate('/api/hierarchy/tree');
       },
       onError: (err: any) => {
-        toast.error('Action Failed', err?.message ?? 'Something went wrong');
+        if (!isAhuRunningError(err)) toast.error('Action Failed', err?.message ?? 'Something went wrong');
         setPanelSubmitting(false);
       },
       // A dismissed password prompt is not a failure: unlock, say nothing.
@@ -967,7 +972,7 @@ export function FilterListPage() {
         mutate(`/api/assets/instances/${f.id}`);
       },
       // A refusal stays in the dialog, with the reason and the corrections kept.
-      onError: (e: any) => { setEditFilterSubmitting(false); toast.error('Resubmit failed', e?.message ?? 'Unknown error'); },
+      onError: (e: any) => { setEditFilterSubmitting(false); if (!isAhuRunningError(e)) toast.error('Resubmit failed', e?.message ?? 'Unknown error'); },
       // A dismissed password prompt is not a failure: the dialog stays open, unlocked.
       onCancel: () => setEditFilterSubmitting(false),
     });
@@ -1044,7 +1049,7 @@ export function FilterListPage() {
             // remaining filter, one more failed signature each.
             if (isReauthError(e)) throw e;
             failed++;
-            failures.push({ name: nameById.get(id) ?? id, message: e?.message ?? 'Update failed' });
+            failures.push({ name: nameById.get(id) ?? id, message: isAhuRunningError(e) ? 'AHU is ON' : (e?.message ?? 'Update failed') });
           }
         }
       },
@@ -1071,7 +1076,7 @@ export function FilterListPage() {
           mutate((key) => typeof key === 'string' && (key.startsWith('/api/filters/cycles') || key.startsWith('/api/filters/events')));
         },
         onError: (err: any) => {
-          toast.error('Update Failed', err.message ?? 'Something went wrong');
+          if (!isAhuRunningError(err)) toast.error('Update Failed', err.message ?? 'Something went wrong');
           setStatusPanelSubmitting(false);
         },
         // A dismissed password prompt is not a failure: unlock, say nothing.
@@ -1117,7 +1122,7 @@ export function FilterListPage() {
             // counted as failures.
             if (isReauthError(e)) throw e;
             failed++;
-            if (!firstError) firstError = e?.message ?? null;
+            if (!firstError) firstError = isAhuRunningError(e) ? 'AHU is ON' : (e?.message ?? null);
           }
         }
       },
@@ -1139,7 +1144,7 @@ export function FilterListPage() {
           mutate('/api/hierarchy/tree');
         },
         onError: (err: any) => {
-          toast.error('Bulk action failed', err?.message ?? 'Something went wrong');
+          if (!isAhuRunningError(err)) toast.error('Bulk action failed', err?.message ?? 'Something went wrong');
           setPanelSubmitting(false);
         },
         // A dismissed password prompt is not a failure: unlock, say nothing.
@@ -1277,7 +1282,7 @@ export function FilterListPage() {
         setHierarchyDeleteSubmitting(false);
       },
       onError: (err: any) => {
-        toast.error('Delete failed', err?.message ?? 'Could not delete');
+        if (!isAhuRunningError(err)) toast.error('Delete failed', err?.message ?? 'Could not delete');
         setHierarchyDeleteSubmitting(false);
       },
       // A dismissed password prompt is not a failure: unlock, say nothing.
@@ -1360,7 +1365,7 @@ export function FilterListPage() {
           mutate('/api/assets/identifiers');
           mutate((key) => typeof key === 'string' && (key.startsWith('/api/filters/cycles') || key.startsWith('/api/filters/events') || key.startsWith('/api/assets/identifiers')));
         },
-        onError: (err: any) => { setEditFilterError(err?.message ?? 'Failed to update filter'); setEditFilterSubmitting(false); },
+        onError: (err: any) => { if (!isAhuRunningError(err)) setEditFilterError(err?.message ?? 'Failed to update filter'); setEditFilterSubmitting(false); },
         onCancel: () => setEditFilterSubmitting(false),
       });
       return;
@@ -1403,7 +1408,7 @@ export function FilterListPage() {
         setEditFilterSubmitting(false);
       },
       onError: (err: any) => {
-        setEditFilterError(err?.message ?? 'Failed to update filter');
+        if (!isAhuRunningError(err)) setEditFilterError(err?.message ?? 'Failed to update filter');
         setEditFilterSubmitting(false);
       },
       // Cancelling the password prompt is a deliberate choice, not a failure —
@@ -1434,7 +1439,7 @@ export function FilterListPage() {
         setDeleteFilterSubmitting(false);
       },
       onError: (err: any) => {
-        toast.error('Delete failed', err?.message ?? 'Could not delete filter');
+        if (!isAhuRunningError(err)) toast.error('Delete failed', err?.message ?? 'Could not delete filter');
         setDeleteFilterSubmitting(false);
       },
       // A cancelled password prompt is not a delete failure — no error toast.
@@ -1499,14 +1504,14 @@ export function FilterListPage() {
           setCreateFilterSubmitting(false);
         },
         onError: (err: any) => {
-          setCreateFilterError(err?.message ?? 'Failed to create filter');
+          if (!isAhuRunningError(err)) setCreateFilterError(err?.message ?? 'Failed to create filter');
           setCreateFilterSubmitting(false);
         },
         // A dismissed password prompt is not a failure: unlock, say nothing.
         onCancel: () => setCreateFilterSubmitting(false),
       });
     } catch (err: any) {
-      setCreateFilterError(err?.message ?? 'Failed to create filter');
+      if (!isAhuRunningError(err)) setCreateFilterError(err?.message ?? 'Failed to create filter');
       setCreateFilterSubmitting(false);
     }
   };

@@ -93,4 +93,17 @@ describe('install baseline (fresh-install starting setup)', () => {
     expect(JSON.stringify(setting('filter-field-options'))).not.toMatch(/xdghg|"Test"/);
     expect(setting('report-page-titles')?.performedByLabel ?? '').not.toMatch(/\(\d{6,}\)/);
   });
+
+  it('ships the FCR cleaning reason, active, and not as a PM reason (2026-12-01)', () => {
+    // Only an FCR-reason cleaning completes an FCR task (tasks/AHU-ONOFF-AND-FCR-PLAN.md D3),
+    // so a fresh install must have it; migration 20261201090000 adds it to existing sites.
+    const reasons: any[] = setting('filter-cleaning-reasons')?.value ?? [];
+    const fcr = reasons.filter((r) => String(r.key).toUpperCase() === 'FCR');
+    expect(fcr).toHaveLength(1);
+    expect(fcr[0]).toMatchObject({ key: 'FCR', name: 'FCR – Filter Cleaning Request', isActive: true });
+    // PM detection is key / name 'PM' (current-state.ts, start-cycle.ts isPmReasonKey).
+    expect(String(fcr[0].name).toUpperCase()).not.toBe('PM');
+    // Its sort order is not shared with another reason.
+    expect(reasons.filter((r) => r.sortOrder === fcr[0].sortOrder)).toHaveLength(1);
+  });
 });

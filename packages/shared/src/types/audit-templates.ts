@@ -1135,6 +1135,64 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: '{recordType} record manually deleted by {actor} — reason: "{reason}"',
     placeholders: ['actor', 'recordType', 'reason'],
   },
+
+  // ── AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md) ──
+  // The typed remarks / decision remarks are in the row's `reason` column (the
+  // Audit Trail's Reason column), so the lines below do not repeat them.
+  // {targetName} = afterValue.name (the AHU, or the FCR number);
+  // {status} on AHU_STATE_CHANGED = the AHU's new running state.
+  AHU_STATE_REQUESTED: {
+    label: 'AHU ON/OFF Requested',
+    category: 'Filter Management',
+    template: 'AHU ON/OFF change requested for "{targetName}" by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  AHU_STATE_APPROVED: {
+    label: 'AHU ON/OFF Request Approved',
+    category: 'Filter Management',
+    template: 'AHU ON/OFF request for "{targetName}" approved by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  AHU_STATE_REJECTED: {
+    label: 'AHU ON/OFF Request Rejected',
+    category: 'Filter Management',
+    template: 'AHU ON/OFF request for "{targetName}" rejected by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  AHU_STATE_CHANGED: {
+    label: 'AHU Switched ON/OFF',
+    category: 'Filter Management',
+    template: 'AHU "{targetName}" switched {status} by {actor}',
+    placeholders: ['actor', 'targetName', 'status'],
+  },
+  FCR_REQUESTED: {
+    label: 'Filter Cleaning Requested (FCR)',
+    category: 'Filter Management',
+    template: 'Filter cleaning request {targetName} raised by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  FCR_APPROVED: {
+    label: 'Filter Cleaning Request Approved',
+    category: 'Filter Management',
+    template: 'Filter cleaning request {targetName} approved by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  FCR_REJECTED: {
+    label: 'Filter Cleaning Request Rejected',
+    category: 'Filter Management',
+    template: 'Filter cleaning request {targetName} rejected by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  // Written once per ITEM (a filter, or an AHU's covered filters) when it is done —
+  // by cleaning, or by every covered filter being retired / deleted. Neutral on
+  // purpose: which item, how it completed and whether the whole request is now
+  // complete are in the row's `reason`.
+  FCR_TASK_COMPLETED: {
+    label: 'Filter Cleaning Task Completed',
+    category: 'Filter Management',
+    template: 'Filter cleaning task of {targetName} completed',
+    placeholders: ['targetName'],
+  },
 };
 
 /** Extract just the template strings as defaults for the config schema */

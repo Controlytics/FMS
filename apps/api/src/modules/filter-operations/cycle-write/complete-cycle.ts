@@ -12,13 +12,17 @@
  *  - FilterDetails → no current cycle, terminal CLEANING_CYCLE_COMPLETED state;
  *  - the typed filter's lastCleaningDate → the LOCAL calendar day;
  *  - a checksummed CYCLE_COMPLETED event and a CYCLE_COMPLETED audit row, both
- *    by `ctx` — whoever performed the completing act.
+ *    by `ctx` — whoever performed the completing act;
+ *  - a cycle started for an FCR task (cleaning_cycles.fcr_item_id, 2026-12-01)
+ *    counts toward it, in this same transaction (fcr/fcr-cycle.ts: the item is
+ *    done when every filter it covers is; the request when every item is).
  */
 import type { Prisma } from '@prisma/client';
 import type { RequestContext } from '../../../types/context.js';
 import { auditLog } from '../../../lib/audit.js';
 import { withClientOpId } from '../../../lib/idempotency.js';
 import { computeChecksum, toLocalDateString } from '../helpers.js';
+import { recordFcrCycleCompleted } from '../../fcr/fcr-cycle.js';
 
 export async function completeCycleTx(
   tx: Prisma.TransactionClient,
@@ -38,9 +42,10 @@ export async function completeCycleTx(
 ): Promise<void> {
   const { filterId, cycleId, ctx, offlineTime } = args;
   const completedAt = offlineTime ?? new Date();
-  await tx.cleaningCycle.update({
+  const completed = await tx.cleaningCycle.update({
     where: { id: cycleId },
     data: { status: 'COMPLETED', completedAt },
+    select: { id: true, filterId: true, fcrItemId: true, completedAt: true },
   });
   // 2026-06-02: completion leaves the filter in the terminal
   // CLEANING_CYCLE_COMPLETED state (was null/Idle). currentCycleId is cleared,
@@ -75,7 +80,15 @@ export async function completeCycleTx(
   await auditLog({
     userId: ctx.userId, userRole: ctx.userRole, action: 'CYCLE_COMPLETED',
     targetType: 'filter', targetId: filterId,
-    afterValue: { cycleId, completedAt, finalStage: args.finalStage },
+    afterValue: { cycleId, completedAt, finalStage: args.finalStage, ...(completed.fcrItemId ? { fcrItemId: completed.fcrItemId } : {}) },
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   }, tx);
+  // FCR progress (D3): only a cycle linked to an FCR item counts.
+  if (completed.fcrItemId) {
+    await recordFcrCycleCompleted(tx, {
+      fcrItemId: completed.fcrItemId, cycleId: completed.id, filterId: completed.filterId,
+      completedAt: completed.completedAt ?? completedAt,
+      actor: { userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId },
+    });
+  }
 }

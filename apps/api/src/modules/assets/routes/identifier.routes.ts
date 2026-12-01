@@ -6,6 +6,7 @@ import { createAssetIdentifierSchema } from '@digilog/shared';
 import { identifierService, requireIdentifierReason } from '../services/identifier.service.js';
 import { remarkSchemaProp } from '../../../lib/remarks.js';
 import { reasonFromRequest } from '../master-data-reason.js';
+import { assertAhuIdsNotRunning, ahuIdsForIdentifier, ahuIdsOfFilters } from '../ahu-gate-targets.js';
 
 export default async function identifierRoutes(app: FastifyInstance) {
 
@@ -155,6 +156,8 @@ export default async function identifierRoutes(app: FastifyInstance) {
     // refused only after it). The tag conflicts stay inside create()'s locked
     // transaction, where they are race-safe.
     await identifierService.assertCanAssign(parsed.data);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    await assertAhuIdsNotRunning(await ahuIdsOfFilters([parsed.data.assetId]));
 
     const { ok } = await enforceReauth('CREATE_ASSET_IDENTIFIER', req, reply);
     if (!ok) return;
@@ -206,6 +209,8 @@ export default async function identifierRoutes(app: FastifyInstance) {
     // BEFORE the signature — this route used to sign first.
     const reason = requireIdentifierReason(reasonFromRequest(req));
     await identifierService.assertExists(id);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    await assertAhuIdsNotRunning(await ahuIdsForIdentifier(id));
     const { ok } = await enforceReauth('DELETE_ASSET_IDENTIFIER', req, reply);
     if (!ok) return;
 

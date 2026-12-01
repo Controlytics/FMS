@@ -10,6 +10,7 @@ import { ReauthDialog } from '../../components/reauth-dialog';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { useRoleColors } from '../../hooks/use-role-colors';
 import { StageScanDialog } from './components/stage-scan-dialog';
+import { isAhuRunningError } from '@/lib/ahu-running-events';
 import { CleaningReasonDialog } from './components/cleaning-reason-dialog';
 import { EquipmentDialog } from './components/equipment-dialog';
 import { DryerDurationDialog } from './components/dryer-duration-dialog';
@@ -108,6 +109,21 @@ export function FilterOperationsPage() {
   // here with the list pre-filtered to an AHU's child filters.
   const [searchParams] = useSearchParams();
   const ahuIdFilter = searchParams.get('ahuId');
+  // My Tasks FCR "Clean" (2026-12-01): `/filters?ahuId=…[&filterId=…]&reason=FCR`
+  // opens on that AHU (and that filter, for a filter task) with the cleaning
+  // reason FCR chosen when the cycle starts (D3: only an FCR-reason cleaning
+  // completes an FCR task).
+  const filterIdFilter = searchParams.get('filterId');
+  const fcrReasonDefault = searchParams.get('reason') === 'FCR' ? 'FCR' : undefined;
+  // The deep-link query rides along when a stage is opened and closed: the stage
+  // route used to drop it, so the AHU filter of a My Tasks link was lost on the
+  // very first click.
+  const taskQuery = (() => {
+    const q = new URLSearchParams();
+    for (const k of ['ahuId', 'filterId', 'reason']) { const v = searchParams.get(k); if (v) q.set(k, v); }
+    const str = q.toString();
+    return str ? `?${str}` : '';
+  })();
   const { formatDateTime, formatDate, formatTime } = useDatetimeFormat();
   // Approver role display names for the interlock banner ("Shift Officer", not SHIFTOFFICER).
   const { roleLabels } = useRoleColors();
@@ -398,6 +414,7 @@ export function FilterOperationsPage() {
   const allFilters = typedFilters.filter((f: any) => {
     if (f.isActive === false || f.status === 'Retired') return false;
     if (ahuIdFilter && f.ahuId !== ahuIdFilter) return false;
+    if (filterIdFilter && f.id !== filterIdFilter) return false;
     return true;
   });
 
@@ -441,7 +458,7 @@ export function FilterOperationsPage() {
   const blocks = typedBlocks.filter((b: any) => b.isActive !== false);
 
   const handleStageClick = (stage: typeof CLEANING_STAGES[0]) => {
-    navigate(`/filters/stage/${stage.key}`);
+    navigate(`/filters/stage/${stage.key}${taskQuery}`);
   };
 
   const handleBlockSelect = (block: any) => {
@@ -519,7 +536,7 @@ export function FilterOperationsPage() {
   const closeDialog = () => {
     setActiveStage(null); setSelectedBlock(null); setScanValue(''); setRemarks(''); setError(''); setScanQueue([]); setCycleNotices(null);
     core.dispatch({ type: 'close' });
-    navigate('/filters');
+    navigate(`/filters${taskQuery}`);
   };
 
   // Sync URL stageKey → activeStage
@@ -529,7 +546,7 @@ export function FilterOperationsPage() {
       return;
     }
     const stage = CLEANING_STAGES.find(s => s.key === urlStageKey);
-    if (!stage) { navigate('/filters'); return; }
+    if (!stage) { navigate(`/filters${taskQuery}`); return; }
     setActiveStage(stage);
     setError(''); setScanValue(''); setRemarks(''); setCycleNotices(null);
     if (stage.needsBlock) { setStep('block'); setSelectedBlock(null); }
@@ -691,6 +708,11 @@ export function FilterOperationsPage() {
           setBlockChangeReason('');
           dialogOpened = true;
           failed.push(`${item.filterName}: Block change approval required`);
+        } else if (isAhuRunningError(e)) {
+          // "AHU is ON" (2026-12-01): the popup names the AHU(s); this line names
+          // the tag, so the operator knows which ones to take out of the batch.
+          const ahus = ((e.connectionInfo?.ahus ?? []) as Array<{ name?: string }>).map((a) => a.name).filter(Boolean);
+          failed.push(`${item.filterName}: ${ahus.length ? ahus.join(', ') : 'its AHU'} is ON — not cleaned`);
         } else {
           failed.push(`${item.filterName}: ${e.message ?? 'failed'}`);
         }
@@ -1191,7 +1213,8 @@ export function FilterOperationsPage() {
         keepQueued([...split.left, ...left]);
       }
     } catch (e: any) {
-      setPopupError(e.message ?? 'Failed');
+      // A whole refusal for "AHU is ON" is already shown by the popup.
+      if (!isAhuRunningError(e)) setPopupError(e.message ?? 'Failed');
     }
     setLoading(false); setSubmitting(false);
   };
@@ -1596,7 +1619,7 @@ export function FilterOperationsPage() {
       setToast({ type: 'success', message: `${dryerDialog.filterName} → Dryer running (${minutes} min)${executed ? '' : ' (queued)'}` });
     } catch (e: any) {
       setDryerError(e.message ?? 'Failed to start dryer');
-      setPopupError(e.message ?? 'Failed to start dryer');
+      if (!isAhuRunningError(e)) setPopupError(e.message ?? 'Failed to start dryer'); // AHU is ON: the popup says it
     }
     setDryerLoading(false);
   };
@@ -2438,7 +2461,7 @@ export function FilterOperationsPage() {
             variant="desktop"
           />
         )}
-        <CleaningReasonDialog dialog={reasonDialog} onClose={() => { core.dispatch({ type: 'close' }); setReasonError(''); }} onSubmit={handleReasonSubmit} loading={loading} error={reasonError} onClearError={() => setReasonError('')} defaultReasonKey={pmReasonCtx.defaultReasonKey} pmDue={pmReasonCtx.pmDue} />
+        <CleaningReasonDialog dialog={reasonDialog} onClose={() => { core.dispatch({ type: 'close' }); setReasonError(''); }} onSubmit={handleReasonSubmit} loading={loading} error={reasonError} onClearError={() => setReasonError('')} defaultReasonKey={fcrReasonDefault ?? pmReasonCtx.defaultReasonKey} pmDue={!fcrReasonDefault && pmReasonCtx.pmDue} />
         <EquipmentDialog dialog={equipmentDialog} onClose={() => core.dispatch({ type: 'close' })} onSubmit={handleEquipmentSubmit} loading={equipmentLoading} error={equipmentError} online={online} />
         <DryerDurationDialog open={!!dryerDialog} filterName={dryerDialog?.filterName ?? ''} loading={dryerLoading} error={dryerError} onClose={() => { core.dispatch({ type: 'close' }); setDryerError(''); }} onSubmit={handleDryerDurationSubmit} />
         <ChecklistDialog dialog={checklistDialog} onClose={closeChecklistDialog} onSubmit={handleChecklistSubmit} loading={checklistLoading} error={checklistError} stageName={checklistStageKey ? stageLabel(checklistStageKey) : null} />
@@ -2491,6 +2514,24 @@ export function FilterOperationsPage() {
           </button>
         </div>
       </div>
+
+      {(ahuIdFilter || filterIdFilter || fcrReasonDefault) && (
+        <div data-testid="ops-task-context" className="-mt-2 px-4 py-2.5 bg-brand-50 border border-brand-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-sm text-brand-800">
+          <span>
+            {fcrReasonDefault ? 'Filter Cleaning Request (FCR): ' : 'From My Tasks: '}
+            {(() => {
+              const ahuName = ahuIdFilter ? (ahusResp?.data ?? []).find((a: any) => a.id === ahuIdFilter)?.name : null;
+              const filterName = filterIdFilter ? typedFilters.find((f: any) => f.id === filterIdFilter)?.name : null;
+              const scope = [ahuName ?? (ahuIdFilter ? 'the selected AHU' : null), filterName ?? (filterIdFilter ? 'the selected filter' : null)].filter(Boolean).join(' · ');
+              return scope ? <>showing <span className="font-semibold">{scope}</span></> : 'all filters';
+            })()}
+            {fcrReasonDefault && <> — the cleaning reason <span className="font-semibold">FCR</span> is chosen when a cycle starts.</>}
+          </span>
+          <button onClick={() => navigate('/filters')} className="px-3 py-1 rounded-lg text-xs font-medium bg-white border border-brand-200 text-brand-700 hover:bg-brand-100">
+            Show all filters
+          </button>
+        </div>
+      )}
 
       {mode === 'operations' && (
         <>
@@ -2622,8 +2663,8 @@ export function FilterOperationsPage() {
         loading={loading}
         error={reasonError}
         onClearError={() => setReasonError('')}
-        defaultReasonKey={pmReasonCtx.defaultReasonKey}
-        pmDue={pmReasonCtx.pmDue}
+        defaultReasonKey={fcrReasonDefault ?? pmReasonCtx.defaultReasonKey}
+        pmDue={!fcrReasonDefault && pmReasonCtx.pmDue}
       />
 
       {/* Equipment Group & Instrument Readings Dialog */}

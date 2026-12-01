@@ -786,7 +786,14 @@ export const PERMISSION_TREE: SidebarGroup[] = [
   {
     sidebarId: 'my-tasks', label: 'My Tasks', icon: '🎯',
     description: 'Filters due for cleaning based on PM schedules',
-    visibilityPrivilegeIds: ['pm.view', 'pm.execute'],
+    // 'operations.start' (2026-12-01, FCR D4): FCR cleaning tasks go to every role
+    // that cleans filters, so a FILTER_OPERATE holder with no PM permission must
+    // see My Tasks. NOT 'filters.operate': its grant set also carries ASSET_READ,
+    // and visibility ORs over the grant set, so it would show the menu to every
+    // ASSET_READ holder (who would then get "Access denied"). operations.start is
+    // enforced-only and grants exactly FILTER_OPERATE. pm.view stays FIRST: it is
+    // the item's primary, auto-granted when the menu is ticked (updateRoleConfig).
+    visibilityPrivilegeIds: ['pm.view', 'pm.execute', 'operations.start'],
     nodes: [
       { id: 'my_tasks.view', label: 'View My PM Tasks', sidebarId: 'my-tasks', page: 'My Tasks', action: 'View',
         icon: 'eye', category: 'PM Schedules', permissions: ['PM_READ'], enforce: 'a',
@@ -864,6 +871,51 @@ export const PERMISSION_TREE: SidebarGroup[] = [
     ],
   },
 
+  // ---- AHU ON/OFF (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md) ----
+  // Each node grants its own permission; request and approve also grant the
+  // page's VIEW (a *_VIEW is exempt from the "no toggle grants another toggle's
+  // write gate" rule). WHICH roles may request / approve is the
+  // `ahu-state-approval` workflow config, as for block change.
+  {
+    sidebarId: 'ahu-state', label: 'AHU', icon: '🌀',
+    description: 'Request an AHU ON or OFF, approve requests, history',
+    visibilityPrivilegeIds: ['ahu_state.view', 'ahu_state.request', 'ahu_state.approve'],
+    nodes: [
+      { id: 'ahu_state.view', label: 'View AHU ON/OFF', sidebarId: 'ahu-state', page: 'AHU', action: 'View',
+        icon: 'eye', category: 'Filter Management', permissions: ['AHU_STATE_VIEW'], enforce: 'a',
+        gate: ['AHU_STATE_VIEW'], configurable: true },
+      { id: 'ahu_state.request', label: 'Request AHU ON/OFF', sidebarId: 'ahu-state', page: 'AHU', action: 'Request',
+        icon: 'refresh', category: 'Filter Management', permissions: ['AHU_STATE_REQUEST', 'AHU_STATE_VIEW'],
+        reauthAction: 'REQUEST_AHU_STATE', enforce: 'a',
+        gate: ['AHU_STATE_REQUEST'], configurable: true },
+      { id: 'ahu_state.approve', label: 'Approve / Reject AHU ON/OFF', sidebarId: 'ahu-state', page: 'AHU', action: 'Approve',
+        icon: 'check-circle', category: 'Filter Management', permissions: ['AHU_STATE_APPROVE', 'AHU_STATE_VIEW'],
+        reauthAction: 'APPROVE_AHU_STATE', enforce: 'a',
+        gate: ['AHU_STATE_APPROVE'], configurable: true },
+    ],
+  },
+
+  // ---- FCR — Filter Cleaning Request (2026-12-01) ----
+  // Same shape; roles in the `fcr-approval` workflow config.
+  {
+    sidebarId: 'fcr', label: 'FCR', icon: '🧹',
+    description: 'Request cleaning of filters / AHUs, approve requests, progress and history',
+    visibilityPrivilegeIds: ['fcr.view', 'fcr.request', 'fcr.approve'],
+    nodes: [
+      { id: 'fcr.view', label: 'View Filter Cleaning Requests', sidebarId: 'fcr', page: 'FCR', action: 'View',
+        icon: 'eye', category: 'Filter Management', permissions: ['FCR_VIEW'], enforce: 'a',
+        gate: ['FCR_VIEW'], configurable: true },
+      { id: 'fcr.request', label: 'Request Filter Cleaning (FCR)', sidebarId: 'fcr', page: 'FCR', action: 'Request',
+        icon: 'refresh', category: 'Filter Management', permissions: ['FCR_REQUEST', 'FCR_VIEW'],
+        reauthAction: 'REQUEST_FCR', enforce: 'a',
+        gate: ['FCR_REQUEST'], configurable: true },
+      { id: 'fcr.approve', label: 'Approve / Reject Filter Cleaning Requests', sidebarId: 'fcr', page: 'FCR', action: 'Approve',
+        icon: 'check-circle', category: 'Filter Management', permissions: ['FCR_APPROVE', 'FCR_VIEW'],
+        reauthAction: 'APPROVE_FCR', enforce: 'a',
+        gate: ['FCR_APPROVE'], configurable: true },
+    ],
+  },
+
   // ---- Version History ----
   {
     sidebarId: 'version-history', label: 'Version History', icon: '🕰️',
@@ -903,6 +955,9 @@ const CONFIGURABLE_PRIVILEGE_ORDER: readonly string[] = [
   'replacement_schedule.view', 'replacement_schedule.upload', 'replacement_schedule.review', 'replacement_schedule.approve',
   'block_change.request', 'block_change.approve',
   'stage_approvals.view', 'stage_approvals.decide',
+  // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
+  'ahu_state.view', 'ahu_state.request', 'ahu_state.approve',
+  'fcr.view', 'fcr.request', 'fcr.approve',
   'cleaning_profiles.view', 'cleaning_profiles.create', 'cleaning_profiles.edit', 'cleaning_profiles.delete', // .toggle enforced-only 2026-07-01
   'filter_profiles.view', 'filter_profiles.create', 'filter_profiles.edit', 'filter_profiles.delete', 'filter_profiles.assign',
   'cycles.view',

@@ -20,6 +20,7 @@ import { relationshipRepository } from '../repositories/relationship.repository.
 import { validateAndBuildFilterAttributes } from './filter-fields.service.js';
 import { getFilterWorkflowConfig, initialApprovalStatus } from '../filter-workflow.js';
 import { mintFilterQnns, filterSubmissionNote } from '../filter-qnn.js';
+import { findRunningAhus, AHU_RUNNING_MESSAGE } from '../../ahu-state/ahu-running-gate.js';
 
 export interface BulkResult {
   row: number;
@@ -362,6 +363,16 @@ export async function bulkUploadFilters(
       if (plan.newAhuKey) plannedAhus.get(plan.newAhuKey)!.rows.push(r.rowNumber);
     }
     plans.push(plan);
+  }
+
+  // 5b. AHU ON/OFF (2026-12-01; lead decision Q1): a filter cannot be added to
+  // a running AHU. Refused PER ROW, the rest of the file is created; the row
+  // names the AHU. Only existing AHUs can be running (a new one starts OFF).
+  const runningIds = new Set((await findRunningAhus({ ahuIds: plans.map(p => p.ahuId).filter((v): v is string => !!v) })).map(a => a.id));
+  for (const p of plans) {
+    if (p.ahuId && runningIds.has(p.ahuId)) {
+      p.errs.push({ row: p.r.rowNumber, name: p.name, status: 'error', column: 'ahu', value: p.ahuLabel, error: AHU_RUNNING_MESSAGE });
+    }
   }
 
   // 6. Capacity: instanceService.create refuses a child once the parent holds

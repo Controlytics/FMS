@@ -11,6 +11,9 @@ import { computeChecksum } from '../filter-operations/helpers.js';
 import { assertSeparation } from '../pm-schedules/pm-separation-guard.js';
 import { syncDeviationWithVisit } from '../pm-schedules/pm-deviations.js';
 import { buildContext } from '../../lib/build-context.js';
+import { ahuGatePreHandler, ahuIdsOfFilters } from '../assets/ahu-gate-targets.js';
+import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
+import type { FcrActor } from '../fcr/fcr-cycle-hooks.js';
 import { NotificationType, PmEntryApprovalStatus, CleaningCycleStatus, FilterEventType, BlockChangeStatus, DeviationStatus, DeviationClosureKind } from '@prisma/client';
 
 // Console verification 2026-09-04: an invalid enum value (e.g. a notification
@@ -80,6 +83,48 @@ function invalidValue(data: Record<string, unknown>): { error: string; message: 
  * the row it describes). A failed audit write rolls the whole thing back only
  * where the handler runs in a transaction; see each handler.
  */
+/**
+ * Where an unretire puts the filter back, and the replacement filter it removes
+ * (2026-12-01: shared by the AHU-running gate and the handler, so they cannot
+ * disagree). The parent is the one asked for, else the one saved at retirement,
+ * else the replacement filter's (the new filter inherited it). Null when the
+ * filter is not a retired one.
+ */
+/** Who an FCR reconcile is recorded as (the Super Admin making the change). */
+function fcrActor(req: FastifyRequest): FcrActor {
+  const ctx = buildContext(req);
+  return { userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId };
+}
+
+async function resolveUnretire(id: string, bodyParentId: string | null | undefined) {
+  const filter = await prisma.assetInstance.findFirst({ where: { id, status: 'Retired' } });
+  if (!filter) return null;
+  const customAttrs = (filter.customAttributes as any) ?? {};
+  let restoreParentId: string | null = bodyParentId || customAttrs._preRetireParentId || null;
+  // The FILTER_RETIRED / FILTER_REPLACED audit rows are left intact — they are
+  // the §11 record of what happened, and audit_trail is delete-protected.
+  const replacementAudit = await prisma.auditTrail.findFirst({
+    where: { action: 'FILTER_REPLACED', targetId: id },
+    select: { afterValue: true },
+    orderBy: { timestamp: 'desc' },
+  });
+  const replacedById = ((replacementAudit?.afterValue as any) ?? {}).newFilterId ?? null;
+  // Resolve the replacement filter once: it supplies the parent fallback and
+  // tells us whether there's anything to clean up — it may already be gone
+  // from an earlier unretire.
+  let replacementFilterId: string | null = null;
+  let replacementParentId: string | null = null;
+  if (replacedById) {
+    const newFilter = await prisma.assetInstance.findUnique({ where: { id: replacedById }, select: { id: true, parentId: true } });
+    if (newFilter) {
+      replacementFilterId = newFilter.id;
+      replacementParentId = newFilter.parentId;
+      if (!restoreParentId && newFilter.parentId) restoreParentId = newFilter.parentId;
+    }
+  }
+  return { filter, customAttrs, restoreParentId, replacementFilterId, replacementParentId };
+}
+
 export default async function superAdminRoutes(app: FastifyInstance) {
   // SUPER_ADMIN edits launched from the user-facing pages (RFID Track Record,
   // Filters, Retirement / Replacement lists) - same prefix, same guards.
@@ -311,7 +356,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // Diverging here would produce half-retired filters that still render in the
   // Block/AHU cascade.
   app.post('/filter-data/retirements', {
-    preHandler: [app.requireRole('SUPER_ADMIN'), requireDataEditReauth],
+    // AHU ON/OFF (2026-12-01): retiring a filter of a running AHU is refused
+    // (409 AHU_RUNNING) BEFORE requireDataEditReauth signs.
+    preHandler: [app.requireRole('SUPER_ADMIN'), ahuGatePreHandler((req) => ahuIdsOfFilters([(req.body as { filterId?: string }).filterId])), requireDataEditReauth],
     schema: {
       tags: ['Super Admin'],
       summary: 'Retire an existing filter manually (back-dated record)',
@@ -392,6 +439,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         after: { filterName: filter.name, remarks: body.remarks ?? null, retiredAt, previousParentId: filter.parentId, previousLifecycleState: details?.currentLifecycleState ?? null },
       }, tx);
     });
+    // FCR (2026-12-01; "Qty follows the AHU"): a filter that left an AHU drops out
+    // of its open FCR tasks; reconcile after the commit (best-effort, never throws).
+    await reconcileFcrForAhus([filter.parentId], fcrActor(req));
     return { success: true };
   });
 
@@ -474,12 +524,25 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     } catch (e: any) {
       return reply.code(400).send({ error: 'DELETE_FAILED', message: e instanceof AppError ? e.message : 'Could not delete retired filter.' });
     }
+    // FCR (2026-12-01): the place left its AHU at retirement; reconcile that AHU
+    // again (idempotent, best-effort) in case the retirement predates the hook.
+    await reconcileFcrForAhus([((filter.customAttributes as any) ?? {})._preRetireParentId], fcrActor(req));
     return { success: true };
   });
 
   // â”€â”€â”€ Unretire a filter (restore to Active) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   app.post('/filter-data/retirements/:id/unretire', {
-    preHandler: [app.requireRole('SUPER_ADMIN'), requireDataEditReauth],
+    // AHU ON/OFF (2026-12-01): restoring a filter INTO a running AHU (it also
+    // removes the replacement filter fitted there) is refused (409 AHU_RUNNING)
+    // BEFORE requireDataEditReauth signs.
+    preHandler: [
+      app.requireRole('SUPER_ADMIN'),
+      ahuGatePreHandler(async (req) => {
+        const t = await resolveUnretire((req.params as { id: string }).id, (req.body as { parentId?: string } | null)?.parentId);
+        return t ? [t.restoreParentId, t.replacementParentId] : [];
+      }),
+      requireDataEditReauth,
+    ],
     schema: {
       tags: ['Super Admin'],
       summary: 'Unretire a filter - restore to Active status',
@@ -500,37 +563,11 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const reason = readChangeReason(req, reply);
     if (!reason) return;
     const body = req.body as any;
-    const filter = await prisma.assetInstance.findFirst({ where: { id, status: 'Retired' } });
-    if (!filter) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Retired filter not found' });
-
     // Everything below reads/resolves BEFORE the transaction opens, so a bad
     // input can't leave half the destruction applied.
-    const customAttrs = (filter.customAttributes as any) ?? {};
-    let restoreParentId = body.parentId || customAttrs._preRetireParentId || null;
-
-    // The FILTER_RETIRED / FILTER_REPLACED audit rows are left intact — they are
-    // the Â§11 record of what happened, and audit_trail is delete-protected.
-    const replacementAudit = await prisma.auditTrail.findFirst({
-      where: { action: 'FILTER_REPLACED', targetId: id },
-      select: { afterValue: true },
-      orderBy: { timestamp: 'desc' },
-    });
-    const replacedById = ((replacementAudit?.afterValue as any) ?? {}).newFilterId ?? null;
-
-    // Resolve the replacement filter once: it supplies the parent fallback (the
-    // new filter inherited it) and tells us whether there's anything to clean up
-    // â€” it may already be gone from an earlier unretire.
-    let replacementFilterId: string | null = null;
-    if (replacedById) {
-      const newFilter = await prisma.assetInstance.findUnique({
-        where: { id: replacedById },
-        select: { id: true, parentId: true },
-      });
-      if (newFilter) {
-        replacementFilterId = newFilter.id;
-        if (!restoreParentId && newFilter.parentId) restoreParentId = newFilter.parentId;
-      }
-    }
+    const resolved = await resolveUnretire(id, body.parentId);
+    if (!resolved) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Retired filter not found' });
+    const { filter, customAttrs, restoreParentId, replacementFilterId } = resolved;
 
     // 2026-09-25 (strict audit A-F4 root cause): the saved parent may have been
     // deactivated since the retirement. Restoring under it re-created the live
@@ -614,6 +651,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       }
     });
 
+    // FCR (2026-12-01): the replacement filter left the AHU it was in; reconcile
+    // that AHU and the one the filter returns to (best-effort, never throws).
+    await reconcileFcrForAhus([resolved.replacementParentId, restoreParentId], fcrActor(req));
     return { success: true };
   });
 
@@ -834,6 +874,23 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // 2026-05-26 PA-REAUTH-3: separate preHandler list for mutations.
   // GETs keep the role-only gate; PUT/DELETE add the reauth step.
   const dataMutationPreHandler = [app.requireRole('SUPER_ADMIN'), requireDataEditReauth];
+  // AHU ON/OFF (2026-12-01; lead decision Q3): a cleaning-cycle or filter-event
+  // write on a filter of a running AHU (its current filter, or the one an edit
+  // moves it to) is refused (409 AHU_RUNNING) BEFORE requireDataEditReauth
+  // signs. A cycle's status drives the filter's live state. The console's pure
+  // record corrections (retirement / replacement records, …) are not gated.
+  const filterRecordPreHandler = (model: 'cleaningCycle' | 'filterEvent') => [
+    app.requireRole('SUPER_ADMIN'),
+    ahuGatePreHandler(async (req) => {
+      const id = (req.params as { id?: string } | undefined)?.id;
+      const existing = !id ? null
+        : model === 'cleaningCycle'
+          ? await prisma.cleaningCycle.findUnique({ where: { id }, select: { filterId: true } })
+          : await prisma.filterEvent.findUnique({ where: { id }, select: { filterId: true } });
+      return ahuIdsOfFilters([existing?.filterId, (req.body as { filterId?: string } | null)?.filterId]);
+    }),
+    requireDataEditReauth,
+  ];
   // 2026-08-27: mutations here ARE audited (MANUAL_RECORD_*), so the old
   // "(no audit trail)" suffix that was stamped onto ~20 summaries is gone.
   const dataSchema = (summary: string) => ({
@@ -998,7 +1055,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     );
   });
 
-  app.put('/data/cleaning-cycles/:id', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Edit cleaning cycle'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  app.put('/data/cleaning-cycles/:id', { preHandler: filterRecordPreHandler('cleaningCycle'), schema: { ...dataSchema('Edit cleaning cycle'), params: idParam, body: mutationBody() } }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;
@@ -1043,7 +1100,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // the silent edit above). Requires the real FKs a cycle can't exist without
   // (filter + profile) and fills the remaining NOT-NULL columns with sensible
   // derived defaults so a SUPER_ADMIN only has to supply what they care about.
-  app.post('/data/cleaning-cycles', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Create cleaning cycle'), body: mutationBody() } }, async (req, reply) => {
+  app.post('/data/cleaning-cycles', { preHandler: filterRecordPreHandler('cleaningCycle'), schema: { ...dataSchema('Create cleaning cycle'), body: mutationBody() } }, async (req, reply) => {
     const reason = readChangeReason(req, reply);
     if (!reason) return;
     const body = req.body as any;
@@ -1091,7 +1148,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // with the cycle, and any FilterDetails pointing at it is cleared). The audit
   // row records that blast radius in `_sideEffects`; a row saying only "cycle
   // deleted" would understate what the operator actually destroyed.
-  app.delete('/data/cleaning-cycles/:id', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Delete cleaning cycle'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  app.delete('/data/cleaning-cycles/:id', { preHandler: filterRecordPreHandler('cleaningCycle'), schema: { ...dataSchema('Delete cleaning cycle'), params: idParam, body: mutationBody() } }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;
@@ -1140,7 +1197,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     );
   });
 
-  app.put('/data/filter-events/:id', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Edit filter event'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  app.put('/data/filter-events/:id', { preHandler: filterRecordPreHandler('filterEvent'), schema: { ...dataSchema('Edit filter event'), params: idParam, body: mutationBody() } }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;
@@ -1176,7 +1233,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // Create a filter event (manual record — no audit trail). performedBy, the
   // SHA-256 checksum and the caller IP are stamped server-side; a cycleId, if
   // given, must belong to the same filter (DB trg_filter_event_consistency).
-  app.post('/data/filter-events', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Create filter event'), body: mutationBody() } }, async (req, reply) => {
+  app.post('/data/filter-events', { preHandler: filterRecordPreHandler('filterEvent'), schema: { ...dataSchema('Create filter event'), body: mutationBody() } }, async (req, reply) => {
     const reason = readChangeReason(req, reply);
     if (!reason) return;
     const body = req.body as any;
@@ -1206,7 +1263,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     }
   });
 
-  app.delete('/data/filter-events/:id', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Delete filter event'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  app.delete('/data/filter-events/:id', { preHandler: filterRecordPreHandler('filterEvent'), schema: { ...dataSchema('Delete filter event'), params: idParam, body: mutationBody() } }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;

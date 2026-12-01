@@ -145,7 +145,8 @@ describe('Filter Setup writes are SUPER_ADMIN-only', () => {
 
 describe('Role Assignments writes are SUPER_ADMIN-only', () => {
   const KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications',
-    'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings'];
+    'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
+    'ahu-state-approval', 'fcr-approval'];
   for (const key of KEYS) {
     it(`PUT /dynamic/${key} refuses a CONFIG_UPDATE holder and writes nothing`, async () => {
       const before = await stored(key);

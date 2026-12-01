@@ -346,6 +346,8 @@ export function ConfigIndexPage() {
     'pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval',
     'qnn-notifications', 'guest-cleaning-requests', 'block-change-approval',
     'stage-interlock', 'pm-schedule-settings',
+    // AHU ON/OFF + FCR role configs (2026-12-01).
+    'ahu-state-approval', 'fcr-approval',
     // Hosted in the consolidated "Filter Setup" page (hasCustomPage:false defs,
     // so they'd otherwise auto-render here once their standalone cards were removed).
     'filter-cleaning-reasons', 'filter-field-options',

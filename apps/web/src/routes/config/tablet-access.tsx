@@ -18,6 +18,10 @@ const FEATURES = [
   // screen only — the backend still requires STAGE_APPROVAL_VIEW / _DECIDE.
   { key: 'stage_approvals', label: 'Stage Approvals', description: 'Approve or reject cleaning stages held at the Wash Out / Dry Out QA interlock' },
   { key: 'rfid_assign', label: 'RFID Assign', description: 'Assign or remove RFID tags on filters from the tablet' },
+  // 2026-12-01. The screen only: the backend still requires AHU_STATE_* / FCR_*
+  // and the configured request / approve roles.
+  { key: 'ahu_state', label: 'AHU', description: 'Request an AHU ON or OFF, and approve requests' },
+  { key: 'fcr', label: 'FCR', description: 'Request filter cleaning, approve requests, track progress' },
   { key: 'logout', label: 'Logout', description: 'Allow logout from the tablet app' },
 ];
 

@@ -332,5 +332,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS asset_instances_active_name_key
 CREATE UNIQUE INDEX IF NOT EXISTS asset_identifiers_one_per_asset
   ON asset_identifiers (asset_id);
 
+-- ─── Invariant 8: one PENDING ON/OFF request per AHU (2026-12-01) ───────────
+-- Created by migration 20261201090000_ahu_running_state_and_fcr; repeated here
+-- so a `db push` database gets it too. Partial -> not expressible in
+-- schema.prisma. (The CHECKs of that migration — ahus_running_state_check and
+-- the status / type checks — have no idempotent form this file allows, so they
+-- stay migration-only; the drift guard's catalog + required checks cover them.)
+CREATE UNIQUE INDEX IF NOT EXISTS ahu_state_requests_one_pending_per_ahu
+  ON ahu_state_requests (ahu_id) WHERE status = 'PENDING';
+
 -- Confirmation log (visible when run via psql)
-\echo 'Invariants applied: idx_cleaning_cycles_one_in_progress_per_filter + trg_filter_event_consistency + trg_asset_relationship_pair + audit_trail_no_delete + trg_mirror_asset_instance_iud + trg_mirror_typed_to_asset_instance + asset_instances_active_name_key + asset_identifiers_one_per_asset'
+\echo 'Invariants applied: idx_cleaning_cycles_one_in_progress_per_filter + trg_filter_event_consistency + trg_asset_relationship_pair + audit_trail_no_delete + trg_mirror_asset_instance_iud + trg_mirror_typed_to_asset_instance + asset_instances_active_name_key + asset_identifiers_one_per_asset + ahu_state_requests_one_pending_per_ahu'

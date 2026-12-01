@@ -6,6 +6,7 @@ import { useAuth } from '../../hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { isoToDatetimeInput, toIsoIfNaiveDatetime } from '@/lib/datetime-input';
+import { isAhuRunningError } from '@/lib/ahu-running-events';
 import { formatRecordedReading } from '@/lib/format-by-least-count';
 import { formatFilterSet } from '@/lib/filter-set';
 import { ManualEntryBadge } from '@/components/manual-entry-badge';
@@ -559,6 +560,9 @@ export function FilterDataManagementPage() {
     reauth.executeWithResult(action, fn);
   /** A cancelled/superseded password prompt is a choice, not a failure — no toast. */
   const isReauthAbort = (e: any) => e?.error === 'REAUTH_CANCELLED' || e?.error === 'REAUTH_SUPERSEDED';
+  // No toast for a dismissed prompt, nor for "AHU is ON" (2026-12-01): the global
+  // popup already explains that refusal (409 AHU_RUNNING, FILTERS' gate on these writes).
+  const isSilentRefusal = (e: any) => isReauthAbort(e) || isAhuRunningError(e);
 
   // Which cleaning cycle has its lifecycle expanded. The cycles feed already
   // ships each cycle's events (`includeEvents=true`), so this needs no extra
@@ -623,7 +627,7 @@ export function FilterDataManagementPage() {
       setReasonPrompt(null);
       setPromptReason('');
     } catch (e: any) {
-      if (!isReauthAbort(e)) toast.error('Failed', e?.message ?? 'Could not apply the change');
+      if (!isSilentRefusal(e)) toast.error('Failed', e?.message ?? 'Could not apply the change');
     }
     setPromptBusy(false);
   };
@@ -869,7 +873,7 @@ export function FilterDataManagementPage() {
         : apiClient.post(`/api/super-admin/filter-data/retirements/${id}/unretire`, unretireBody));
       toast.success('Unretired', 'Filter restored to Active status');
       setUnretireDialog(null); setUnretireParentId(''); setChangeReason(''); refreshAll();
-    } catch (e: any) { if (!isReauthAbort(e)) toast.error('Error', e?.message ?? 'Failed'); }
+    } catch (e: any) { if (!isSilentRefusal(e)) toast.error('Error', e?.message ?? 'Failed'); }
     setProcessing(false);
   };
 
@@ -1099,7 +1103,7 @@ export function FilterDataManagementPage() {
       // used to keep their own lists and they drifted apart.
       revalidateEntity(rowEditDialog.entity);
     } catch (e: any) {
-      if (!isReauthAbort(e)) toast.error('Update failed', e?.message ?? 'Could not update record');
+      if (!isSilentRefusal(e)) toast.error('Update failed', e?.message ?? 'Could not update record');
     }
     setRowEditSaving(false);
   };
@@ -1203,7 +1207,7 @@ export function FilterDataManagementPage() {
       setCreateFields({});
       setChangeReason('');
     } catch (e: any) {
-      if (!isReauthAbort(e)) toast.error('Create failed', e?.message ?? 'Could not create record');
+      if (!isSilentRefusal(e)) toast.error('Create failed', e?.message ?? 'Could not create record');
     }
     setCreateSaving(false);
   };
@@ -1251,7 +1255,7 @@ export function FilterDataManagementPage() {
       setAuditEditDialog(null); setAuditEditFields({}); setChangeReason('');
       globalMutate((key) => typeof key === 'string' && key.startsWith('/api/audit'));
     } catch (e: any) {
-      if (!isReauthAbort(e)) toast.error('Edit failed', e?.message ?? 'Could not edit the audit record');
+      if (!isSilentRefusal(e)) toast.error('Edit failed', e?.message ?? 'Could not edit the audit record');
     }
     setAuditEditSaving(false);
   };
@@ -1320,7 +1324,7 @@ export function FilterDataManagementPage() {
       }
       setManualRecordDialog(null); setManualRecordFields({}); setChangeReason(''); refreshAll();
     } catch (e: any) {
-      if (!isReauthAbort(e)) toast.error('Create failed', e?.message ?? 'Could not create the record');
+      if (!isSilentRefusal(e)) toast.error('Create failed', e?.message ?? 'Could not create the record');
     }
     setManualRecordSaving(false);
   };
@@ -1359,7 +1363,7 @@ export function FilterDataManagementPage() {
       const deletedEntity = TAB_CREATE_ENTITY[tab];
       if (deletedEntity) revalidateEntity(deletedEntity);
       if (tab === 'audit-trail') globalMutate((key) => typeof key === 'string' && key.startsWith('/api/audit'));
-    } catch (e: any) { if (!isReauthAbort(e)) toast.error('Error', e?.message ?? 'Failed'); }
+    } catch (e: any) { if (!isSilentRefusal(e)) toast.error('Error', e?.message ?? 'Failed'); }
     setProcessing(false);
   };
 
@@ -2290,7 +2294,7 @@ export function FilterDataManagementPage() {
                                   toast.success('Updated', 'Record updated silently');
                                   setEditingId(null); setEditFields({});
                                   globalMutate((key) => typeof key === 'string' && key.startsWith(activeGenericTab.endpoint));
-                                } catch (e: any) { if (!isReauthAbort(e)) toast.error('Error', e?.message ?? 'Failed'); }
+                                } catch (e: any) { if (!isSilentRefusal(e)) toast.error('Error', e?.message ?? 'Failed'); }
                                 setProcessing(false);
                               }} disabled={processing}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 bg-cyan-600 text-white text-[11px] font-semibold rounded-lg disabled:opacity-50">

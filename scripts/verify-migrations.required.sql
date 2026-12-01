@@ -24,6 +24,10 @@
 --   trg_asset_relationship_pair      CONTAINS / CONTAINED_IN rows come in pairs.
 --   trg_mirror_asset_instance_iud,   asset_instances <-> typed filters mirror.
 --   trg_mirror_typed_to_asset_instance
+--   ahu_state_requests_one_pending_per_ahu
+--                                    one PENDING ON/OFF request per AHU (2026-12-01).
+--   ahus_running_state_check         an AHU is ON or OFF, nothing else (2026-12-01);
+--                                    the AHU_RUNNING gate reads 'ON' literally.
 --
 -- Changing one of these objects ON PURPOSE (in a new migration) means changing
 -- its expected definition here in the same commit.
@@ -45,7 +49,11 @@ WITH expected(kind, name, def) AS (VALUES
   ('trigger', 'trg_mirror_asset_instance_iud',
    'CREATE TRIGGER trg_mirror_asset_instance_iud AFTER INSERT OR DELETE OR UPDATE ON public.asset_instances FOR EACH ROW EXECUTE FUNCTION fn_mirror_asset_instance()'),
   ('trigger', 'trg_mirror_typed_to_asset_instance',
-   'CREATE TRIGGER trg_mirror_typed_to_asset_instance AFTER INSERT OR DELETE OR UPDATE ON public.filters FOR EACH ROW EXECUTE FUNCTION fn_mirror_typed_to_asset_instance()')
+   'CREATE TRIGGER trg_mirror_typed_to_asset_instance AFTER INSERT OR DELETE OR UPDATE ON public.filters FOR EACH ROW EXECUTE FUNCTION fn_mirror_typed_to_asset_instance()'),
+  ('index', 'ahu_state_requests_one_pending_per_ahu',
+   'CREATE UNIQUE INDEX ahu_state_requests_one_pending_per_ahu ON public.ahu_state_requests USING btree (ahu_id) WHERE ((status)::text = ''PENDING''::text)'),
+  ('check', 'ahus_running_state_check',
+   'CHECK (((running_state)::text = ANY ((ARRAY[''ON''::character varying, ''OFF''::character varying])::text[])))')
 ),
 actual AS (
   SELECT 'index' AS kind, c.relname::text AS name, pg_get_indexdef(i.indexrelid) AS def, 'O' AS enabled
@@ -57,6 +65,10 @@ actual AS (
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   WHERE NOT t.tgisinternal AND c.relnamespace = 'public'::regnamespace
+  UNION ALL
+  SELECT 'check', con.conname::text, pg_get_constraintdef(con.oid), 'O'
+  FROM pg_constraint con
+  WHERE con.contype = 'c' AND con.connamespace = 'public'::regnamespace
 )
 SELECT 'REQUIRED ' || e.kind || ' ' || e.name || ': ' ||
        CASE

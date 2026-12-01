@@ -80,6 +80,8 @@ import syncRoutes from './modules/sync/routes.js';
 import deploymentCheckRoutes from './modules/deployment-check/routes.js';
 import adminRequestRoutes from './modules/admin-requests/routes.js';
 import blockChangeRoutes from './modules/block-change-requests/routes.js';
+import fcrRoutes from './modules/fcr/routes.js';
+import ahuStateRoutes from './modules/ahu-state/routes.js';
 import hierarchyRoutes from './modules/hierarchy/routes.js';
 // reportRoutes imported dynamically below
 
@@ -444,6 +446,10 @@ await app.register(syncRoutes, { prefix: '/api/sync' });
 await app.register(deploymentCheckRoutes, { prefix: '/api/deployment-check' });
 await app.register(adminRequestRoutes, { prefix: '/api/admin-requests' });
 await app.register(blockChangeRoutes, { prefix: '/api/block-change-requests' });
+// FCR — Filter Cleaning Request (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
+await app.register(fcrRoutes, { prefix: '/api/fcr' });
+// AHU ON/OFF requests + the running map (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
+await app.register(ahuStateRoutes, { prefix: '/api/ahu-state' });
 await app.register(hierarchyRoutes, { prefix: '/api/hierarchy' });
 
 

@@ -1005,12 +1005,16 @@ async function insertRows(
  * so the sequence very much exists. The no-op also had zero callers, meaning
  * nothing has ever realigned sequences after a restore.
  *
- * Three sequences are not owned-and-reset by anything else:
+ * Four sequences are not owned-and-reset by anything else:
  *   - audit_trail_chain_position_seq → MAX(chain_position)
  *   - deviation_number_seq → max numeric suffix of deviations.deviation_number
  *     ('DEV-000042' → 42; the column DEFAULTs to nextval + lpad)
  *   - qnn_seq → max numeric suffix of quality_notifications.qnn
  *     ('QN-2026-000042' → 42; the sequence is global, not per-year)
+ *   - fcr_seq → max numeric suffix of fcr_requests.request_number
+ *     ('FCR-000042' → 42; 2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md). Without
+ *     it the first request after a restore reused a restored number and failed
+ *     the unique key fcr_requests_request_number_key.
  *
  * `is_called=true` (the 3rd setval arg) means the NEXT nextval returns
  * value + 1. Each falls back to 0 on an empty table so the next value is 1 —
@@ -1045,6 +1049,15 @@ export async function resyncSequencesAfterRestore(tx: any, restoreTables: string
       `SELECT setval('qnn_seq', COALESCE((
          SELECT MAX(CAST(substring(qnn FROM '([0-9]+)$') AS BIGINT))
            FROM "quality_notifications" WHERE qnn ~ '[0-9]+$'
+       ), 0) + 1, false)`,
+    );
+  }
+
+  if (restored.has('fcr_requests')) {
+    await tx.$executeRawUnsafe(
+      `SELECT setval('fcr_seq', COALESCE((
+         SELECT MAX(CAST(substring(request_number FROM '([0-9]+)$') AS BIGINT))
+           FROM "fcr_requests" WHERE request_number ~ '[0-9]+$'
        ), 0) + 1, false)`,
     );
   }

@@ -21,6 +21,7 @@ import { mockApi, renderPage } from '@/test-utils/page-harness';
 import { baseRoutes, usePageTestLifecycle, role } from '../../__tests__/fm-test-kit';
 import { installFakeIndexedDB, openAppDb, cacheRow, type FakeIdb } from '../../hooks/__tests__/fake-indexeddb';
 import { DryingFiltersPanel } from '../drying-filters-panel';
+import { onAhuRunning, type AhuRunningDetail } from '@/lib/ahu-running-events';
 
 configure({ asyncUtilTimeout: 4000 });
 vi.setConfig({ testTimeout: 30_000 });
@@ -129,5 +130,27 @@ describe('a final Dry In queued offline closes on this device', () => {
     expect(s.onError).not.toHaveBeenCalled();
     await waitFor(() => expect(cachedRow()?.currentCycle ?? null).toBeNull());
     expect(cachedRow()?.currentState ?? null).toBeNull();
+  });
+});
+
+// 2026-12-01: "AHU is ON". Offline there is no 409, so the panel answers from the
+// cached running map (lib/ahu-running-cache.ts): a filter of an ON AHU is NOT
+// queued, the row is reported, and the AHU-is-ON popup is raised.
+describe('a filter of an ON AHU is refused offline, before anything is queued', () => {
+  it('readings for it are not queued; the popup names the AHU; the row is reported', async () => {
+    idb.seed('filters', [{ id: 'h1', name: 'AHU-01', parentId: null }, { id: 'f1', name: 'FLT-1', parentId: 'h1' }]);
+    idb.seed('cache', [cacheRow('ahu-running-map', { h1: 'ON' })]);
+    const seen: AhuRunningDetail[] = [];
+    const off = onAhuRunning((d) => seen.push(d));
+    const s = await setup(false);
+    await enterTemperature();
+    fireEvent.click(submit());
+    await settled(s);
+    expect(s.executeOrQueue).not.toHaveBeenCalled();
+    expect(seen).toEqual([expect.objectContaining({ ahus: [{ id: 'h1', name: 'AHU-01' }], offline: true })]);
+    expect(s.onError).toHaveBeenCalledWith(expect.stringContaining('FLT-1: AHU is ON'));
+    // Nothing changed on the device's copy of the cycle.
+    expect(cachedRow()?.currentCycle?.dryerReadingsSubmitted).toBe(false);
+    off();
   });
 });

@@ -320,7 +320,13 @@ describe('Replace Filter — access', () => {
     renderWrapper({ user: SA, online: false });
     expect(await screen.findByText('Replace Filter')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Replace Filter/ })).toBeNull();
-    expect(screen.getAllByText('offline — needs connection')).toHaveLength(2);
+    // Each online-only tile a SUPER_ADMIN sees says so, by name: Replace Filter,
+    // Replacement Tasks and (2026-12-01) AHU and FCR. Scoped per tile — a count
+    // of the sentence on the whole Home broke when the AHU / FCR tiles came.
+    for (const name of ['Replace Filter', 'Replacement Tasks', 'AHU', 'FCR']) {
+      const t = screen.getByText(name, { selector: 'div.font-display' }).closest('.opacity-60') as HTMLElement;
+      expect(t, name).toHaveTextContent('offline — needs connection');
+    }
     await flush();
   });
 });
@@ -836,5 +842,194 @@ describe('master data is refreshed after a write (global SWR cache)', () => {
     await flush(60);
     view.unmount();
     await clearGlobalSwrCache();
+  });
+});
+
+// ─── AHU is ON (2026-12-01, AHU ON/OFF) ───────────────────────────────────
+// The server refuses a write to a filter of a running AHU with 409 AHU_RUNNING
+// before any password; the api-client opens the ONE popup the wrapper mounts.
+// The screen must not add its own line with the same sentence, must unlock,
+// and a batch names its held filters "AHU is ON".
+describe('AHU is ON — the one popup, no second message', () => {
+  const MESSAGE = 'AHU is ON — filters are fixed to the AHU in the area now. To do any action, raise a request to switch the AHU OFF.';
+  const running = (...ahus: Array<[string, string]>) => ({
+    status: 409,
+    body: { error: 'AHU_RUNNING', message: MESSAGE, details: { ahus: ahus.map(([id, name]) => ({ id, name })) } },
+  });
+  async function expectOnePopup(names: string[]) {
+    const popup = await screen.findByTestId('ahu-running-dialog');
+    expect(within(popup).getByRole('list', { name: 'AHUs that are ON' }).textContent).toBe(names.join(''));
+    expect(screen.getAllByText(MESSAGE)).toHaveLength(1);
+    return popup;
+  }
+
+  it('RFID assign: the popup names the AHU; no inline error; Assign is usable again', async () => {
+    await openAssign({ routes: [{ method: 'POST', path: '/api/assets/identifiers', ...running(['h1', 'AHU-01']) }] });
+    fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
+    typeTag('E200C1');
+    giveReason('initial tagging');
+    fireEvent.click(screen.getByRole('button', { name: 'Assign Tag' }));
+    const popup = await expectOnePopup(['AHU-01']);
+    expect(screen.getByRole('button', { name: 'Assign Tag' })).toBeEnabled();
+    fireEvent.click(within(popup.closest('[role="dialog"]') as HTMLElement).getByRole('button', { name: 'OK' }));
+    await waitFor(() => expect(screen.queryByTestId('ahu-running-dialog')).toBeNull());
+    await flush();
+  });
+
+  it('Android back closes the popup first and leaves the refused screen as it was; the next back leaves the view', async () => {
+    await openAssign({ routes: [{ method: 'POST', path: '/api/assets/identifiers', ...running(['h1', 'AHU-01']) }] });
+    fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
+    typeTag('E200C2');
+    giveReason('initial tagging');
+    fireEvent.click(screen.getByRole('button', { name: 'Assign Tag' }));
+    await expectOnePopup(['AHU-01']);
+    await waitFor(() => expect(back.handler).toBeTypeOf('function'));
+    await act(async () => { back.handler!(); });
+    await waitFor(() => expect(screen.queryByTestId('ahu-running-dialog')).toBeNull());
+    expect(screen.getByText('Selected Filter')).toBeInTheDocument(); // still on the view
+    expect(reasonBox()).toHaveValue('initial tagging');
+    await act(async () => { back.handler!(); });
+    expect(await screen.findByText('Scan stations')).toBeInTheDocument();
+    await flush();
+  });
+
+  // Lead, 2026-12-01: the tablet checks the AHU states (GET /api/ahu-state/running-map,
+  // re-read online) BEFORE the password prompt, so an operator whose action is
+  // policy-signed never types a password for a filter of a running AHU. Here
+  // AHU-01 (F-101, F-102) is ON and every action asks for a password.
+  describe('checked before the password (the running map)', () => {
+    const ON = { h1: 'ON', h2: 'OFF' } as const;
+    const noPrompt = () => expect(screen.queryByPlaceholderText('Enter your password')).toBeNull();
+
+    it('RFID assign: popup, no password prompt, no request', async () => {
+      const { api } = await openAssign({ ahuRunningMap: ON, reauthActions: ['CREATE_ASSET_IDENTIFIER'] });
+      fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
+      typeTag('E200C3');
+      giveReason('initial tagging');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign Tag' }));
+      await expectOnePopup(['AHU-01']);
+      noPrompt();
+      expect(api.calls('POST', '/api/assets/identifiers')).toEqual([]);
+      expect(api.calls('GET', '/api/ahu-state/running-map').length).toBeGreaterThan(0);
+      expect(screen.getByRole('button', { name: 'Assign Tag' })).toBeEnabled();
+      await flush();
+    });
+
+    it('RFID remove: popup, no password prompt, no request', async () => {
+      const { api } = await openAssign({ ahuRunningMap: ON, reauthActions: ['DELETE_ASSET_IDENTIFIER'] });
+      fireEvent.click(screen.getByText('F-101', { selector: 'div.font-display' }));
+      giveReason('tag removed');
+      fireEvent.click(screen.getByRole('button', { name: /Remove/ }));
+      await expectOnePopup(['AHU-01']);
+      noPrompt();
+      expect(api.calls('DELETE', /\/api\/assets\/identifiers\//)).toEqual([]);
+      await flush();
+    });
+
+    it('a filter of an AHU that is OFF goes on to the password as before', async () => {
+      await openAssign({ ahuRunningMap: ON, reauthActions: ['CREATE_ASSET_IDENTIFIER'] });
+      fireEvent.click(screen.getByText('F-201', { selector: 'div.font-display' }));
+      typeTag('E200C4');
+      giveReason('initial tagging');
+      fireEvent.click(screen.getByRole('button', { name: 'Replace Tag' }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Replace/ }));
+      expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
+      expect(screen.queryByTestId('ahu-running-dialog')).toBeNull();
+      await cancelReauth();
+      await flush();
+    });
+
+    it('single replace: popup, no password prompt, no request', async () => {
+      const { api } = await openReplace({ ahuRunningMap: ON, reauthActions: ['REPLACE_FILTER'] });
+      fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
+      fireEvent.change(screen.getByPlaceholderText('Reason for replacement…'), { target: { value: 'Damaged' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Replace Filter' }));
+      await expectOnePopup(['AHU-01']);
+      noPrompt();
+      expect(api.calls('POST', '/api/filters/f102/replace')).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Replace Filter' })).toBeEnabled();
+      await flush();
+    });
+
+    it('bulk replace: the held filters are listed "AHU is ON" and never sent; the rest are signed and sent', async () => {
+      const { api } = await openReplace({ ahuRunningMap: ON, reauthActions: ['REPLACE_FILTER'], routes: [
+        { method: 'POST', path: '/api/filters/f201/replace', body: { success: true } },
+        { method: 'POST', path: '/api/filters/f301/replace', body: { success: true } },
+      ] });
+      fireEvent.click(screen.getByRole('button', { name: 'Select all (4)' }));
+      fireEvent.change(screen.getByPlaceholderText(/applies to every selected filter/), { target: { value: 'Annual swap' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Replace 4 selected' }));
+      await expectOnePopup(['AHU-01']);
+      await passReauth();
+      expect(await screen.findByText('2 filters replaced')).toBeInTheDocument();
+      expect(screen.getByText('2 not replaced — F-101: AHU is ON; F-102: AHU is ON')).toBeInTheDocument();
+      expect(api.calls('POST', '/api/filters/f101/replace')).toEqual([]);
+      expect(api.calls('POST', '/api/filters/f102/replace')).toEqual([]);
+      expect(api.calls('POST', '/api/filters/f201/replace')).toHaveLength(1);
+      await flush();
+    });
+
+    it('replacement task on a running AHU: popup, no password prompt, nothing sent', async () => {
+      const { api } = await openTasks({ ahuRunningMap: ON, reauthActions: ['REPLACE_FILTER'], replTasks: [RT_DUE] });
+      fireEvent.click(taskButton('AHU-01'));
+      fireEvent.click(screen.getByText('F-101', { selector: 'div.font-display' }).closest('button')!);
+      giveTaskRemarks();
+      fireEvent.click(screen.getByRole('button', { name: 'Replace 1 selected filter' }));
+      await expectOnePopup(['AHU-01']);
+      noPrompt();
+      expect(api.calls('POST', '/api/replacement-schedules/entries/rt1/execute')).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Replace 1 selected filter' })).toBeEnabled();
+      await flush();
+    });
+  });
+
+  it('RFID remove: popup only', async () => {
+    await openAssign({ routes: [{ method: 'DELETE', path: /^\/api\/assets\/identifiers\//, ...running(['h1', 'AHU-01']) }] });
+    fireEvent.click(screen.getByText('F-101', { selector: 'div.font-display' }));
+    giveReason('tag removed');
+    fireEvent.click(screen.getByRole('button', { name: /Remove/ }));
+    await expectOnePopup(['AHU-01']);
+    expect(screen.queryByText('Failed to remove tag')).toBeNull();
+    await flush();
+  });
+
+  it('single replace: popup only; the confirm panel stays with its remarks', async () => {
+    await openReplace({ routes: [{ method: 'POST', path: '/api/filters/f102/replace', ...running(['h1', 'AHU-01']) }] });
+    fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason for replacement…'), { target: { value: 'Damaged' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Replace Filter' }));
+    await expectOnePopup(['AHU-01']);
+    expect(screen.getByPlaceholderText('Reason for replacement…')).toHaveValue('Damaged');
+    expect(screen.getByRole('button', { name: 'Replace Filter' })).toBeEnabled();
+    await flush();
+  });
+
+  it('bulk replace over two running AHUs: ONE popup with both names; the held filters read "AHU is ON"', async () => {
+    await openReplace({ routes: [
+      { method: 'POST', path: '/api/filters/f101/replace', ...running(['h1', 'AHU-01']) },
+      { method: 'POST', path: '/api/filters/f102/replace', ...running(['h1', 'AHU-01']) },
+      { method: 'POST', path: '/api/filters/f201/replace', ...running(['h2', 'AHU-02']) },
+      { method: 'POST', path: '/api/filters/f301/replace', body: { success: true } },
+    ] });
+    fireEvent.click(screen.getByRole('button', { name: 'Select all (4)' }));
+    fireEvent.change(screen.getByPlaceholderText(/applies to every selected filter/), { target: { value: 'Annual swap' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Replace 4 selected' }));
+    expect(await screen.findByText('3 not replaced — F-101: AHU is ON; F-102: AHU is ON; F-201: AHU is ON')).toBeInTheDocument();
+    expect(screen.getAllByTestId('ahu-running-dialog')).toHaveLength(1);
+    await expectOnePopup(['AHU-01', 'AHU-02']);
+    await flush();
+  });
+
+  it('replacement task: the held filter reads "AHU is ON"; the task stays open', async () => {
+    await openTasks({ replTasks: [RT_DUE], routes: [
+      { method: 'POST', path: '/api/replacement-schedules/entries/rt1/execute', ...running(['h1', 'AHU-01']) },
+    ] });
+    fireEvent.click(taskButton('AHU-01'));
+    fireEvent.click(screen.getByText('F-101', { selector: 'div.font-display' }).closest('button')!);
+    giveTaskRemarks();
+    fireEvent.click(screen.getByRole('button', { name: 'Replace 1 selected filter' }));
+    expect(await screen.findByText('Replaced 0, 1 failed — F-101: AHU is ON')).toBeInTheDocument();
+    await expectOnePopup(['AHU-01']);
+    await flush();
   });
 });

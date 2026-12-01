@@ -10,6 +10,7 @@ import { buildReplacementScheduleTemplate } from './template.service.js';
 import { processUpload, listSchedules, listDueEntries, listTaskEntries, executeReplacement, assertCanExecuteReplacement, blockedFilterIdsForCleaning } from './service.js';
 import * as wf from './workflow.js';
 import { exportEntriesXlsx } from './export.js';
+import { assertAhusNotRunning } from '../ahu-state/ahu-running-gate.js';
 
 // Registered at prefix /api/replacement-schedules (see app.ts).
 // Upload is gated by REPLACEMENT_SCHEDULE_UPLOAD — the permission SUPER_ADMIN
@@ -281,6 +282,8 @@ export default async function replacementScheduleRoutes(app: FastifyInstance) {
     // optional (`remarks ?? ''`), bypassing /replace's rule (2026-12-01).
     await assertCanExecuteReplacement(id, oldFilterId);
     const text = requireRemark(remarks);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    await assertAhusNotRunning([oldFilterId]);
     const { ok } = await enforceReauth('REPLACE_FILTER', req, reply);
     if (!ok) return;
     return executeReplacement(id, oldFilterId, text, buildContext(req));

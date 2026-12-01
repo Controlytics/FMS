@@ -25,6 +25,7 @@ import { isoToDatetimeInput, toIsoIfNaiveDatetime } from '@/lib/datetime-input';
 import { DateTimeInput } from '@/components/ui/date-input';
 import { ALL_ROWS } from '@/lib/page-size';
 import { MIN_REASON_LEN } from '@/components/super-admin-record-edit';
+import { isAhuRunningError } from '@/lib/ahu-running-events';
 
 const STATES = ['INSTALLED', 'WASH_IN', 'WASH_OUT', 'DRY_IN', 'DRY_OUT', 'STORAGE_IN', 'STORAGE_OUT', 'IN_USE', 'CLEANING_CYCLE_COMPLETED'];
 const CYCLE_STATUSES = ['IN_PROGRESS', 'COMPLETED', 'TERMINATED'];
@@ -178,7 +179,8 @@ export function SuperAdminCycleEditDialog({ cycle, events, title, onClose, onSav
       onClose();
     } catch (e: any) {
       if (e?.error === 'REAUTH_CANCELLED' || e?.error === 'REAUTH_SUPERSEDED') { setSaving(false); return; }
-      setError(e?.message ?? 'Save failed');
+      // "AHU is ON" (2026-12-01): the global popup already says it; no second message.
+      if (!isAhuRunningError(e)) setError(e?.message ?? 'Save failed');
       setSaving(false);
     } finally {
       if (landed > 0) revalidateCycleData();

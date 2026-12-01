@@ -32,6 +32,10 @@ export interface MobileRouteOpts {
   identifiers?: any[];
   due?: any;
   replTasks?: any[];
+  /** GET /api/fcr/tasks (2026-12-01): the FCR tasks My Tasks lists. */
+  fcrTasks?: any[];
+  /** GET /api/ahu-state/running-map (2026-12-01): which AHUs are ON. */
+  ahuRunningMap?: Record<string, 'ON' | 'OFF'>;
   assignment?: any;
   ahuMode?: string;
   blockChangeMode?: string;
@@ -59,6 +63,8 @@ export function mobileRoutes(o: MobileRouteOpts = {}): MockRoute[] {
     { path: '/api/assets/identifiers', body: o.identifiers ?? [] },
     { path: '/api/pm-schedules/due', body: o.due ?? { tasks: [], overdue: [] } },
     { path: '/api/replacement-schedules/tasks', body: { data: o.replTasks ?? [] } },
+    { path: '/api/fcr/tasks', body: { tasks: o.fcrTasks ?? [] } },
+    { path: '/api/ahu-state/running-map', body: o.ahuRunningMap ?? {} },
     { path: '/api/config/cleaning-profile-assignment/current', body: o.assignment ?? { mode: 'BY_AHU', rules: [] } },
     { path: '/api/config/ahu-completion-process/current', body: { mode: o.ahuMode ?? 'NONE' } },
     { path: '/api/config/block-change-approval/current', body: { mode: o.blockChangeMode ?? 'CONFIRM' } },

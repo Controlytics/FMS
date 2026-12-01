@@ -25,6 +25,8 @@ import { filterInstanceWhere } from '../../filter-operations/filter-resolver.js'
 import { validateAndBuildFilterAttributes, FILTER_ATTRIBUTE_FIELDS, type FilterFieldInput } from './filter-fields.service.js';
 import { requireRemark } from '../../../lib/remarks.js';
 import { requireMasterDataReason, withSystemSentence } from '../master-data-reason.js';
+import { assertAhuNotRunningTx } from '../../ahu-state/ahu-running-gate.js';
+import { recordFcrCycleCompleted } from '../../fcr/fcr-cycle.js';
 // uns / device-credential / connectivity provisioning removed with data-ingestion removal.
 
 async function validateParent(parentId: string, childTemplateId: string, childId?: string) {
@@ -602,7 +604,9 @@ export const instanceService = {
     // validate it against the profile up-front so we fail before the transaction.
     const willStartCycle = stageRules.hasProfile && stageRules.profileId != null && moveStartsCycle(stageRules, newState);
     const resolvedReason = willStartCycle
-      ? await resolveManualCycleReason(stageRules.profileId as string, cycleOpts)
+      // The filter id (2026-12-01, FCR): the FCR reason with no open FCR item is
+      // refused here, before the signature (400 FCR_TASK_REQUIRED).
+      ? await resolveManualCycleReason(stageRules.profileId as string, cycleOpts, id)
       : null;
     return { existing, beforeState, newState, stageRules, willStartCycle, resolvedReason };
   },
@@ -647,12 +651,17 @@ export const instanceService = {
     // performedAt is what "Last Cleaned" reads (hierarchy.service.zipLastCleaned);
     // it does NOT write the user-editable lastCleaningDate seed.
     await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF (2026-12-01): the route refused a running AHU before the
+      // signature; this re-check holds a SHARE lock on the AHU row until commit,
+      // so an ON approval (FOR UPDATE on that row) cannot land while this move
+      // starts or completes a cycle — no cycle in progress under an ON AHU.
+      await assertAhuNotRunningTx(tx, id);
       // Look up the active in-progress cycle once (all target states need it):
       // it's both the cycle to force-complete on completion AND the cycle the
       // manual stage event attaches to so it shows in the cycle's stage data.
       const fd = await tx.filterDetails.findUnique({ where: { assetInstanceId: id }, select: { currentCycleId: true } });
       const activeCycle = fd?.currentCycleId
-        ? await tx.cleaningCycle.findFirst({ where: { id: fd.currentCycleId, status: 'IN_PROGRESS' }, select: { id: true, sequenceNumber: true } })
+        ? await tx.cleaningCycle.findFirst({ where: { id: fd.currentCycleId, status: 'IN_PROGRESS' }, select: { id: true, sequenceNumber: true, fcrItemId: true } })
         : null;
 
       // 2026-06-09 (per user): a manual update attaches to the filter's MOST RECENT
@@ -706,6 +715,15 @@ export const instanceService = {
           await tx.filterEvent.create({
             data: { ...completeEvent, performedAt: changedAt, checksum: computeChecksum(completeEvent), ipAddress: ctx.ipAddress, telemetrySnapshot: {} },
           });
+          // FCR (2026-12-01, D3): a cycle started for an FCR task counts toward it
+          // however it completes — here by hand, like completeCycleTx does for a
+          // scanned completion. Nothing for a cycle with no FCR item.
+          if (activeCycle.fcrItemId) {
+            await recordFcrCycleCompleted(tx, {
+              fcrItemId: activeCycle.fcrItemId, cycleId: activeCycle.id, filterId: id, completedAt: changedAt,
+              actor: { userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId },
+            });
+          }
         }
 
         await tx.filterDetails.upsert({

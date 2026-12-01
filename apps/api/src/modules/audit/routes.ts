@@ -149,6 +149,10 @@ const REPORT_EXPORT_GATES: Record<string, string[]> = {
   'Replacement List': ['REPLACEMENT_LIST_EXPORT'],                  // replacement_list.export
   'Replacement Schedule': ['REPLACEMENT_SCHEDULE_VIEW', 'REPLACEMENT_SCHEDULE_UPLOAD', 'REPLACEMENT_SCHEDULE_REVIEW', 'REPLACEMENT_SCHEDULE_APPROVE'],
   'Retirement List': ['RETIREMENT_LIST_EXPORT'],                    // retirement_list.export
+  // 2026-12-01 (AHU ON / OFF + FCR): the request histories export from their
+  // pages, which any holder of the page's view permission sees.
+  'AHU State Requests': ['AHU_STATE_VIEW', 'AHU_STATE_REQUEST', 'AHU_STATE_APPROVE'],
+  'FCR Requests': ['FCR_VIEW', 'FCR_REQUEST', 'FCR_APPROVE'],
 };
 
 /**
@@ -168,7 +172,7 @@ const REPORT_EXPORT_ROLE_RULES: Record<string, (role?: string | null) => Promise
 export const REPORT_EXPORT_NAMES = [
   'Audit Trail', 'Cleaning Cycle Detail', 'Cleaning Lifecycle', 'Cleaning Record', 'Deviations',
   'Filters', 'PM Schedule', 'Quality Notifications', 'RFID Track Record', 'Replacement List',
-  'Replacement Schedule', 'Retirement List',
+  'Replacement Schedule', 'Retirement List', 'AHU State Requests', 'FCR Requests',
 ] as const;
 
 export default async function auditRoutes(app: FastifyInstance) {

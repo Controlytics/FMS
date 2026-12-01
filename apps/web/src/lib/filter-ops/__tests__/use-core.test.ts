@@ -46,6 +46,7 @@ const {
   mockClearCycle,
   mockResolveForTarget,
   mockCacheServerState,
+  mockRefuseAhuRunning,
   onlineRef,
 } = vi.hoisted(() => ({
   mockExecuteOrQueue: vi.fn(),
@@ -59,6 +60,8 @@ const {
   mockClearCycle: vi.fn(),
   mockResolveForTarget: vi.fn(),
   mockCacheServerState: vi.fn(),
+  // "AHU is ON" offline check (2026-12-01): resolves (no AHU ON) unless a test says otherwise.
+  mockRefuseAhuRunning: vi.fn(),
   // Dialog-first deferral is online-only. Default false → every pre-2026-07-16
   // test below exercises the legacy advance-then-dialog path unchanged.
   onlineRef: { current: false },
@@ -94,7 +97,12 @@ vi.mock('@/lib/offline-store', () => ({
   OFFLINE_TTL_MS: 86_400_000,
 }));
 
+vi.mock('@/lib/ahu-running-cache', () => ({
+  refuseOfflineIfAhuRunning: mockRefuseAhuRunning,
+}));
+
 import { useFilterOperationsCore } from '../use-core';
+import { ahuRunningError } from '@/lib/ahu-running-events';
 
 describe('useFilterOperationsCore — Day 1 baseline', () => {
   beforeEach(() => {
@@ -1875,5 +1883,57 @@ describe('useFilterOperationsCore — page veto, batch walk and error messages (
     const { result } = renderHook(() => useFilterOperationsCore());
     await act(async () => { await result.current.submitChecklist({ filterId: 'f1', filterName: 'F-1', answers: {} }); });
     expect(mockCacheData).toHaveBeenCalledWith('filter-state-f1', expect.objectContaining({ pendingChecklist: [] }), 86_400_000);
+  });
+});
+
+// 2026-12-01: "AHU is ON". Offline there is no 409, so every write the hook
+// makes is checked against the cached running map first (lib/ahu-running-cache.ts):
+// refused → nothing resolved, written or queued, and no page error text (the
+// popup says it). Online the server decides; the cache is not consulted.
+describe('useFilterOperationsCore — AHU is ON (offline refusal)', () => {
+  const REFUSAL = ahuRunningError([{ id: 'ahu-1', name: 'AHU-01' }]);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExecuteOrQueue.mockResolvedValue({ executed: false, result: undefined });
+    mockResolvePending.mockResolvedValue(null);
+    mockRecomputeCache.mockResolvedValue(undefined);
+    mockGetCachedData.mockResolvedValue({});
+    mockCacheData.mockResolvedValue(undefined);
+    mockGetCurrentActions.mockResolvedValue([]);
+    mockResolveForTarget.mockResolvedValue([]);
+    mockRefuseAhuRunning.mockRejectedValue(REFUSAL);
+    onlineRef.current = false;
+  });
+
+  it.each([
+    ['advance', (h: any) => h.advance({ filterId: 'f1', filterName: 'F-1', targetState: 'WASH_IN' })],
+    ['startAndAdvance', (h: any) => h.startAndAdvance({ filterId: 'f1', filterName: 'F-1', targetState: 'WASH_IN', cyclePayload: { cleaningReasonKey: 'PM' }, advancePayload: {} })],
+    ['startWithStartChecklist', (h: any) => h.startWithStartChecklist({ filterId: 'f1', filterName: 'F-1', cyclePayload: { cleaningReasonKey: 'PM' }, checklistPayload: { answers: {} }, checklistProfileIds: ['cl-1'] })],
+    ['submitChecklist', (h: any) => h.submitChecklist({ filterId: 'f1', filterName: 'F-1', answers: {} })],
+  ])('%s: refused before anything is queued, with no page error text', async (_name, call) => {
+    const { result } = renderHook(() => useFilterOperationsCore());
+    await act(async () => { await expect(call(result.current)).rejects.toBe(REFUSAL); });
+    expect(mockRefuseAhuRunning).toHaveBeenCalledWith(['f1']);
+    expect(mockExecuteOrQueue).not.toHaveBeenCalled();
+    expect(mockRecomputeCache).not.toHaveBeenCalled();
+    expect(result.current.error).toBeNull();
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it('online the cache is not consulted: the server answers (409 AHU_RUNNING raises the popup itself)', async () => {
+    onlineRef.current = true;
+    mockExecuteOrQueue.mockResolvedValue({ executed: true, result: { actions: [] } });
+    const { result } = renderHook(() => useFilterOperationsCore());
+    await act(async () => { await result.current.advance({ filterId: 'f1', filterName: 'F-1', targetState: 'WASH_IN' }); });
+    expect(mockRefuseAhuRunning).not.toHaveBeenCalled();
+    expect(mockExecuteOrQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('a server refusal online is not turned into page error text either', async () => {
+    onlineRef.current = true;
+    mockExecuteOrQueue.mockRejectedValue(REFUSAL);
+    const { result } = renderHook(() => useFilterOperationsCore());
+    await act(async () => { await expect(result.current.advance({ filterId: 'f1', filterName: 'F-1', targetState: 'WASH_IN' })).rejects.toBe(REFUSAL); });
+    expect(result.current.error).toBeNull();
   });
 });

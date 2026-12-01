@@ -16,13 +16,21 @@ import { Select } from '@/components/ui/select';
 // (hasCustomPage:false) only so those dynamic endpoints exist — this page is
 // their single editing surface (the standalone config cards were removed).
 
-const CONFIG_KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications', 'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings'] as const;
+const CONFIG_KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications', 'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
+  // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
+  'ahu-state-approval', 'fcr-approval'] as const;
 type CfgKey = (typeof CONFIG_KEYS)[number];
 
 const CROSS_BLOCK_MODES = [
   { v: 'NONE', label: 'No restriction', hint: 'Any filter can be cleaned in any block — nothing is shown or asked.' },
   { v: 'CONFIRM', label: 'Self-confirm', hint: 'The operator confirms “Continue with cleaning?” and proceeds.' },
   { v: 'APPROVAL', label: 'Needs approval', hint: 'The operator submits a request that an approver must approve before cleaning.' },
+] as const;
+
+// ahu-state-approval.midCleaningOnPolicy (D2). REFUSE is the default when unset.
+const MID_CLEANING_ON_POLICIES = [
+  { v: 'REFUSE', label: 'Refuse ON', hint: 'An ON request, and its approval, is refused while any filter of the AHU is being cleaned.' },
+  { v: 'FREEZE', label: 'Allow ON, cleaning waits', hint: 'The AHU goes ON; that cleaning cannot continue until the AHU is OFF again.' },
 ] as const;
 
 function useRoleOptions(): { name: string; label: string }[] {
@@ -79,6 +87,16 @@ const Icons = {
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
     </svg>
   ),
+  ahuState: (
+    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M12 3v9m5.657-5.657a8 8 0 11-11.314 0" />
+    </svg>
+  ),
+  fcr: (
+    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
+    </svg>
+  ),
   pmSettings: (
     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
@@ -88,6 +106,7 @@ const Icons = {
 
 const EMPTY_CFG: Record<CfgKey, Record<string, any>> = {
   'pm-schedule-approval': {}, 'replacement-schedule-approval': {}, 'filter-approval': {}, 'qnn-notifications': {}, 'guest-cleaning-requests': {}, 'block-change-approval': {}, 'stage-interlock': {}, 'pm-schedule-settings': {},
+  'ahu-state-approval': {}, 'fcr-approval': {},
 };
 
 // Stable deep-equality for plain JSON config values (object keys order-insensitive).
@@ -210,6 +229,33 @@ const RoleChips = ({ cfg, roles, toggleArr, k, field }: {
     </div>
   );
 };
+
+/** "Request" / "Approve" role chips for the AHU ON/OFF and FCR cards. Empty = Super Admin only. */
+const REQUEST_APPROVE_FIELDS = [
+  { field: 'requestRoles', title: 'Request', hint: (noun: string) => `Roles that may raise ${noun}.` },
+  { field: 'approveRoles', title: 'Approve', hint: (noun: string) => `Roles that may approve or reject ${noun}. Nobody decides their own request.` },
+] as const;
+
+const RequestApproveRoles = ({ cfg, roles, toggleArr, k, noun }: {
+  cfg: Record<CfgKey, Record<string, any>>;
+  roles: { name: string; label: string }[];
+  toggleArr: (key: CfgKey, field: string, role: string) => void;
+  k: CfgKey; noun: string;
+}) => (
+  <div className="space-y-4">
+    {REQUEST_APPROVE_FIELDS.map(({ field, title, hint }) => {
+      const n = Array.isArray(cfg[k]?.[field]) ? cfg[k][field].length : 0;
+      return (
+        <div key={field} role="group" aria-label={`${title} roles`}>
+          <span className="block text-[13px] font-semibold text-slate-700">{title}</span>
+          <span className="block text-xs text-slate-500 mb-2">{hint(noun)}</span>
+          <RoleChips cfg={cfg} roles={roles} toggleArr={toggleArr} k={k} field={field} />
+          <p className="mt-1 text-[11px] text-slate-400">{n === 0 ? 'None selected: Super Admin only.' : `${n} role${n === 1 ? '' : 's'} selected, plus Super Admin.`}</p>
+        </div>
+      );
+    })}
+  </div>
+);
 
 const Card = ({ icon, tint, title, desc, wide, loadError, children }: {
   icon: React.ReactNode; tint: 'cyan' | 'teal'; title: string; desc: string; wide?: boolean;
@@ -411,6 +457,41 @@ export function RoleAssignmentsPage() {
         <Card icon={Icons.guest} tint="teal" title="Guest Cleaning Requests" loadError={loadErrors['guest-cleaning-requests']}
           desc="Which roles receive guest filter-cleaning requests sent from the login page.">
           <RoleChips cfg={cfg} roles={roles} toggleArr={toggleArr} k="guest-cleaning-requests" field="recipientRoles" />
+        </Card>
+
+        {/* FCR + AHU ON/OFF (2026-12-01). The role chips decide WHO may request /
+            approve; the user also needs the matching permission on Roles & Access. */}
+        <Card icon={Icons.fcr} tint="cyan" title="Filter Cleaning Requests (FCR)" loadError={loadErrors['fcr-approval']}
+          desc="Who may request cleaning of filters or AHUs, and who approves those requests.">
+          <RequestApproveRoles cfg={cfg} roles={roles} toggleArr={toggleArr} k="fcr-approval" noun="filter cleaning requests" />
+        </Card>
+
+        <Card icon={Icons.ahuState} tint="cyan" wide title="AHU ON/OFF Requests" loadError={loadErrors['ahu-state-approval']}
+          desc="Who may request an AHU to go ON or OFF, who approves, and what happens when ON is asked while a filter of the AHU is being cleaned.">
+          {(() => {
+            const ak: CfgKey = 'ahu-state-approval';
+            const policy = cfg[ak]?.midCleaningOnPolicy === 'FREEZE' ? 'FREEZE' : 'REFUSE';
+            const active = MID_CLEANING_ON_POLICIES.find((m) => m.v === policy)!;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <RequestApproveRoles cfg={cfg} roles={roles} toggleArr={toggleArr} k={ak} noun="AHU ON/OFF requests" />
+                <div role="group" aria-label="ON while a filter is being cleaned">
+                  <span className="block text-[13px] font-semibold text-slate-700">ON while a filter is being cleaned</span>
+                  <div className="mt-2 inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+                    {MID_CLEANING_ON_POLICIES.map((m) => (
+                      <button type="button" key={m.v} onClick={() => patch(ak, 'midCleaningOnPolicy', m.v)} aria-pressed={policy === m.v}
+                        className={`px-3.5 py-1.5 rounded-lg text-[13px] font-semibold transition-all focus:outline-none focus-visible:ring-3 focus-visible:ring-brand-600/15 ${
+                          policy === m.v ? 'bg-white text-cyan-700 shadow-sm border border-slate-200' : 'text-slate-500 hover:text-slate-700'
+                        }`}>
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-xs text-slate-500">{active.hint}</p>
+                </div>
+              </div>
+            );
+          })()}
         </Card>
 
         <Card icon={Icons.block} tint="cyan" wide title="Cross-Block Cleaning" loadError={loadErrors['block-change-approval']}

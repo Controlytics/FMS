@@ -19,6 +19,8 @@ import {
 import { requireRemark, remarkSchemaProp } from '../../../lib/remarks.js';
 import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchema } from '../master-data-reason.js';
 import { filterEditBodyProperties, pickFilterEditFields } from '../filter-edit-fields.js';
+import { assertAhuIdsNotRunning, ahuIdsForInstanceWrite, ahuIdsOfFilters, onlyAhuIds } from '../ahu-gate-targets.js';
+import { reconcileFcrForAhus } from '../../fcr/fcr-cycle-hooks.js';
 
 // Opt-in visibility scoping (EntityAssignment / TemplateAssignment) is unused
 // on most installs — both tables are empty. Without this guard every non-admin
@@ -308,6 +310,9 @@ export default async function instanceRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    // Only a filter is created under an AHU, so a running parent refuses it.
+    await assertAhuIdsNotRunning(await onlyAhuIds([parsed.data.parentId]));
 
     const { ok } = await enforceReauth(['CREATE_ASSET', 'CREATE_FILTER'], req, reply);
     if (!ok) return;
@@ -676,6 +681,8 @@ export default async function instanceRoutes(app: FastifyInstance) {
     const fields = pickFilterEditFields(req.body);
     // D03-09 / F-42: the reason, state, role and every correction — before the signature.
     await assertCanResubmit(buildContext(req), id, reason, fields);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    await assertAhuIdsNotRunning(await ahuIdsOfFilters([id]));
     const { ok: reauthOk } = await enforceReauth('RESUBMIT_FILTER', req, reply);
     if (!reauthOk) return;
     return resubmitFilter(buildContext(req), id, reason, fields);
@@ -730,11 +737,20 @@ export default async function instanceRoutes(app: FastifyInstance) {
     // lifecycle-owned status and a retired filter are refused before the
     // signature too (they were refused only after it).
     await instanceService.assertCanUpdate(id, parsed.data);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    // A filter's own AHU, and on a move the AHU it goes into. A Block / Area /
+    // AHU edit touches no filter and is not gated.
+    const touchedAhus = await ahuIdsForInstanceWrite(id, { moveToAhuId: parsed.data.parentId });
+    await assertAhuIdsNotRunning(touchedAhus);
 
     const { ok } = await enforceReauth(['UPDATE_ASSET', 'EDIT_FILTER', 'EDIT_HIERARCHY_NODE'], req, reply);
     if (!ok) return;
 
-    const instance = await instanceService.update(id, parsed.data, buildContext(req), { reason });
+    const ctx = buildContext(req);
+    const instance = await instanceService.update(id, parsed.data, ctx, { reason });
+    // FCR (2026-12-01; "Qty follows the AHU"): a filter moved out of an AHU drops
+    // out of its open FCR tasks; reconcile after the commit (best-effort).
+    if (parsed.data.parentId !== undefined && touchedAhus.length > 0) await reconcileFcrForAhus(touchedAhus, { userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId });
     return { success: true, data: instance };
   });
 
@@ -777,6 +793,8 @@ export default async function instanceRoutes(app: FastifyInstance) {
     // D03-09 / F-42: the remarks, then the record's own refusals, before the signature.
     const remarks = requireRemark(body.remarks, { label: 'Remarks' });
     await instanceService.assertCanChangeStatus(id, body.status);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature. (Not gated for a Block / Area / AHU.)
+    await assertAhuIdsNotRunning(await ahuIdsForInstanceWrite(id));
     const { ok } = await enforceReauth('UPDATE_ASSET', req, reply);
     if (!ok) return;
 
@@ -848,6 +866,9 @@ export default async function instanceRoutes(app: FastifyInstance) {
       cleaningReasonKey: body.cleaningReasonKey ?? null,
       cleaningJustification: body.cleaningJustification ?? null,
     });
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature. The
+    // service checks again inside its transaction (a move can start a cycle).
+    await assertAhuIdsNotRunning(await ahuIdsOfFilters([id]));
     // OD-01 (2026-10-22): a manual lifecycle move rewrites the filter's record — always signed.
     const { ok } = await enforceReauthAlways('UPDATE_FILTER_LIFECYCLE', req, reply);
     if (!ok) return;
@@ -889,11 +910,19 @@ export default async function instanceRoutes(app: FastifyInstance) {
     // in progress are refused BEFORE the always-on signature (it signed first).
     const reason = requireMasterDataReason(reasonFromRequest(req));
     await instanceService.assertCanDelete(id);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    // A Block / Area / AHU delete cascades onto the filters of every AHU below it.
+    const cascadeAhus = await ahuIdsForInstanceWrite(id, { cascade: true });
+    await assertAhuIdsNotRunning(cascadeAhus);
     // OD-01 (2026-10-22): deleting a Block / Area / AHU / filter — always signed.
     const { ok } = await enforceReauthAlways(['DELETE_ASSET', 'DELETE_FILTER', 'DELETE_HIERARCHY_NODE'], req, reply);
     if (!ok) return;
 
-    const deactivatedCount = await instanceService.delete(id, buildContext(req), { reason });
+    const ctx = buildContext(req);
+    const deactivatedCount = await instanceService.delete(id, ctx, { reason });
+    // FCR (2026-12-01; "Qty follows the AHU"): a filter that left an AHU drops out
+    // of its open FCR tasks; reconcile after the commit (best-effort, never throws).
+    await reconcileFcrForAhus(cascadeAhus, { userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId });
     return { success: true, deactivatedCount };
   });
 

@@ -28,18 +28,30 @@ import { DateRangeFilter } from '@/components/ui/date-range-filter';
 import { Pagination } from '@/components/ui/pagination';
 import { usePageSize } from '@/hooks/use-pagination-config';
 import { StageApprovalsPage } from '../stage-approvals';
+// AHU ON/OFF + FCR (2026-12-01): the web pages themselves, never a tablet copy.
+import { AhuStatePage } from '../ahu-state';
+import { FcrPage } from '../fcr';
 import { normalizeRfidScan, rfidValuesMatch } from '@/lib/rfid-scan';
 import { onServerMoved } from '@/lib/server-discovery';
 import { useToast } from '@/hooks/use-toast';
 import { useCan } from '@/hooks/use-can';
-import { useTabletAccess, canUseStageApprovals } from './use-tablet-access';
+import { useTabletAccess, canUseStageApprovals, canUseAhuState, canUseFcr } from './use-tablet-access';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import { closeOpenDatePopover } from '@/components/ui/date-input';
+// AHU ON/OFF (2026-12-01): ONE popup explains a write refused because the
+// filter's AHU is ON (the api-client opens it on the server's 409); the RFID,
+// replace and replacement-task screens stay silent on it instead of adding a
+// second message, and a batch names its held filters "AHU is ON".
+import { AhuRunningDialog, closeAhuRunningDialog } from '@/components/ahu-running-dialog';
+import { isAhuRunningError, announceAhuRunning, type RunningAhu } from '@/lib/ahu-running-events';
+import { refreshAhuRunningCache, getCachedAhuRunningMap, runningAhusForFilters, distinctAhus } from '@/lib/ahu-running-cache';
+// FCR (2026-12-01): the ONE task card the web My Tasks renders too.
+import { FcrTaskCard, fcrTaskTitle, type FcrTask } from '@/components/fcr-task-card';
 import { resolveTaskFirstStage } from './task-first-stage';
 import { isTaskTerminal, needsOverdueAck } from '../my-tasks/task-rules';
 import { OverdueAckDialog } from '../my-tasks/overdue-ack-dialog';
 
-type View = 'home' | 'status' | 'my-tasks' | 'operations' | 'rfid-assign' | 'replace' | 'cycles' | 'cycle-detail' | 'replacement-tasks' | 'notifications' | 'stage-approvals';
+type View = 'home' | 'status' | 'my-tasks' | 'operations' | 'rfid-assign' | 'replace' | 'cycles' | 'cycle-detail' | 'replacement-tasks' | 'notifications' | 'stage-approvals' | 'ahu-state' | 'fcr';
 
 // Show "NA" when a replacement-schedule value wasn't entered (null/empty) or was
 // a stray "[object Object]" from a non-text spreadsheet cell.
@@ -170,6 +182,10 @@ function MobileShell() {
   const shellReads = online && !tabletDenied;
   // OQ-03a: the tab needs the tablet feature AND STAGE_APPROVAL_VIEW/_DECIDE.
   const canStageApprovals = canUseStageApprovals(tabletAccess, user);
+  // 2026-12-01: the AHU and FCR pages need their tablet feature AND a view /
+  // request / approve permission. The "AHU is ON" popup sends operators there.
+  const canAhuState = canUseAhuState(tabletAccess, user);
+  const canFcr = canUseFcr(tabletAccess, user);
   const can = useCan();
 
   // 2026-05-21: auth/feature redirects are deferred to the final JSX block
@@ -217,6 +233,8 @@ function MobileShell() {
       'rfid-assign': 'rfid_assign',
       operations: 'filter_cleaning',
       'stage-approvals': 'stage_approvals',
+      'ahu-state': 'ahu_state',
+      fcr: 'fcr',
     };
     const feature = featureForView[view];
     if (feature && !hasFeature(feature)) {
@@ -224,8 +242,10 @@ function MobileShell() {
     }
     // OQ-03a: Stage Approvals also needs the RBAC permission, not just the feature.
     if (view === 'stage-approvals' && !canStageApprovals) setView('home');
+    if (view === 'ahu-state' && !canAhuState) setView('home');
+    if (view === 'fcr' && !canFcr) setView('home');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, tabletConfigured, allowedFeatures.join(','), canStageApprovals]);
+  }, [view, tabletConfigured, allowedFeatures.join(','), canStageApprovals, canAhuState, canFcr]);
   // 2026-05-20: Filter Status drill-down. Tapping a stage card on the Status
   // view now filters the list below by that stage (read-only details — Name,
   // AHU, Last Cleaned, Stage) instead of routing into the scan-operations
@@ -348,6 +368,22 @@ function MobileShell() {
   })();
   const { data: dueTasksData, mutate: mutateDueTasks, isLoading: dueTasksLoading } =
     useSWR(dueKey, { refreshInterval: view === 'my-tasks' ? 30000 : 120000 });
+
+  // FCR tasks (2026-12-01, D4): approved filter cleaning requests, for every
+  // role that can clean filters — the web My Tasks rule, the same feed and
+  // period. Online only: there is no offline copy of this list. Read while My
+  // Tasks is open (nothing else on the tablet shows it).
+  const showFcrTasks = can('filters.operate');
+  const fcrTasksKey = (() => {
+    if (!shellReads || !showFcrTasks || !online || view !== 'my-tasks') return null;
+    const qs = new URLSearchParams();
+    if (taskFrom) qs.set('from', taskFrom);
+    if (taskTo) qs.set('to', taskTo);
+    const s = qs.toString();
+    return `/api/fcr/tasks${s ? `?${s}` : ''}`;
+  })();
+  const { data: fcrTasksData, isLoading: fcrTasksLoading } =
+    useSWR<{ tasks: FcrTask[] }>(fcrTasksKey, { refreshInterval: 30000 });
 
   // Notifications (overdue deviations etc.) — bell badge + center view. The
   // bell needs the unread count only (every list answer carries it); the list
@@ -531,6 +567,9 @@ function MobileShell() {
   // The page owns its dialogs; this ref lets the Android back button close the
   // topmost one instead of dropping the approver out to Home.
   const stageApprovalsBack = useRef<(() => boolean) | null>(null);
+  // The AHU and FCR pages (2026-12-01) close their own prompt / dialog the same way.
+  const ahuStateBack = useRef<(() => boolean) | null>(null);
+  const fcrBack = useRef<(() => boolean) | null>(null);
   // The operations page (scan stations) — its Dry In panel closes its own checklist.
   const operationsBack = useRef<(() => boolean) | null>(null);
 
@@ -604,22 +643,23 @@ function MobileShell() {
   // ── My Tasks filtering (mirrors desktop my-tasks/index.tsx) ──
   const allDueTasks = (tasksSource?.tasks ?? []) as any[];
   const allOverdueTasks = (tasksSource?.overdue ?? []) as any[];
+  const allFcrTasks = (fcrTasksData?.tasks ?? []) as any[];
 
   // Block / Area dropdown options derived from the current task set (works
   // offline — no extra API calls). Areas cascade from the selected block.
   const taskBlockOptions = useMemo(() => {
     const m = new Map<string, string>();
-    for (const t of [...allDueTasks, ...allOverdueTasks]) if (t.blockId) m.set(t.blockId, t.blockName ?? t.blockId);
+    for (const t of [...allDueTasks, ...allOverdueTasks, ...allFcrTasks]) if (t.blockId) m.set(t.blockId, t.blockName ?? t.blockId);
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
-  }, [tasksSource]);
+  }, [tasksSource, fcrTasksData]);
   const taskAreaOptions = useMemo(() => {
     const m = new Map<string, { name: string; blockId: string | null }>();
-    for (const t of [...allDueTasks, ...allOverdueTasks]) if (t.areaId) m.set(t.areaId, { name: t.areaName ?? t.areaId, blockId: t.blockId ?? null });
+    for (const t of [...allDueTasks, ...allOverdueTasks, ...allFcrTasks]) if (t.areaId) m.set(t.areaId, { name: t.areaName ?? t.areaId, blockId: t.blockId ?? null });
     return [...m.entries()]
       .map(([id, v]) => ({ id, name: v.name, blockId: v.blockId }))
       .filter(a => !taskBlock || a.blockId === taskBlock)
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [tasksSource, taskBlock]);
+  }, [tasksSource, fcrTasksData, taskBlock]);
 
   const taskMatchesFilters = (t: any) => {
     const q = taskSearch.trim().toLowerCase();
@@ -643,11 +683,29 @@ function MobileShell() {
   const visibleOverdueTasks = allOverdueTasks.filter(t =>
     taskMatchesFilters(t) && (taskStatus === 'all' || taskStatus === 'overdue'));
 
+  // FCR tasks (the web rule): the same search / block / area filters; open
+  // ones are Pending, done ones Completed, none is Overdue.
+  const fcrMatchesFilters = (t: FcrTask) => {
+    const q = taskSearch.trim().toLowerCase();
+    if (q && ![fcrTaskTitle(t), t.ahuName ?? '', t.blockName ?? '', t.areaName ?? '', t.requestNumber].some(v => v.toLowerCase().includes(q))) return false;
+    if (taskBlock && t.blockId !== taskBlock) return false;
+    if (taskArea && t.areaId !== taskArea) return false;
+    return true;
+  };
+  const visibleFcrTasks = (allFcrTasks as FcrTask[]).filter(t => {
+    if (!fcrMatchesFilters(t)) return false;
+    if (taskStatus === 'pending') return t.status === 'open';
+    if (taskStatus === 'completed') return t.status === 'done';
+    if (taskStatus === 'overdue') return false;
+    return true; // 'all'
+  });
+  const fcrCount = (status?: FcrTask['status']) => (allFcrTasks as FcrTask[]).filter(t => fcrMatchesFilters(t) && (!status || t.status === status)).length;
+
   // Per-category counts for the toggle badges (respect search/block/area filters).
   const taskCounts = {
-    all: allDueTasks.filter(taskMatchesFilters).length + allOverdueTasks.filter(taskMatchesFilters).length,
-    pending: allDueTasks.filter(t => taskMatchesFilters(t) && (t.overallStatus === 'pending' || t.overallStatus === 'in_progress')).length,
-    completed: allDueTasks.filter(t => taskMatchesFilters(t) && t.overallStatus === 'complete').length,
+    all: allDueTasks.filter(taskMatchesFilters).length + allOverdueTasks.filter(taskMatchesFilters).length + fcrCount(),
+    pending: allDueTasks.filter(t => taskMatchesFilters(t) && (t.overallStatus === 'pending' || t.overallStatus === 'in_progress')).length + fcrCount('open'),
+    completed: allDueTasks.filter(t => taskMatchesFilters(t) && t.overallStatus === 'complete').length + fcrCount('done'),
     overdue: allOverdueTasks.filter(taskMatchesFilters).length,
   };
   const taskFiltersActive = !!(taskSearch || taskBlock || taskArea || taskFrom || taskTo || taskStatus !== 'all');
@@ -726,6 +784,9 @@ function MobileShell() {
 
   // OQ-05: block preselected for the operations page (My Tasks Perform only).
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+  // The cleaning reason a My Tasks FCR task opens the station with (2026-12-01):
+  // 'FCR', handed to MobileOperationsPage like the block; null otherwise.
+  const [selectedReasonKey, setSelectedReasonKey] = useState<string | null>(null);
   // The assignment map Perform resolves the first stage from. The `/current`
   // read needs no permission. Cached under the key mobile-operations uses, so
   // the offline Perform finds it even if no station was opened online.
@@ -742,6 +803,7 @@ function MobileShell() {
     setView('home');
     setSelectedStageKey(null);
     setSelectedBlockId(null);
+    setSelectedReasonKey(null);
     setError('');
     setSuccess('');
     setRfidSearch('');
@@ -780,7 +842,21 @@ function MobileShell() {
   // assets/hooks/use-asset-mutations.ts already wrap in reauth — tablet path
   // had drifted. CREATE_ASSET_IDENTIFIER / DELETE_ASSET_IDENTIFIER actions
   // already declared in packages/shared/src/types/reauth-actions.ts:47-48.
-  const assignRfid = (opts: { replace?: boolean } = {}) => {
+  // AHU ON/OFF (2026-12-01; lead): the RFID, replace and replacement-task
+  // screens check the AHU states BEFORE the password is asked. The server
+  // refuses on its own (409 AHU_RUNNING, before its signature), but a
+  // policy-gated action prompts for the password first, so the operator typed
+  // it for nothing. Online the map is re-read first (one GET, never throws);
+  // a filter's AHU is its parent in the shell's instance rows (CLEANING's
+  // ahu-running-cache rule). Returns the held filters and raises the popup.
+  const heldByRunningAhus = async (filterIds: string[]): Promise<Map<string, RunningAhu>> => {
+    const map = (online ? await refreshAhuRunningCache() : null) ?? await getCachedAhuRunningMap();
+    const held = runningAhusForFilters(filterIds, map, instances);
+    if (held.size > 0) announceAhuRunning({ ahus: distinctAhus(held) });
+    return held;
+  };
+
+  const assignRfid = async (opts: { replace?: boolean } = {}) => {
     // C-07 (2026-10-19): the SAME normaliser as every scan lookup (upper-case,
     // doubled/tripled EPC collapsed). Trim-only stored "abcd1234abcd1234" when
     // the reader stuttered, and no later scan could ever match it.
@@ -826,6 +902,9 @@ function MobileShell() {
     const filterName = rfidSelectedFilter.name;
     const replacedValue = opts.replace ? heldTag?.identifierValue : undefined;
     setReauthLabel('Assign RFID Tag');
+    // AHU ON/OFF (2026-12-01): a filter of an AHU that is ON is refused HERE,
+    // with the popup, before any password is asked.
+    if ((await heldByRunningAhus([rfidSelectedFilter.id])).size > 0) { setRfidSubmitting(false); return; }
     reauth.execute(
       'CREATE_ASSET_IDENTIFIER',
       async (password?: string) => {
@@ -852,7 +931,7 @@ function MobileShell() {
           setRfidSubmitting(false);
         },
         onError: (err: any) => {
-          setRfidError(err?.message ?? 'Failed to assign tag');
+          if (!isAhuRunningError(err)) setRfidError(err?.message ?? 'Failed to assign tag');
           setRfidSubmitting(false);
         },
         // A dismissed password prompt is not an error (D-OPS-8).
@@ -861,7 +940,7 @@ function MobileShell() {
     );
   };
 
-  const unassignRfid = (identifierId: string) => {
+  const unassignRfid = async (identifierId: string) => {
     // 2026-12-01 (D2): the removal reason is mandatory (≥ 3; the API used to
     // accept none). Captured before the call — the callback can run twice.
     if (!isRemarkValid(rfidReason)) {
@@ -873,6 +952,9 @@ function MobileShell() {
     setRfidError('');
     setRfidSuccess('');
     setReauthLabel('Remove RFID Tag');
+    // AHU ON/OFF (2026-12-01): a filter of an AHU that is ON is refused HERE,
+    // with the popup, before any password is asked.
+    if (rfidSelectedFilter && (await heldByRunningAhus([rfidSelectedFilter.id])).size > 0) { setRfidSubmitting(false); return; }
     reauth.execute(
       'DELETE_ASSET_IDENTIFIER',
       async (password?: string) => {
@@ -889,7 +971,7 @@ function MobileShell() {
           setRfidSubmitting(false);
         },
         onError: (err: any) => {
-          setRfidError(err?.message ?? 'Failed to remove tag');
+          if (!isAhuRunningError(err)) setRfidError(err?.message ?? 'Failed to remove tag');
           setRfidSubmitting(false);
         },
         // A dismissed password prompt is not an error (D-OPS-8).
@@ -992,7 +1074,7 @@ function MobileShell() {
   // cache keeps subsequent calls signed). Per-filter errors are collected so one
   // bad row doesn't abort the rest; REAUTH errors are re-thrown so the dialog
   // (not a generic popup) handles them.
-  const executeBatchReplTask = () => {
+  const executeBatchReplTask = async () => {
     if (!activeReplTask || replTaskSelected.size === 0) return;
     // 2026-12-01: the remarks are mandatory (≥ 3) and the operator's own — the
     // standard "Replaced via schedule task" fallback is gone (the API requires them).
@@ -1006,11 +1088,18 @@ function MobileShell() {
     setReplTaskSubmitting(true); setReplTaskError(''); setReplTaskSuccess('');
     setReauthLabel('Replace Filter');
     const remarks = replTaskRemarks.trim();
+    // AHU ON/OFF (2026-12-01): a filter of an AHU that is ON is held back HERE,
+    // with the popup, before any password is asked.
+    // Held filters are listed like any refused one; nothing held → nothing sent.
+    const held = await heldByRunningAhus(ids);
+    const sendIds = ids.filter((id) => !held.has(id));
+    const heldLines = ids.filter((id) => held.has(id)).map((id) => `${(allFilters as any[]).find((f: any) => f.id === id)?.name ?? 'a filter'}: AHU is ON`);
+    if (sendIds.length === 0) { setReplTaskSubmitting(false); return; }
     reauth.execute('REPLACE_FILTER', async (password?: string) => {
       // Counters are reset INSIDE the callback: it re-runs from the top when the
       // server asks for the password mid-way (REAUTH_REQUIRED).
-      let done = 0; const failed: string[] = [];
-      for (const fid of ids) {
+      let done = 0; const failed: string[] = [...heldLines];
+      for (const fid of sendIds) {
         try {
           const body = { oldFilterId: fid, remarks };
           if (password) await api.postWithReauth(`/api/replacement-schedules/entries/${taskId}/execute`, body, password);
@@ -1021,7 +1110,7 @@ function MobileShell() {
           // Let the reauth flow handle its own errors (open/keep the dialog).
           if (code === 'REAUTH_FAILED' || code === 'REAUTH_REQUIRED') throw e;
           const fname = (allFilters as any[]).find((f: any) => f.id === fid)?.name ?? 'a filter';
-          failed.push(`${fname}: ${e?.message ?? 'failed'}`);
+          failed.push(`${fname}: ${isAhuRunningError(e) ? 'AHU is ON' : (e?.message ?? 'failed')}`);
         }
       }
       replBatchResultRef.current = { done, failed };
@@ -1044,7 +1133,7 @@ function MobileShell() {
         }
         replBatchResultRef.current = null;
       },
-      onError: (e: any) => { setReplTaskError(e?.message ?? 'Failed to replace filters'); setReplTaskSubmitting(false); },
+      onError: (e: any) => { if (!isAhuRunningError(e)) setReplTaskError(e?.message ?? 'Failed to replace filters'); setReplTaskSubmitting(false); },
       // A dismissed password prompt is not an error (D-OPS-8).
       onCancel: () => setReplTaskSubmitting(false),
     });
@@ -1055,16 +1144,23 @@ function MobileShell() {
   // retire + create + audit row and its tag moves to its own replacement.
   // A per-filter refusal (e.g. 409 DUPLICATE_FILTER_NAME) is reported, never
   // aborts the rest; REAUTH errors escape so the password dialog handles them.
-  const handleBulkReplaceSubmit = () => {
+  const handleBulkReplaceSubmit = async () => {
     const ids = [...replaceMulti];
     // THE remarks rule (2026-12-01): ≥ 3 characters once trimmed, like the API.
     if (ids.length === 0 || !isRemarkValid(replaceBulkRemarks)) return;
     const remarks = replaceBulkRemarks.trim();
     setReplaceSubmitting(true); setReplaceError(''); setReplaceSuccess('');
     setReauthLabel('Replace Filter');
+    // AHU ON/OFF (2026-12-01): a filter of an AHU that is ON is held back HERE,
+    // with the popup, before any password is asked.
+    // Held filters are listed like any refused one; nothing held → nothing sent.
+    const held = await heldByRunningAhus(ids);
+    const sendIds = ids.filter((id) => !held.has(id));
+    const heldLines = ids.filter((id) => held.has(id)).map((id) => `${(allFilters as any[]).find((f: any) => f.id === id)?.name ?? 'a filter'}: AHU is ON`);
+    if (sendIds.length === 0) { setReplaceSubmitting(false); return; }
     reauth.execute('REPLACE_FILTER', async (password?: string) => {
-      let done = 0; let tags = 0; const failed: string[] = [];
-      for (const fid of ids) {
+      let done = 0; let tags = 0; const failed: string[] = [...heldLines];
+      for (const fid of sendIds) {
         try {
           const body = { remarks };
           const res: any = password
@@ -1076,7 +1172,7 @@ function MobileShell() {
           const code = e?.error ?? e?.code;
           if (code === 'REAUTH_FAILED' || code === 'REAUTH_REQUIRED') throw e;
           const fname = (allFilters as any[]).find((f: any) => f.id === fid)?.name ?? 'a filter';
-          failed.push(`${fname}: ${e?.message ?? 'failed'}`);
+          failed.push(`${fname}: ${isAhuRunningError(e) ? 'AHU is ON' : (e?.message ?? 'failed')}`);
         }
       }
       replaceBulkResultRef.current = { done, tags, failed };
@@ -1091,17 +1187,20 @@ function MobileShell() {
         if (res.failed.length === 0) setReplaceBulkRemarks('');
         if (online) { await mutate('/api/assets/instances'); await mutateIdentifiers(); }
       },
-      onError: (err: any) => { setReplaceError(err?.message ?? 'Failed to replace filters'); setReplaceSubmitting(false); },
+      onError: (err: any) => { if (!isAhuRunningError(err)) setReplaceError(err?.message ?? 'Failed to replace filters'); setReplaceSubmitting(false); },
       onCancel: () => setReplaceSubmitting(false),
     });
   };
 
-  const handleReplaceSubmit = () => {
+  const handleReplaceSubmit = async () => {
     if (!replaceSelectedFilter || !isRemarkValid(replaceRemarks)) return;
     const target = replaceSelectedFilter;
     setReplaceSubmitting(true);
     setReplaceError('');
     setReplaceSuccess('');
+    // AHU ON/OFF (2026-12-01): a filter of an AHU that is ON is refused HERE,
+    // with the popup, before any password is asked.
+    if ((await heldByRunningAhus([target.id])).size > 0) { setReplaceSubmitting(false); return; }
     // ONE shared reauth+network path with the web filter-list panel
     // (filter-lifecycle-actions.ts) so the two can never drift. The new filter
     // keeps the same RFID tag — replace() moves the identifier old → new.
@@ -1118,7 +1217,7 @@ function MobileShell() {
         if (online) { await mutate('/api/assets/instances'); await mutateIdentifiers(); }
       },
       onError: (err: any) => {
-        setReplaceError(err?.message ?? 'Failed to replace filter');
+        if (!isAhuRunningError(err)) setReplaceError(err?.message ?? 'Failed to replace filter');
         setReplaceSubmitting(false);
       },
       // A dismissed password prompt is not an error (D-OPS-8).
@@ -1140,7 +1239,11 @@ function MobileShell() {
   // the task AHU's filters use (task-first-stage.ts), with the block chosen.
   // When that cannot be told (offline with nothing cached, a per-filter
   // assignment mode, an ambiguous profile) the operator picks the station.
-  const performTask = async (task: any) => {
+  // `opts` (2026-12-01, FCR): what the message calls the work, and a note (the
+  // FCR task asks for the FCR cleaning reason). A PM task passes neither.
+  const performTask = async (task: any, opts: { what?: string; note?: string; reasonKey?: string } = {}) => {
+    const what = opts.what ?? `filters from ${task.ahuName}`;
+    const note = opts.note ? ` ${opts.note}` : '';
     const stationKeys = new Set<string>(STAGES.map((st) => st.key));
     let assignment: any = cleaningAssignmentData;
     if (!assignment) {
@@ -1157,12 +1260,21 @@ function MobileShell() {
     });
     if (stage) {
       setSelectedBlockId(task.blockId ?? null);
+      setSelectedReasonKey(opts.reasonKey ?? null);
       openStage(stage);
-      setSuccess(`Ready to clean filters from ${task.ahuName}. Scan each filter now.`);
+      setSuccess(`Ready to clean ${what}.${note} Scan each filter now.`);
       return;
     }
     goHome();
-    setSuccess(`Ready to clean filters from ${task.ahuName} — choose its first station below.`);
+    setSuccess(`Ready to clean ${what} — choose its first station below.${note}`);
+  };
+
+  // An FCR task is cleaned with the FCR reason (D3): the AHU's first station
+  // opens, as for a PM task, with the reason FCR chosen (initialReasonKey; the
+  // page uses it only when its reason list offers an active FCR). When the
+  // station cannot be told, the operator picks it, and the reason, on Home.
+  const cleanFcrTask = (t: FcrTask) => {
+    void performTask(t, { what: `${fcrTaskTitle(t)} for ${t.requestNumber}`, note: 'Use the cleaning reason "FCR".', reasonKey: 'FCR' });
   };
 
   // OQ-06 (2026-10-19): an overdue task with an open, unacknowledged deviation
@@ -1188,6 +1300,9 @@ function MobileShell() {
     // 0. An open date / time picker (DateInput's calendar, 2026-12-01) closes
     //    first; only one can be open. Nothing open → false, carry on below.
     if (closeOpenDatePopover()) return;
+    // 0b. The "AHU is ON" popup (2026-12-01) sits over the screen that was
+    //     refused: back closes it and leaves that screen as it was.
+    if (closeAhuRunningDialog()) return;
     // 1. Re-auth password prompts (rendered outside the view switch). Back
     //    cancels the prompt and unwinds the submit flags it was gating.
     if (reauth.isOpen) {
@@ -1201,6 +1316,8 @@ function MobileShell() {
     //     dialog and keeps the approver on their queue, rather than dropping
     //     them out to Home. The page reports whether it had anything to close.
     if (view === 'stage-approvals' && stageApprovalsBack.current?.()) return;
+    if (view === 'ahu-state' && ahuStateBack.current?.()) return;
+    if (view === 'fcr' && fcrBack.current?.()) return;
     if (view === 'operations' && operationsBack.current?.()) return;
     // 2. Filter-lookup scan modal.
     if (scanRfidOpen) {
@@ -1433,7 +1550,7 @@ function MobileShell() {
                   </div>
                   <div className="grid grid-cols-3 gap-2.5">
                     {STAGES.map((stage) => (
-                      <button key={stage.key} onClick={() => { setSelectedBlockId(null); openStage(stage.key); }}
+                      <button key={stage.key} onClick={() => { setSelectedBlockId(null); setSelectedReasonKey(null); openStage(stage.key); }}
                         className="tile-lift relative bg-white rounded-2xl border border-slate-200 p-3 text-left overflow-hidden">
                         <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${stage.gradient} grid place-items-center shadow-[0_4px_12px_-4px_rgba(15,23,42,0.25)] text-xl mb-2`}>
                           {stage.icon}
@@ -1534,6 +1651,56 @@ function MobileShell() {
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* === AHU + FCR — paired row (online-only, 2026-12-01) === */}
+              {(canAhuState || canFcr) && (
+                <div className="animate-rise grid grid-cols-2 gap-2" style={{ animationDelay: '412ms' }}>
+                {canAhuState && (online ? (
+                  <button onClick={() => setView('ahu-state')}
+                    className="tile-lift bg-white rounded-2xl border border-slate-200 px-4 py-3 flex items-center gap-2.5 text-left">
+                    <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 grid place-items-center text-white shrink-0">
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.2}><path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-display text-[13px] font-semibold text-slate-900 leading-tight">AHU</div>
+                      <div className="text-[10px] text-slate-400 truncate">request ON &middot; OFF</div>
+                    </div>
+                  </button>
+                ) : (
+                  <div className="bg-slate-50 border border-slate-100 rounded-2xl px-4 py-3 flex items-center gap-2.5 opacity-60">
+                    <div className="w-8 h-8 rounded-lg bg-slate-200 grid place-items-center text-slate-400 shrink-0">
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.2}><path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-display text-[13px] font-semibold text-slate-400 leading-tight">AHU</div>
+                      <div className="text-[10px] text-slate-400 truncate">offline — needs connection</div>
+                    </div>
+                  </div>
+                ))}
+                {canFcr && (online ? (
+                  <button onClick={() => setView('fcr')}
+                    className="tile-lift bg-white rounded-2xl border border-slate-200 px-4 py-3 flex items-center gap-2.5 text-left">
+                    <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500 to-blue-600 grid place-items-center text-white shrink-0">
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-display text-[13px] font-semibold text-slate-900 leading-tight">FCR</div>
+                      <div className="text-[10px] text-slate-400 truncate">filter cleaning requests</div>
+                    </div>
+                  </button>
+                ) : (
+                  <div className="bg-slate-50 border border-slate-100 rounded-2xl px-4 py-3 flex items-center gap-2.5 opacity-60">
+                    <div className="w-8 h-8 rounded-lg bg-slate-200 grid place-items-center text-slate-400 shrink-0">
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-display text-[13px] font-semibold text-slate-400 leading-tight">FCR</div>
+                      <div className="text-[10px] text-slate-400 truncate">offline — needs connection</div>
+                    </div>
+                  </div>
+                ))}
                 </div>
               )}
 
@@ -1960,7 +2127,7 @@ function MobileShell() {
               </div>
             )}
 
-            {!dueTasksLoading && visibleDueTasks.length === 0 && visibleOverdueTasks.length === 0 && (
+            {!dueTasksLoading && !fcrTasksLoading && visibleDueTasks.length === 0 && visibleOverdueTasks.length === 0 && visibleFcrTasks.length === 0 && (
               <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
                 <div className="h-1.5 bg-gradient-to-r from-teal-400 to-cyan-500" />
                 <div className="p-10 text-center">
@@ -2109,6 +2276,19 @@ function MobileShell() {
                 ))}
               </div>
             )}
+
+            {/* FCR: approved filter cleaning requests (2026-12-01) — the web's card. */}
+            {visibleFcrTasks.length > 0 && (
+              <div className="space-y-3 pt-2" data-testid="m-fcr-tasks">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm font-bold text-slate-800">Filter cleaning requests (FCR)</h3>
+                  <span className="text-[11px] text-slate-500">clean with the FCR reason</span>
+                </div>
+                {visibleFcrTasks.map((t) => (
+                  <FcrTaskCard key={t.id} task={t} onClean={cleanFcrTask} canClean={showFcrTasks} />
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -2169,6 +2349,27 @@ function MobileShell() {
           </div>
         )}
 
+        {/* === AHU + FCR VIEWS (2026-12-01) ===
+            The web /ahu-state and /fcr pages rendered as-is, like Stage Approvals:
+            one implementation, so web and tablet cannot drift. Online-only: the
+            states, the queues and the signatures are server state. */}
+        {view === 'ahu-state' && (!online ? (
+            <div className="flex flex-col items-center justify-center px-4 py-16 gap-2 text-center">
+              <span className="text-[13px] text-slate-500 font-semibold">The AHU page needs a connection</span>
+              <span className="text-[12px] text-slate-400 max-w-[260px]">
+                Requests and decisions are live server state, signed with your password. Reconnect to use it.
+              </span>
+            </div>
+        ) : <AhuStatePage overlayBackRef={ahuStateBack} />)}
+        {view === 'fcr' && (!online ? (
+            <div className="flex flex-col items-center justify-center px-4 py-16 gap-2 text-center">
+              <span className="text-[13px] text-slate-500 font-semibold">The FCR page needs a connection</span>
+              <span className="text-[12px] text-slate-400 max-w-[260px]">
+                Requests and decisions are live server state, signed with your password. Reconnect to use it.
+              </span>
+            </div>
+        ) : <FcrPage overlayBackRef={fcrBack} />)}
+
         {/* === STAGE APPROVALS VIEW ===
             The web /stage-approvals page, rendered as-is (2026-10-01) — same
             list, same select-all + bulk approve / reject, same dialogs, same
@@ -2195,7 +2396,7 @@ function MobileShell() {
         {/* === OPERATIONS VIEW (renders MobileOperationsPage with proper offline support) === */}
         {view === 'operations' && (
           <div className="flex-1 overflow-y-auto">
-            <MobileOperationsPage initialStageKey={selectedStageKey ?? undefined} initialBlockId={selectedBlockId ?? undefined} overlayBackRef={operationsBack} />
+            <MobileOperationsPage initialStageKey={selectedStageKey ?? undefined} initialBlockId={selectedBlockId ?? undefined} initialReasonKey={selectedReasonKey ?? undefined} overlayBackRef={operationsBack} />
           </div>
         )}
 
@@ -3760,6 +3961,9 @@ function MobileShell() {
           }}
         />
       )}
+      {/* "AHU is ON" — opened by the api-client on a 409 AHU_RUNNING, or by the
+          operations page's offline refusal (2026-12-01). */}
+      <AhuRunningDialog />
       {/* W4: read-only blocker overlay when hard-cutoff window elapsed */}
       <HardCutoffBlocker />
     </div>

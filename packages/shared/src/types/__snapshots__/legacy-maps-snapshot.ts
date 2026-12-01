@@ -89,6 +89,13 @@ export const FEATURE_PRIVILEGES_SNAPSHOT: FeaturePrivilegeSnapshot[] = [
   { id: 'block_change.approve', label: 'Approve Block Change', category: 'Filter Management', icon: 'check-circle' },
   { id: 'stage_approvals.view', label: 'View Stage Approvals', category: 'Filter Management', icon: 'shield' },
   { id: 'stage_approvals.decide', label: 'Approve/Reject Cleaning Stages', category: 'Filter Management', icon: 'shield-check' },
+  // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md) — six new toggles.
+  { id: 'ahu_state.view', label: 'View AHU ON/OFF', category: 'Filter Management', icon: 'eye' },
+  { id: 'ahu_state.request', label: 'Request AHU ON/OFF', category: 'Filter Management', icon: 'refresh' },
+  { id: 'ahu_state.approve', label: 'Approve / Reject AHU ON/OFF', category: 'Filter Management', icon: 'check-circle' },
+  { id: 'fcr.view', label: 'View Filter Cleaning Requests', category: 'Filter Management', icon: 'eye' },
+  { id: 'fcr.request', label: 'Request Filter Cleaning (FCR)', category: 'Filter Management', icon: 'refresh' },
+  { id: 'fcr.approve', label: 'Approve / Reject Filter Cleaning Requests', category: 'Filter Management', icon: 'check-circle' },
   { id: 'cleaning_profiles.view', label: 'View Cleaning Profiles', category: 'Cleaning Profiles', icon: 'eye' },
   { id: 'cleaning_profiles.create', label: 'Create Cleaning Profiles', category: 'Cleaning Profile Page Controls', icon: 'plus' },
   { id: 'cleaning_profiles.edit', label: 'Edit Cleaning Profiles', category: 'Cleaning Profile Page Controls', icon: 'edit' },
@@ -186,6 +193,13 @@ export const FEATURE_TO_PERMISSION_MAP_SNAPSHOT: Record<string, string[]> = {
   'block_change.approve': ['BLOCK_CHANGE_APPROVE'],
   'stage_approvals.view': ['STAGE_APPROVAL_VIEW'],
   'stage_approvals.decide': ['STAGE_APPROVAL_DECIDE'],
+  // 2026-12-01: request / approve also grant the page's VIEW.
+  'ahu_state.view': ['AHU_STATE_VIEW'],
+  'ahu_state.request': ['AHU_STATE_REQUEST', 'AHU_STATE_VIEW'],
+  'ahu_state.approve': ['AHU_STATE_APPROVE', 'AHU_STATE_VIEW'],
+  'fcr.view': ['FCR_VIEW'],
+  'fcr.request': ['FCR_REQUEST', 'FCR_VIEW'],
+  'fcr.approve': ['FCR_APPROVE', 'FCR_VIEW'],
   'cleaning_profiles.view': ['FCP_READ'],
   'cleaning_profiles.create': ['CP_PAGE_CREATE', 'FCP_READ'], // 2026-10-21 P4-03
   'cleaning_profiles.edit': ['CP_PAGE_EDIT', 'FCP_READ'], // 2026-10-21 P4-03
@@ -369,7 +383,8 @@ export const SIDEBAR_PRIVILEGE_MAP_SNAPSHOT: SidebarSectionSnapshot[] = [
     label: "My Tasks",
     icon: "\u{1F3AF}",
     description: "Filters due for cleaning based on PM schedules",
-    privilegeIds: ["pm.view", "pm.execute"],
+    // 2026-12-01 (FCR D4): + operations.start (grants exactly FILTER_OPERATE).
+    privilegeIds: ["pm.view", "pm.execute", "operations.start"],
   },
   {
     sidebarId: "deviations",
@@ -391,6 +406,20 @@ export const SIDEBAR_PRIVILEGE_MAP_SNAPSHOT: SidebarSectionSnapshot[] = [
     icon: "\u{1F6E1}️",
     description: "Approve cleaning stages (Wash Out / Dry Out) at the QA interlock",
     privilegeIds: ["stage_approvals.view", "stage_approvals.decide"],
+  },
+  {
+    sidebarId: "ahu-state",
+    label: "AHU",
+    icon: "🌀",
+    description: "Request an AHU ON or OFF, approve requests, history",
+    privilegeIds: ["ahu_state.view", "ahu_state.request", "ahu_state.approve"],
+  },
+  {
+    sidebarId: "fcr",
+    label: "FCR",
+    icon: "🧹",
+    description: "Request cleaning of filters / AHUs, approve requests, progress and history",
+    privilegeIds: ["fcr.view", "fcr.request", "fcr.approve"],
   },
   {
     sidebarId: "version-history",

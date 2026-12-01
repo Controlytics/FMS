@@ -4,6 +4,7 @@ import { isHardCutoffExceeded } from './hard-cutoff';
 import { getApiBase } from './api-base';
 import { isTabletPath } from './tablet-path';
 import { announceSessionEnded } from './session-events';
+import { announceAhuRunning, AHU_RUNNING_CODE } from './ahu-running-events';
 
 // W4: methods that are refused before they hit the network when the
 // hard-cutoff lockout has fired. GET stays allowed so SWR polling can keep
@@ -104,6 +105,12 @@ class ApiClient {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: 'PARSE_ERROR', message: 'Failed to parse server response' }));
+      // "AHU is ON" (2026-12-01): one popup for every page and the tablet
+      // (components/ahu-running-dialog.tsx). The error is still thrown below,
+      // so the caller stops exactly as on any other refusal.
+      if (res.status === 409 && err?.error === AHU_RUNNING_CODE) {
+        announceAhuRunning({ message: err.message, ahus: err.details?.ahus });
+      }
       // Re-auth errors: throw without logging out so the dialog can show the error
       if (err.error === 'REAUTH_REQUIRED' || err.error === 'REAUTH_FAILED') {
         throw err;

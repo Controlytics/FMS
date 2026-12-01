@@ -5,7 +5,12 @@ import { prisma } from './prisma.js';
 // here is invisible to SUPER_ADMIN.
 const SUPER_ADMIN_FEATURES = [
   'login', 'filter_cleaning', 'filter_status', 'my_tasks',
-  'stage_approvals', 'rfid_assign', 'logout',
+  'stage_approvals', 'rfid_assign',
+  // 2026-12-01: the AHU (ON / OFF requests) and FCR pages on the tablet. Like
+  // stage_approvals they grant the SCREEN only; the API still checks
+  // AHU_STATE_* / FCR_* and the configured request / approve roles.
+  'ahu_state', 'fcr',
+  'logout',
 ];
 
 /** Every tablet feature key a role can be granted (= what SUPER_ADMIN has). */

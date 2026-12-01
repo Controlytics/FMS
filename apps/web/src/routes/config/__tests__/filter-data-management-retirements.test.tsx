@@ -217,6 +217,22 @@ describe('Filter Data Management — edit a retirement record', () => {
     expect(await ackMessage('Failed')).toContain('Name already in use');
     expect(screen.getByRole('heading', { name: 'Edit retirement record' })).toBeInTheDocument();
   });
+
+  // 2026-12-01: the console's writes on a filter of a running AHU answer 409
+  // AHU_RUNNING, which the global popup explains. Every console catch shares one
+  // rule (isSilentRefusal), exercised here through the reason prompt's handler.
+  it('"AHU is ON" (409 AHU_RUNNING) adds no "Failed" message of its own; the prompt stays open', async () => {
+    const api = renderFdm([{ method: 'PUT', path: `${RET}/r1`, status: 409,
+      body: { error: 'AHU_RUNNING', message: 'AHU is ON — filters are fixed to the AHU in the area now.', details: { ahus: [{ id: 'a1', name: 'AHU-01' }] } } }]);
+    const r = await startEdit();
+    await click(within(r).getByRole('button', { name: /Save/ }));
+    const dlg = modal('Edit retirement record');
+    typeReason(dlg, 'Rename it');
+    await click(within(dlg).getByRole('button', { name: 'Save changes' }));
+    await waitForCalls(api, 'PUT', `${RET}/r1`, 1);
+    await waitFor(() => expect(within(modal('Edit retirement record')).getByRole('button', { name: 'Save changes' })).not.toBeDisabled());
+    expect(screen.queryByRole('heading', { name: 'Failed' })).toBeNull();
+  });
 });
 
 describe('Filter Data Management — delete a retirement record', () => {

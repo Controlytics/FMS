@@ -14,6 +14,8 @@ vi.mock('../../../lib/prisma.js', () => ({
 }));
 
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn() }));
+// The AHU ON/OFF gate (2026-12-01) is covered by ahu-running-gate.e2e.test.ts; here every AHU is OFF.
+vi.mock('../../ahu-state/ahu-running-gate.js', () => ({ assertAhusNotRunning: vi.fn(async () => ({ running: [], exempt: false })), findRunningAhus: vi.fn(async () => []) }));
 
 // Reads system_config; irrelevant to these paths and stubbed so the stale guard
 // is reached. (Segregation of duties is always on since 2026-10-21; these paths

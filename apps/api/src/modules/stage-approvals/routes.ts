@@ -61,6 +61,8 @@ export default async function stageApprovalRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     // An approval says why too, checked before the signature (D03-13).
     if (refuseWithoutDecisionRemarks((req.body as { remarks?: unknown } | undefined)?.remarks, reply)) return;
+    // The filter's AHU must be OFF (409 AHU_RUNNING), before the signature (2026-12-01).
+    await svc.assertAhusOffForDecision([(req.params as { id: string }).id], 'any');
     const { ok } = await enforceReauthAlways('APPROVE_CLEANING_STAGE', req, reply);
     if (!ok) return;
     const { id } = req.params as { id: string };
@@ -85,6 +87,7 @@ export default async function stageApprovalRoutes(app: FastifyInstance) {
     // blank reason. Same answer the service always gave a reject (400
     // REMARKS_REQUIRED), the same rule (trimmed, >= 3, <= REMARK_MAX).
     requireRemark((req.body as { remarks?: unknown } | undefined)?.remarks);
+    await svc.assertAhusOffForDecision([(req.params as { id: string }).id], 'any');
     const { ok } = await enforceReauthAlways('REJECT_CLEANING_STAGE', req, reply);
     if (!ok) return;
     const { id } = req.params as { id: string };
@@ -119,6 +122,10 @@ export default async function stageApprovalRoutes(app: FastifyInstance) {
     // REMARKS_REQUIRED); an approval 400 VALIDATION (D03-13).
     if (b.action === 'reject') requireRemark(b.remarks);
     else if (refuseWithoutDecisionRemarks(b.remarks, reply)) return;
+    // Partial success, as every other per-item refusal: an item whose AHU is ON
+    // fails AHU_RUNNING inside bulkDecide; the whole batch is refused before the
+    // signature only when every item is on an ON AHU (2026-12-01).
+    await svc.assertAhusOffForDecision(b.ids, 'all');
     const { ok } = await enforceReauthAlways(
       b.action === 'approve' ? 'APPROVE_CLEANING_STAGE' : 'REJECT_CLEANING_STAGE', req, reply);
     if (!ok) return;

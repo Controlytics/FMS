@@ -24,6 +24,8 @@ import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { remarkSchemaProp } from '../../lib/remarks.js';
 import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchema } from '../assets/master-data-reason.js';
 import { filterEditBodyProperties } from '../assets/filter-edit-fields.js';
+import { assertAhuIdsNotRunning, ahuIdsOfFilters } from '../assets/ahu-gate-targets.js';
+import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 
 // Shared building blocks for response schemas. Block/Area/Ahu share most
 // fields; Filter adds the legacy FilterDetails columns inlined by Step 6.
@@ -366,6 +368,8 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     // D03-09 / F-42: name, AHU, duplicate, field values, workflow role — before the signature.
     await filterService.assertCanCreate(req.body as CreateFilterInput, buildContext(req));
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    await assertAhuIdsNotRunning([(req.body as CreateFilterInput).ahuId]);
     const { ok } = await enforceReauth(['CREATE_ASSET', 'CREATE_FILTER'], req, reply);
     if (!ok) return;
     const data = await hierarchyService.createFilter(req.body as CreateFilterInput, buildContext(req));
@@ -406,6 +410,8 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     // D03-09 / F-42: the reason, then missing, retired, bad name / field values — before the signature.
     const reason = requireMasterDataReason(rawReason);
     await filterService.assertCanUpdate(id, input as any);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    await assertAhuIdsNotRunning(await ahuIdsOfFilters([id]));
     const { ok } = await enforceReauth(['UPDATE_ASSET', 'EDIT_FILTER'], req, reply);
     if (!ok) return;
     const data = await hierarchyService.updateFilter(id, input as any, buildContext(req), { reason });
@@ -432,9 +438,16 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     // D03-09 / F-42: the reason (2026-12-01), missing / mid-cycle — before the signature.
     const reason = requireMasterDataReason(reasonFromRequest(req));
     await filterService.assertCanSoftDelete(id);
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
+    const filterAhus = await ahuIdsOfFilters([id]);
+    await assertAhuIdsNotRunning(filterAhus);
     const { ok } = await enforceReauthAlways(['DELETE_ASSET', 'DELETE_FILTER'], req, reply);
     if (!ok) return;
-    await hierarchyService.deleteFilter(id, buildContext(req), { reason });
+    const ctx = buildContext(req);
+    await hierarchyService.deleteFilter(id, ctx, { reason });
+    // FCR (2026-12-01; "Qty follows the AHU"): a filter that left an AHU drops out
+    // of its open FCR tasks; reconcile after the commit (best-effort, never throws).
+    await reconcileFcrForAhus(filterAhus, { userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId });
     return reply.send({ success: true });
   });
 

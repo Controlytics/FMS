@@ -69,3 +69,33 @@ describe('list pages follow their own View permission', () => {
     expect(isSidebarItemVisible('filter-list', ['ASSET_VIEW', 'ASSET_READ'])).toBe(true);
   });
 });
+
+// 2026-12-01 (FCR D4): FCR cleaning tasks go to every role that cleans filters, so
+// My Tasks must show for a FILTER_OPERATE holder with no PM permission. It is
+// reached through the enforced-only 'operations.start' node (grants exactly
+// FILTER_OPERATE), NOT 'filters.operate', whose grant set also carries ASSET_READ.
+// (The legacy oracle above resolves ids through FEATURE_TO_PERMISSION_MAP, which
+// has no entry for an enforced-only node, so these cases are asserted directly.)
+describe('My Tasks visibility — PM holders and filter cleaners (FCR)', () => {
+  it('shown with FILTER_OPERATE alone', () => {
+    expect(isSidebarItemVisible('my-tasks', ['FILTER_OPERATE'])).toBe(true);
+  });
+  it('still shown for PM holders', () => {
+    expect(isSidebarItemVisible('my-tasks', ['PM_READ'])).toBe(true);
+    expect(isSidebarItemVisible('my-tasks', ['PM_EXECUTE'])).toBe(true);
+  });
+  it('NOT shown for a role that only reads filters (ASSET_READ / ASSET_VIEW)', () => {
+    expect(isSidebarItemVisible('my-tasks', ['ASSET_VIEW', 'ASSET_READ'])).toBe(false);
+    expect(isSidebarItemVisible('my-tasks', ['FILTER_BYPASS', 'EVENT_READ'])).toBe(false);
+  });
+});
+
+// AHU ON/OFF + FCR pages (2026-12-01): any of view / request / approve; nothing else.
+describe('AHU / FCR visibility', () => {
+  for (const [item, perms] of [['ahu-state', ['AHU_STATE_VIEW', 'AHU_STATE_REQUEST', 'AHU_STATE_APPROVE']], ['fcr', ['FCR_VIEW', 'FCR_REQUEST', 'FCR_APPROVE']]] as const) {
+    it(`${item}: shown with each of its own permissions, hidden otherwise`, () => {
+      for (const p of perms) expect(isSidebarItemVisible(item, [p]), p).toBe(true);
+      expect(isSidebarItemVisible(item, ['ASSET_VIEW', 'ASSET_READ', 'FILTER_OPERATE', 'PM_READ'])).toBe(false);
+    });
+  }
+});

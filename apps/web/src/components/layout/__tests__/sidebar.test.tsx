@@ -16,7 +16,8 @@ import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
 
 const ALL_TOP_LEVEL = ['Home', 'Dashboard', 'Users', 'Admin Requests', 'Configuration', 'Notifications', 'Audit Trail',
   'Report Reviews', 'Stage Approvals', 'System Health', 'Debug Traces', 'Filters', 'Retirement List', 'Replacement List',
-  'Reports', 'Filter Operations', 'Checklists', 'Cleaning Profiles', 'Equipment Groups', 'PM Schedules', 'My Tasks',
+  // 'AHU' + 'FCR' (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md) follow Filter Operations.
+  'Reports', 'Filter Operations', 'AHU', 'FCR', 'Checklists', 'Cleaning Profiles', 'Equipment Groups', 'PM Schedules', 'My Tasks',
   'Approvals', 'Version History'];
 const REPORT_CHILDREN = ['RFID Track Record', 'Filter Cleaning Record', 'Filter Lifecycle Report', 'Deviations', 'Quality Notifications'];
 

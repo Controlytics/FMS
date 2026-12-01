@@ -232,6 +232,9 @@ export const REAUTH_ACTIONS = {
   EXPORT_REPLACEMENT_LIST: { label: 'Export Replacement List', category: 'Reports' },
   EXPORT_REPLACEMENT_SCHEDULE: { label: 'Export Replacement Schedule', category: 'Reports' },
   EXPORT_RETIREMENT_LIST: { label: 'Export Retirement List', category: 'Reports' },
+  // AHU ON/OFF + FCR history exports (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
+  EXPORT_AHU_STATE_REQUESTS: { label: 'Export AHU State Requests', category: 'Reports' },
+  EXPORT_FCR_REQUESTS: { label: 'Export FCR Requests', category: 'Reports' },
 
   // Stage moves, one row per station. Enforced IN ADDITION to
   // START_CLEANING_CYCLE / ADVANCE_FILTER_STAGE on /advance,
@@ -258,6 +261,15 @@ export const REAUTH_ACTIONS = {
   // Was enforced (enforceReauthAlways) but missing from this map, so its row
   // could not be shown. Informational, like the other always-on actions.
   TOGGLE_SUPER_ADMIN_API_ACCESS: { label: 'Toggle Super-Admin API Access', category: 'Super Admin' },
+
+  // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md). Policy-driven
+  // (Config → Action Re-auth), NOT always-on.
+  REQUEST_AHU_STATE: { label: 'Request AHU ON / OFF', category: 'Filter Management' },
+  APPROVE_AHU_STATE: { label: 'Approve AHU ON / OFF Request', category: 'Filter Management' },
+  REJECT_AHU_STATE: { label: 'Reject AHU ON / OFF Request', category: 'Filter Management' },
+  REQUEST_FCR: { label: 'Request Filter Cleaning (FCR)', category: 'Filter Management' },
+  APPROVE_FCR: { label: 'Approve Filter Cleaning Request (FCR)', category: 'Filter Management' },
+  REJECT_FCR: { label: 'Reject Filter Cleaning Request (FCR)', category: 'Filter Management' },
 } as const;
 
 export type ReauthAction = keyof typeof REAUTH_ACTIONS;
@@ -335,11 +347,13 @@ export function isAlwaysReauth(action: string): boolean {
  * Shared by the API gate and the web export helper so they cannot drift.
  */
 export const REPORT_EXPORT_ACTIONS = {
+  'AHU State Requests': 'EXPORT_AHU_STATE_REQUESTS',
   'Audit Trail': 'EXPORT_AUDIT_TRAIL',
   'Cleaning Cycle Detail': 'EXPORT_CLEANING_CYCLE_DETAIL',
   'Cleaning Lifecycle': 'EXPORT_CLEANING_LIFECYCLE',
   'Cleaning Record': 'EXPORT_CLEANING_RECORD',
   'Deviations': 'EXPORT_DEVIATIONS',
+  'FCR Requests': 'EXPORT_FCR_REQUESTS',
   'Filters': 'EXPORT_FILTERS',
   'PM Schedule': 'EXPORT_PM_SCHEDULE',
   'Quality Notifications': 'EXPORT_QUALITY_NOTIFICATIONS',

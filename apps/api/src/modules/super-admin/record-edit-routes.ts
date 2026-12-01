@@ -21,6 +21,8 @@ import { identifierService } from '../assets/services/identifier.service.js';
 import { lockIdentifierScope } from '../assets/services/identifier-locks.js';
 import { instanceService } from '../assets/services/instance.service.js';
 import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot } from './manual-change.js';
+import { ahuGatePreHandler, ahuIdsForInstanceWrite } from '../assets/ahu-gate-targets.js';
+import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 import { RFID_EVENT_ACTIONS, decideLiveTag, planRfidEventEdit, type RfidEventRow } from './rfid-event-edit.js';
 import { canonicalRfidValue, sameRfidValue } from '../../lib/rfid-canonical.js';
 
@@ -182,7 +184,13 @@ export default async function recordEditRoutes(app: FastifyInstance) {
 
   // ── Filters page: every column ──────────────────────────────────────────
   app.put('/filter-data/filters/:id', {
-    preHandler: guarded,
+    // AHU ON/OFF (2026-12-01): a filter of a running AHU, or a move INTO one, is
+    // refused (409 AHU_RUNNING) BEFORE requireDataEditReauth signs.
+    preHandler: [
+      app.requireRole('SUPER_ADMIN'),
+      ahuGatePreHandler((req) => ahuIdsForInstanceWrite((req.params as { id: string }).id, { moveToAhuId: (req.body as { ahuId?: string } | null)?.ahuId })),
+      requireDataEditReauth,
+    ],
     schema: {
       tags: ['Super Admin'],
       summary: 'Edit any field of a filter from the Filters page (name, Area/AHU, field values, set, last cleaning date, status, RFID)',
@@ -329,6 +337,11 @@ export default async function recordEditRoutes(app: FastifyInstance) {
       verb: 'UPDATED', targetType: 'filter', targetId: id, label: `Filter "${after.name}"`, reason,
       before, after, sideEffects: { applied },
     });
+    // FCR (2026-12-01; "Qty follows the AHU"): a filter moved out of an AHU drops
+    // out of its open FCR tasks; reconcile both AHUs (best-effort, never throws).
+    if (applied.includes('ahuId')) {
+      await reconcileFcrForAhus([before.ahuId, after.ahuId], { userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId });
+    }
     return { success: true, applied, data: after };
   });
 

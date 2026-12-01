@@ -68,6 +68,8 @@ import { CLEANING_STAGES_MOBILE as STAGES } from '@/lib/filter-constants';
 import { bulkOperate, type BulkClientItem, type BulkClientResult } from '@/lib/filter-ops/bulk-operate';
 import { PmPendingTasksDialog, type PendingPmTask } from '@/components/pm-pending-tasks-dialog';
 import { refreshPmPendingCache, getCachedPendingPmTasksForFilter, forgetCachedPmTasks } from '@/lib/pm-pending-cache';
+import { refreshAhuRunningCache, getCachedRunningAhusForFilters, distinctAhus } from '@/lib/ahu-running-cache';
+import { announceAhuRunning, isAhuRunningError } from '@/lib/ahu-running-events';
 
 // The page is ONE station (2026-10-22). The tablet shell (mobile-wrapper.tsx)
 // owns Home, Status, My Tasks and the Cleaning Record and always opens this page
@@ -105,10 +107,16 @@ function isStartChecklist(rows: Array<{ pipelineNodeId?: string }> | null | unde
   return !!rows && rows.length > 0 && rows.every((r) => String(r?.pipelineNodeId ?? '').startsWith('START-'));
 }
 
-export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayBackRef }: {
+export function MobileOperationsPage({ initialStageKey, initialBlockId, initialReasonKey, overlayBackRef }: {
   initialStageKey?: string;
   /** OQ-05: My Tasks "Perform" opens the station with the task AHU's block already chosen. */
   initialBlockId?: string;
+  /**
+   * My Tasks FCR "Clean" (2026-12-01, D3): the cleaning reason chosen when a cycle
+   * starts here ('FCR'), over the PM default. Ignored when the reason is not one
+   * this tablet offers (an inactive / unknown key is never sent).
+   */
+  initialReasonKey?: string;
   /** The wrapper's Android-back hook (2026-10-22): the Dry In panel closes its own checklist first. */
   overlayBackRef?: MutableRefObject<(() => boolean) | null>;
 } = {}) {
@@ -763,6 +771,9 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
   // online, so it costs nothing on a disconnected shift.
   useEffect(() => {
     if (online) void refreshPmPendingCache();
+    // Same for which AHUs are switched ON (2026-12-01): the offline scan refuses
+    // a filter of an ON AHU from this copy (lib/ahu-running-cache.ts).
+    if (online) void refreshAhuRunningCache();
   }, [online]);
   // Issue #5 fix (2026-05-18): home/status tile counters were rendering
   // stale state-counts (e.g. Wash In: 1 even after the filter advanced to
@@ -1120,8 +1131,8 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
    */
   const handleSubmitQueue = async (opts: { replay?: boolean } = {}) => {
     // Dry In multi-select (2026-09-04): only the ticked rows are submitted.
-    const batchQueue = scanQueue.filter(q => selectedQueueIds.has(q.filterId));
-    if (batchQueue.length === 0 || !activeStage || loading) return;
+    const tickedQueue = scanQueue.filter(q => selectedQueueIds.has(q.filterId));
+    if (tickedQueue.length === 0 || !activeStage || loading) return;
     // One remark per submit, applied to every filter (mandatory, 2026-12-01).
     // The Submit button is disabled without it; this is the backstop.
     if (!opts.replay) {
@@ -1133,6 +1144,22 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
     }
     setLoading(true); setError(''); setSuccess('');
     setInterlock(null);
+    // "AHU is ON" (2026-12-01): a filter of an ON AHU is not submitted at all.
+    // Online the map is re-read first (one small GET), so a batch is not refused
+    // whole by the server for one such filter; offline the cached copy decides,
+    // because there is no 409 to react to. Those rows stay in the queue,
+    // unticked, and the popup names their AHUs.
+    let runningByFilter = new Map<string, { id: string; name: string }>();
+    try {
+      if (online) await refreshAhuRunningCache();
+      runningByFilter = await getCachedRunningAhusForFilters(tickedQueue.map(q => q.filterId));
+    } catch { /* an unreadable cache never blocks; the server still judges online */ }
+    const batchQueue = tickedQueue.filter(q => !runningByFilter.has(q.filterId));
+    if (runningByFilter.size > 0) {
+      announceAhuRunning({ ahus: distinctAhus(runningByFilter), offline: !online });
+      setSelectedQueueIds(prev => new Set([...prev].filter(id => !runningByFilter.has(id))));
+      if (batchQueue.length === 0) { setLoading(false); return; }
+    }
     // OQ-02: the first filter of this submit held by the stage interlock — the
     // banner explains it; every held filter also gets its own failure line.
     let interlockHit: StageInterlockState | null = null;
@@ -1146,6 +1173,9 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
     // Rows this submit holds back (another readings call, 2026-10-22): skipped,
     // unticked, named, and kept in the queue for their own submit.
     const heldBack = new Set<string>();
+    // The filters of ON AHUs (above) are held back too, so the post-submit clear
+    // keeps their rows: they were never part of this submit.
+    for (const id of runningByFilter.keys()) heldBack.add(id);
     const holdBack = (left: LeftItem[]) => {
       if (left.length === 0) return;
       for (const l of left) { heldBack.add(l.item.filterId); submittedIds.delete(l.item.filterId); }
@@ -1476,8 +1506,11 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
           });
           // PM-due (server's isPmDue + pmReasonKey, kept in the cached state):
           // the first filter decides for the batch, as on the desktop page.
-          const pmDue = !!(cachedState.isPmDue && cachedState.pmReasonKey);
-          setSelectedReason(pmDue ? cachedState.pmReasonKey : '');
+          // A My Tasks FCR task (initialReasonKey) chooses its own reason instead.
+          const taskReason = initialReasonKey && cleaningReasons.some((r: any) => r.key === initialReasonKey && r.isActive !== false)
+            ? initialReasonKey : null;
+          const pmDue = !taskReason && !!(cachedState.isPmDue && cachedState.pmReasonKey);
+          setSelectedReason(taskReason ?? (pmDue ? cachedState.pmReasonKey : ''));
           setPmReasonDue(pmDue);
           setJustification('');
           // Drop the queue — the reason dialog (carrying remainingBatch)
@@ -2026,7 +2059,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
         setError('Re-authentication required — please enter your password and re-submit the batch.');
       } else if (errCode === 'OFFLINE_CACHE_RECOMPUTE_FAILED') {
         setError(`Offline state recompute failed: ${e?.message ?? 'unknown'}. Re-scan to refresh the cache before continuing.`);
-      } else {
+      } else if (!isAhuRunningError(e)) { // the AHU-is-ON popup already says it
         setError(e?.message ?? 'Batch submission failed');
       }
     } finally {
@@ -2373,7 +2406,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
           core.dispatch({ type: 'close' }); // no checklist → close the reason dialog
         }
       } catch (e: any) {
-        setError(e?.message ?? 'Failed to start cycles');
+        if (!isAhuRunningError(e)) setError(e?.message ?? 'Failed to start cycles'); // AHU is ON: the popup says it
         core.dispatch({ type: 'close' });
       }
       setLoading(false);
@@ -2428,7 +2461,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
           setBlockChangeReason('');
           return;
         }
-        setError(e?.message ?? 'Failed');
+        if (!isAhuRunningError(e)) setError(e?.message ?? 'Failed'); // AHU is ON: the popup says it
       },
       // A dismissed password prompt is not an error (D-OPS-8): nothing started,
       // the reason dialog stays for another try.
@@ -2725,7 +2758,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
             } else {
               // The dialog and its start payload are kept: fix the cause and
               // Submit again, and it is still a cycle START.
-              setError(`${equipFiltName}: ${e?.message ?? 'The cleaning cycle could not be started.'}`);
+              if (!isAhuRunningError(e)) setError(`${equipFiltName}: ${e?.message ?? 'The cleaning cycle could not be started.'}`); // AHU is ON: the popup says it
             }
             setLoading(false);
             return;
@@ -2959,7 +2992,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
         setLoading(false);
         return;
       }
-      setError(e.message ?? 'Failed');
+      if (!isAhuRunningError(e)) setError(e.message ?? 'Failed'); // AHU is ON: the popup says it
     }
     setLoading(false);
   };
@@ -3193,7 +3226,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
         setSuccess(`${single ? answered[0].filterName : `${entered} filter(s)`} → ${ctx.stage.replace(/_/g, ' ')}${queued ? ' (queued)' : ''}`);
       }
     }, {
-      onError: (e: any) => setError(e?.message ?? 'Failed'),
+      onError: (e: any) => { if (!isAhuRunningError(e)) setError(e?.message ?? 'Failed'); }, // AHU is ON: the popup says it
       // A dismissed password prompt writes nothing: the dialog stays, answers kept.
       onCancel: () => setLoading(false),
     });
@@ -3493,7 +3526,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
         throw e;
       }
     }, {
-      onError: (e: any) => setError(e?.message ?? 'Failed'),
+      onError: (e: any) => { if (!isAhuRunningError(e)) setError(e?.message ?? 'Failed'); }, // AHU is ON: the popup says it
       // A dismissed password prompt is not an error (D-OPS-8): nothing was
       // submitted, the checklist stays open with its answers.
       onCancel: () => setLoading(false),
