@@ -79,7 +79,7 @@ describe('filter status is lifecycle-owned (P5-01)', () => {
   });
 
   it('generic edit cannot set a retired filter back to Active', async () => {
-    const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${retiredId}`, headers: headers(), payload: { status: 'Active' } });
+    const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${retiredId}`, headers: headers(), payload: { status: 'Active', reason: 'qa p5-01 edit' } });
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toBe('FILTER_STATUS_LIFECYCLE_OWNED');
     expect(await statusOf(retiredId)).toMatchObject({ status: 'Retired', isActive: false });
@@ -93,29 +93,29 @@ describe('filter status is lifecycle-owned (P5-01)', () => {
   });
 
   it('an active filter cannot be marked Retired by an edit (retire() owns that)', async () => {
-    const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${activeId}`, headers: headers(), payload: { status: 'Retired' } });
+    const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${activeId}`, headers: headers(), payload: { status: 'Retired', reason: 'qa p5-01 edit' } });
     expect(res.statusCode).toBe(409);
     expect(await statusOf(activeId)).toMatchObject({ status: 'Active', isActive: true });
   });
 
   it('a retired filter cannot be edited on either edit path', async () => {
-    const generic = await app.inject({ method: 'PUT', url: `/api/assets/instances/${retiredId}`, headers: headers(), payload: { name: `${PREFIX}-RENAMED` } });
+    const generic = await app.inject({ method: 'PUT', url: `/api/assets/instances/${retiredId}`, headers: headers(), payload: { name: `${PREFIX}-RENAMED`, reason: 'qa p5-01 edit' } });
     expect(generic.statusCode).toBe(409);
     expect(generic.json().error).toBe('FILTER_INACTIVE');
-    const typed = await app.inject({ method: 'PUT', url: `/api/hierarchy/filters/${retiredId}`, headers: headers(), payload: { name: `${PREFIX}-RENAMED` } });
+    const typed = await app.inject({ method: 'PUT', url: `/api/hierarchy/filters/${retiredId}`, headers: headers(), payload: { name: `${PREFIX}-RENAMED`, reason: 'qa p5-01 edit' } });
     expect(typed.statusCode).toBe(409);
     expect(typed.json().error).toBe('FILTER_INACTIVE');
     expect((await statusOf(retiredId))?.name).toBe(`${PREFIX}-RETIRED`);
   });
 
   it('unchanged behaviour: an active filter still renames, and sending its own status is a no-op', async () => {
-    const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${activeId}`, headers: headers(), payload: { name: `${PREFIX}-ACTIVE2`, status: 'Active' } });
+    const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${activeId}`, headers: headers(), payload: { name: `${PREFIX}-ACTIVE2`, status: 'Active', reason: 'qa p5-01 edit' } });
     expect(res.statusCode).toBe(200);
     expect(await statusOf(activeId)).toMatchObject({ name: `${PREFIX}-ACTIVE2`, status: 'Active', isActive: true });
   });
 
   it('P4-09: an unknown filter on PUT /api/hierarchy/filters/:id is 404, not 400', async () => {
-    const res = await app.inject({ method: 'PUT', url: `/api/hierarchy/filters/${randomUUID()}`, headers: headers(), payload: { name: 'nope' } });
+    const res = await app.inject({ method: 'PUT', url: `/api/hierarchy/filters/${randomUUID()}`, headers: headers(), payload: { name: 'nope', reason: 'qa p5-01 edit' } });
     expect(res.statusCode).toBe(404);
   });
 });

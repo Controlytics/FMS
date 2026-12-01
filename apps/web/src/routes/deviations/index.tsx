@@ -167,7 +167,13 @@ export function DeviationsPage() {
   const rows = data?.data ?? [];
   const total = data?.total ?? 0;
 
-  const HEAD = ['Deviation #', 'AHU', 'Filters', 'Scheduled', 'Overdue', 'Status', 'Acknowledged By', 'Completed By', 'Completed', 'Delay'];
+  // A dedicated Reason column (2026-12-01): a deviation closed without the PM —
+  // moved to another date or written off — carried its reason in the Completed
+  // cell, and nowhere for any other closure. The PDF (A4 portrait, measured
+  // widths below) makes room by putting who completed it and when in ONE cell;
+  // the Excel keeps both columns.
+  const HEAD = ['Deviation #', 'AHU', 'Filters', 'Scheduled', 'Overdue', 'Status', 'Acknowledged By', 'Completed', 'Delay', 'Reason'];
+  const HEAD_XLSX = ['Deviation #', 'AHU', 'Filters', 'Scheduled', 'Overdue', 'Status', 'Acknowledged By', 'Completed By', 'Completed', 'Delay', 'Reason'];
 
   /**
    * Scheduled date + the tolerance window it may be met in, e.g.
@@ -214,7 +220,7 @@ export function DeviationsPage() {
   // Fetch every page for the current status tab, filter by the selected period,
   // and build the export rows. Shared by the PDF + Excel export. Returns null
   // (and surfaces a message) when there's nothing to export.
-  const buildDeviationsExport = async (): Promise<{ body: string[][]; period: string; total: number } | null> => {
+  const buildDeviationsExport = async (): Promise<{ body: string[][]; xlsxBody: string[][]; period: string; total: number } | null> => {
     const all: DeviationRow[] = [];
     let p = 1;
     let totalPages = 1;
@@ -239,21 +245,37 @@ export function DeviationsPage() {
     const period = fromDate || toDate
       ? `${fromDate ? formatDate(fromDate) : 'Start'} to ${toDate ? formatDate(toDate) : 'Now'}`
       : 'All Time';
-    const body = filtered.map(d => [
-      d.deviationNumber, d.ahuName, String(d.filterCount),
-      // Three deliberate lines. One combined string needs ~27mm and the column
-      // holds ~20mm, so autoTable would break it wherever it ran out.
-      `${formatDate(d.scheduledDate)}\n${toleranceLabel(d)}\n${windowRange(d)}`,
-      overdueText(d),
-      STATUS_META[d.status].label, d.acknowledgedByName ?? '-',
-      // A visit moved or written off has no completer: those two cells carry how
-      // it closed instead. Words chosen to fit at 7.5pt without splitting one
+    // The cells both formats share; who completed it and when stay apart here.
+    const cells = (d: DeviationRow) => {
+      // A visit moved or written off has no completer: that cell says how it
+      // closed instead. Words chosen to fit at 7.5pt without splitting one
       // ("Rescheduled" measures 15.3mm against the column's 15mm of text).
-      closedWithoutPm(d) ? (d.closureKind === 'RESCHEDULED' ? 'Date moved' : 'Not performed') : (d.completedByName ?? '-'),
-      closedWithoutPm(d) ? (d.closureReason ?? '-') : (d.completedAt ? formatDateTime(d.completedAt) : '-'),
-      d.delayDays != null ? daysLabel(d.delayDays) : '-',
-    ]);
-    return { body, period, total: filtered.length };
+      const completedBy = closedWithoutPm(d) ? (d.closureKind === 'RESCHEDULED' ? 'Date moved' : 'Not performed') : (d.completedByName ?? '-');
+      const completedAt = !closedWithoutPm(d) && d.completedAt ? formatDateTime(d.completedAt) : '';
+      return {
+        lead: [
+          d.deviationNumber, d.ahuName, String(d.filterCount),
+          // Three deliberate lines. One combined string needs ~27mm and the column
+          // holds ~20mm, so autoTable would break it wherever it ran out.
+          `${formatDate(d.scheduledDate)}\n${toleranceLabel(d)}\n${windowRange(d)}`,
+          overdueText(d),
+          STATUS_META[d.status].label, d.acknowledgedByName ?? '-',
+        ],
+        completedBy, completedAt,
+        delay: d.delayDays != null ? daysLabel(d.delayDays) : '-',
+        reason: d.closureReason?.trim() || '-',
+      };
+    };
+    const body = filtered.map(d => {
+      const c = cells(d);
+      // PDF: who and when in one cell, on two lines.
+      return [...c.lead, c.completedAt ? `${c.completedBy}\n${c.completedAt}` : c.completedBy, c.delay, c.reason];
+    });
+    const xlsxBody = filtered.map(d => {
+      const c = cells(d);
+      return [...c.lead, c.completedBy, c.completedAt || '-', c.delay, c.reason];
+    });
+    return { body, xlsxBody, period, total: filtered.length };
   };
 
   const buildDeviationsReport = async () => {
@@ -297,6 +319,10 @@ export function DeviationsPage() {
       // back to landscape would allow 9pt like the other reports; portrait was
       // the operator's explicit choice, and this is what it costs.
       fontSize: 7.5,
+      // 2026-12-01: "Completed By" + "Completed" (20 + 20) became one 22mm
+      // "Completed" cell (who, then the date with its time below), and the 18mm
+      // freed plus the 2mm spare went to the new Reason column, whose free text
+      // wraps between words. Still 181.
       columnStyles: {
         0: { cellWidth: 20 },  // Deviation # — "DEV-000142"
         1: { cellWidth: 16 },  // AHU — "AHU-024"
@@ -305,9 +331,9 @@ export function DeviationsPage() {
         4: { cellWidth: 17 },  // Overdue — "62 days delay" wraps between words
         5: { cellWidth: 14 },  // Status — "Closed"
         6: { cellWidth: 25 },  // Acknowledged By — breaks after "Acknowledged"
-        7: { cellWidth: 20 },  // Completed By — breaks after "Completed"
-        8: { cellWidth: 20 },  // Completed — a whole date; time wraps below it
-        9: { cellWidth: 13 },  // Delay
+        7: { cellWidth: 22 },  // Completed — who, then a whole date; time wraps below it
+        8: { cellWidth: 13 },  // Delay
+        9: { cellWidth: 20 },  // Reason — free text, wraps between words
       },
     });
     return { report, count: r.body.length };
@@ -334,7 +360,7 @@ export function DeviationsPage() {
       const r = await buildDeviationsExport();
       if (!r) return;
       await requireExportReauth(reauth, { reportType: 'Deviations', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
-      exportToExcel({ filename: `deviations-${new Date().toISOString().slice(0, 10)}`, sheetName: 'Deviations', head: HEAD, rows: r.body });
+      exportToExcel({ filename: `deviations-${new Date().toISOString().slice(0, 10)}`, sheetName: 'Deviations', head: HEAD_XLSX, rows: r.xlsxBody });
     } catch (e: any) {
       if (isReauthCancelled(e)) return; // operator dismissed the password dialog — no export
       setDownloadMsg(e?.message ?? 'Failed to generate the report.');

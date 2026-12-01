@@ -116,10 +116,10 @@ describe('workflow on — creation lands in PENDING_REVIEW, attributed', () => {
   });
 
   it('a pending filter cannot be operated or tagged', async () => {
-    const tagRes = await sa.call('POST', '/api/assets/identifiers', { body: { assetId: typed, identifierType: 'RFID', identifierValue: `${own.tag}T` } });
+    const tagRes = await sa.call('POST', '/api/assets/identifiers', { body: { assetId: typed, identifierType: 'RFID', identifierValue: `${own.tag}T`, reason: 'initial tagging' } });
     expect(tagRes.status).toBe(409);
     expect(tagRes.body.error).toBe('FILTER_NOT_APPROVED');
-    const move = await sa.call('PATCH', `/api/assets/instances/${typed}/lifecycle-state`, { body: { lifecycleState: 'INSTALLED', remarks: 'x' }, pw: PASSWORD });
+    const move = await sa.call('PATCH', `/api/assets/instances/${typed}/lifecycle-state`, { body: { lifecycleState: 'INSTALLED', remarks: 'fitted' }, pw: PASSWORD });
     expect(move.status).toBe(409);
   });
 });
@@ -148,7 +148,7 @@ describe('workflow on — each step is decided by its configured role', () => {
   it('a rejection is decided by the role of the step the filter is at; SUPER_ADMIN may reject at any step', async () => {
     const atReview = await up.call('POST', '/api/hierarchy/filters', { body: { name: own.n('RJ-1'), ahuId } });
     const id1 = atReview.body.data.id;
-    const byApprover = await ap.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id1], remarks: 'no' } });
+    const byApprover = await ap.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id1], remarks: 'not ok' } });
     expect(byApprover.status).toBe(403);
     expect(byApprover.body).toMatchObject({
       error: 'FORBIDDEN_ROLE',
@@ -160,7 +160,7 @@ describe('workflow on — each step is decided by its configured role', () => {
     const atApproval = await up.call('POST', '/api/hierarchy/filters', { body: { name: own.n('RJ-2'), ahuId } });
     const id2 = atApproval.body.data.id;
     await rv.call('POST', '/api/assets/instances/review', { body: { filterIds: [id2], remarks: 'checked' } });
-    const reviewerAtApproval = await rv.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id2], remarks: 'no' } });
+    const reviewerAtApproval = await rv.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id2], remarks: 'not ok' } });
     expect(reviewerAtApproval.status).toBe(403);
     expect(reviewerAtApproval.body.message).toBe(`You cannot reject "${own.n('RJ-2')}" at its current step: approval is decided by role "${ap.role}".`);
     const bySa = await sa.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id2, generic], remarks: 'admin cleanup' } });
@@ -168,10 +168,10 @@ describe('workflow on — each step is decided by its configured role', () => {
     expect(bySa.body.rejected).toBe(2);
 
     // Only the upload role may re-submit.
-    const notUp = await rv.call('POST', `/api/assets/instances/${id1}/resubmit`);
+    const notUp = await rv.call('POST', `/api/assets/instances/${id1}/resubmit`, { body: { reason: 'size corrected' } });
     expect(notUp.status).toBe(403);
     expect(notUp.body.message).toBe(`Only users with role "${up.role}" can re-submit filters`);
-    const resubmit = await up.call('POST', `/api/assets/instances/${id1}/resubmit`);
+    const resubmit = await up.call('POST', `/api/assets/instances/${id1}/resubmit`, { body: { reason: 'size corrected' } });
     expect(resubmit.status).toBe(200);
     expect((await stateOf(id1))!.approvalStatus).toBe('PENDING_REVIEW');
   });
@@ -180,7 +180,7 @@ describe('workflow on — each step is decided by its configured role', () => {
     wf.current = { ...wf.current, reviewRole: '' };
     const created = await up.call('POST', '/api/hierarchy/filters', { body: { name: own.n('RJ-3'), ahuId } });
     const id = created.body.data.id;
-    const byReviewer = await rv.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id], remarks: 'no' } });
+    const byReviewer = await rv.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id], remarks: 'not ok' } });
     expect(byReviewer.status).toBe(403);
     expect(byReviewer.body.message).toContain(`review is decided by role "${ap.role}"`);
     const byApprover = await ap.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id], remarks: 'not needed' } });
@@ -219,7 +219,7 @@ describe('workflow on — a Super Admin\'s own filter is approved at once, recor
     const created = await up.call('POST', '/api/hierarchy/filters', { body: { name: own.n('SA-RJ'), ahuId } });
     const id = created.body.data.id;
     expect((await sa.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id], remarks: 'wrong size' } })).status).toBe(200);
-    const res = await sa.call('POST', `/api/assets/instances/${id}/resubmit`);
+    const res = await sa.call('POST', `/api/assets/instances/${id}/resubmit`, { body: { reason: 'size corrected' } });
     expect(res.status).toBe(200);
     expect((await stateOf(id))!.approvalStatus).toBe('APPROVED');
     const [a] = await auditFor(id, 'FILTER_RESUBMITTED');
@@ -277,7 +277,7 @@ describe('QNNs for the filter workflow', () => {
     const rejected = await rv.call('POST', '/api/assets/instances/reject', { body: { filterIds: [id], remarks: 'wrong size' } });
     expect(rejected.status).toBe(200);
     expect((await qnnOf(id, 'REJECT')).row).toMatchObject({ qnn: rejected.body.qnns[0], message: `Filter ${own.n('Q-RJ')} rejected at review. Reason: wrong size.` });
-    const res = await up.call('POST', `/api/assets/instances/${id}/resubmit`);
+    const res = await up.call('POST', `/api/assets/instances/${id}/resubmit`, { body: { reason: 'size corrected' } });
     const s = await qnnOf(id, 'RESUBMIT');
     expect(s.row).toMatchObject({ qnn: res.body.qnn, message: `Filter ${own.n('Q-RJ')} resubmitted. Waiting for review.` });
     expect(s.note).toMatchObject({ forRole: rv.role });

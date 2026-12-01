@@ -109,18 +109,18 @@ describe('Report Reviews — queue', () => {
     // SUPER_ADMIN filtered out; an empty displayName falls back to the role name
     expect(options).toEqual(['Select a role…', 'Quality Assurance', 'MANAGER']);
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
-    expect(await screen.findByText('Approver required')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
-    expect(api.calls('POST', '/api/report-reviews/rr-1/review')).toHaveLength(0);
-
+    // 2026-12-01: no toast-only checks — Confirm waits for the approver role AND
+    // the remarks (an approval says why, like a rejection: 3+ once trimmed).
+    const confirm = within(dialog).getByRole('button', { name: 'Confirm' });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(within(dialog).getByPlaceholderText('Reason for approval (required)'), { target: { value: '  looks complete  ' } });
+    expect(confirm).toBeDisabled(); // still no approver role
     fireEvent.change(select, { target: { value: 'QA' } });
-    // an approval says why, like a rejection (2026-10-22): no remarks, no request
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
-    expect(await screen.findByText('Remarks required')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    fireEvent.change(within(dialog).getByPlaceholderText('Reason for approval (required)'), { target: { value: '  ab  ' } });
+    expect(confirm).toBeDisabled(); // remarks too short once trimmed
     expect(api.calls('POST', '/api/report-reviews/rr-1/review')).toHaveLength(0);
     fireEvent.change(within(dialog).getByPlaceholderText('Reason for approval (required)'), { target: { value: '  looks complete  ' } });
+    expect(confirm).toBeEnabled();
     const before = api.calls('GET', '/api/report-reviews/queue').length;
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
 
@@ -144,9 +144,9 @@ describe('Report Reviews — queue', () => {
     expect(screen.queryByRole('combobox')).toBeNull();
     const remarks = screen.getByPlaceholderText('Reason for rejection (required)');
     fireEvent.change(remarks, { target: { value: 'no' } });
-    fireEvent.click(screen.getAllByRole('button', { name: 'Reject' }).at(-1)!);
-    expect(await screen.findByText('Remarks required')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    // 2026-12-01: the button waits for 3 characters (no toast after the click).
+    expect(screen.getAllByRole('button', { name: 'Reject' }).at(-1)!).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
     expect(api.calls('POST', '/api/report-reviews/rr-1/review')).toHaveLength(0);
 
     fireEvent.change(remarks, { target: { value: 'Wrong block' } });
@@ -166,11 +166,10 @@ describe('Report Reviews — queue', () => {
     expect(screen.getByText('Approve report')).toBeInTheDocument();
     const remarks = screen.getByLabelText(/^Remarks/);
     expect(remarks).toHaveAttribute('placeholder', 'Reason for approval (required)');
-    for (const value of ['', ' ok ']) {
+    // 2026-12-01: Confirm stays disabled until the remarks have 3 characters once trimmed.
+    for (const value of ['', ' ok ', '      ']) {
       fireEvent.change(remarks, { target: { value } });
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
-      expect(await screen.findByText('Remarks required')).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled();
     }
     expect(api.calls('POST', '/api/report-reviews/rr-2/approve')).toHaveLength(0);
     fireEvent.change(remarks, { target: { value: '  Readings verified  ' } });
@@ -293,9 +292,10 @@ describe('Report Reviews — All Reports', () => {
     expect(screen.getByText('Approved')).toBeInTheDocument();
     expect(screen.getAllByText('Rejected')).toHaveLength(2);
     expect(screen.getByText('ARCHIVED')).toBeInTheDocument(); // unknown status shown raw
-    // approval remark wins over the review remark; review remark when that is all there is
+    // Every decision's remarks are shown (2026-12-01): the review remark too, not
+    // only the one the approval stage wrote.
     expect(screen.getByText('bad numbers')).toBeInTheDocument();
-    expect(screen.queryByText('ok at review')).toBeNull();
+    expect(screen.getByText('ok at review')).toBeInTheDocument();
     expect(screen.getByText('missing sign')).toBeInTheDocument();
     expect(screen.getByText('boss')).toBeInTheDocument();
 
@@ -357,7 +357,7 @@ describe('Report Reviews — accessibility + console', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review' }));
     const dlg = await screen.findByRole('dialog', { name: 'Review report' });
     expect(dlg).toHaveAttribute('aria-modal', 'true');
-    expect(within(dlg).getByLabelText('Send to (approver role)')).toHaveDisplayValue('Select a role…');
+    expect(within(dlg).getByLabelText(/^Send to \(approver role\)/)).toHaveDisplayValue('Select a role…'); // label carries a red * (2026-12-01)
     expect(within(dlg).getByLabelText(/^Remarks/)).toHaveAttribute('placeholder', 'Reason for approval (required)');
     expectAllControlsNamed();
     expect(unlabeledControls()).toEqual({ none: [], placeholderOnly: [] });

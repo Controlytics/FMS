@@ -69,21 +69,39 @@ describe('OverdueAckDialog — OQ-06', () => {
   beforeEach(() => postWithReauth.mockReset());
   const task = { ahuName: 'AHU-07', totalFilters: 4, deviation: { deviationId: 'dev-1', deviationNumber: 'DEV-0001', overdueDays: 3 } };
 
-  it('posts the password to the acknowledge endpoint, then continues', async () => {
+  it('posts the reason (trimmed) and the password to the acknowledge endpoint, then continues', async () => {
     postWithReauth.mockResolvedValueOnce({ ok: true });
     const onAck = vi.fn();
     render(<OverdueAckDialog task={task} canConfirm onCancel={() => {}} onAcknowledged={onAck} />);
     expect(screen.getByText(/overdue by/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: '  shutdown overran  ' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Secret@1' } });
     fireEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
     await waitFor(() => expect(onAck).toHaveBeenCalled());
-    expect(postWithReauth).toHaveBeenCalledWith('/api/pm-schedules/deviations/dev-1/acknowledge', {}, 'Secret@1');
+    expect(postWithReauth).toHaveBeenCalledWith('/api/pm-schedules/deviations/dev-1/acknowledge', { reason: 'shutdown overran' }, 'Secret@1');
+  });
+
+  // 2026-12-01: the reason is mandatory (>= 3 once trimmed); the button and the
+  // Enter key both wait for it, never a toast after the click.
+  it('Confirm stays disabled until the reason has 3 characters (trimmed) AND a password is typed', () => {
+    render(<OverdueAckDialog task={task} canConfirm onCancel={() => {}} onAcknowledged={() => {}} />);
+    const confirm = screen.getByRole('button', { name: /confirm & continue/i });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Secret@1' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: '  ab  ' } });
+    expect(confirm).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText('Password'), { key: 'Enter' });
+    expect(postWithReauth).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'abc' } });
+    expect(confirm).toBeEnabled();
   });
 
   it('a wrong password keeps the dialog open and does not continue', async () => {
     postWithReauth.mockRejectedValueOnce({ error: 'REAUTH_FAILED' });
     const onAck = vi.fn();
     render(<OverdueAckDialog task={task} canConfirm onCancel={() => {}} onAcknowledged={onAck} />);
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'shutdown overran' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'nope' } });
     fireEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
     await waitFor(() => expect(screen.getByText(/incorrect password/i)).toBeInTheDocument());

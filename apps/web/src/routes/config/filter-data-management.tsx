@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { ALL_ROWS } from '@/lib/page-size';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient } from '../../lib/api-client';
@@ -39,7 +39,8 @@ function getCycleDuration(cycle: any) {
 
 // Alarm helpers + Alarms tab removed 2026-05-17 (alarm subsystem retired).
 
-import { getAuditStatus, isRedacted, canRedactRecord, AUDIT_META_ACTIONS } from '../audit/audit-helpers';
+import { getAuditStatus, getAuditSummary, isRedacted, canRedactRecord, AUDIT_META_ACTIONS } from '../audit/audit-helpers';
+import { getDefaultTemplates } from '@digilog/shared';
 import { DateRangeFilter } from '@/components/ui/date-range-filter';
 import { Pagination, formatListTotal } from '@/components/ui/pagination';
 import { Input } from '@/components/ui/input';
@@ -51,7 +52,7 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 // attempt that counts, i.e. the latest entry into the stage (D03-08). This page
 // carried a copy that read the FIRST transition, so a stage rejected at approval
 // and redone showed the rejected attempt here as well.
-import { transitionEndpoints, phaseSuffix, getStageInfo } from '@/lib/cleaning-cycle-report';
+import { transitionEndpoints, phaseSuffix, getStageInfo, cycleJustificationText, cycleTerminationText } from '@/lib/cleaning-cycle-report';
 import { ReasonBox, reasonOk } from '@/components/ui/reason-box';
 import { pmWindowPhase } from '@/lib/pm-window';
 
@@ -220,6 +221,8 @@ function Field(props: {
 interface RetiredFilter {
   id: string; name: string; updatedAt: string; filterSet: string | null; attributes: any;
   preRetireParentId: string | null; preRetireParentName: string | null;
+  // From the FILTER_RETIRED / FILTER_REPLACED audit row (GET /api/filters/retirements).
+  remarks?: string | null;
 }
 
 interface ReplacementRecord {
@@ -700,11 +703,16 @@ export function FilterDataManagementPage() {
     return `/api/audit?${q.toString()}`;
   })() : null);
   const enrichedAudit: any[] = (auditEnriched.data as any)?.data ?? [];
+  // The Description the /audit page shows, from the SAME templates (the saved
+  // overrides over the defaults), and the row's reason column (2026-12-01).
+  const auditTemplatesData = useSWR<Record<string, string>>(tab === 'audit-trail' ? '/api/config/audit-templates/current' : null);
+  const auditTemplates = useMemo(() => auditTemplatesData.data ?? getDefaultTemplates(), [auditTemplatesData.data]);
   const filteredEnrichedAudit = enrichedAudit.filter(a => !search ||
     (a.action ?? '').toLowerCase().includes(search.toLowerCase()) ||
     (a.userId ?? '').toLowerCase().includes(search.toLowerCase()) ||
     (a.userName ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (a.targetType ?? '').toLowerCase().includes(search.toLowerCase()));
+    (a.targetType ?? '').toLowerCase().includes(search.toLowerCase()) ||
+    (a.reason ?? '').toLowerCase().includes(search.toLowerCase()));
 
   const notificationsEnriched = useSWR<any>(tab === 'notifications' ? `/api/super-admin/data/notifications?${listParams({ type: kindFilter })}` : null);
   const enrichedNotifications: any[] = (notificationsEnriched.data as any)?.data ?? [];
@@ -1542,6 +1550,7 @@ export function FilterDataManagementPage() {
                   <th className="h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap text-left">Original Parent</th>
                   <th className="h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap text-left">Filter Set</th>
                   <th className="h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap text-left">Retired At</th>
+                  <th className="h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap text-left">Remarks</th>
                   <th className="h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap text-right">Actions</th>
                 </tr>
               </thead>
@@ -1594,6 +1603,11 @@ export function FilterDataManagementPage() {
                         ) : (
                           <span className="text-slate-400">{formatDateTime(r.updatedAt)}</span>
                         )}
+                      </td>
+                      {/* The retire / replace remarks (2026-12-01), in full. Edited on
+                          the Retirement List page; this tab only shows them. */}
+                      <td className="px-4 py-2.5 text-[12px] text-slate-600 min-w-[12rem] max-w-md whitespace-pre-wrap break-words" data-testid="fdm-retirement-remarks">
+                        {r.remarks?.trim() ? r.remarks : <span className="text-slate-300 text-[12px]">--</span>}
                       </td>
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-1.5 justify-end">
@@ -1767,7 +1781,7 @@ export function FilterDataManagementPage() {
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10">
                 <tr className="bg-slate-50 border-b border-slate-200">
-                  {['S.No', 'Filter', 'Micron Size', 'Air Pressure', 'RO Water', 'Wash In', 'Wash Out', 'Wash By', 'Dryer Temp', 'Dry In', 'Dry Out', 'Dry By', 'Duration', 'Status', 'Actions'].map((h, i) => (
+                  {['S.No', 'Filter', 'Micron Size', 'Air Pressure', 'RO Water', 'Wash In', 'Wash Out', 'Wash By', 'Dryer Temp', 'Dry In', 'Dry Out', 'Dry By', 'Duration', 'Status', 'Justification', 'Termination Reason', 'Actions'].map((h, i) => (
                     <th key={i} className={`h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap bg-slate-50 ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>
                   ))}
                 </tr>
@@ -1802,6 +1816,10 @@ export function FilterDataManagementPage() {
                       <td className="px-4 py-2.5">
                         <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${sc.bg} ${sc.text} border ${sc.border}`}>{sc.label}</span>
                       </td>
+                      {/* Start justification + why the cycle ended (2026-12-01), as on the
+                          Cleaning Record. Edited in the row's Edit dialog (record data, D3). */}
+                      <td className="px-4 py-2.5 text-[12px] text-slate-600 min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{cycleJustificationText(c) || '-'}</td>
+                      <td className="px-4 py-2.5 text-[12px] text-slate-600 min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{cycleTerminationText(c) || '-'}</td>
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-1 justify-end">
                           <button
@@ -1940,6 +1958,19 @@ export function FilterDataManagementPage() {
                         {entry.notes && <div className="italic">"{entry.notes}"</div>}
                       </div>
                     )}
+                    {/* Review and approval remarks as separate lines (2026-12-01; an
+                        approval used to hide the review), plus a written-off visit's
+                        reason and a late visit's reason. In full, wrapped. */}
+                    {(entry.reviewRemarks || entry.approvalRemarks || entry.skipReason || entry.lateReason || entry.reviewedByName || entry.rejectedByName) && (
+                      <div className="mt-2 pt-2 border-t border-slate-200 text-xs text-slate-500 space-y-0.5 break-words" data-testid="pm-entry-remarks">
+                        {entry.reviewedByName && <div>Reviewed by: <span className="text-slate-600">{entry.reviewedByName}</span></div>}
+                        {entry.reviewRemarks && <div>Review remarks: <span className="text-slate-700 whitespace-pre-wrap">{entry.reviewRemarks}</span></div>}
+                        {entry.approvalRemarks && <div>{entry.approvalStatus === 'REJECTED' ? 'Rejection remarks' : 'Approval remarks'}: <span className="text-slate-700 whitespace-pre-wrap">{entry.approvalRemarks}</span></div>}
+                        {entry.rejectedByName && <div>Rejected by: <span className="text-slate-600">{entry.rejectedByName}</span>{entry.rejectionStage ? <span className="text-slate-400"> (at {String(entry.rejectionStage).toLowerCase()})</span> : null}</div>}
+                        {entry.skipReason && <div className="text-amber-700">Not performed — reason: <span className="whitespace-pre-wrap">{entry.skipReason}</span>{entry.skippedByName ? <span className="text-amber-600"> ({entry.skippedByName})</span> : null}</div>}
+                        {entry.lateReason && <div>Late reason: <span className="text-slate-700 whitespace-pre-wrap">{entry.lateReason}</span></div>}
+                      </div>
+                    )}
                     <div className="mt-3 pt-2 border-t border-slate-100 flex items-center gap-2 justify-end opacity-60 group-hover:opacity-100 transition-opacity transition-opacity">
                       <button onClick={() => openRowEdit(entry, 'pm-entry', `${PM_MONTHS[(entry.month ?? 1) - 1]} ${entry.plannedDate ? new Date(entry.plannedDate).getFullYear() : ''}`)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-slate-500 text-[11px] font-medium rounded-lg hover:bg-slate-100">
@@ -1969,7 +2000,7 @@ export function FilterDataManagementPage() {
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10">
                 <tr className="bg-slate-50 border-b border-slate-200">
-                  {['Timestamp', 'Action', 'Performed By', 'Target', 'Status', 'Actions'].map((h, i) => (
+                  {['Timestamp', 'Action', 'Performed By', 'Target', 'Status', 'Description', 'Reason', 'Actions'].map((h, i) => (
                     <th key={i} className={`h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap bg-slate-50 ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>
                   ))}
                 </tr>
@@ -1995,6 +2026,9 @@ export function FilterDataManagementPage() {
                           {status}
                         </span>
                       </td>
+                      {/* What the row says and why (2026-12-01), in full and wrapped. */}
+                      <td className="px-4 py-2.5 text-[12px] text-slate-600 min-w-[14rem] max-w-md whitespace-pre-wrap break-words">{getAuditSummary(a, auditTemplates)}</td>
+                      <td className="px-4 py-2.5 text-[12px] text-slate-600 min-w-[10rem] max-w-xs whitespace-pre-wrap break-words" data-testid="fdm-audit-reason">{a.reason?.trim() ? a.reason : <span className="text-slate-300">-</span>}</td>
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-1 justify-end opacity-60 group-hover:opacity-100 transition-opacity">
                           {/* Not offered where the API refuses them (2026-10-22): a redacted row
@@ -2072,7 +2106,7 @@ export function FilterDataManagementPage() {
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10">
                 <tr className="bg-slate-50 border-b border-slate-200">
-                  {['Requester', 'Type', 'Status', 'Submitted', 'Processed By', 'Actions'].map((h, i) => (
+                  {['Requester', 'Type', 'Status', 'Submitted', 'Processed By', 'Request Remarks', 'Decision Remarks', 'Actions'].map((h, i) => (
                     <th key={i} className={`h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap bg-slate-50 ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>
                   ))}
                 </tr>
@@ -2095,6 +2129,9 @@ export function FilterDataManagementPage() {
                       </td>
                       <td className="px-4 py-2.5 text-[12px] text-slate-600 whitespace-nowrap tabular-nums">{formatDateTime(req.requestedAt)}</td>
                       <td className="px-4 py-2.5 text-[12px] text-slate-500">{req.processedByName ?? req.processedBy ?? '-'}</td>
+                      {/* The requester's reason and the approver's remarks (2026-12-01), in full. */}
+                      <td className="px-4 py-2.5 text-[12px] text-slate-600 min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{req.remarks?.trim() ? req.remarks : <span className="text-slate-300">-</span>}</td>
+                      <td className="px-4 py-2.5 text-[12px] text-slate-600 min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{req.adminRemarks?.trim() ? req.adminRemarks : <span className="text-slate-300">-</span>}</td>
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-1 justify-end">
                           <button onClick={() => openRowEdit(req, 'admin-request', `${typeLabel} - ${req.requesterName}`)}

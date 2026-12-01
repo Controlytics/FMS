@@ -180,13 +180,22 @@ describe('instanceService', () => {
       mockInstanceRepo.findByIdSimple.mockResolvedValue({ id: 'i1', status: 'ACTIVE', name: 'P1' });
       mockInstanceRepo.update.mockResolvedValue({ id: 'i1', status: 'MAINTENANCE', name: 'P1' });
 
-      const result = await instanceService.changeStatus('i1', 'MAINTENANCE', ctx);
+      const result = await instanceService.changeStatus('i1', 'MAINTENANCE', ctx, ' pump swap ');
       expect(result.status).toBe('MAINTENANCE');
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ASSET_STATUS_CHANGED' }));
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'ASSET_STATUS_CHANGED', reason: 'pump swap — Status: "ACTIVE" → "MAINTENANCE"',
+      }));
     });
 
     it('rejects empty status', async () => {
-      await expect(instanceService.changeStatus('i1', '', ctx)).rejects.toThrow('required');
+      await expect(instanceService.changeStatus('i1', '', ctx, 'pump swap')).rejects.toThrow('Status is required');
+    });
+
+    it('refuses missing, blank or short remarks before reading the record (2026-12-01)', async () => {
+      for (const remarks of [undefined, '', '   ', ' ab ']) {
+        await expect(instanceService.changeStatus('i1', 'MAINTENANCE', ctx, remarks)).rejects.toMatchObject({ statusCode: 400, code: 'REMARKS_REQUIRED' });
+      }
+      expect(mockInstanceRepo.findByIdSimple).not.toHaveBeenCalled();
     });
   });
 
@@ -195,7 +204,7 @@ describe('instanceService', () => {
       mockInstanceRepo.findByIdSimple.mockResolvedValue({ id: 'ahu-1', name: 'AHU-01', status: 'ACTIVE', isActive: true });
       mockCollectDescendants.mockResolvedValue(['f-1']);
       mockPrisma.cleaningCycle.findMany.mockResolvedValueOnce([{ cycleCode: 'CC-001', filterId: 'f-1' }]);
-      await expect(instanceService.delete('ahu-1', ctx)).rejects.toMatchObject({ statusCode: 409, code: 'FILTER_CYCLE_IN_PROGRESS' });
+      await expect(instanceService.delete('ahu-1', ctx, { reason: 'decommissioned' })).rejects.toMatchObject({ statusCode: 409, code: 'FILTER_CYCLE_IN_PROGRESS' });
       expect(mockPrisma.cleaningCycle.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { filterId: { in: ['ahu-1', 'f-1'] }, status: 'IN_PROGRESS' } }));
       // nothing was soft-deleted
       expect(mockPrisma.assetInstance.updateMany).not.toHaveBeenCalled();
@@ -205,7 +214,7 @@ describe('instanceService', () => {
       mockInstanceRepo.findByIdSimple.mockResolvedValue({ id: 'i1', name: 'P1', status: 'ACTIVE', isActive: true });
       mockCollectDescendants.mockResolvedValue(['child-1', 'child-2']);
 
-      const count = await instanceService.delete('i1', ctx);
+      const count = await instanceService.delete('i1', ctx, { reason: 'decommissioned' });
       expect(count).toBe(3); // i1 + 2 descendants
 
       // Service runs everything via prisma.$transaction(tx) using direct tx
@@ -253,7 +262,7 @@ describe('instanceService', () => {
         { id: 'ident-2', assetId: 'filter-2', identifierType: 'RFID', identifierValue: 'RFID-BBB' },
       ]);
 
-      await instanceService.delete('ahu-1', ctx);
+      await instanceService.delete('ahu-1', ctx, { reason: 'decommissioned' });
 
       const identCalls = mockAuditLog.mock.calls.filter(([e]) => e.action === 'ASSET_IDENTIFIER_DELETED');
       expect(identCalls).toHaveLength(2);
@@ -284,7 +293,7 @@ describe('instanceService', () => {
       mockCollectDescendants.mockResolvedValue([]);
       mockPrisma.assetIdentifier.findMany.mockResolvedValue([]);
 
-      await instanceService.delete('i1', ctx);
+      await instanceService.delete('i1', ctx, { reason: 'decommissioned' });
 
       expect(mockAuditLog.mock.calls.filter(([e]) => e.action === 'ASSET_IDENTIFIER_DELETED')).toHaveLength(0);
     });

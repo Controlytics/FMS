@@ -32,7 +32,7 @@ const STARTED = new Date();
 
 let app: FastifyInstance;
 let cfg: ConfigOverrides;
-let notifyRole: string, REV: string, APR: string;
+let notifyRole: string, REV: string, APR: string, EDT: string;
 const u: Record<string, { id: string; username: string }> = {};
 const tok: Record<string, string> = {};
 let W1: string, W2: string, w1Id: string, w2Id: string;
@@ -78,7 +78,7 @@ beforeAll(async () => {
   REV = await fx.role('REV', ['PM_READ', 'PM_REVIEW']);
   APR = await fx.role('APR', ['PM_READ', 'PM_APPROVE']);
   const MIX = await fx.role('MIX', ['PM_READ', 'PM_REVIEW', 'PM_APPROVE']);
-  const EDT = await fx.role('EDT', ['PM_READ', 'PM_EDIT_ENTRY', 'PM_RESUBMIT']);
+  EDT = await fx.role('EDT', ['PM_READ', 'PM_EDIT_ENTRY', 'PM_RESUBMIT']);
   const RO = await fx.role('RO', ['PM_READ']);
   for (const [k, role] of [['sa', 'SUPER_ADMIN'], ['sa2', 'SUPER_ADMIN'], ['rev', REV], ['apr', APR], ['mix', MIX], ['edt', EDT], ['ro', RO]] as const) {
     u[k] = await fx.user(k, role);
@@ -113,13 +113,14 @@ describe('re-auth gates on every workflow write', () => {
     ['POST', '/entries/reject', { entryIds: ['00000000-0000-4000-8000-000000000001'], remarks: 'no good' }, 'REJECT_PM_SCHEDULE'],
     // D03-09 / F-42: resubmit / edit refuse an unknown or ineligible entry BEFORE
     // the gate, so these probes use a REAL entry in the right state.
-    ['POST', '/entries/:REJECTED/resubmit', { plannedDate: `${YEAR}-01-01` }, 'RESUBMIT_PM_ENTRY'],
-    ['PUT', '/entries/:APPROVED/edit', { plannedDate: `${YEAR}-01-01` }, 'EDIT_PM_SCHEDULE'],
-    ['PUT', '/entries/00000000-0000-4000-8000-000000000001/review-edit', { plannedDate: `${YEAR}-01-01` }, 'REVIEW_PM_SCHEDULE'],
+    ['POST', '/entries/:REJECTED/resubmit', { reason: 'date moved', plannedDate: `${YEAR}-01-01` }, 'RESUBMIT_PM_ENTRY'],
+    ['PUT', '/entries/:APPROVED/edit', { reason: 'date moved', plannedDate: `${YEAR}-01-01` }, 'EDIT_PM_SCHEDULE'],
+    // review-edit too since 2026-12-01 (it used to sign first).
+    ['PUT', '/entries/:PENDING_REVIEW/review-edit', { reason: 'date moved', plannedDate: `${YEAR}-01-01` }, 'REVIEW_PM_SCHEDULE'],
   ])('%s %s asks for the password (%s)', async (method, url, body, action) => {
     cfg.set('action-reauth', { [action]: ['SUPER_ADMIN'] });
     let path = url;
-    for (const status of ['REJECTED', 'APPROVED']) {
+    for (const status of ['REJECTED', 'APPROVED', 'PENDING_REVIEW']) {
       if (path.includes(`:${status}`)) path = path.replace(`:${status}`, (await entry(s1, status)).id);
     }
     const res = await call(method, path, 'sa', body);
@@ -129,7 +130,7 @@ describe('re-auth gates on every workflow write', () => {
 
   it('with the password, the request reaches the service (here: 404 for an unknown entry)', async () => {
     cfg.set('action-reauth', { RESUBMIT_PM_ENTRY: ['SUPER_ADMIN'] });
-    const res = await call('POST', '/entries/00000000-0000-4000-8000-000000000001/resubmit', 'sa', { plannedDate: `${YEAR}-01-01` }, fx.password);
+    const res = await call('POST', '/entries/00000000-0000-4000-8000-000000000001/resubmit', 'sa', { reason: 'date moved', plannedDate: `${YEAR}-01-01` }, fx.password);
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ error: 'NOT_FOUND' });
   });
@@ -156,7 +157,7 @@ describe('review → approve (workflow ON)', () => {
     expect(approve.json()).toMatchObject({ error: 'FORBIDDEN_ROLE' });
     const reject = await call('POST', '/entries/reject', 'mix', { entryIds: [e.id], remarks: 'not mine' });
     expect(reject.json()).toMatchObject({ error: 'FORBIDDEN_ROLE' });
-    const modify = await call('PUT', `/entries/${e.id}/review-edit`, 'mix', { plannedDate: iso(e.plannedDate) });
+    const modify = await call('PUT', `/entries/${e.id}/review-edit`, 'mix', { reason: 'date moved', plannedDate: iso(e.plannedDate) });
     expect(modify.json()).toMatchObject({ error: 'FORBIDDEN_ROLE' });
     expect((await get(e.id)).approvalStatus).toBe('PENDING_REVIEW');
   });
@@ -190,7 +191,7 @@ describe('review → approve (workflow ON)', () => {
     const [qa] = await qnnsFor(a.id);
     expect(qa).toMatchObject({ action: 'REVIEW', ahuName: W1 });
     // Plain language (2026-10-24): "PM visit for <AHU> on <date> reviewed. Sent for approval. Batch …".
-    expect(qa.message).toMatch(new RegExp(`^PM visit for ${W1} on \\S+ reviewed\\. Sent for approval\\. Batch B-[0-9A-F]{6}: 1 of 3 \\(${W1}, ${W2.replace(/[-=]/g, (c) => `\\${c}`)}\\)\\.$`));
+    expect(qa.message).toMatch(new RegExp(`^PM visit for ${W1} on \\S+ reviewed\\. Sent for approval\\. Remarks: dates checked\\. Batch B-[0-9A-F]{6}: 1 of 3 \\(${W1}, ${W2.replace(/[-=]/g, (c) => `\\${c}`)}\\)\\.$`));
     // A REVIEW QNN routes to the approver.
     const note = await prisma.notification.findFirst({ where: { type: 'PM_SCHEDULE_QNN', createdBy: u.rev.username } });
     expect(note?.forRole).toBe(APR);
@@ -303,7 +304,7 @@ describe('workflow OFF (legacy single step)', () => {
     const appr = await call('POST', '/entries/approve', 'apr', { entryIds: [p1.id], comment: 'approved' });
     expect(appr.json().results).toEqual([`${p1.id}: approved`]);
     // A single-entry action carries no batch tag.
-    expect((await qnnsFor(p1.id)).find((q) => q.action === 'APPROVE')?.message).toBe(`PM visit for ${W2} on ${await formatConfiguredDate(p1.plannedDate)} approved.`);
+    expect((await qnnsFor(p1.id)).find((q) => q.action === 'APPROVE')?.message).toBe(`PM visit for ${W2} on ${await formatConfiguredDate(p1.plannedDate)} approved. Remarks: approved.`);
 
     const rej = await call('POST', '/entries/reject', 'apr', { entryIds: [p2.id], remarks: 'not this year' });
     expect(rej.statusCode).toBe(200);
@@ -324,19 +325,19 @@ describe('re-submitting a rejected entry', () => {
   });
 
   it('needs PM_RESUBMIT', async () => {
-    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'rev', { plannedDate: iso(rejected.plannedDate) });
+    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'rev', { reason: 'date moved', plannedDate: iso(rejected.plannedDate) });
     expect(res.statusCode).toBe(403);
     expect(res.json().requiredPermission).toBe('PM_RESUBMIT');
   });
 
   it('refuses entries that are not REJECTED, bad dates and dates overlapping a sibling', async () => {
-    const notRejected = await call('POST', `/entries/${neighbour.id}/resubmit`, 'edt', { plannedDate: iso(neighbour.plannedDate) });
+    const notRejected = await call('POST', `/entries/${neighbour.id}/resubmit`, 'edt', { reason: 'date moved', plannedDate: iso(neighbour.plannedDate) });
     expect(notRejected.statusCode).toBe(400);
     expect(notRejected.json().error).toBe('INVALID_STATUS');
-    const badDate = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { plannedDate: 'someday' });
+    const badDate = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { reason: 'date moved', plannedDate: 'someday' });
     expect(badDate.statusCode).toBe(400);
     expect(badDate.json().error).toBe('INVALID_DATE');
-    const overlap = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { plannedDate: iso(new Date(neighbour.plannedDate.getTime() + 2 * DAY)) });
+    const overlap = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { reason: 'date moved', plannedDate: iso(new Date(neighbour.plannedDate.getTime() + 2 * DAY)) });
     expect(overlap.statusCode).toBe(409);
     expect(overlap.json()).toMatchObject({ error: 'PM_VISIT_OVERLAP' });
     expect(overlap.json().message).toMatch(/^This visit cannot be scheduled here\. /);
@@ -345,7 +346,7 @@ describe('re-submitting a rejected entry', () => {
 
   it('goes back to PENDING_REVIEW with every prior sign-off cleared and the resubmitter as submitter', async () => {
     const newDate = new Date(rejected.plannedDate.getTime() + 1 * DAY);
-    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { plannedDate: iso(newDate) });
+    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { reason: 'date moved', plannedDate: iso(newDate) });
     expect(res.statusCode).toBe(200);
     expect(res.json().qnn).toMatch(/^QN-\d{4}-\d{6}$/);
     const e = await get(rejected.id);
@@ -361,10 +362,42 @@ describe('re-submitting a rejected entry', () => {
     expect((await qnnsFor(rejected.id)).at(-1)?.action).toBe('RESUBMIT');
   });
 
+  // 2026-12-01: a re-submission is held to step 1 of the separation-of-duties
+  // chain, the configured UPLOAD role, like every other door into the workflow
+  // (upload, POST /, POST /visits, filter re-submit). Refused before the signature.
+  it('a role holding PM_RESUBMIT but not the configured upload role is refused before the signature (FORBIDDEN_ROLE, no REAUTH row)', async () => {
+    const sigs = (username: string, since: Date) => prisma.auditTrail.count({ where: { userId: username, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    const e = await entry(s1, 'REJECTED', { submittedBy: u.sa.id, rejectedBy: u.apr.id, rejectionStage: 'REVIEW', approvalRemarks: 'bad date' }, 1);
+    const wf = (uploadRole: string[]) => cfg.set('pm-schedule-approval', { workflowEnabled: true, uploadRole, reviewRole: REV, approvalRole: APR });
+    cfg.set('action-reauth', { RESUBMIT_PM_ENTRY: [EDT, 'SUPER_ADMIN'] });
+    wf([REV]);
+    let since = new Date();
+    const refused = await call('POST', `/entries/${e.id}/resubmit`, 'edt', { reason: 'date moved', plannedDate: iso(e.plannedDate) }, fx.password);
+    expect([refused.statusCode, refused.json().error]).toEqual([403, 'FORBIDDEN_ROLE']);
+    expect(refused.json().message).toBe(`Only users with role "${REV}" can re-submit PM schedules`);
+    expect(await sigs(u.edt.username, since)).toBe(0);
+    expect((await get(e.id)).approvalStatus).toBe('REJECTED');
+
+    // The configured upload role passes, signed.
+    wf([EDT]);
+    since = new Date();
+    const ok = await call('POST', `/entries/${e.id}/resubmit`, 'edt', { reason: 'date moved', plannedDate: iso(e.plannedDate) }, fx.password);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(await sigs(u.edt.username, since)).toBe(1);
+    expect((await get(e.id)).approvalStatus).toBe('PENDING_REVIEW');
+
+    // A Super Admin passes whatever the upload role; its own work is still approved at once (2026-10-24).
+    const e2 = await entry(s1, 'REJECTED', { submittedBy: u.edt.id, rejectedBy: u.apr.id, rejectionStage: 'APPROVAL', approvalRemarks: 'bad date' }, 1);
+    wf([REV]);
+    const sa = await call('POST', `/entries/${e2.id}/resubmit`, 'sa', { reason: 'date moved', plannedDate: iso(e2.plannedDate) }, fx.password);
+    expect(sa.statusCode, sa.body).toBe(200);
+    expect(await get(e2.id)).toMatchObject({ approvalStatus: 'APPROVED', submittedBy: u.sa.id, approvedBy: u.sa.id });
+  });
+
   it('with the workflow OFF it returns to PENDING, honouring a new tolerance', async () => {
     wfOff();
     await prisma.pmScheduleEntry.update({ where: { id: rejected.id }, data: { approvalStatus: 'REJECTED' } });
-    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { plannedDate: iso(rejected.plannedDate), toleranceDays: 0 });
+    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'edt', { reason: 'date moved', plannedDate: iso(rejected.plannedDate), toleranceDays: 0 });
     expect(res.statusCode).toBe(200);
     expect(await get(rejected.id)).toMatchObject({ approvalStatus: 'PENDING', toleranceDays: 0 });
   });
@@ -375,14 +408,14 @@ describe('editing an APPROVED entry (staged change → approval applies it)', ()
     const approved = await entry(s2, 'APPROVED', {}, 1);
     const sibling = await entry(s2, 'APPROVED', {}, 1);
     const pending = await entry(s2, 'PENDING_REVIEW');
-    expect((await call('PUT', `/entries/${approved.id}/edit`, 'ro', { plannedDate: iso(approved.plannedDate) })).json().requiredPermission).toBe('PM_EDIT_ENTRY');
-    const notApproved = await call('PUT', `/entries/${pending.id}/edit`, 'edt', { plannedDate: iso(pending.plannedDate) });
+    expect((await call('PUT', `/entries/${approved.id}/edit`, 'ro', { reason: 'date moved', plannedDate: iso(approved.plannedDate) })).json().requiredPermission).toBe('PM_EDIT_ENTRY');
+    const notApproved = await call('PUT', `/entries/${pending.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(pending.plannedDate) });
     expect(notApproved.json()).toMatchObject({ error: 'INVALID_STATUS' });
-    const missing = await call('PUT', '/entries/00000000-0000-4000-8000-000000000003/edit', 'edt', { plannedDate: `${YEAR}-01-01` });
+    const missing = await call('PUT', '/entries/00000000-0000-4000-8000-000000000003/edit', 'edt', { reason: 'date moved', plannedDate: `${YEAR}-01-01` });
     expect(missing.statusCode).toBe(404);
-    const bad = await call('PUT', `/entries/${approved.id}/edit`, 'edt', { plannedDate: '31/31/2092' });
+    const bad = await call('PUT', `/entries/${approved.id}/edit`, 'edt', { reason: 'date moved', plannedDate: '31/31/2092' });
     expect(bad.json()).toMatchObject({ error: 'INVALID_DATE' });
-    const overlap = await call('PUT', `/entries/${approved.id}/edit`, 'edt', { plannedDate: iso(sibling.plannedDate), toleranceDays: 1 });
+    const overlap = await call('PUT', `/entries/${approved.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(sibling.plannedDate), toleranceDays: 1 });
     expect(overlap.statusCode).toBe(409);
     expect(overlap.json().error).toBe('PM_VISIT_OVERLAP');
     expect(await get(approved.id)).toMatchObject({ approvalStatus: 'APPROVED', pendingPlannedDate: null });
@@ -391,7 +424,7 @@ describe('editing an APPROVED entry (staged change → approval applies it)', ()
   it('stages the new date (live date untouched), goes through review, and the approval applies it', async () => {
     const e = await entry(s2, 'APPROVED', { approvedBy: u.apr.id, approvedByName: u.apr.username }, 1);
     const target = new Date(e.plannedDate.getTime() + 2 * DAY);
-    const res = await call('PUT', `/entries/${e.id}/edit`, 'edt', { plannedDate: iso(target), toleranceDays: 2 });
+    const res = await call('PUT', `/entries/${e.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(target), toleranceDays: 2 });
     expect(res.statusCode).toBe(200);
     let row = await get(e.id);
     expect(row).toMatchObject({ approvalStatus: 'PENDING_REVIEW', pendingToleranceDays: 2, pendingEditBy: u.edt.id, approvedBy: u.apr.id, submittedBy: u.edt.id }); // D2: the approval of the date in force stands
@@ -415,7 +448,7 @@ describe('editing an APPROVED entry (staged change → approval applies it)', ()
   it('keeps the old tolerance when the edit names none (workflow OFF → PENDING)', async () => {
     wfOff();
     const e = await entry(s2, 'APPROVED', {}, 1);
-    await call('PUT', `/entries/${e.id}/edit`, 'edt', { plannedDate: iso(new Date(e.plannedDate.getTime() + DAY)) });
+    await call('PUT', `/entries/${e.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(new Date(e.plannedDate.getTime() + DAY)) });
     expect(await get(e.id)).toMatchObject({ approvalStatus: 'PENDING', pendingToleranceDays: 1 });
   });
 
@@ -427,8 +460,8 @@ describe('editing an APPROVED entry (staged change → approval applies it)', ()
     // Each target is clear of the other's LIVE window, so both edits are accepted…
     const aTarget = new Date(b.plannedDate.getTime() - 9 * DAY); // window b-11 .. b-7
     const bTarget = new Date(b.plannedDate.getTime() - 5 * DAY); // window b-7 .. b-3  → touches aTarget's window
-    expect((await call('PUT', `/entries/${a.id}/edit`, 'edt', { plannedDate: iso(aTarget) })).statusCode).toBe(200);
-    expect((await call('PUT', `/entries/${b.id}/edit`, 'edt', { plannedDate: iso(bTarget) })).statusCode).toBe(200);
+    expect((await call('PUT', `/entries/${a.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(aTarget) })).statusCode).toBe(200);
+    expect((await call('PUT', `/entries/${b.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(bTarget) })).statusCode).toBe(200);
     // …approving A moves it; approving B would now overlap A's new live window.
     expect((await call('POST', '/entries/approve', 'apr', { entryIds: [a.id], comment: 'approved' })).statusCode).toBe(200);
     expect(iso((await get(a.id)).plannedDate)).toBe(iso(aTarget));
@@ -447,7 +480,7 @@ describe('reviewer modifies an entry awaiting review', () => {
   it('moves the date in place, stays in review, records the reviewer and audits before/after', async () => {
     const e = await entry(s1, 'PENDING_REVIEW', { submittedBy: u.edt.id }, 1);
     const target = new Date(e.plannedDate.getTime() + DAY);
-    const res = await call('PUT', `/entries/${e.id}/review-edit`, 'rev', { plannedDate: iso(target), toleranceDays: 0 });
+    const res = await call('PUT', `/entries/${e.id}/review-edit`, 'rev', { reason: 'date moved', plannedDate: iso(target), toleranceDays: 0 });
     expect(res.statusCode).toBe(200);
     expect(res.json().qnn).toMatch(/^QN-/);
     const row = await get(e.id);
@@ -464,10 +497,10 @@ describe('reviewer modifies an entry awaiting review', () => {
   it('refuses entries not awaiting review, unknown ids, bad dates and overlaps', async () => {
     const approved = await entry(s1, 'APPROVED', {}, 1);
     const e = await entry(s1, 'PENDING_REVIEW', {}, 1);
-    expect((await call('PUT', `/entries/${approved.id}/review-edit`, 'rev', { plannedDate: iso(approved.plannedDate) })).json().error).toBe('INVALID_STATUS');
-    expect((await call('PUT', '/entries/00000000-0000-4000-8000-000000000004/review-edit', 'rev', { plannedDate: `${YEAR}-02-02` })).statusCode).toBe(404);
-    expect((await call('PUT', `/entries/${e.id}/review-edit`, 'rev', { plannedDate: 'never' })).json().error).toBe('INVALID_DATE');
-    const overlap = await call('PUT', `/entries/${e.id}/review-edit`, 'rev', { plannedDate: iso(approved.plannedDate) });
+    expect((await call('PUT', `/entries/${approved.id}/review-edit`, 'rev', { reason: 'date moved', plannedDate: iso(approved.plannedDate) })).json().error).toBe('INVALID_STATUS');
+    expect((await call('PUT', '/entries/00000000-0000-4000-8000-000000000004/review-edit', 'rev', { reason: 'date moved', plannedDate: `${YEAR}-02-02` })).statusCode).toBe(404);
+    expect((await call('PUT', `/entries/${e.id}/review-edit`, 'rev', { reason: 'date moved', plannedDate: 'never' })).json().error).toBe('INVALID_DATE');
+    const overlap = await call('PUT', `/entries/${e.id}/review-edit`, 'rev', { reason: 'date moved', plannedDate: iso(approved.plannedDate) });
     expect(overlap.statusCode).toBe(409);
     expect(overlap.json().error).toBe('PM_VISIT_OVERLAP');
   });
@@ -557,7 +590,9 @@ describe('entry list, counts and export', () => {
     expect(ws).toBeTruthy();
     expect((ws.getRow(1).values as any[]).slice(1)).toEqual([
       'S.No', 'AHU', 'Month', 'Planned Date', 'Tolerance (days)', 'Window Start', 'Window End', 'Status',
-      'Uploaded By', 'Reviewed By', 'Reviewed At', 'Approved By', 'Approved At', 'Rejected By', 'Rejected At', 'Reject Stage', 'Remarks',
+      'Uploaded By', 'Reviewed By', 'Reviewed At', 'Approved By', 'Approved At', 'Rejected By', 'Rejected At', 'Reject Stage',
+      // Separate columns since 2026-12-01: one "Remarks" column hid the review remarks.
+      'Review Remarks', 'Approval Remarks', 'Rejection Remarks', 'Not Performed - Reason', 'Not Performed - By', 'Not Performed - At',
     ]);
     const rows: any[][] = [];
     ws.eachRow((r, n) => { if (n > 1) rows.push((r.values as any[]).slice(1)); });
@@ -580,7 +615,8 @@ describe('entry list, counts and export', () => {
     const ghost = db.find((e) => e.scheduleId === ghostScheduleId)!;
     expect(rows.find((x) => x[3] === iso(ghost.plannedDate) && x[1] === '?')?.[15]).toBe('APPROVAL');
     const rejectedRow = rows.find((x) => x[7] === 'Rejected' && x[15] === 'REVIEW');
-    expect(rejectedRow?.[16]).toBe('wrong week');
+    // A rejection at review: its reason is in the Rejection Remarks column.
+    expect(rejectedRow?.[18]).toBe('wrong week');
     expect(rows.some((x) => x[7] === 'To Review')).toBe(true);
   });
 
@@ -644,7 +680,7 @@ describe('a Super Admin\'s own PM change is not held for review', () => {
     const rejected = await entry(s1, 'REJECTED', {
       submittedBy: u.edt.id, rejectedBy: u.apr.id, rejectedByName: u.apr.username, rejectedAt: new Date(), rejectionStage: 'APPROVAL', approvalRemarks: 'bad date',
     }, 1);
-    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'sa', { plannedDate: iso(rejected.plannedDate) });
+    const res = await call('POST', `/entries/${rejected.id}/resubmit`, 'sa', { reason: 'date moved', plannedDate: iso(rejected.plannedDate) });
     expect(res.statusCode).toBe(200);
     expect(await get(rejected.id)).toMatchObject({
       approvalStatus: 'APPROVED', submittedBy: u.sa.id, approvedBy: u.sa.id, reviewedBy: null, rejectedBy: null, rejectionStage: null,
@@ -656,11 +692,11 @@ describe('a Super Admin\'s own PM change is not held for review', () => {
   it('editing an approved entry: the new date is live at once (nothing staged), recorded; the separation rule still applies', async () => {
     const e = await entry(s2, 'APPROVED', { approvedBy: u.apr.id, approvedByName: u.apr.username }, 1);
     const sibling = await entry(s2, 'APPROVED', {}, 1);
-    const overlap = await call('PUT', `/entries/${e.id}/edit`, 'sa', { plannedDate: iso(sibling.plannedDate), toleranceDays: 1 });
+    const overlap = await call('PUT', `/entries/${e.id}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(sibling.plannedDate), toleranceDays: 1 });
     expect([overlap.statusCode, overlap.json().error]).toEqual([409, 'PM_VISIT_OVERLAP']);
 
     const target = new Date(e.plannedDate.getTime() + 2 * DAY);
-    const res = await call('PUT', `/entries/${e.id}/edit`, 'sa', { plannedDate: iso(target), toleranceDays: 1 });
+    const res = await call('PUT', `/entries/${e.id}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(target), toleranceDays: 1 });
     expect(res.statusCode).toBe(200);
     const row = await get(e.id);
     expect(row).toMatchObject({ approvalStatus: 'APPROVED', approvedBy: u.sa.id, pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null });

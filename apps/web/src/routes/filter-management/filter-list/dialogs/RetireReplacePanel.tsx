@@ -1,6 +1,7 @@
 import type { FilterRef } from '../types';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 type Props = {
   filter: FilterRef;
@@ -68,18 +69,15 @@ export function RetireReplacePanel({
               ? 'This will permanently retire the filter. It will be removed from the active filter list and cannot perform cleaning operations.'
               : 'This will retire the current filter and create a new replacement filter with the same details and an incremented suffix number.'}
           </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-600 mb-1">
-              Remarks <span className="text-red-500">*</span>
-            </label>
-            <textarea
-              value={remarks}
-              onChange={e => onRemarksChange(e.target.value)}
-              placeholder="Enter reason for retirement/replacement..."
-              rows={4}
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-700 resize-none focus:ring-3 focus:ring-[var(--theme-focus-ring)] focus:border-[var(--theme-primary)]"
-            />
-          </div>
+          {/* THE remarks rule (2026-12-01): at least 3 characters once trimmed — the API refuses less. */}
+          <RemarksField
+            value={remarks}
+            onChange={onRemarksChange}
+            placeholder="Enter reason for retirement/replacement..."
+            rows={4}
+            className="mt-0"
+            testId="retire-replace-remarks"
+          />
         </div>
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3">
           <button
@@ -90,7 +88,7 @@ export function RetireReplacePanel({
           </button>
           <button
             onClick={onSubmit}
-            disabled={!remarks.trim() || submitting}
+            disabled={!isRemarkValid(remarks) || submitting}
             className={`flex-1 px-4 py-2 rounded-lg text-sm font-medium text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
               action === 'retire'
                 ? 'bg-red-600 hover:bg-red-700'

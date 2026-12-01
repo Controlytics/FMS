@@ -267,7 +267,7 @@ export default async function authRoutes(app: FastifyInstance) {
         properties: {
           fullName: { type: 'string', minLength: 2, maxLength: 100 },
           email: { type: 'string', format: 'email' },
-          department: { type: 'string' },
+          department: { type: 'string', description: 'May be omitted, never blanked (1-50 after trimming). Required when the account has none on record (400 DEPARTMENT_REQUIRED).' },
           photoUrl: { type: 'string' },
         },
       },
@@ -294,6 +294,8 @@ export default async function authRoutes(app: FastifyInstance) {
     // The change-password endpoint is a separate flow with its own current-
     // password check; UPDATE_PROFILE is a distinct action so audit trails
     // can distinguish "user updated their profile" from "user changed password".
+    // D03-09 (2026-12-01): every refusal — department included — BEFORE the gate.
+    await authService.assertCanUpdateProfile(req.user.sub, req.body as { fullName?: string; email?: string; department?: string; photoUrl?: string });
     const { ok } = await enforceReauth('UPDATE_PROFILE', req, reply);
     if (!ok) return;
 

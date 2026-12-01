@@ -21,6 +21,8 @@ import {
 } from './support/owned-fixtures.js';
 
 const SUF = runSuffix();
+// 2026-12-01: user / role writes carry a reason (>= 5); these cases test the OTHER refusals.
+const RSN = "D03-09 test reason";
 const SA = `d0309_sa_${SUF}`.toLowerCase();
 const SA_PW = 'D0309Sa@2026x';
 const MGR = `d0309_mg_${SUF}`.toLowerCase();
@@ -47,6 +49,8 @@ beforeAll(async () => {
   await createRole(MGR_ROLE, ['USER_CREATE', 'USER_READ', 'ROLE_MANAGE', 'CONFIG_UPDATE', 'CONFIG_READ']);
   await prisma.role.update({ where: { name: MGR_ROLE }, data: { hierarchyLevel: 5 } });
   userIds.push(await createUser(MGR, MGR_ROLE, MGR_PW));
+  // Department is mandatory on every edit since 2026-12-01 (fixture users carry one).
+  await prisma.user.updateMany({ where: { id: { in: userIds } }, data: { department: 'D0309' } });
   // Policy-driven gates: switched on for THIS file's role only.
   // UPDATE_CONFIG_PAGE for SUPER_ADMIN: dashboard-cards is a SUPER_ADMIN-only write (D03-15).
   grants = await addReauth([['CREATE_USER', MGR_ROLE], ['UPDATE_CONFIG_PAGE', MGR_ROLE], ['UPDATE_CONFIG_PAGE', 'SUPER_ADMIN']]);
@@ -66,7 +70,7 @@ afterAll(async () => {
 describe('D03-09: a refused request is refused BEFORE the signature', () => {
   it('POST /api/users (CREATE_USER on the policy): an invalid body is 400 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(mgrToken, MGR_PW, 'POST', '/api/users', { username: 'ab', fullName: 'X', role: MGR_ROLE, password: 'Aa1!aaaaaaaaaa', confirmPassword: 'Aa1!aaaaaaaaaa' });
+    const res = await send(mgrToken, MGR_PW, 'POST', '/api/users', { department: 'D0309 Dept', username: 'ab', fullName: 'X', role: MGR_ROLE, password: 'Aa1!aaaaaaaaaa', confirmPassword: 'Aa1!aaaaaaaaaa' });
     expect(res.statusCode, res.body).toBe(400);
     expect(await signatures(MGR, since)).toBe(0);
   });
@@ -74,7 +78,7 @@ describe('D03-09: a refused request is refused BEFORE the signature', () => {
   it('POST /api/users: a User ID the CONFIGURED format refuses is 400 and signs nothing (the reported D03-09 case)', async () => {
     const since = new Date();
     // Passes the zod schema (6-50 chars); the site's User ID rules (validateUserId) refuse it.
-    const res = await send(mgrToken, MGR_PW, 'POST', '/api/users', { username: 'not-a-valid-user-id-d0309', fullName: 'Bad Id', role: MGR_ROLE, password: 'Aa1!aaaaaaaaaa', confirmPassword: 'Aa1!aaaaaaaaaa' });
+    const res = await send(mgrToken, MGR_PW, 'POST', '/api/users', { department: 'D0309 Dept', username: 'not-a-valid-user-id-d0309', fullName: 'Bad Id', role: MGR_ROLE, password: 'Aa1!aaaaaaaaaa', confirmPassword: 'Aa1!aaaaaaaaaa' });
     expect(res.statusCode, res.body).toBe(400);
     expect(res.json().message).toMatch(/User ID/);
     expect(await signatures(MGR, since)).toBe(0);
@@ -83,42 +87,42 @@ describe('D03-09: a refused request is refused BEFORE the signature', () => {
 
   it('PUT /api/users/:id (UPDATE_USER, always-on): an invalid email is 400 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'PUT', `/api/users/${userIds[1]}`, { email: 'not-an-email' });
+    const res = await send(saToken, SA_PW, 'PUT', `/api/users/${userIds[1]}`, { email: 'not-an-email', reason: RSN });
     expect(res.statusCode, res.body).toBe(400);
     expect(await signatures(SA, since)).toBe(0);
   });
 
   it('PUT /api/users/:id: an unknown user is 404 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'PUT', '/api/users/00000000-0000-4000-8000-0000000d0309', { fullName: 'Nobody' });
+    const res = await send(saToken, SA_PW, 'PUT', '/api/users/00000000-0000-4000-8000-0000000d0309', { fullName: 'Nobody', reason: RSN });
     expect(res.statusCode, res.body).toBe(404);
     expect(await signatures(SA, since)).toBe(0);
   });
 
   it('POST /api/users/bulk-delete (always-on): a malformed id list is 400 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'POST', '/api/users/bulk-delete', { userIds: ['not-a-uuid'] });
+    const res = await send(saToken, SA_PW, 'POST', '/api/users/bulk-delete', { userIds: ['not-a-uuid'], reason: RSN });
     expect(res.statusCode, res.body).toBe(400);
     expect(await signatures(SA, since)).toBe(0);
   });
 
   it('POST /api/roles (always-on): a name that is not UPPER_SNAKE is 400 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'POST', '/api/roles', { name: 'lower case', displayName: 'X', hierarchyLevel: 1 });
+    const res = await send(saToken, SA_PW, 'POST', '/api/roles', { name: 'lower case', displayName: 'X', hierarchyLevel: 1, reason: RSN });
     expect(res.statusCode, res.body).toBe(400);
     expect(await signatures(SA, since)).toBe(0);
   });
 
   it('PUT /api/roles/:name (always-on): an unknown role is 404 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'PUT', `/api/roles/D0309_NONE_${SUF}`, { color: '#000' });
+    const res = await send(saToken, SA_PW, 'PUT', `/api/roles/D0309_NONE_${SUF}`, { color: '#000', reason: RSN });
     expect(res.statusCode, res.body).toBe(404);
     expect(await signatures(SA, since)).toBe(0);
   });
 
   it('DELETE /api/roles/:name (always-on): a system role is 409 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'DELETE', '/api/roles/SUPER_ADMIN');
+    const res = await send(saToken, SA_PW, 'DELETE', '/api/roles/SUPER_ADMIN', { reason: RSN });
     expect(res.statusCode, res.body).toBe(409);
     expect(await signatures(SA, since)).toBe(0);
   });
@@ -151,7 +155,7 @@ describe('D03-09: a refused request is refused BEFORE the signature', () => {
 
   it('a VALID request is still signed (the gate did not move out of the way)', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'PUT', `/api/users/${userIds[1]}`, { fullName: 'D0309 Renamed' });
+    const res = await send(saToken, SA_PW, 'PUT', `/api/users/${userIds[1]}`, { fullName: 'D0309 Renamed', reason: RSN });
     expect(res.statusCode, res.body).toBe(200);
     expect(await prisma.auditTrail.count({ where: { userId: SA, timestamp: { gte: since }, action: 'REAUTH_SUCCESS' } })).toBe(1);
   });

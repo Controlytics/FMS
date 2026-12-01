@@ -9,7 +9,10 @@ import { ReauthPrompt } from '@/components/reauth-prompt';
 import { useToast } from '@/hooks/use-toast';
 import { SIDEBAR_ITEMS } from '@digilog/shared';
 import type { RoleData } from '@digilog/shared';
-import { ReasonBox, reasonOk } from '@/components/ui/reason-box';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
+/** The role/user-config change reason cap (API `lib/change-reason.ts` MAX_CHANGE_REASON). */
+const CONFIG_REASON_MAX = 500;
 
 interface User {
   id: string;
@@ -25,7 +28,8 @@ export interface SidebarTabHandle {
 
 interface SidebarTabProps {
   activeRoles: RoleData[];
-  onStateChange: (state: { dirty: boolean; saving: boolean; canSave: boolean }) => void;
+  /** reasonOk: the change reason meets the rule, so Save may be enabled. */
+  onStateChange: (state: { dirty: boolean; saving: boolean; canSave: boolean; reasonOk: boolean }) => void;
 }
 
 type SidebarConfig = { sidebarItems?: string[] | null } & Record<string, unknown>;
@@ -51,7 +55,11 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
     const [sidebarSaving, setSidebarSaving] = useState(false);
     // P4-10 (2026-10-21): a role's sidebar save can GRANT permissions (each enabled
     // item adds its page's primary permission), so the API requires a reason.
+    // Operator 2026-12-01: EVERY save needs one - a per-user override and its
+    // reset too (PUT /api/config/users/:userId). One box per open role / user;
+    // Save and Reset stay disabled until it meets the rule (no toast-only check).
     const [changeReason, setChangeReason] = useState('');
+    const reasonValid = isRemarkValid(changeReason, 'changeReason', CONFIG_REASON_MAX);
 
     const allRoles = activeRoles || [];
 
@@ -96,7 +104,7 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
     }, [sidebarSelectedRole]);
 
     const handleUserChange = useCallback((u: User) => {
-      if (u.id !== selectedUser?.id) { setDraft(null); setSelectedUser(u); }
+      if (u.id !== selectedUser?.id) { setDraft(null); setChangeReason(''); setSelectedUser(u); }
     }, [selectedUser]);
 
     const handleSidebarSubTabChange = useCallback((tab: 'role' | 'user') => {
@@ -128,10 +136,8 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
 
     const handleSaveSidebarRole = useCallback(async () => {
       if (!draft || !roleKey || draft.key !== roleKey) return;
-      if (!reasonOk(changeReason)) {
-        toast.warning('Reason required', "Enter why this role's menu is changing (at least 5 characters).");
-        return;
-      }
+      // Save is disabled without a valid reason; this only refuses a programmatic save.
+      if (!isRemarkValid(changeReason, 'changeReason', CONFIG_REASON_MAX)) return;
       const key = roleKey;
       const body = { sidebarItems: draft.items, reason: changeReason.trim() };
       setSidebarSaving(true);
@@ -148,26 +154,33 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
 
     const handleSaveSidebarUser = useCallback(async () => {
       if (!draft || !userKey || draft.key !== userKey) return;
+      if (!isRemarkValid(changeReason, 'changeReason', CONFIG_REASON_MAX)) return;
       const key = userKey;
-      const body = { sidebarItems: draft.items };
+      // Captured BEFORE the signed call: UPDATE_USER_CONFIG is always-on (OD-01),
+      // so the callback can run twice.
+      const body = { sidebarItems: draft.items, reason: changeReason.trim() };
       setSidebarSaving(true);
       try {
         const res = await reauth.executeWithResult<{ data?: SidebarConfig } | undefined>('UPDATE_USER_CONFIG', (pw) => pw
           ? api.putWithReauth(key, body, pw)
           : api.put(key, body));
         await storeSaved(key, body.sidebarItems, res);
+        setChangeReason('');
       } catch (error: any) { if (!isReauthCancelled(error)) toast.error('Save Failed', error.message || 'Failed to save user sidebar configuration'); } finally { setSidebarSaving(false); }
-    }, [draft, userKey, toast, reauth, mutate]);
+    }, [draft, userKey, toast, changeReason, reauth, mutate]);
 
     const resetUserToRoleDefault = async () => {
       if (!userKey) return;
+      if (!isRemarkValid(changeReason, 'changeReason', CONFIG_REASON_MAX)) return;
       const key = userKey;
+      const body = { sidebarItems: [] as string[], reason: changeReason.trim() };
       setSidebarSaving(true);
       try {
         const res = await reauth.executeWithResult<{ data?: SidebarConfig } | undefined>('UPDATE_USER_CONFIG', (pw) => pw
-          ? api.putWithReauth(key, { sidebarItems: [] }, pw)
-          : api.put(key, { sidebarItems: [] }));
+          ? api.putWithReauth(key, body, pw)
+          : api.put(key, body));
         await storeSaved(key, [], res);
+        setChangeReason('');
       } catch (error: any) { if (!isReauthCancelled(error)) toast.error('Reset Failed', error.message || 'Failed to reset user to role defaults'); } finally { setSidebarSaving(false); }
     };
 
@@ -179,8 +192,8 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
     const canSave = sidebarSubTab === 'role' || !!selectedUser;
 
     useEffect(() => {
-      onStateChange({ dirty: sidebarDirty, saving: sidebarSaving, canSave });
-    }, [sidebarDirty, sidebarSaving, canSave, onStateChange]);
+      onStateChange({ dirty: sidebarDirty, saving: sidebarSaving, canSave, reasonOk: reasonValid });
+    }, [sidebarDirty, sidebarSaving, canSave, reasonValid, onStateChange]);
 
     useImperativeHandle(ref, () => ({
       save: handleSaveSidebar,
@@ -425,7 +438,8 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
               {!sidebarIsLoading && !loadFailed && renderOrderPanel()}
 
               {sidebarDirty && (
-                <ReasonBox value={changeReason} onChange={setChangeReason}
+                <RemarksField value={changeReason} onChange={setChangeReason}
+                  label="Reason for this change" kind="changeReason" max={CONFIG_REASON_MAX} className="mt-4"
                   placeholder="Why is this role's menu changing?"
                   hint="Required to save: enabling a menu item also grants that page's view permission. Recorded on the audit trail." />
               )}
@@ -501,9 +515,18 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
                       <div className="flex gap-2">
                         <Button variant="outline" size="sm" onClick={enableAllSidebar} disabled={!canEdit}>Enable All</Button>
                         <Button variant="outline" size="sm" onClick={disableAllSidebar} disabled={!canEdit}>Disable All</Button>
-                        <Button variant="outline" size="sm" onClick={resetUserToRoleDefault} disabled={!canEdit} className="text-amber-600 hover:text-amber-700">Reset to Role Default</Button>
+                        <Button variant="outline" size="sm" onClick={resetUserToRoleDefault} disabled={!canEdit || sidebarSaving || !reasonValid} className="text-amber-600 hover:text-amber-700">Reset to Role Default</Button>
                       </div>
                     </div>
+
+                    {/* One reason for this user's override: Save (header) and Reset to Role
+                        Default both send it and stay disabled until it meets the rule. */}
+                    {!loadFailed && (
+                      <RemarksField value={changeReason} onChange={setChangeReason}
+                        label="Reason for this change" kind="changeReason" max={CONFIG_REASON_MAX} className="mt-0"
+                        placeholder="Why is this user's menu changing?"
+                        hint="Required to save or reset this user's menu. Recorded on the audit trail." />
+                    )}
 
                     {loadFailed ? renderLoadError('user') : (<>
                     {sidebarIsLoading ? (

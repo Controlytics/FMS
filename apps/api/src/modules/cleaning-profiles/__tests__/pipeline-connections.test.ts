@@ -62,7 +62,7 @@ describe('cleaning profile — a pipeline with no connections is rejected', () =
   describe('create', () => {
     it('rejects an explicitly empty connections array', async () => {
       await expect(
-        service.create(ctx, { name: 'Edgeless', stages: TWO_STAGES, connections: [] }),
+        service.create(ctx, { name: 'Edgeless', stages: TWO_STAGES, connections: [] }, 'Test change reason'),
       ).rejects.toThrow(/at least one connection/i);
       // Must fail BEFORE anything is written.
       expect(mockPrisma.filterCleaningProfile.create).not.toHaveBeenCalled();
@@ -70,7 +70,7 @@ describe('cleaning profile — a pipeline with no connections is rejected', () =
 
     it('rejects an omitted connections array (the POST schema never required it)', async () => {
       await expect(
-        service.create(ctx, { name: 'Edgeless', stages: TWO_STAGES }),
+        service.create(ctx, { name: 'Edgeless', stages: TWO_STAGES }, 'Test change reason'),
       ).rejects.toThrow(/at least one connection/i);
       expect(mockPrisma.filterCleaningProfile.create).not.toHaveBeenCalled();
     });
@@ -82,7 +82,7 @@ describe('cleaning profile — a pipeline with no connections is rejected', () =
       });
       mockPrisma.filterPipelineConnection.createMany.mockResolvedValue({ count: 1 });
 
-      await service.create(ctx, { name: 'Good', stages: TWO_STAGES, connections: ONE_EDGE });
+      await service.create(ctx, { name: 'Good', stages: TWO_STAGES, connections: ONE_EDGE }, 'Test change reason');
       expect(mockPrisma.filterCleaningProfile.create).toHaveBeenCalled();
     });
   });
@@ -91,14 +91,14 @@ describe('cleaning profile — a pipeline with no connections is rejected', () =
     it('rejects stripping every connection via {connections: []} with no stages', async () => {
       // The worst door: no `data.stages` meant validatePipeline was never called.
       await expect(
-        service.update(ctx, 'p1', { connections: [] }),
+        service.update(ctx, 'p1', { connections: [] }, 'Test change reason'),
       ).rejects.toThrow(/at least one connection/i);
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('rejects stages + an empty connections array', async () => {
       await expect(
-        service.update(ctx, 'p1', { stages: TWO_STAGES, connections: [] }),
+        service.update(ctx, 'p1', { stages: TWO_STAGES, connections: [] }, 'Test change reason'),
       ).rejects.toThrow(/at least one connection/i);
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
@@ -110,7 +110,7 @@ describe('cleaning profile — a pipeline with no connections is rejected', () =
       mockPrisma.$transaction.mockResolvedValue({ id: 'p2' });
       mockPrisma.filterCleaningProfile.findFirst.mockResolvedValue(existingProfile());
 
-      await service.update(ctx, 'p1', { name: 'Renamed' });
+      await service.update(ctx, 'p1', { name: 'Renamed' }, 'Test change reason');
       expect(mockPrisma.$transaction).toHaveBeenCalled();
     });
   });

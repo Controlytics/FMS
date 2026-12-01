@@ -61,6 +61,8 @@ describe('Role & Access — delete role', () => {
       const row = (await screen.findByText('QA Lead', { selector: 'span' })).closest('tr') as HTMLElement;
       fireEvent.click(within(row).getAllByRole('button')[1]);
       const dlg = screen.getByRole('heading', { name: 'Delete Role' }).closest('div.relative') as HTMLElement;
+      // Operator 2026-12-01: a role delete carries a reason, typed before the prompt.
+      fireEvent.change(within(dlg).getByTestId('role-delete-reason'), { target: { value: 'Role no longer used' } });
       await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Role' })); });
       expect(await screen.findByText(/Performing "Delete Role" requires identity verification/)).toBeInTheDocument();
       await cancelThePrompt();
@@ -150,6 +152,8 @@ describe('Users — delete user', () => {
     renderPage(<UserListPage />, { user: SA, api });
     const row = (await screen.findByText('Jane Doe')).closest('tr') as HTMLElement;
     fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+    // Operator 2026-12-01: a user delete carries a reason, typed before the prompt.
+    fireEvent.change(await screen.findByLabelText(/^Reason/), { target: { value: 'Left the company' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Delete User' }));
     await cancelThePrompt();
     onlyTheRefusedCall(api, 'DELETE', '/api/users/u-1');

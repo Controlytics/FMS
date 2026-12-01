@@ -29,22 +29,22 @@ describe('cleaning-profile schema (M15)', () => {
   afterAll(async () => { await app?.close(); });
 
   it('control: a valid nodeType passes validation (unknown id → 404 from the handler)', async () => {
-    const res = await authPut(app, `/api/filter-cleaning-profiles/${randomUUID()}`, token, { stages: stages('END') }, ADMIN_PASSWORD);
+    const res = await authPut(app, `/api/filter-cleaning-profiles/${randomUUID()}`, token, { stages: stages('END'), reason: 'Schema test reason' }, ADMIN_PASSWORD);
     expect(res.statusCode).toBe(404);
   });
 
   it('PUT refuses an unknown nodeType with 400', async () => {
-    const res = await authPut(app, `/api/filter-cleaning-profiles/${randomUUID()}`, token, { stages: stages('NOT_A_NODE') }, ADMIN_PASSWORD);
+    const res = await authPut(app, `/api/filter-cleaning-profiles/${randomUUID()}`, token, { stages: stages('NOT_A_NODE'), reason: 'Schema test reason' }, ADMIN_PASSWORD);
     expect(res.statusCode).toBe(400);
   });
 
   it('PUT refuses a blank name with 400', async () => {
-    const res = await authPut(app, `/api/filter-cleaning-profiles/${randomUUID()}`, token, { name: '' }, ADMIN_PASSWORD);
+    const res = await authPut(app, `/api/filter-cleaning-profiles/${randomUUID()}`, token, { name: '', reason: 'Schema test reason' }, ADMIN_PASSWORD);
     expect(res.statusCode).toBe(400);
   });
 
   it('POST refuses an unknown nodeType with 400', async () => {
-    const res = await authPost(app, '/api/filter-cleaning-profiles', token, { name: `M15 ${Date.now()}`, stages: stages('NOT_A_NODE'), connections: [] }, ADMIN_PASSWORD);
+    const res = await authPost(app, '/api/filter-cleaning-profiles', token, { name: `M15 ${Date.now()}`, stages: stages('NOT_A_NODE'), connections: [], reason: 'Schema test reason' }, ADMIN_PASSWORD);
     expect(res.statusCode).toBe(400);
   });
 });

@@ -13,7 +13,7 @@ import { describe, it, expect } from 'vitest';
 import { screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { usePageTestLifecycle, SA, role } from './fm-test-kit';
 import {
-  setupApi, renderFilters, openBlock, openFiltersTab, row, field, panel, card, cancelReauth, waitForReauthConfig, type SetupOpts,
+  setupApi, renderFilters, openBlock, openFiltersTab, row, field, panel, card, cancelReauth, waitForReauthConfig, type SetupOpts, giveReason,
 } from './filter-list-fixtures';
 
 usePageTestLifecycle();
@@ -55,6 +55,7 @@ describe('Filters page — cancelling the password prompt is silent', () => {
     const api = await gated('DELETE_ASSET', SA);
     await screen.findByText('Block Beta');
     fireEvent.click(screen.getAllByTitle('Delete block')[1]);
+    giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await cancelReauth();
     await expectSilentCancel(api);
@@ -81,6 +82,7 @@ describe('Filters page — cancelling the password prompt is silent', () => {
     const api = await gated('DELETE_ASSET_IDENTIFIER', RFID_ROLE);
     await openFiltersTab();
     fireEvent.click(within(row('PF-001')).getByTitle('RFID Tag'));
+    giveReason('tag lost', panel('RFID Tag Management'));
     fireEvent.click(within(panel('RFID Tag Management')).getByRole('button', { name: 'Unassign' }));
     await cancelReauth();
     await expectSilentCancel(api);
@@ -106,6 +108,7 @@ describe('Filters page — cancelling the password prompt is silent', () => {
     const api = await gated('DELETE_HIERARCHY_NODE', SA);
     await openBlock();
     fireEvent.click(screen.getAllByTitle('Delete AHU')[0]);
+    giveReason();
     fireEvent.click(within(card('Delete AHU')).getByRole('button', { name: 'Delete AHU' }));
     await cancelReauth();
     await expectSilentCancel(api);

@@ -135,14 +135,18 @@ describe('GET /api/config/roles[/:role]', () => {
 
 describe('PUT /api/config/roles/:role — refusals', () => {
   it('needs ROLE_MANAGE', async () => {
-    const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, bareToken, { homeWidgets: [] }, PW);
+    const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, bareToken, { reason: REASON, homeWidgets: [] }, PW);
     expect(res.statusCode).toBe(403);
   });
 
-  it('a permission change without a reason is refused before anything is written', async () => {
+  it('a save without a reason is refused before anything is written — a home-widget-only save too (2026-12-01)', async () => {
     const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, saToken, { permissions: { 'users.view': true } }, PW);
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('REASON_REQUIRED');
+    const widgets = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, saToken, { homeWidgets: ['x'] }, PW);
+    expect(widgets.json().error).toBe('REASON_REQUIRED');
+    const blank = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, saToken, { homeWidgets: ['x'], reason: '      ' }, PW);
+    expect(blank.json().error).toBe('REASON_REQUIRED');
     const short = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, saToken, { sidebarItems: ['users'], reason: 'abc' }, PW);
     expect(short.json().error).toBe('REASON_REQUIRED');
     const long = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, saToken, { sidebarItems: ['users'], reason: 'x'.repeat(501) }, PW);
@@ -154,17 +158,17 @@ describe('PUT /api/config/roles/:role — refusals', () => {
 
   it('an unknown role is 404 and leaves no config row', async () => {
     const ghost = `CVC_GHOST_${SFX}`;
-    const res = await authPut(app, `/api/config/roles/${ghost}`, saToken, { homeWidgets: ['x'] }, PW);
+    const res = await authPut(app, `/api/config/roles/${ghost}`, saToken, { reason: REASON, homeWidgets: ['x'] }, PW);
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ error: 'NOT_FOUND', message: 'Role not found' });
     expect(await prisma.roleConfig.findUnique({ where: { role: ghost } })).toBeNull();
   });
 
   it('a caller cannot edit its own role, or a role at or above its level', async () => {
-    const own = await authPut(app, `/api/config/roles/${CALLER_ROLE}`, callerToken, { homeWidgets: ['x'] }, PW);
+    const own = await authPut(app, `/api/config/roles/${CALLER_ROLE}`, callerToken, { reason: REASON, homeWidgets: ['x'] }, PW);
     expect(own.statusCode).toBe(403);
     expect(own.json().message).toBe('You cannot modify your own role');
-    const high = await authPut(app, `/api/config/roles/${HIGH_ROLE}`, callerToken, { homeWidgets: ['x'] }, PW);
+    const high = await authPut(app, `/api/config/roles/${HIGH_ROLE}`, callerToken, { reason: REASON, homeWidgets: ['x'] }, PW);
     expect(high.statusCode).toBe(403);
     expect(high.json().message).toBe('You cannot modify a role at or above your own hierarchy level');
     expect(await prisma.roleConfig.findUnique({ where: { role: HIGH_ROLE } })).toBeNull();
@@ -194,15 +198,15 @@ describe('PUT /api/config/roles/:role — refusals', () => {
 });
 
 describe('PUT /api/config/roles/:role — saves', () => {
-  it('a homeWidgets-only save needs no reason, creates the config row and leaves permissions alone', async () => {
-    const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, callerToken, { homeWidgets: ['quick_actions'] }, PW);
+  it('a homeWidgets-only save records its reason, creates the config row and leaves permissions alone', async () => {
+    const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, callerToken, { reason: REASON, homeWidgets: ['quick_actions'] }, PW);
     expect(res.statusCode).toBe(200);
     expect(res.json().data).toMatchObject({ role: TARGET_ROLE, sidebarItems: [], homeWidgets: ['quick_actions'], permissions: {} });
     expect(await rolePerms(TARGET_ROLE)).toEqual(['ENTITY_ASSIGN']);
     const row = await chainedAuditRow({ action: 'CONFIG_CHANGED', targetType: 'role_config', targetId: TARGET_ROLE });
     expect(row.userId).toBe(CALLER_USER);
     expect(row.beforeValue).toBeNull();
-    expect(row.reason).toBeNull();
+    expect(row.reason).toBe(REASON);
     expect(row.afterValue).toEqual({ sidebarItems: [], homeWidgets: ['quick_actions'], permissions: {} });
   });
 
@@ -283,20 +287,24 @@ describe('user-specific config', () => {
     expect(res.json()).toEqual({ userId: bareUserId, sidebarItems: [], homeWidgets: [], permissions: {} });
   });
 
-  it('a permissions change needs a reason', async () => {
+  it('every save needs a reason — permissions, sidebar (incl. the empty "reset to role default") and widgets', async () => {
     const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { permissions: { 'users.view': true } }, PW);
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('REASON_REQUIRED');
+    const reset = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { sidebarItems: [] }, PW);
+    expect(reset.json().error).toBe('REASON_REQUIRED');
+    const widgets = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { homeWidgets: ['x'], reason: 'abcd' }, PW);
+    expect(widgets.json().error).toBe('REASON_REQUIRED');
     expect(await prisma.userConfig.findUnique({ where: { userId: targetUserId } })).toBeNull();
   });
 
-  it('a homeWidgets-only save creates the row with empty defaults and audits it without a reason', async () => {
-    const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { homeWidgets: ['audit_trail'] }, PW);
+  it('a homeWidgets-only save creates the row with empty defaults and audits its reason', async () => {
+    const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { reason: REASON, homeWidgets: ['audit_trail'] }, PW);
     expect(res.statusCode).toBe(200);
     expect(res.json().data).toMatchObject({ userId: targetUserId, sidebarItems: [], homeWidgets: ['audit_trail'], permissions: {} });
     const row = await chainedAuditRow({ action: 'CONFIG_CHANGED', targetType: 'user_config', targetId: targetUserId });
     expect(row.beforeValue).toBeNull();
-    expect(row.reason).toBeNull();
+    expect(row.reason).toBe(REASON);
     expect(row.signatureMeaning).toBe(`User-specific configuration updated for ${targetUserId}`);
   });
 
@@ -330,7 +338,7 @@ describe('user-specific config', () => {
   it('a save for a user id that does not exist is a 404 and writes nothing', async () => {
     const ghost = randomUUID();
     try {
-      const res = await authPut(app, `/api/config/users/${ghost}`, callerToken, { homeWidgets: ['x'] }, PW);
+      const res = await authPut(app, `/api/config/users/${ghost}`, callerToken, { reason: REASON, homeWidgets: ['x'] }, PW);
       expect(res.statusCode).toBe(404);
       expect(res.json()).toMatchObject({ error: 'NOT_FOUND', message: 'User not found' });
       expect(await prisma.userConfig.findUnique({ where: { userId: ghost } })).toBeNull();
@@ -342,7 +350,7 @@ describe('user-specific config', () => {
   });
 
   it('a malformed user id is a 400 VALIDATION_ERROR from the route schema (GET and PUT)', async () => {
-    const put = await authPut(app, '/api/config/users/not-a-uuid', callerToken, { homeWidgets: ['x'] }, PW);
+    const put = await authPut(app, '/api/config/users/not-a-uuid', callerToken, { reason: REASON, homeWidgets: ['x'] }, PW);
     const get = await authGet(app, '/api/config/users/not-a-uuid', callerToken);
     for (const res of [put, get]) {
       expect(res.statusCode).toBe(400);
@@ -353,13 +361,13 @@ describe('user-specific config', () => {
 });
 
 describe('first saves that create rows', () => {
-  it('a sidebar-only user save creates the row with empty home widgets and permissions (no reason needed)', async () => {
-    const res = await authPut(app, `/api/config/users/${bareUserId}`, callerToken, { sidebarItems: ['audit'] }, PW);
+  it('a sidebar-only user save creates the row with empty home widgets and permissions, and audits its reason', async () => {
+    const res = await authPut(app, `/api/config/users/${bareUserId}`, callerToken, { reason: REASON, sidebarItems: ['audit'] }, PW);
     expect(res.statusCode).toBe(200);
     expect(await prisma.userConfig.findUnique({ where: { userId: bareUserId } }))
       .toMatchObject({ sidebarItems: ['audit'], homeWidgets: [], permissions: {} });
     const row = await chainedAuditRow({ action: 'CONFIG_CHANGED', targetType: 'user_config', targetId: bareUserId });
-    expect(row.reason).toBeNull();
+    expect(row.reason).toBe(REASON);
   });
 
   it('enabling the QNN report with no qnn-notifications row creates it with ADMIN + the role', async () => {
@@ -397,7 +405,7 @@ describe('policy-driven re-auth on role / user config saves', () => {
 
   it('a role-config save without a password is 401 REAUTH_REQUIRED and changes nothing', async () => {
     const before = await prisma.roleConfig.findUnique({ where: { role: TARGET_ROLE } });
-    const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, callerToken, { homeWidgets: ['changed'] });
+    const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, callerToken, { reason: REASON, homeWidgets: ['changed'] });
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'UPDATE_ROLE_CONFIG' });
     expect((await prisma.roleConfig.findUnique({ where: { role: TARGET_ROLE } }))!.homeWidgets).toEqual(before!.homeWidgets);
@@ -412,21 +420,21 @@ describe('policy-driven re-auth on role / user config saves', () => {
   });
 
   it('a user-config save without a password is 401 REAUTH_REQUIRED and changes nothing', async () => {
-    const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { homeWidgets: ['changed'] });
+    const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { reason: REASON, homeWidgets: ['changed'] });
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'UPDATE_USER_CONFIG' });
     expect((await prisma.userConfig.findUnique({ where: { userId: targetUserId } }))!.homeWidgets).toEqual(['audit_trail']);
   });
 
   it('with the password both saves are signed and linked to their signature rows', async () => {
-    const r1 = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, callerToken, { homeWidgets: ['signed'] }, PW);
+    const r1 = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, callerToken, { reason: REASON, homeWidgets: ['signed'] }, PW);
     expect(r1.statusCode).toBe(200);
     const sig1 = await chainedAuditRow({ action: 'REAUTH_SUCCESS', userId: CALLER_USER });
     expect(sig1.afterValue).toMatchObject({ reauthAction: 'UPDATE_ROLE_CONFIG' });
     const ch1 = await chainedAuditRow({ action: 'CONFIG_CHANGED', targetType: 'role_config', targetId: TARGET_ROLE });
     expect(ch1.signatureAuditId).toBe(sig1.id);
 
-    const r2 = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { homeWidgets: ['signed'] }, PW);
+    const r2 = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { reason: REASON, homeWidgets: ['signed'] }, PW);
     expect(r2.statusCode).toBe(200);
     const sig2 = await chainedAuditRow({ action: 'REAUTH_SUCCESS', userId: CALLER_USER });
     expect(sig2.afterValue).toMatchObject({ reauthAction: 'UPDATE_USER_CONFIG' });

@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { usePageTestLifecycle, SA, role, passReauth, expectSigned, reauthOnce } from './fm-test-kit';
 import {
-  setupApi, renderFilters, openBlock, openFiltersTab, row, field, panel, card, cancelReauth, waitForReauthConfig, rawCalls, makeTree, F,
+  setupApi, renderFilters, openBlock, openFiltersTab, row, field, panel, card, cancelReauth, waitForReauthConfig, rawCalls, makeTree, F, giveReason,
 } from './filter-list-fixtures';
 
 vi.mock('@/lib/excel-export', () => ({ exportToExcel: vi.fn() }));
@@ -84,6 +84,7 @@ describe('Filters page — signed variants', () => {
     renderFilters(SA, api);
     await openBlock();
     fireEvent.click(screen.getByTitle('Delete Area'));
+    giveReason();
     fireEvent.click(within(card('Delete Area')).getByRole('button', { name: 'Delete Area' }));
     await passReauth();
     expect(await screen.findByText('Area "Area North" removed')).toBeInTheDocument();
@@ -94,6 +95,7 @@ describe('Filters page — signed variants', () => {
     await screen.findByText('PF-002');
     fireEvent.click(within(row('PF-002')).getByTitle('RFID Tag'));
     fireEvent.change(screen.getByPlaceholderText('Scan RFID tag or type tag ID...'), { target: { value: 'E2001234' } });
+    giveReason('initial tagging', panel('RFID Tag Management'));
     fireEvent.click(within(panel('RFID Tag Management')).getByRole('button', { name: 'Assign Tag' }));
     await passReauth();
     expect(await screen.findByText('Tag "E2001234" assigned to PF-002')).toBeInTheDocument();
@@ -297,6 +299,7 @@ describe('Filters page — remaining reachable paths', () => {
     renderFilters(SA, api);
     await screen.findByText('Block Beta');
     fireEvent.click(screen.getAllByTitle('Delete block')[1]);
+    giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await passReauth();
     expect(await screen.findByText('Block "Block Beta" deleted')).toBeInTheDocument();

@@ -30,12 +30,15 @@ let CL1 = ''; let qLive = ''; const qSnap = randomUUID();
 let CL2 = ''; let q2 = '';
 const extraFilterIds: string[] = [];
 
+/** The stage remark every stage write carries since 2026-12-01 (stage-remarks.ts). */
+const STAGE_REMARK = 'Coverage stage remark';
+const stageRemark = (url: string) => (/\/advance(-with-checklist)?$/.test(url) ? { remarks: STAGE_REMARK } : {});
 const post = (url: string, payload: Record<string, unknown>, h = saH) =>
-  app.inject({ method: 'POST', url, headers: h, payload: { _currentPassword: fx.password, ...payload } });
+  app.inject({ method: 'POST', url, headers: h, payload: { _currentPassword: fx.password, ...stageRemark(url), ...payload } });
 const replay = (url: string, payload: Record<string, unknown>) =>
   app.inject({
     method: 'POST', url, headers: { ...saH, 'x-offline-replay-token': grant },
-    payload: { offlinePerformedAt: new Date().toISOString(), clientOpId: randomUUID(), ...payload },
+    payload: { offlinePerformedAt: new Date().toISOString(), clientOpId: randomUUID(), ...stageRemark(url), ...payload },
   });
 const state = async (id: string) => {
   const res = await app.inject({ method: 'GET', url: `/api/filters/${id}/current-state`, headers: saH });
@@ -280,7 +283,9 @@ describe('advance: the dryer', () => {
     expect(c!.dryerStartedAt).not.toBeNull();
     const ev = await events(f, 'STATE_TRANSITION');
     expect(ev).toHaveLength(1);
-    expect(ev[0].remarks).toBe('Dryer started for 4 minute(s)');
+    // The operator's remark (mandatory online, 2026-12-01). The generated
+    // "Dryer started for N minute(s)" stays only for a replay that carried none.
+    expect(ev[0].remarks).toBe(STAGE_REMARK);
     expect((ev[0].attributes as any).action).toBe('DRYER_STARTED');
   });
 
@@ -554,9 +559,9 @@ describe('retire / replace write sets', () => {
 
   it('a filter still under review can be neither retired nor replaced; an unknown one is 404', async () => {
     const f = await fx.filter('REV', AHU1, FP_MAIN, { approvalStatus: 'PENDING_REVIEW' });
-    expect((await post(`/api/filters/${f}/retire`, { remarks: 'x' })).json().error).toBe('FILTER_NOT_APPROVED');
-    expect((await post(`/api/filters/${f}/replace`, { remarks: 'x' })).json().error).toBe('FILTER_NOT_APPROVED');
-    expect((await post(`/api/filters/${randomUUID()}/retire`, { remarks: 'x' })).statusCode).toBe(404);
+    expect((await post(`/api/filters/${f}/retire`, { remarks: 'xyz' })).json().error).toBe('FILTER_NOT_APPROVED');
+    expect((await post(`/api/filters/${f}/replace`, { remarks: 'xyz' })).json().error).toBe('FILTER_NOT_APPROVED');
+    expect((await post(`/api/filters/${randomUUID()}/retire`, { remarks: 'xyz' })).statusCode).toBe(404);
   });
 });
 

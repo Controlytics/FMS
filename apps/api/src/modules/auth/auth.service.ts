@@ -8,6 +8,7 @@ import { ldapService } from '../ldap/ldap.service.js';
 import { signToken, signVerificationToken, verifyToken } from '../../lib/jwt.js';
 import { AppError, NotFoundError, ValidationError, ConflictError } from '../../lib/errors.js';
 import { GENERATED_PHOTO_NAME } from '../../lib/photo-orphan-sweep.js';
+import { assertDepartmentForEdit } from '../../lib/department.js';
 import { authRepository } from './auth.repository.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { dispatchNotification } from '../notification-delivery/notification-dispatcher.js';
@@ -375,9 +376,15 @@ export const authService = {
     return { ...user, permissions };
   },
 
-  async updateProfile(userId: string, data: { fullName?: string; email?: string; department?: string; photoUrl?: string }, ip: string, userAgent: string | undefined, sessionId: string) {
+  /**
+   * Every refusal updateProfile() can give before it writes. D03-09 (2026-12-01):
+   * the route runs it BEFORE the UPDATE_PROFILE re-auth gate, so a refused save
+   * costs no password; updateProfile() runs it again. Sanitizes its own copy of
+   * the input (once) and returns it with the user row.
+   */
+  async assertCanUpdateProfile(userId: string, dataIn: { fullName?: string; email?: string; department?: string; photoUrl?: string }) {
     // Sanitize text inputs to prevent XSS
-    data = sanitizeStrings(data, ['photoUrl']);
+    const data = sanitizeStrings(dataIn ?? {}, ['photoUrl']);
 
     const user = await authRepository.findUserById(userId);
     if (!user) throw new NotFoundError('User not found');
@@ -403,13 +410,23 @@ export const authService = {
       const existing = await authRepository.findUserByEmail(data.email);
       if (existing) throw new ConflictError('Email already in use');
     }
+    // Department is mandatory (operator 2026-12-01), the same rule as Edit User:
+    // it may be omitted, never blanked, and a save that omits it is refused while
+    // the account has none on record (lib/department.ts).
+    const department = assertDepartmentForEdit(data.department, user.department,
+      'Department is required: your account has none on record. Enter your department to save your profile.');
+    return { user, data: { ...data, ...(department !== undefined ? { department } : {}) } };
+  },
+
+  async updateProfile(userId: string, dataIn: { fullName?: string; email?: string; department?: string; photoUrl?: string }, ip: string, userAgent: string | undefined, sessionId: string) {
+    const { user, data } = await authService.assertCanUpdateProfile(userId, dataIn);
 
     const beforeValue = { fullName: user.fullName, email: user.email, department: user.department, photoUrl: user.photoUrl };
 
     const updateData: Record<string, string | null | undefined> = {};
     if (data.fullName !== undefined) updateData.fullName = data.fullName;
     if (data.email !== undefined) updateData.email = data.email;
-    if (data.department !== undefined) updateData.department = data.department || null;
+    if (data.department !== undefined) updateData.department = data.department; // trimmed, never blank (checked above)
     if (data.photoUrl !== undefined) updateData.photoUrl = data.photoUrl || null;
 
     const updatedUser = await authRepository.updateUserProfile(userId, updateData);

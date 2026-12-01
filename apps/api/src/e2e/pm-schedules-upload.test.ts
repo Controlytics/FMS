@@ -33,8 +33,10 @@ const tok: Record<string, string> = {};
 let A: string, B: string, C: string, D: string, X: string; // AHU names
 let aId: string, bId: string, cId: string, dId: string;
 
+// The upload says why (required since 2026-12-01): a field sent BEFORE the file.
+const UPLOAD_REASON = 'annual PM plan';
 async function upload(k: string, file: { name: string; content: Buffer } | null, pw?: string, fields: Record<string, string> = {}) {
-  const { payload, contentType } = multipartBody(file, fields);
+  const { payload, contentType } = multipartBody(file, { reason: UPLOAD_REASON, ...fields });
   return app.inject({
     method: 'POST', url: '/api/pm-schedules/upload',
     headers: { authorization: `Bearer ${tok[k]}`, 'content-type': contentType, ...(pw ? { 'x-reauth-password': pw } : {}) },

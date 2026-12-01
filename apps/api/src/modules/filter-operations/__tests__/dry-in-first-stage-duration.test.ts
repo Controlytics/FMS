@@ -178,7 +178,7 @@ describe('Dry In as the first stage — duration required on entry, no silent ex
       method: 'POST',
       url: `/api/filters/${filterAId}/advance`,
       headers: authHeaders,
-      payload: { targetState: 'DRY_IN', tapeVersion: await freshTape(filterAId), _currentPassword: DFS_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'DRY_IN', tapeVersion: await freshTape(filterAId), _currentPassword: DFS_PASSWORD },
     });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('DRYER_DURATION_REQUIRED');
@@ -195,6 +195,7 @@ describe('Dry In as the first stage — duration required on entry, no silent ex
       url: `/api/filters/${filterAId}/advance`,
       headers: authHeaders,
       payload: {
+        remarks: 'Test stage remark',
         targetState: 'DRY_IN',
         dryerAction: 'SET_DURATION',
         dryerDurationMinutes: 30,
@@ -245,7 +246,7 @@ describe('Dry In as the first stage — duration required on entry, no silent ex
       method: 'POST',
       url: `/api/filters/${filterBId}/advance`,
       headers: authHeaders,
-      payload: { targetState: 'DRY_OUT', tapeVersion: await freshTape(filterBId), _currentPassword: DFS_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'DRY_OUT', tapeVersion: await freshTape(filterBId), _currentPassword: DFS_PASSWORD },
     });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('DRYER_DURATION_REQUIRED');
@@ -261,6 +262,7 @@ describe('Dry In as the first stage — duration required on entry, no silent ex
       url: `/api/filters/${filterBId}/advance`,
       headers: authHeaders,
       payload: {
+        remarks: 'Test stage remark',
         targetState: 'DRY_IN',
         dryerAction: 'SET_DURATION',
         dryerDurationMinutes: 45,
@@ -279,7 +281,7 @@ describe('Dry In as the first stage — duration required on entry, no silent ex
       method: 'POST',
       url: `/api/filters/${filterBId}/advance`,
       headers: authHeaders,
-      payload: { targetState: 'DRY_OUT', tapeVersion: await freshTape(filterBId), _currentPassword: DFS_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'DRY_OUT', tapeVersion: await freshTape(filterBId), _currentPassword: DFS_PASSWORD },
     });
     expect(leave.statusCode).toBe(400);
     expect(['DRYER_NOT_READY', 'DRYER_READINGS_REQUIRED']).toContain(leave.json().error);

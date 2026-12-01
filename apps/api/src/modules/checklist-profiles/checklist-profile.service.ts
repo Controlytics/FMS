@@ -13,8 +13,18 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): each write carries the typed
+ * change reason (>= 5). The routes check it before the signature; the writes
+ * check it again, record it in the audit row's `reason`, and put it first in the
+ * version's change notes (the server's own description of the change follows).
+ */
+const changeReason = (reason: unknown): string => requireRemark(reason, { kind: 'changeReason' });
+const versionNotes = (reason: string | undefined, what: string): string => (reason ? `${reason} — ${what}` : what);
 
 /**
  * Build a complete snapshot of the profile + questions to freeze on the
@@ -253,7 +263,8 @@ export class ChecklistProfileService {
     });
   }
 
-  async create(ctx: RequestContext, data: any) {
+  async create(ctx: RequestContext, data: any, reason: string) {
+    const why = changeReason(reason);
     // First version is created lazily on first edit. Profile starts at version=1
     // with empty questions; no version row needed yet (live row IS v1).
     const profile = await prisma.checklistProfile.create({
@@ -267,12 +278,14 @@ export class ChecklistProfileService {
       userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
       targetType: 'checklist_profile', targetId: profile.id,
       afterValue: { name: data.name, version: profile.version },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
     return profile;
   }
 
-  async update(ctx: RequestContext, id: string, data: any) {
+  async update(ctx: RequestContext, id: string, data: any, reason: string) {
+    const why = changeReason(reason);
     // Captured inside the tx, audited after it commits (house pattern: see
     // cleaning-profile.service.ts — audit only what actually persisted).
     let before: { name: string; description: string | null; isActive: boolean; version: number } | undefined;
@@ -287,7 +300,7 @@ export class ChecklistProfileService {
         version: existing.version,
       };
       await assertMayDisable(tx, existing, data);
-      await snapshotAndBump(tx, id, 'profile metadata updated', ctx);
+      await snapshotAndBump(tx, id, versionNotes(why, 'profile metadata updated'), ctx);
       return tx.checklistProfile.update({
         where: { id },
         data: {
@@ -306,13 +319,15 @@ export class ChecklistProfileService {
         name: updated.name, description: updated.description,
         isActive: updated.isActive, version: updated.version,
       },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return updated;
   }
 
-  async delete(ctx: RequestContext, id: string) {
+  async delete(ctx: RequestContext, id: string, reason: string) {
+    const why = changeReason(reason);
     const existing = await this.getById(ctx, id);
 
     // The in-use guards and the delete must be ONE transaction. They used to be
@@ -344,6 +359,7 @@ export class ChecklistProfileService {
         questionCount: existing.questions.length,
         archivedVersionsDestroyed: versionCount,
       },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
@@ -352,7 +368,8 @@ export class ChecklistProfileService {
 
   // ─── Questions ────────────────────────────────────────────
 
-  async addQuestion(ctx: RequestContext, profileId: string, data: any) {
+  async addQuestion(ctx: RequestContext, profileId: string, data: any, reason: string) {
+    const why = changeReason(reason);
     // `name` is the owning profile's — the audit renderer resolves {targetName}
     // from it, and a question row has no name of its own to show an inspector.
     let profileName = '';
@@ -361,7 +378,7 @@ export class ChecklistProfileService {
       const profile = await tx.checklistProfile.findUnique({ where: { id: profileId } });
       if (!profile) throw new AppError(404, 'NOT_FOUND', 'Checklist profile not found');
       profileName = profile.name;
-      await snapshotAndBump(tx, profileId, `question added: ${data.question}`, ctx);
+      await snapshotAndBump(tx, profileId, versionNotes(why, `question added: ${data.question}`), ctx);
       const maxOrder = await tx.checklistQuestion.aggregate({ where: { profileId }, _max: { sortOrder: true } });
       return tx.checklistQuestion.create({
         data: {
@@ -390,13 +407,15 @@ export class ChecklistProfileService {
         section: created.section,
         sortOrder: created.sortOrder,
       },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return created;
   }
 
-  async updateQuestion(ctx: RequestContext, profileId: string, questionId: string, data: any) {
+  async updateQuestion(ctx: RequestContext, profileId: string, questionId: string, data: any, reason: string) {
+    const why = changeReason(reason);
     let profileName = '';
     let before: Record<string, unknown> | undefined;
 
@@ -410,7 +429,7 @@ export class ChecklistProfileService {
         question: q.question, questionType: q.questionType, required: q.required,
         section: q.section, sortOrder: q.sortOrder,
       };
-      await snapshotAndBump(tx, profileId, `question updated: ${data.question ?? q.question}`, ctx);
+      await snapshotAndBump(tx, profileId, versionNotes(why, `question updated: ${data.question ?? q.question}`), ctx);
       return tx.checklistQuestion.update({
         where: { id: questionId },
         data: {
@@ -439,13 +458,15 @@ export class ChecklistProfileService {
         section: updated.section,
         sortOrder: updated.sortOrder,
       },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return updated;
   }
 
-  async deleteQuestion(ctx: RequestContext, profileId: string, questionId: string) {
+  async deleteQuestion(ctx: RequestContext, profileId: string, questionId: string, reason: string) {
+    const why = changeReason(reason);
     let profileName = '';
     let deleted: Record<string, unknown> | undefined;
 
@@ -459,7 +480,7 @@ export class ChecklistProfileService {
         question: q.question, questionType: q.questionType, required: q.required,
         section: q.section, sortOrder: q.sortOrder,
       };
-      await snapshotAndBump(tx, profileId, `question deleted: ${q.question}`, ctx);
+      await snapshotAndBump(tx, profileId, versionNotes(why, `question deleted: ${q.question}`), ctx);
       await tx.checklistQuestion.delete({ where: { id: questionId } });
       return { success: true };
     });
@@ -468,13 +489,16 @@ export class ChecklistProfileService {
       userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTION_DELETED',
       targetType: 'checklist_profile', targetId: profileId,
       beforeValue: { name: profileName, questionId, ...deleted },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return result;
   }
 
-  async reorderQuestions(ctx: RequestContext, profileId: string, questionIds: string[]) {
+  /** `reason` is optional here (one request per up/down click — see routes.ts). */
+  async reorderQuestions(ctx: RequestContext, profileId: string, questionIds: string[], reason?: string) {
+    const why = reason !== undefined && reason.trim() !== '' ? changeReason(reason) : undefined;
     let profileName = '';
     let previousOrder: string[] = [];
 
@@ -487,7 +511,7 @@ export class ChecklistProfileService {
       });
       previousOrder = current.map((q) => q.id);
       assertQuestionOrder(previousOrder, questionIds);
-      await snapshotAndBump(tx, profileId, 'questions reordered', ctx);
+      await snapshotAndBump(tx, profileId, versionNotes(why, 'questions reordered'), ctx);
       await Promise.all(questionIds.map((qId, i) =>
         tx.checklistQuestion.update({ where: { id: qId }, data: { sortOrder: i } })
       ));
@@ -499,6 +523,7 @@ export class ChecklistProfileService {
       targetType: 'checklist_profile', targetId: profileId,
       beforeValue: { name: profileName, questionOrder: previousOrder },
       afterValue: { name: profileName, questionOrder: questionIds },
+      ...(why ? { reason: why } : {}),
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 

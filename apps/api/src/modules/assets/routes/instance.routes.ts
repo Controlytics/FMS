@@ -1,5 +1,5 @@
  
- import type { FastifyInstance, FastifyReply } from 'fastify';
+ import type { FastifyInstance } from 'fastify';
 import { enforceReauth, enforceReauthAlways } from '../../../lib/reauth-check.js';
 import { AppError } from '../../../lib/errors.js';
 import { buildContext } from '../../../lib/build-context.js';
@@ -14,9 +14,11 @@ import { buildFilterUploadTemplate } from '../services/filter-upload-template.se
 import { prisma } from '../../../lib/prisma.js';
 import {
   listPendingFilters, reviewFilters, approveFilters, rejectFilters, resubmitFilter, pendingFilterCounts,
-  hasDecisionRemarks, DECISION_REMARKS_MESSAGE,
-  assertCanReview, assertCanApprove, assertCanReject, assertCanResubmit,
+  assertCanReview, assertCanApprove, assertCanReject, assertCanResubmit, requireResubmitReason,
 } from '../filter-approval.service.js';
+import { requireRemark, remarkSchemaProp } from '../../../lib/remarks.js';
+import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchema } from '../master-data-reason.js';
+import { filterEditBodyProperties, pickFilterEditFields } from '../filter-edit-fields.js';
 
 // Opt-in visibility scoping (EntityAssignment / TemplateAssignment) is unused
 // on most installs — both tables are empty. Without this guard every non-admin
@@ -564,18 +566,17 @@ export default async function instanceRoutes(app: FastifyInstance) {
 
   // Remarks first, on every decision (2026-10-22): no signature is spent on a
   // review, approval or rejection that will be refused for having no reason.
-  const refuseWithoutRemarks = (req: { body: unknown }, reply: FastifyReply) => {
-    if (hasDecisionRemarks((req.body as { remarks?: unknown } | null)?.remarks)) return false;
-    reply.code(400).send({ error: 'VALIDATION', message: DECISION_REMARKS_MESSAGE });
-    return true;
-  };
+  // THE remarks rule since 2026-12-01: at least 3 characters once trimmed
+  // (400 REMARKS_REQUIRED); this route used to accept one character.
+  const decisionRemarks = (req: { body: unknown }, label = 'Remarks') =>
+    requireRemark((req.body as { remarks?: unknown } | null)?.remarks, { label });
 
   const idsBody = {
     type: 'object',
     required: ['filterIds'],
     properties: {
       filterIds: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
-      remarks: { type: 'string' },
+      remarks: remarkSchemaProp('Decision remarks (required, at least 3 characters). Recorded on every filter\'s audit row.'),
     },
   } as const;
 
@@ -588,8 +589,8 @@ export default async function instanceRoutes(app: FastifyInstance) {
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
-    if (refuseWithoutRemarks(req, reply)) return;
-    const { filterIds, remarks } = req.body as { filterIds: string[]; remarks?: string };
+    const remarks = decisionRemarks(req);
+    const { filterIds } = req.body as { filterIds: string[] };
     // D03-09 / F-42: state, role and separation-of-duties refusals before the signature.
     await assertCanReview(buildContext(req), filterIds, remarks);
     const { ok } = await enforceReauth('REVIEW_FILTER', req, reply);
@@ -606,8 +607,8 @@ export default async function instanceRoutes(app: FastifyInstance) {
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
-    if (refuseWithoutRemarks(req, reply)) return;
-    const { filterIds, remarks } = req.body as { filterIds: string[]; remarks?: string };
+    const remarks = decisionRemarks(req);
+    const { filterIds } = req.body as { filterIds: string[] };
     // D03-09 / F-42: state, role and separation-of-duties refusals before the signature.
     await assertCanApprove(buildContext(req), filterIds, remarks);
     const { ok } = await enforceReauth('APPROVE_FILTER', req, reply);
@@ -624,19 +625,20 @@ export default async function instanceRoutes(app: FastifyInstance) {
       summary: 'Reject filters (→ REJECTED). The row survives so it can be corrected and resubmitted.',
       body: {
         type: 'object',
-        // remarks are required, but checked by refuseWithoutRemarks (blank or
-        // missing → the same 400 VALIDATION as review/approve), not the schema.
+        // remarks are required, but checked by requireRemark (blank, spaces or
+        // under 3 characters → 400 REMARKS_REQUIRED, before the signature), not
+        // by the schema: AJV would count spaces.
         required: ['filterIds'],
         properties: {
           filterIds: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
-          remarks: { type: 'string' },
+          remarks: remarkSchemaProp('Rejection reason (required, at least 3 characters). Recorded on every filter\'s audit row.'),
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
-    if (refuseWithoutRemarks(req, reply)) return;
-    const { filterIds, remarks } = req.body as { filterIds: string[]; remarks: string };
+    const remarks = decisionRemarks(req, 'Rejection reason');
+    const { filterIds } = req.body as { filterIds: string[] };
     // D03-09 / F-42: state, role and separation-of-duties refusals before the signature.
     await assertCanReject(buildContext(req), filterIds, remarks);
     const { ok } = await enforceReauth('REJECT_FILTER', req, reply);
@@ -648,16 +650,35 @@ export default async function instanceRoutes(app: FastifyInstance) {
     preHandler: [app.requireAnyPermission('ASSET_CREATE', 'FILTER_CREATE', 'FILTER_BULK_UPLOAD')],
     schema: {
       tags: ['Entities'],
-      summary: 'Resubmit a rejected filter (REJECTED → PENDING_REVIEW; own Super Admin resubmit → APPROVED)',
+      summary: 'Resubmit a rejected filter, optionally correcting it in the same step (REJECTED → PENDING_REVIEW; own Super Admin resubmit → APPROVED)',
+      description: 'Takes the required `reason` and, optionally, the FILTER_EDIT fields (name, filterSet, ahuType, filterType, micronSize, filterSize, lastCleaningDate) with the same validation as PUT /api/hierarchy/filters/:id. Corrections and the status change are written in one transaction under one signature; values equal to the stored ones are not a change.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      // 2026-12-01 (D2): a resubmission says why (at least 3 characters once
+      // trimmed); it used to carry no body at all. Nullable so an absent body
+      // reaches the remarks check (400 REMARKS_REQUIRED) instead of a schema error.
+      // Same day: edit-and-resubmit in one step — the edit fields share their
+      // schema with the filter edit route (filter-edit-fields.ts).
+      body: {
+        type: 'object',
+        nullable: true,
+        properties: {
+          ...filterEditBodyProperties,
+          reason: remarkSchemaProp('Why the filter is resubmitted (required, at least 3 characters). Recorded on the audit rows.'),
+        },
+        // No additionalProperties:false on purpose: Fastify would strip a body
+        // `_currentPassword`. pickFilterEditFields takes only the edit fields.
+      },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    await assertCanResubmit(buildContext(req), id); // D03-09 / F-42: before the signature
+    const reason = requireResubmitReason((req.body as { reason?: unknown } | null)?.reason);
+    const fields = pickFilterEditFields(req.body);
+    // D03-09 / F-42: the reason, state, role and every correction — before the signature.
+    await assertCanResubmit(buildContext(req), id, reason, fields);
     const { ok: reauthOk } = await enforceReauth('RESUBMIT_FILTER', req, reply);
     if (!reauthOk) return;
-    return resubmitFilter(buildContext(req), id);
+    return resubmitFilter(buildContext(req), id, reason, fields);
   });
 
   app.put('/instances/:id', {
@@ -681,6 +702,9 @@ export default async function instanceRoutes(app: FastifyInstance) {
           telemetryConfig: { type: 'object', additionalProperties: true },
           customAttributes: { type: 'object', additionalProperties: true },
           parentId: { type: 'string', format: 'uuid', nullable: true },
+          // 2026-12-01 (D2): an edit to master data says why (at least 5
+          // characters once trimmed); recorded on the ASSET_UPDATED row.
+          reason: remarkSchemaProp('Why this record is changed (required, at least 5 characters). Recorded on the audit row.'),
         },
       },
       response: {
@@ -697,15 +721,20 @@ export default async function instanceRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
     // D03-09 / F-42: validate BEFORE the signature — a refused body costs no password.
+    const reason = requireMasterDataReason((req.body as { reason?: unknown } | null)?.reason);
     const parsed = updateAssetInstanceSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
+    // 2026-12-01: an unknown record, a blank status / name, a filter's
+    // lifecycle-owned status and a retired filter are refused before the
+    // signature too (they were refused only after it).
+    await instanceService.assertCanUpdate(id, parsed.data);
 
     const { ok } = await enforceReauth(['UPDATE_ASSET', 'EDIT_FILTER', 'EDIT_HIERARCHY_NODE'], req, reply);
     if (!ok) return;
 
-    const instance = await instanceService.update(id, parsed.data, buildContext(req));
+    const instance = await instanceService.update(id, parsed.data, buildContext(req), { reason });
     return { success: true, data: instance };
   });
 
@@ -723,10 +752,12 @@ export default async function instanceRoutes(app: FastifyInstance) {
       },
       body: {
         type: 'object',
+        // remarks are required (2026-12-01; were optional), checked by
+        // requireRemark after trimming, not by the schema (AJV counts spaces).
         required: ['status'],
         properties: {
           status: { type: 'string', description: 'New status value' },
-          remarks: { type: 'string', description: 'Reason for status change' },
+          remarks: remarkSchemaProp('Reason for the status change (required, at least 3 characters). Recorded on the audit row.'),
         },
       },
       response: {
@@ -743,11 +774,13 @@ export default async function instanceRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = req.body as { status: string; remarks?: string };
-    await instanceService.assertCanChangeStatus(id, body.status); // D03-09 / F-42: before the signature
+    // D03-09 / F-42: the remarks, then the record's own refusals, before the signature.
+    const remarks = requireRemark(body.remarks, { label: 'Remarks' });
+    await instanceService.assertCanChangeStatus(id, body.status);
     const { ok } = await enforceReauth('UPDATE_ASSET', req, reply);
     if (!ok) return;
 
-    const instance = await instanceService.changeStatus(id, body.status, buildContext(req), body.remarks);
+    const instance = await instanceService.changeStatus(id, body.status, buildContext(req), remarks);
     return { success: true, data: instance };
   });
 
@@ -767,7 +800,9 @@ export default async function instanceRoutes(app: FastifyInstance) {
       },
       body: {
         type: 'object',
-        required: ['lifecycleState', 'remarks'],
+        // remarks are required, but by requireRemark (one rule, one error code:
+        // 400 REMARKS_REQUIRED for missing, blank or short), not by the schema.
+        required: ['lifecycleState'],
         properties: {
           lifecycleState: {
             type: 'string',
@@ -777,7 +812,9 @@ export default async function instanceRoutes(app: FastifyInstance) {
             enum: ['INSTALLED', 'WASH_IN', 'WASH_OUT', 'DRY_IN', 'DRY_OUT', 'STORAGE_IN', 'STORAGE_OUT', 'IN_USE', 'CLEANING_CYCLE_COMPLETED'],
             description: 'New lifecycle state',
           },
-          remarks: { type: 'string', minLength: 1, description: 'Reason for manual state change' },
+          // At least 3 characters once trimmed (2026-12-01): checked by
+          // requireRemark, since a schema minLength counted a lone space.
+          remarks: remarkSchemaProp('Reason for the manual state change (required, at least 3 characters). Recorded on the audit row.'),
           // P3 (2026-06-03): when a manual move starts/restarts a cleaning cycle
           // (backward move with an active cycle, or any cleaning-stage move with
           // no active cycle), a cleaning reason is required. Ignored otherwise.
@@ -803,8 +840,10 @@ export default async function instanceRoutes(app: FastifyInstance) {
     // audit key should reflect that for inspector traceability.
     const { id } = req.params as { id: string };
     const body = req.body as { lifecycleState: string; remarks: string; cleaningReasonKey?: string; cleaningJustification?: string };
-    // D03-09 / F-42 (2026-10-22): unknown / non-filter, not approved, a forward
-    // skip, a missing or invalid cleaning reason — all refused BEFORE the signature.
+    // D03-09 / F-42 (2026-10-22): the remarks (THE remarks rule, 2026-12-01),
+    // unknown / non-filter, not approved, a forward skip, a missing or invalid
+    // cleaning reason — all refused BEFORE the signature.
+    const remarks = requireRemark(body.remarks, { label: 'Remarks' });
     await instanceService.assertCanChangeLifecycleState(id, body.lifecycleState, {
       cleaningReasonKey: body.cleaningReasonKey ?? null,
       cleaningJustification: body.cleaningJustification ?? null,
@@ -813,7 +852,7 @@ export default async function instanceRoutes(app: FastifyInstance) {
     const { ok } = await enforceReauthAlways('UPDATE_FILTER_LIFECYCLE', req, reply);
     if (!ok) return;
 
-    const instance = await instanceService.changeLifecycleState(id, body.lifecycleState, buildContext(req), body.remarks, {
+    const instance = await instanceService.changeLifecycleState(id, body.lifecycleState, buildContext(req), remarks, {
       cleaningReasonKey: body.cleaningReasonKey ?? null,
       cleaningJustification: body.cleaningJustification ?? null,
     });
@@ -826,12 +865,13 @@ export default async function instanceRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Entities'],
       summary: 'Soft-delete entity instance',
-      description: 'Set isActive=false on an entity instance and cascade to all children. Also removes related relationships and identifiers.',
+      description: 'Set isActive=false on an entity instance and cascade to all children. Also removes related relationships and identifiers. Requires `reason` (at least 5 characters, body or `?reason=`).',
       params: {
         type: 'object',
         required: ['id'],
         properties: { id: { type: 'string', format: 'uuid' } },
       },
+      ...masterDataDeleteReasonSchema,
       response: {
         200: {
           type: 'object',
@@ -844,12 +884,16 @@ export default async function instanceRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    // D03-09 / F-42 (2026-12-01): the reason, an unknown record and a cycle still
+    // in progress are refused BEFORE the always-on signature (it signed first).
+    const reason = requireMasterDataReason(reasonFromRequest(req));
+    await instanceService.assertCanDelete(id);
     // OD-01 (2026-10-22): deleting a Block / Area / AHU / filter — always signed.
     const { ok } = await enforceReauthAlways(['DELETE_ASSET', 'DELETE_FILTER', 'DELETE_HIERARCHY_NODE'], req, reply);
     if (!ok) return;
 
-    const { id } = req.params as { id: string };
-    const deactivatedCount = await instanceService.delete(id, buildContext(req));
+    const deactivatedCount = await instanceService.delete(id, buildContext(req), { reason });
     return { success: true, deactivatedCount };
   });
 

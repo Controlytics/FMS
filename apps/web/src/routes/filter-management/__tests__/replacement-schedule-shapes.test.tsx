@@ -77,7 +77,8 @@ describe('Replacement Schedule page — data shapes', () => {
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalled());
     expect(vi.mocked(createReport).mock.calls[0][0].subtitle).toBe('Total: 1 entry');
-    expect(pdf.addTable.mock.calls[0][0].body[0]).toEqual(['1', '-', 'NA', 'NA', '1', '-', 'SOMETHING_NEW', '-', '-', '-']);
+    // 2026-12-01: + review, approval / rejection and execution remarks, '-' when empty.
+    expect(pdf.addTable.mock.calls[0][0].body[0]).toEqual(['1', '-', 'NA', 'NA', '1', '-', 'SOMETHING_NEW', '-', '-', '-', '-', '-', '-']);
   });
 
   it('the PDF status column reads "-" when an entry has no approval status at all', async () => {
@@ -100,8 +101,9 @@ describe('Replacement Schedule page — data shapes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'AHU-1' }));
     expect(await screen.findByText('FLT-A')).toBeInTheDocument();
     expect(rowOf('FLT-A')).toHaveTextContent('E9');
-    // no selection column for a viewer -> the expansion row spans 10 columns
-    expect(screen.getByText('FLT-A').closest('table')!.closest('td')).toHaveAttribute('colspan', '10');
+    // no selection column for a viewer -> the expansion row spans 11 columns
+    // 2026-12-01: was 10; the new Remarks column adds one.
+    expect(screen.getByText('FLT-A').closest('table')!.closest('td')).toHaveAttribute('colspan', '11');
   });
 
   it('ticking a row twice unticks it; select-all twice clears the selection', async () => {
@@ -145,6 +147,9 @@ describe('Replacement Schedule page — data shapes', () => {
     fireEvent.click(screen.getByRole('button', { name: /Upload Schedule/ }));
     fireEvent.change(screen.getByLabelText('Schedule file (.xlsx)'), { target: { files: [new File(['x'], 'a.xlsx')] } });
     expect(await screen.findByText('0 row(s) ready — no errors.')).toBeInTheDocument();
+    // 2026-12-01: the upload says why before it can be sent.
+    expect(screen.getByRole('button', { name: 'Upload 0 row(s)' })).toBeDisabled();
+    fireEvent.change(screen.getByTestId('replacement-upload-reason'), { target: { value: 'annual plan' } });
     fireEvent.click(screen.getByRole('button', { name: 'Upload 0 row(s)' }));
     expect(await screen.findByText('Created')).toBeInTheDocument();
     expect(screen.queryByText('Schedule uploaded')).toBeNull();

@@ -13,6 +13,8 @@ import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
 import { Input } from '@/components/ui/input';
 import type { PaginatedResponse } from '../../types/filter';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { ReasonConfirmDialog } from './reason-confirm-dialog';
 
 const TYPE_COLORS: Record<string, { bg: string; text: string; icon: string }> = {
   YES_NO: { bg: 'bg-emerald-50', text: 'text-emerald-700', icon: '' },
@@ -39,6 +41,11 @@ export function ChecklistProfileListPage() {
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [creating, setCreating] = useState(false);
+  // Operator 2026-12-01: create, activate / deactivate and delete each carry a
+  // reason (>= 5 characters after trimming), recorded on the audit row.
+  const [createReason, setCreateReason] = useState('');
+  const [pending, setPending] = useState<{ kind: 'toggle' | 'delete'; id: string; name: string; isActive: boolean } | null>(null);
+  const [pendingBusy, setPendingBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const swrKey = `/api/checklist-profiles?limit=${ALL_ROWS}`;
@@ -49,16 +56,17 @@ export function ChecklistProfileListPage() {
   // a stale re-auth config showed an error modal beside the password prompt the
   // hook was opening. REAUTH_* never reach onError; a dismissed prompt reaches
   // onCancel, which stays silent.
+  const createOk = !!newName.trim() && isRemarkValid(createReason, 'changeReason');
   const handleCreate = async () => {
-    if (!newName.trim()) return;
+    if (!createOk) return;
     setCreating(true);
-    const body = { name: newName, description: newDesc || undefined };
+    const body = { name: newName, description: newDesc || undefined, reason: createReason.trim() };
     await reauth.execute('CREATE_CHECKLIST_PROFILE', async (password?: string) => {
       const result = password
         ? await apiClient.postWithReauth('/api/checklist-profiles', body, password)
         : await apiClient.post('/api/checklist-profiles', body);
       mutate(swrKey);
-      setShowCreate(false); setNewName(''); setNewDesc('');
+      setShowCreate(false); setNewName(''); setNewDesc(''); setCreateReason('');
       navigate(`/checklists/${(result as any).id}`);
     }, {
       onError: (e: any) => toast.error(e?.message || 'Failed to create checklist'),
@@ -67,31 +75,51 @@ export function ChecklistProfileListPage() {
     setCreating(false);
   };
 
-  const toggleActive = (id: string, isActive: boolean, e: React.MouseEvent) => {
+  // The switch and the bin open a confirm carrying the reason box; the write is
+  // sent from there (it replaced a bare click and a window.confirm).
+  const toggleActive = (id: string, name: string, isActive: boolean, e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    reauth.execute('UPDATE_CHECKLIST_PROFILE', async (password?: string) => {
-      if (password) await apiClient.putWithReauth(`/api/checklist-profiles/${id}`, { isActive: !isActive }, password);
-      else await apiClient.put(`/api/checklist-profiles/${id}`, { isActive: !isActive });
-      mutate(swrKey);
-    }, {
-      onError: (e: any) => toast.error(e?.message || 'Failed to update checklist'),
-      onCancel: () => {},
-    });
+    setPending({ kind: 'toggle', id, name, isActive });
   };
 
   const deleteProfile = (id: string, name: string, e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    if (!window.confirm(`Delete "${name}"? This cannot be undone.`)) return;
-    reauth.execute('DELETE_CHECKLIST_PROFILE', async (password?: string) => {
-      if (password) await apiClient.deleteWithReauth(`/api/checklist-profiles/${id}`, password);
-      else await apiClient.delete(`/api/checklist-profiles/${id}`);
-      mutate(swrKey);
-    }, {
-      onError: (e: any) => toast.error(e?.message || 'Failed to delete checklist'),
-      onCancel: () => {},
-    });
+    setPending({ kind: 'delete', id, name, isActive: false });
+  };
+
+  // `reason` arrives trimmed from the dialog, BEFORE execute (the callback can
+  // run again after a password prompt).
+  const confirmPending = (reason: string) => {
+    if (!pending) return;
+    const { kind, id, isActive } = pending;
+    setPendingBusy(true);
+    const finish = () => { setPending(null); setPendingBusy(false); };
+    if (kind === 'toggle') {
+      const body = { isActive: !isActive, reason };
+      reauth.execute('UPDATE_CHECKLIST_PROFILE', async (password?: string) => {
+        if (password) await apiClient.putWithReauth(`/api/checklist-profiles/${id}`, body, password);
+        else await apiClient.put(`/api/checklist-profiles/${id}`, body);
+        mutate(swrKey);
+      }, {
+        onSuccess: finish,
+        onError: (e: any) => { toast.error(e?.message || 'Failed to update checklist'); finish(); },
+        // A dismissed password prompt is not a failure: the confirm stays, re-enabled.
+        onCancel: () => setPendingBusy(false),
+      });
+    } else {
+      reauth.execute('DELETE_CHECKLIST_PROFILE', async (password?: string) => {
+        if (password) await apiClient.deleteWithReauth(`/api/checklist-profiles/${id}`, password, { reason });
+        else await apiClient.delete(`/api/checklist-profiles/${id}`, { reason });
+        mutate(swrKey);
+      }, {
+        onSuccess: finish,
+        onError: (e: any) => { toast.error(e?.message || 'Failed to delete checklist'); finish(); },
+        // A dismissed password prompt is not a failure: the confirm stays, re-enabled.
+        onCancel: () => setPendingBusy(false),
+      });
+    }
   };
 
   const allProfiles = (data?.data ?? []) as any[];
@@ -123,7 +151,7 @@ export function ChecklistProfileListPage() {
         subtitle="Create and manage checklist templates with configurable questions"
         icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />}
         actions={canCreate && (
-          <button onClick={() => setShowCreate(true)}
+          <button onClick={() => { setCreateReason(''); setShowCreate(true); }}
             className="h-10 px-4 bg-brand-600 hover:bg-brand-700 text-white rounded-lg transition-colors text-sm font-semibold flex items-center gap-2 shadow-xs">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
             Create Checklist
@@ -236,7 +264,7 @@ export function ChecklistProfileListPage() {
                     </span>
                   </div>
                   {canToggle && (
-                    <button onClick={(e) => toggleActive(p.id, p.isActive, e)}
+                    <button onClick={(e) => toggleActive(p.id, p.name, p.isActive, e)}
                       aria-label={`${p.isActive ? 'Deactivate' : 'Activate'} ${p.name}`}
                       title={p.isActive ? 'Deactivate' : 'Activate'}
                       className={`relative w-11 h-6 rounded-full transition-colors duration-200 ${p.isActive ? 'bg-emerald-500' : 'bg-slate-300'}`}>
@@ -294,7 +322,7 @@ export function ChecklistProfileListPage() {
                     onFocus={e => { e.currentTarget.style.borderColor = 'var(--theme-primary)'; e.currentTarget.style.boxShadow = '0 0 0 2px var(--theme-focus-ring)'; }}
                     onBlur={e => { e.currentTarget.style.borderColor = ''; e.currentTarget.style.boxShadow = ''; }}
                     value={newName} onChange={e => setNewName(e.target.value)} placeholder="e.g. HEPA Pre-Wash Checklist" autoFocus
-                    onKeyDown={e => { if (e.key === 'Enter') handleCreate(); }} />
+                    onKeyDown={e => { if (e.key === 'Enter' && createOk) handleCreate(); }} />
                 </div>
                 <div>
                   <label htmlFor="checklist-create-description" className="text-xs font-semibold text-slate-500 mb-1.5 block">Description (optional)</label>
@@ -303,10 +331,12 @@ export function ChecklistProfileListPage() {
                     onBlur={e => { e.currentTarget.style.borderColor = ''; e.currentTarget.style.boxShadow = ''; }}
                     value={newDesc} onChange={e => setNewDesc(e.target.value)} placeholder="Brief description of this checklist..." />
                 </div>
+                <RemarksField value={createReason} onChange={setCreateReason} label="Reason" kind="changeReason"
+                  placeholder="Why is this checklist being created?" testId="checklist-create-reason" className="mt-0" />
               </div>
               <div className="flex gap-3 mt-6">
                 <button onClick={() => setShowCreate(false)} className="flex-1 h-10 bg-white border border-slate-300 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-50 transition-colors">Cancel</button>
-                <button onClick={handleCreate} disabled={creating || !newName.trim()}
+                <button onClick={handleCreate} disabled={creating || !createOk}
                   className="flex-1 h-10 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold disabled:opacity-50 transition-colors shadow-xs">
                   {creating ? 'Creating...' : 'Create Checklist'}
                 </button>
@@ -315,6 +345,19 @@ export function ChecklistProfileListPage() {
           </div>
         </div>
       )}
+      <ReasonConfirmDialog
+        open={!!pending}
+        title={pending?.kind === 'delete' ? 'Delete checklist' : pending?.isActive ? 'Deactivate checklist' : 'Activate checklist'}
+        message={pending?.kind === 'delete'
+          ? `Delete "${pending?.name}"? This cannot be undone.`
+          : `"${pending?.name}" will be ${pending?.isActive ? 'deactivated' : 'activated'}.`}
+        confirmLabel={pending?.kind === 'delete' ? 'Delete' : pending?.isActive ? 'Deactivate' : 'Activate'}
+        placeholder={pending?.kind === 'delete' ? 'Why is this checklist being deleted?' : 'Why is this checklist changing?'}
+        danger={pending?.kind === 'delete'}
+        busy={pendingBusy}
+        onCancel={() => { setPending(null); setPendingBusy(false); }}
+        onConfirm={confirmPending}
+      />
       <ReauthDialog open={reauth.isOpen} password={reauth.password} error={reauth.error} isVerifying={reauth.isVerifying}
         onPasswordChange={reauth.setPassword} onConfirm={reauth.confirm} onCancel={reauth.cancel} />
     </div>

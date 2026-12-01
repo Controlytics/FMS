@@ -21,6 +21,7 @@ import { useReauth } from '@/hooks/use-reauth';
 import { ReauthPrompt } from '@/components/reauth-prompt';
 import { signOnce, withStageAction } from '@/lib/stage-reauth';
 import { ChecklistDialog } from './checklist-dialog';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 /**
  * "Currently Drying" panel — SHARED by the desktop DRY_IN stage card
@@ -55,6 +56,11 @@ import { ChecklistDialog } from './checklist-dialog';
  *     CHECKLIST_REQUIRED there). Decided per filter by the server's rule.
  *   - a row with nothing to read (no group, or no Dry In instrument in it) is
  *     submitted with no readings; it used to be stuck on "Enter a temperature".
+ *
+ * 2026-12-01 (operator decision D1: every stage remark is mandatory): the panel
+ * has its own Remarks box; one remark per submit, sent with every selected row
+ * (and with the checklist that rides on a final Dry In's readings). The
+ * generated "Dryer temperature …" / "Dry In complete …" texts are gone.
  */
 
 export interface DryingFiltersPanelProps {
@@ -136,6 +142,12 @@ export function DryingFiltersPanel({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [sharedTemp, setSharedTemp] = useState<number | ''>('');
   const [submitting, setSubmitting] = useState(false);
+  // The stage remark (mandatory, 2026-12-01): typed once, applied to every
+  // selected row. Captured at Submit, so a checklist answered afterwards still
+  // sends the remark that Submit was pressed with.
+  const [remarks, setRemarks] = useState('');
+  const submittedRemarkRef = useRef('');
+  const remarkOk = isRemarkValid(remarks);
   // Per-row "apply this value" requests from the panel (shared box / change value).
   const [applyMap, setApplyMap] = useState<Record<string, { value: number | ''; seq: number }>>({});
   const seqRef = useRef(0);
@@ -198,7 +210,7 @@ export function DryingFiltersPanel({
   /** The readings call of one row: what it read, or nothing when there is nothing to read. */
   const readingsBody = (r: RowState): Record<string, any> => {
     if (r.noReading) {
-      return { targetState: 'DRY_IN', dryerAction: 'SUBMIT_READINGS', remarks: `Dry In complete (no reading to take) - ${r.filterName}` };
+      return { targetState: 'DRY_IN', dryerAction: 'SUBMIT_READINGS', remarks: submittedRemarkRef.current };
     }
     const dryIn = (r.group.instruments ?? []).filter((i: any) => i.stageKey === 'DRY_IN');
     const readings: Record<string, number> = {};
@@ -217,7 +229,7 @@ export function DryingFiltersPanel({
       equipmentGroupId: r.group.id,
       instrumentReadings: readings,
       readingSources,
-      remarks: `Dryer temperature ${r.temp}${r.uom} - ${r.filterName}`,
+      remarks: submittedRemarkRef.current,
     };
   };
 
@@ -314,6 +326,9 @@ export function DryingFiltersPanel({
     if (noGroup.length > 0) { onError(`Choose the equipment group for: ${noGroup.map(m => m.filterName).join(', ')}`); return; }
     const missing = targets.filter(r => !r.noReading && (r.temp === '' || !r.group || !r.instrument));
     if (missing.length > 0) { onError(`Enter a temperature for: ${missing.map(m => m.filterName).join(', ')}`); return; }
+    // The button is disabled without it; this is the backstop.
+    if (!isRemarkValid(remarks)) { onError('Enter the remarks (at least 3 characters) before submitting.'); return; }
+    submittedRemarkRef.current = remarks.trim();
     setSubmitting(true);
     try {
       // At a FINAL Dry In these readings complete the cycle, so the checklist
@@ -361,6 +376,7 @@ export function DryingFiltersPanel({
         onError(leftNotes.join('\n\n'));
       }
       setSharedTemp('');
+      if (plan.carry.length === 0) setRemarks('');
       if (plan.carry.length > 0) {
         // Nothing of these is written until the checklist is answered; Close drops it.
         setSelected(new Set(plan.carry.map(r => r.filterId)));
@@ -402,6 +418,7 @@ export function DryingFiltersPanel({
       );
       setChecklistFor(null);
       setSelected(new Set());
+      setRemarks('');
       report(res, ', checklist submitted');
       onAfterSubmit?.();
     } finally {
@@ -483,6 +500,16 @@ export function DryingFiltersPanel({
           <div className="text-xs font-semibold text-slate-600">
             {selected.size} of {readyRows.length} ready filter(s) selected
           </div>
+          <RemarksField
+            value={remarks}
+            onChange={setRemarks}
+            label="Remarks"
+            kind="remark"
+            className="mt-0"
+            disabled={submitting}
+            testId="drying-remarks"
+            hint="Applied to every selected filter. Recorded in the audit trail."
+          />
           <div className="flex items-center gap-2">
             {sharedIsAuto || sharedOptions.length === 0 ? (
               <input
@@ -509,7 +536,8 @@ export function DryingFiltersPanel({
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={selected.size === 0 || submitting}
+              disabled={selected.size === 0 || submitting || !remarkOk}
+              title={remarkOk ? undefined : 'Enter the remarks first'}
               className={isMobile
                 ? 'px-4 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-xl text-sm font-bold disabled:opacity-40'
                 : 'rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed'}

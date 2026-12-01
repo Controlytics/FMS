@@ -268,11 +268,38 @@ describe('Backup - validate a file', () => {
 });
 
 describe('Backup - restore', () => {
-  async function toConfirm(container: HTMLElement) {
+  // Operator 2026-12-01: a restore carries a reason (>= 5 characters, trimmed),
+  // typed in the confirm dialog BEFORE the always-on password prompt opens.
+  const RESTORE_REASON = 'Recover the data lost on 30 Nov';
+  const giveRestoreReason = (text = RESTORE_REASON) =>
+    fireEvent.change(screen.getByTestId('restore-reason'), { target: { value: text } });
+
+  async function toConfirm(container: HTMLElement, { reason = true }: { reason?: boolean } = {}) {
     await pickFile(container);
     fireEvent.click(await screen.findByRole('button', { name: /Restore Database from This Backup/ }));
-    return screen.findByRole('heading', { name: /Confirm Database Restore/ });
+    const heading = await screen.findByRole('heading', { name: /Confirm Database Restore/ });
+    if (reason) giveRestoreReason();
+    return heading;
   }
+
+  it('Restore Database stays disabled until a reason of 5+ characters is typed; nothing is uploaded or prompted', async () => {
+    const { api, container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: VALID }] });
+    await toConfirm(container, { reason: false });
+    const btn = screen.getByRole('button', { name: 'Restore Database' });
+    expect(btn).toBeDisabled();
+    expect(btn).toHaveAttribute('title', 'Enter the reason for this restore to continue');
+    giveRestoreReason('      ');
+    expect(btn).toBeDisabled();
+    giveRestoreReason(' abcd ');
+    expect(btn).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(btn); });
+    expect(screen.queryByPlaceholderText('Enter your password')).toBeNull();
+    expect(api.calls('POST', RESTORE)).toHaveLength(0);
+    giveRestoreReason(RESTORE_REASON);
+    expect(btn).not.toBeDisabled();
+    expect(btn).not.toHaveAttribute('title');
+  });
 
   it('the confirm dialog summarises the backup; Cancel closes it without restoring', async () => {
     const { api, container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: VALID }] });
@@ -311,6 +338,10 @@ describe('Backup - restore', () => {
     const sent = forms[1];
     expect((sent.get('file') as File).name).toBe('backup.json');
     expect(sent.has('force')).toBe(false);
+    // The reason rides in the multipart form, trimmed, BEFORE the file part
+    // (the server reads it from file.fields, which holds only earlier fields).
+    expect(sent.get('reason')).toBe(RESTORE_REASON);
+    expect([...sent.keys()]).toEqual(['reason', 'file']);
   });
 
   it('a 200 that is not a full success keeps the file selected', async () => {
@@ -348,6 +379,10 @@ describe('Backup - restore', () => {
     expect(override).toBeDisabled();
     expect(override).toHaveAttribute('title', 'Acknowledge the audit-integrity warning to continue');
     fireEvent.click(screen.getByRole('checkbox'));
+    // Acknowledged, but the reason is still missing.
+    expect(override).toBeDisabled();
+    expect(override).toHaveAttribute('title', 'Enter the reason for this restore to continue');
+    giveRestoreReason();
     expect(override).not.toBeDisabled();
     expect(override).not.toHaveAttribute('title');
     await act(async () => { fireEvent.click(override); });
@@ -355,6 +390,7 @@ describe('Backup - restore', () => {
     expect(await screen.findByText('Restored with override')).toBeInTheDocument();
     const sent = captured.filter((c) => c.body instanceof FormData).pop()!.body as FormData;
     expect(sent.get('force')).toBe('true');
+    expect([...sent.keys()]).toEqual(['reason', 'force', 'file']);
   });
 
   it('checksum-only anomalies omit the link breakdown', async () => {
@@ -482,6 +518,7 @@ describe('Backup - restore', () => {
     await pickFile(container);
     await waitFor(() => expect(screen.getByRole('button', { name: /Restore Database from This Backup/ })).not.toBeDisabled());
     fireEvent.click(screen.getByRole('button', { name: /Restore Database from This Backup/ }));
+    giveRestoreReason();
     expect(within(screen.getByRole('heading', { name: /Confirm Database Restore/ }).closest('div.relative') as HTMLElement)
       .getByRole('button', { name: 'Restore Database' })).not.toBeDisabled();
   });

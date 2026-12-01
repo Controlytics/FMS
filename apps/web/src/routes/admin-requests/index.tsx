@@ -14,6 +14,11 @@ import { PageHeader } from '@/components/ui/page-header';
 import { ALL_ROWS } from '@/lib/page-size';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
 import { usePageSize } from '@/hooks/use-pagination-config';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
+/** The decision remark: >= 3 characters after trimming, at most 500 — the API's
+ *  rule on POST /api/admin-requests/:id/process (operator 2026-12-01). */
+const ADMIN_REMARKS_MAX = 500;
 
 const TYPE_CFG: Record<string, { label: string; bg: string; text: string; border: string; icon: string }> = {
   CREATE_USER: { label: 'Create User', bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200', icon: '+' },
@@ -154,12 +159,15 @@ export function AdminRequestsPage() {
   const safePage = Math.min(page, totalPages);
   const pagedRequests = requests.slice((safePage - 1) * pageSize, safePage * pageSize);
 
+  const remarksOk = isRemarkValid(adminRemarks, 'remark', ADMIN_REMARKS_MAX);
+
   const handleProcess = (action: 'approve' | 'reject') => {
     if (!selectedRequest) return;
-    if (!adminRemarks.trim()) {
-      toast.warning('Remarks Required', 'Please fill in your response before approving or rejecting.');
-      return;
-    }
+    // The buttons are disabled until the remark meets the rule (no toast-only
+    // check). Read BEFORE execute: approving a role change is always-on (OD-01),
+    // so the callback can run twice.
+    const remarks = adminRemarks.trim();
+    if (!isRemarkValid(remarks, 'remark', ADMIN_REMARKS_MAX)) return;
     setProcessing(true);
     let response: any = null;
     const reqType = selectedRequest.requestType;
@@ -169,7 +177,7 @@ export function AdminRequestsPage() {
     reauth.execute(
       'APPROVE_ADMIN_REQUEST',
       async (password?: string) => {
-        const body = { action, adminRemarks: adminRemarks.trim() };
+        const body = { action, adminRemarks: remarks };
         if (password) {
           response = await api.postWithReauth(`/api/admin-requests/${selectedRequest.id}/process`, body, password);
         } else {
@@ -376,7 +384,7 @@ export function AdminRequestsPage() {
           <table className="w-full text-sm">
             <thead className="sticky top-0 z-10">
               <tr className="bg-slate-50">
-                {['Requester', 'Type', 'Status', 'Submitted', 'Time', ''].map((h, i) => (
+                {['Requester', 'Type', 'Status', 'Requester remarks', 'Admin remarks', 'Submitted', 'Time', ''].map((h, i) => (
                   // The last header is the empty action column — it labels no
                   // column of data, so it gets no scope (an unscoped empty th is
                   // announced as a stray column header by screen readers).
@@ -431,6 +439,15 @@ export function AdminRequestsPage() {
                         <span className={`w-1.5 h-1.5 rounded-full ${sc.dot}`} />
                         {sc.label}
                       </span>
+                    </td>
+                    {/* Operator 2026-12-01: the remarks are on the list itself, not only
+                        in the review panel. Long text is cut on screen; the full text is
+                        the cell's title and is in the panel. */}
+                    <td className="px-4 py-2.5 text-[13px] text-slate-600 max-w-[220px]">
+                      <span className="block truncate" title={req.remarks || undefined}>{req.remarks || '-'}</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-[13px] text-slate-600 max-w-[220px]">
+                      <span className="block truncate" title={req.adminRemarks || undefined}>{req.adminRemarks || '-'}</span>
                     </td>
                     <td className="px-4 py-2.5 text-[13px] text-slate-700 whitespace-nowrap tabular-nums">{formatDateTime(req.requestedAt)}</td>
                     <td className="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">{timeAgo(req.requestedAt)}</td>
@@ -574,17 +591,17 @@ export function AdminRequestsPage() {
 
               {/* Admin response textarea */}
               {(canApprove || canReject) && selectedRequest.status === 'PENDING' && (
-                <div>
-                  <label htmlFor="admin-request-response" className="block text-xs font-bold text-slate-500 mb-2">Your Response <span className="text-red-500">*</span></label>
-                  <textarea
-                    id="admin-request-response"
-                    value={adminRemarks}
-                    onChange={e => setAdminRemarks(e.target.value)}
-                    placeholder="Enter notes about your decision (required)..."
-                    rows={3}
-                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-[13px] text-slate-700 resize-none focus:ring-3 focus:ring-brand-600/15 focus:border-brand-600 bg-white"
-                  />
-                </div>
+                <RemarksField
+                  value={adminRemarks}
+                  onChange={setAdminRemarks}
+                  label="Your Response"
+                  kind="remark"
+                  max={ADMIN_REMARKS_MAX}
+                  rows={3}
+                  placeholder="Enter notes about your decision (required)..."
+                  testId="admin-request-response"
+                  className="mt-0"
+                />
               )}
             </div>
 
@@ -592,13 +609,13 @@ export function AdminRequestsPage() {
             {(canApprove || canReject) && selectedRequest.status === 'PENDING' && (
               <div className="px-6 py-4 border-t border-slate-100 bg-white flex items-center gap-3">
                 {canReject && (
-                  <button onClick={() => handleProcess('reject')} disabled={processing}
+                  <button onClick={() => handleProcess('reject')} disabled={processing || !remarksOk}
                     className="flex-1 px-4 py-2.5 rounded-xl text-[13px] font-semibold text-white bg-red-600 hover:bg-red-700 transition-colors disabled:opacity-50 shadow-sm">
                     {processing ? 'Processing...' : 'Reject'}
                   </button>
                 )}
                 {canApprove && (
-                  <button onClick={() => handleProcess('approve')} disabled={processing}
+                  <button onClick={() => handleProcess('approve')} disabled={processing || !remarksOk}
                     className="flex-1 px-4 py-2.5 rounded-xl text-[13px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors disabled:opacity-50 shadow-sm">
                     {processing ? 'Processing...' : 'Approve'}
                   </button>

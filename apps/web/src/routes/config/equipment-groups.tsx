@@ -15,6 +15,7 @@ import { Select } from '@/components/ui/select';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
 import { usePageSize } from '@/hooks/use-pagination-config';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface Instrument {
   id?: string;
@@ -113,6 +114,13 @@ export function EquipmentGroupsConfigPage() {
   const [error, setError] = useState('');
   const [savedToast, setSavedToast] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  // Operator 2026-12-01: create, edit and delete of an equipment group each carry
+  // a reason (>= 5 characters after trimming), recorded on the audit row and as
+  // the version's change note. Save / Delete stay disabled until it is given.
+  const [saveReason, setSaveReason] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<EquipmentGroup | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [previewInst, setPreviewInst] = useState<number | null>(null);
   // M8 (2026-05-04): soft-lock dialog when admin edits a group that is in use
   // by active cycles. Backend snapshot-then-bump (Phase A.4) protects validation
@@ -138,6 +146,7 @@ export function EquipmentGroupsConfigPage() {
     setEditing({ group: { name: '', blockId: selectedBlockId, instruments: DEFAULT_INSTRUMENTS.map(d => ({ ...d })) }, isNew: true });
     setAutoFetchOn(false);
     setLatestValues({});
+    setSaveReason('');
     setError('');
   };
 
@@ -146,6 +155,7 @@ export function EquipmentGroupsConfigPage() {
     // Main toggle reflects whether any instrument currently auto-fetches.
     setAutoFetchOn(g.instruments.some(i => i.autoFetchEnabled));
     setLatestValues({});
+    setSaveReason('');
     setError('');
   };
 
@@ -201,25 +211,36 @@ export function EquipmentGroupsConfigPage() {
   // Audit 2026-05-04 fix (web-routes review C4): equipment-group CRUD
   // bypassed reauth despite CREATE/UPDATE/DELETE_EQUIPMENT_GROUP actions
   // existing in packages/shared/src/types/reauth-actions.ts:99-101.
+  // The bin opens a confirm carrying the reason box (it was a window.confirm).
   const handleDelete = (g: EquipmentGroup) => {
-    if (!confirm(`Delete equipment group "${g.name}"?`)) return;
     setDeleteError('');
+    setDeleteReason('');
+    setDeleteTarget(g);
+  };
+
+  const confirmDelete = () => {
+    const g = deleteTarget;
+    if (!g) return;
+    // Read BEFORE execute: the callback runs again after a password prompt.
+    const reason = deleteReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
+    setDeleting(true);
     reauth.execute(
       'DELETE_EQUIPMENT_GROUP',
       async (password?: string) => {
         if (password) {
-          await api.deleteWithReauth(`/api/equipment-groups/${g.id}`, password);
+          await api.deleteWithReauth(`/api/equipment-groups/${g.id}`, password, { reason });
         } else {
-          await apiClient.delete(`/api/equipment-groups/${g.id}`);
+          await apiClient.delete(`/api/equipment-groups/${g.id}`, { reason });
         }
       },
       {
-        onSuccess: () => mutate(groupsKey),
-        onError: (e: any) => setDeleteError(e.message || 'Failed to delete'),
+        onSuccess: () => { mutate(groupsKey); setDeleteTarget(null); setDeleting(false); },
+        onError: (e: any) => { setDeleteError(e.message || 'Failed to delete'); setDeleteTarget(null); setDeleting(false); },
         // A dismissed password prompt is not a failure (item 9): nothing was
         // deleted and nothing is busy. Without this the hook routes the cancel
         // to onError, which showed it as a red delete error.
-        onCancel: () => {},
+        onCancel: () => setDeleting(false),
       },
     );
   };
@@ -260,8 +281,11 @@ export function EquipmentGroupsConfigPage() {
         setError('Auto-fetch is on — set a response key for at least one instrument.'); return;
       }
     }
+    const reason = saveReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return; // Save is disabled until it is valid
     setSaving(true); setError('');
     const payload = {
+      reason,
       name: group.name!.trim(),
       blockId: group.blockId,
       readingUrl: autoFetchOn ? (group.readingUrl ?? '').trim() : '',
@@ -635,6 +659,10 @@ export function EquipmentGroupsConfigPage() {
                 </div>
               )}
 
+              <RemarksField value={saveReason} onChange={setSaveReason} label="Reason for this change" kind="changeReason"
+                placeholder={editing.isNew ? 'Why is this equipment group being created?' : 'Why is this equipment group changing?'}
+                testId="eg-save-reason" className="mt-0" />
+
               {error && (
                 <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center justify-between">
                   <span>{error}</span>
@@ -645,7 +673,7 @@ export function EquipmentGroupsConfigPage() {
             <div className="px-6 py-4 border-t border-slate-100 flex gap-3 shrink-0">
               <button onClick={() => setEditing(null)}
                 className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-sm font-medium hover:bg-slate-200 transition-colors">Cancel</button>
-              <button onClick={handleSave} disabled={saving}
+              <button onClick={handleSave} disabled={saving || !isRemarkValid(saveReason, 'changeReason')}
                 className="flex-1 py-2.5 bg-brand-600 text-white rounded-xl text-sm font-semibold disabled:opacity-50 hover:bg-brand-700 shadow-xs flex items-center justify-center gap-2">
                 {saving && <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />}
                 {saving ? 'Saving...' : 'Save Equipment Group'}
@@ -690,6 +718,31 @@ export function EquipmentGroupsConfigPage() {
         </div>
       )}
 
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4" onClick={() => { if (!deleting) setDeleteTarget(null); }}>
+          <div role="dialog" aria-modal="true" aria-label="Delete equipment group"
+            className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl" onClick={e => e.stopPropagation()}>
+            <div className="h-1.5 bg-gradient-to-r from-red-400 to-rose-500" />
+            <div className="px-6 py-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-800">Delete equipment group</h2>
+                <p className="text-sm text-slate-600 mt-1">Delete equipment group "{deleteTarget.name}"?</p>
+              </div>
+              <RemarksField value={deleteReason} onChange={setDeleteReason} label="Reason" kind="changeReason" danger
+                placeholder="Why is this equipment group being deleted?" testId="eg-delete-reason" className="mt-0" />
+            </div>
+            <div className="px-6 py-4 border-t border-slate-100 flex gap-3">
+              <button onClick={() => setDeleteTarget(null)} disabled={deleting}
+                className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-sm font-medium hover:bg-slate-200 transition-colors disabled:opacity-50">Cancel</button>
+              <button onClick={confirmDelete} disabled={deleting || !isRemarkValid(deleteReason, 'changeReason')}
+                className="flex-1 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 disabled:opacity-50">
+                {deleting ? 'Deleting...' : 'Delete group'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ReauthDialog
         open={reauth.isOpen}
         password={reauth.password}
@@ -697,7 +750,7 @@ export function EquipmentGroupsConfigPage() {
         isVerifying={reauth.isVerifying}
         onPasswordChange={reauth.setPassword}
         onConfirm={reauth.confirm}
-        onCancel={() => { reauth.cancel(); setSaving(false); }}
+        onCancel={() => { reauth.cancel(); setSaving(false); setDeleting(false); }}
         actionLabel={reauth.pendingActionLabel ?? 'Equipment Group'}
       />
     </div>

@@ -31,6 +31,8 @@ async function pending(name: string, status: 'PENDING_REVIEW' | 'PENDING_APPROVA
   return id;
 }
 const stateOf = (id: string) => prisma.assetInstance.findUnique({ where: { id } });
+/** A resubmission carries a reason since 2026-12-01 (D2). */
+const RS = 'micron size corrected';
 
 beforeAll(async () => {
   app = await buildSliceApp();
@@ -174,14 +176,14 @@ describe('filter approval — reject and resubmit', () => {
     const missing = await rv.call('POST', '/api/assets/instances/reject', { pw: PASSWORD, body: { filterIds: [atReview] } });
     expect(missing.status).toBe(400);
     // one rule, one answer: a missing reason is refused like a blank one (before the signature)
-    expect(missing.body).toMatchObject({ error: 'VALIDATION', message: 'Remarks are required to review, approve or reject filters.' });
+    expect(missing.body).toMatchObject({ error: 'REMARKS_REQUIRED', message: 'Rejection reason is required (at least 3 characters).' });
     const empty = await rv.call('POST', '/api/assets/instances/reject', { pw: PASSWORD, body: { filterIds: [atReview], remarks: '' } });
-    expect(empty.body).toMatchObject({ error: 'VALIDATION' });
+    expect(empty.body).toMatchObject({ error: 'REMARKS_REQUIRED' });
     const blank = await rv.call('POST', '/api/assets/instances/reject', { pw: PASSWORD, body: { filterIds: [atReview], remarks: '   ' } });
     expect(blank.status).toBe(400);
-    // Refused before the signature since 2026-10-22 (was REASON_REQUIRED after it).
-    expect(blank.body).toMatchObject({ error: 'VALIDATION', message: 'Remarks are required to review, approve or reject filters.' });
-    const noPw = await rv.call('POST', '/api/assets/instances/reject', { body: { filterIds: [atReview], remarks: 'x' } });
+    // Refused before the signature since 2026-10-22 (was REASON_REQUIRED after it); 3 characters since 2026-12-01.
+    expect(blank.body).toMatchObject({ error: 'REMARKS_REQUIRED', message: 'Rejection reason is required (at least 3 characters).' });
+    const noPw = await rv.call('POST', '/api/assets/instances/reject', { body: { filterIds: [atReview], remarks: 'not the size' } });
     expect(noPw.status).toBe(401);
     const res = await rv.call('POST', '/api/assets/instances/reject', { pw: PASSWORD, body: { filterIds: [atReview, atApproval], remarks: '  wrong micron size  ' } });
     expect(res.status).toBe(200);
@@ -194,7 +196,7 @@ describe('filter approval — reject and resubmit', () => {
 
   it('the reviewer may not reject at the approval step a filter they reviewed; an approved filter cannot be rejected', async () => {
     const id = await pending('RJ-C', 'PENDING_APPROVAL', { reviewedBy: rv.id });
-    const res = await rv.call('POST', '/api/assets/instances/reject', { pw: PASSWORD, body: { filterIds: [id], remarks: 'no' } });
+    const res = await rv.call('POST', '/api/assets/instances/reject', { pw: PASSWORD, body: { filterIds: [id], remarks: 'not ok' } });
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('SELF_APPROVAL_FORBIDDEN');
     const done = await pending('RJ-D', 'APPROVED');
@@ -205,21 +207,22 @@ describe('filter approval — reject and resubmit', () => {
 
   it('resubmit puts a rejected filter back to PENDING_REVIEW, clears every decision field and re-attributes it', async () => {
     const id = await pending('RS-A', 'REJECTED', { reviewedBy: rv.id, reviewedByName: rv.username, reviewRemarks: 'r', rejectedBy: rv.id, rejectedByName: rv.username, rejectionRemarks: 'bad', rejectedAt: new Date() });
-    const noPw = await up.call('POST', `/api/assets/instances/${id}/resubmit`);
+    const noPw = await up.call('POST', `/api/assets/instances/${id}/resubmit`, { body: { reason: RS } });
     expect(noPw.status).toBe(401);
-    const res = await up.call('POST', `/api/assets/instances/${id}/resubmit`, { pw: PASSWORD });
+    const res = await up.call('POST', `/api/assets/instances/${id}/resubmit`, { pw: PASSWORD, body: { reason: `  ${RS}  ` } });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ resubmitted: own.n('RS-A'), approvalStatus: 'PENDING_REVIEW', qnn: expect.stringMatching(/^QN-\d{4}-\d{6}$/) });
+    expect(res.body).toEqual({ resubmitted: own.n('RS-A'), approvalStatus: 'PENDING_REVIEW', qnn: expect.stringMatching(/^QN-\d{4}-\d{6}$/), changedFields: [] });
     expect(await stateOf(id)).toMatchObject({
       approvalStatus: 'PENDING_REVIEW', submittedBy: up.id, submittedByName: up.username,
       reviewedBy: null, reviewRemarks: null, rejectedBy: null, rejectionRemarks: null, rejectedAt: null, approvedBy: null,
     });
     const [audit] = await auditFor(id, 'FILTER_RESUBMITTED');
-    expect(audit.afterValue).toEqual({ filterName: own.n('RS-A') });
-    const again = await up.call('POST', `/api/assets/instances/${id}/resubmit`, { pw: PASSWORD });
+    expect(audit.afterValue).toEqual({ filterName: own.n('RS-A'), resubmitReason: RS });
+    expect(audit.reason).toBe(RS);
+    const again = await up.call('POST', `/api/assets/instances/${id}/resubmit`, { pw: PASSWORD, body: { reason: RS } });
     expect(again.status).toBe(409);
     expect(again.body.message).toBe(`Cannot re-submit: "${own.n('RS-A')}" is PENDING_REVIEW. Expected REJECTED.`);
-    const ghost = await sa.call('POST', `/api/assets/instances/${randomUUID()}/resubmit`);
+    const ghost = await sa.call('POST', `/api/assets/instances/${randomUUID()}/resubmit`, { body: { reason: RS } });
     expect(ghost.status).toBe(404);
     const denied = await rd.call('POST', `/api/assets/instances/${id}/resubmit`);
     expect(denied.status).toBe(403);
@@ -229,7 +232,10 @@ describe('filter approval — reject and resubmit', () => {
 describe('filter approval — remarks on every decision (2026-10-22)', () => {
   // Approval/decision flows require remarks (CLAUDE.md). Review and approve used
   // to accept none; a blank reject was refused only AFTER the signature.
-  const REFUSED = { error: 'VALIDATION', message: 'Remarks are required to review, approve or reject filters.' };
+  // THE remarks rule since 2026-12-01: at least 3 characters once trimmed, one
+  // error code (REMARKS_REQUIRED); a reject names its field.
+  const REFUSED = { error: 'REMARKS_REQUIRED', message: 'Remarks are required (at least 3 characters).' };
+  const REFUSED_REJECT = { error: 'REMARKS_REQUIRED', message: 'Rejection reason is required (at least 3 characters).' };
   const signatures = (since: Date) => prisma.auditTrail.count({
     where: { userId: { in: [rv.username, ap.username] }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] }, timestamp: { gte: since } },
   });
@@ -241,13 +247,16 @@ describe('filter approval — remarks on every decision (2026-10-22)', () => {
     const cases: Array<[U, string, string, Record<string, unknown>]> = [
       [rv, 'review', atReview, {}],
       [rv, 'review', atReview, { remarks: '   ' }],
+      [rv, 'review', atReview, { remarks: ' ok ' }],
       [ap, 'approve', atApproval, {}],
       [ap, 'approve', atApproval, { remarks: ' \t ' }],
+      [ap, 'approve', atApproval, { remarks: 'ok' }],
       [rv, 'reject', atReview, { remarks: '   ' }],
+      [rv, 'reject', atReview, { remarks: 'no' }],
     ];
     for (const [who, step, id, extra] of cases) {
       const res = await who.call('POST', `/api/assets/instances/${step}`, { pw: PASSWORD, body: { filterIds: [id], ...extra } });
-      expect({ step, extra, status: res.status, body: res.body }).toEqual({ step, extra, status: 400, body: REFUSED });
+      expect({ step, extra, status: res.status, body: res.body }).toEqual({ step, extra, status: 400, body: step === 'reject' ? REFUSED_REJECT : REFUSED });
     }
     // A wrong password is never checked either, so it costs no attempt.
     const wrong = await ap.call('POST', '/api/assets/instances/approve', { pw: 'Wrong@Pass1', body: { filterIds: [atApproval] } });
@@ -263,10 +272,11 @@ describe('filter approval — remarks on every decision (2026-10-22)', () => {
     const ctx = { userId: sa.username, userSub: sa.id, userRole: 'SUPER_ADMIN', ipAddress: '127.0.0.1' } as any;
     const id = await pending('RM-C', 'PENDING_REVIEW');
     for (const fn of [reviewFilters, approveFilters]) {
-      for (const remarks of [undefined, '', '   ']) {
+      for (const remarks of [undefined, '', '   ', ' ok ']) {
         await expect(fn(ctx, [id], remarks as any)).rejects.toMatchObject({ statusCode: 400, code: 'REMARKS_REQUIRED' });
       }
     }
+    await expect(rejectFilters(ctx, [id], 'no')).rejects.toMatchObject({ statusCode: 400, code: 'REMARKS_REQUIRED' });
     expect((await stateOf(id))!.approvalStatus).toBe('PENDING_REVIEW');
   });
 

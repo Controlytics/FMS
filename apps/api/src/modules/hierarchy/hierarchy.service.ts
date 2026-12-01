@@ -31,6 +31,7 @@ import { prisma } from '../../lib/prisma.js';
 import { zipLastCleaned } from '../../lib/last-cleaned.js';
 import { filterService } from '../assets/services/filter.service.js';
 import type { FilterFieldInput } from '../assets/services/filter-fields.service.js';
+import { requireMasterDataReason } from '../assets/master-data-reason.js';
 import type { RequestContext } from '../../types/context.js';
 
 // 2026-07-03: record lists are uncapped per user request. An OMITTED limit means
@@ -121,7 +122,7 @@ async function zipFilterDetails<T extends { id: string }>(rows: T[]): Promise<Ar
   filterProfileId: string | null;
   filterSet: string | null;
   approvalStatus: string;
-}>> {
+} & FilterWorkflowRemarks>> {
   if (rows.length === 0) return [] as any;
   const ids = rows.map((r) => r.id);
   // The creation-workflow status lives on asset_instances (the mirror row), not
@@ -140,13 +141,21 @@ async function zipFilterDetails<T extends { id: string }>(rows: T[]): Promise<Ar
     }),
     prisma.assetInstance.findMany({
       where: { id: { in: ids } },
-      select: { id: true, approvalStatus: true },
+      select: {
+        id: true, approvalStatus: true,
+        // 2026-12-01: the workflow remarks ride along so the Filters page export
+        // can show who reviewed / approved / rejected each filter and why.
+        reviewedByName: true, reviewRemarks: true,
+        approvedByName: true, approvalRemarks: true,
+        rejectedByName: true, rejectionRemarks: true,
+      },
     }),
   ]);
   const byId = new Map(details.map((d) => [d.assetInstanceId, d]));
-  const approvalById = new Map(approvals.map((a) => [a.id, a.approvalStatus as string]));
+  const approvalById = new Map(approvals.map((a) => [a.id, a]));
   return rows.map((r) => {
     const d = byId.get(r.id);
+    const a = approvalById.get(r.id);
     return {
       ...r,
       currentLifecycleState: d?.currentLifecycleState ?? null,
@@ -155,10 +164,23 @@ async function zipFilterDetails<T extends { id: string }>(rows: T[]): Promise<Ar
       filterSet: (d?.filterSet as string | null | undefined) ?? null,
       // Defaults to APPROVED so a row with no mirror (should not happen) reads
       // as usable rather than silently un-operable.
-      approvalStatus: approvalById.get(r.id) ?? 'APPROVED',
+      approvalStatus: (a?.approvalStatus as string | undefined) ?? 'APPROVED',
+      reviewedByName: a?.reviewedByName ?? null,
+      reviewRemarks: a?.reviewRemarks ?? null,
+      approvedByName: a?.approvedByName ?? null,
+      approvalRemarks: a?.approvalRemarks ?? null,
+      rejectedByName: a?.rejectedByName ?? null,
+      rejectionRemarks: a?.rejectionRemarks ?? null,
     };
   });
 }
+
+/** The creation-workflow attribution + remarks of a filter (asset_instances). */
+type FilterWorkflowRemarks = {
+  reviewedByName: string | null; reviewRemarks: string | null;
+  approvedByName: string | null; approvalRemarks: string | null;
+  rejectedByName: string | null; rejectionRemarks: string | null;
+};
 
 // Filter-event types that count as cleaning-stage activity. "Last Cleaned"
 // tracks the latest of these — EVERY cleaning stage the filter has reached,
@@ -386,13 +408,15 @@ export const hierarchyService = {
     return filterService.create(input, ctx);
   },
 
-  // Typed-direct filter update / soft-delete (A-01 T2.3).
-  async updateFilter(id: string, input: FilterFieldInput & { name?: string; filterSet?: 'A' | 'B' }, ctx: RequestContext) {
-    return filterService.update(id, input, ctx);
+  // Typed-direct filter update / soft-delete (A-01 T2.3). Both carry a reason
+  // since 2026-12-01 (D2): at least 5 characters once trimmed — the route
+  // refused a short one before the signature; this is the same rule again.
+  async updateFilter(id: string, input: FilterFieldInput & { name?: string; filterSet?: 'A' | 'B' }, ctx: RequestContext, opts: { reason: unknown }) {
+    return filterService.update(id, input, ctx, { reason: requireMasterDataReason(opts.reason) });
   },
 
-  async deleteFilter(id: string, ctx: RequestContext) {
-    return filterService.softDelete(id, ctx);
+  async deleteFilter(id: string, ctx: RequestContext, opts: { reason: unknown }) {
+    return filterService.softDelete(id, ctx, { reason: requireMasterDataReason(opts.reason) });
   },
 
   // ─── FULL TREE ────────────────────────────────────────────────────────

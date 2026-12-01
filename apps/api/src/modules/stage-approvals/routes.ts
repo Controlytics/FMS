@@ -2,7 +2,11 @@ import { type FastifyInstance } from 'fastify';
 import { buildContext } from '../../lib/build-context.js';
 import { enforceReauthAlways } from '../../lib/reauth-check.js';
 import { refuseWithoutDecisionRemarks } from '../../lib/decision-remarks.js';
+import { remarkSchemaProp, requireRemark } from '../../lib/remarks.js';
 import { stageApprovalService as svc } from './service.js';
+
+/** Decision remarks (2026-12-01): max length only; the minimum is the trimmed check before the signature. */
+const REMARKS_PROP = remarkSchemaProp('Why (required, at least 3 characters once trimmed). Recorded as the audit row\'s reason.');
 
 // An approval id is a uuid (2026-10-22): a malformed one answers 400
 // VALIDATION_ERROR at the schema edge instead of reaching Prisma.
@@ -51,7 +55,7 @@ export default async function stageApprovalRoutes(app: FastifyInstance) {
       tags: ['Stage Approvals'], summary: 'Approve a cleaning stage (release the operator)', params: ID_PARAMS,
       body: {
         type: 'object',
-        properties: { remarks: { type: 'string' }, _currentPassword: { type: 'string' } },
+        properties: { remarks: REMARKS_PROP, _currentPassword: { type: 'string' } },
       },
     },
   }, async (req, reply) => {
@@ -72,10 +76,15 @@ export default async function stageApprovalRoutes(app: FastifyInstance) {
       tags: ['Stage Approvals'], summary: 'Reject a cleaning stage (send the filter back)', params: ID_PARAMS,
       body: {
         type: 'object', required: ['remarks'],
-        properties: { remarks: { type: 'string' }, _currentPassword: { type: 'string' } },
+        properties: { remarks: REMARKS_PROP, _currentPassword: { type: 'string' } },
       },
     },
   }, async (req, reply) => {
+    // Remarks BEFORE the always-on signature (D03-09, 2026-12-01): this route
+    // used to verify the password, write REAUTH_SUCCESS and only then refuse a
+    // blank reason. Same answer the service always gave a reject (400
+    // REMARKS_REQUIRED), the same rule (trimmed, >= 3, <= REMARK_MAX).
+    requireRemark((req.body as { remarks?: unknown } | undefined)?.remarks);
     const { ok } = await enforceReauthAlways('REJECT_CLEANING_STAGE', req, reply);
     if (!ok) return;
     const { id } = req.params as { id: string };
@@ -97,21 +106,19 @@ export default async function stageApprovalRoutes(app: FastifyInstance) {
         properties: {
           ids: { type: 'array', minItems: 1, items: { type: 'string', format: 'uuid' } },
           action: { type: 'string', enum: ['approve', 'reject'] },
-          remarks: { type: 'string' },
+          remarks: REMARKS_PROP,
           _currentPassword: { type: 'string' },
         },
       },
     },
   }, async (req, reply) => {
     const b = req.body as { ids: string[]; action: 'approve' | 'reject'; remarks?: string };
-    // Rejection remarks are mandatory, min 3 chars — match reject()'s own bar so
-    // a short-remarks batch fails fast (400) instead of burning the reauth
-    // signature and then failing every item inside bulkDecide.
-    if (b.action === 'reject' && (b.remarks?.trim().length ?? 0) < 3) {
-      return reply.code(400).send({ error: 'REMARKS_REQUIRED', message: 'Rejection remarks are required (min 3 characters).' });
-    }
-    // ...and an approval needs them too (D03-13).
-    if (b.action === 'approve' && refuseWithoutDecisionRemarks(b.remarks, reply)) return;
+    // Remarks are mandatory for approve AND reject, checked before the signature
+    // so a short-remarks batch fails fast instead of burning it and then failing
+    // every item inside bulkDecide. A reject answers what reject() answers (400
+    // REMARKS_REQUIRED); an approval 400 VALIDATION (D03-13).
+    if (b.action === 'reject') requireRemark(b.remarks);
+    else if (refuseWithoutDecisionRemarks(b.remarks, reply)) return;
     const { ok } = await enforceReauthAlways(
       b.action === 'approve' ? 'APPROVE_CLEANING_STAGE' : 'REJECT_CLEANING_STAGE', req, reply);
     if (!ok) return;

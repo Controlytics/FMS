@@ -66,7 +66,7 @@ describe('CSV backup: audit rows of numeric usernames verify after the round tri
     expect(v.auditChain?.totalRows).toBe(3);
     expect(v.auditChain?.checksumFailures).toBe(0);
 
-    await restore(file, saCtx);
+    await restore(file, saCtx, { reason: 'Unit test restore reason' });
     const back = restored().data.audit_trail as Array<Record<string, unknown>>;
     expect(back.map((r) => r.user_id)).toEqual([numericUser, numericUser, rows[2].user_id]);
     expect(back.every((r) => typeof r.user_id === 'string' && typeof r.target_id === 'string' && r.reason === '0055')).toBe(true);
@@ -82,7 +82,7 @@ describe('CSV backup: cells are typed by the column\'s real type', () => {
       'id,name,display_name,description,hierarchy_level,permissions,color,is_system,is_active',
       `${id},123456,true,0055,7,"[""USER_READ""]",-1,false,true`,
     ].join('\n');
-    await restore(zip({ 'roles.csv': csv }), saCtx);
+    await restore(zip({ 'roles.csv': csv }), saCtx, { reason: 'Unit test restore reason' });
     expect(restored().data.roles).toEqual([{
       id, name: '123456', display_name: 'true', description: '0055', hierarchy_level: 7,
       permissions: ['USER_READ'], color: '-1', is_system: false, is_active: true,
@@ -101,7 +101,7 @@ describe('CSV backup: empty string and NULL stay apart (D-DB-4)', () => {
       // help_articles.content is NOT NULL text: an empty one turned into NULL would fail the restore.
       'help_articles.csv': generateCsv([{ id: h, key: 'cvz-k', title: 'T', content: '' }]),
     });
-    await restore(file, saCtx);
+    await restore(file, saCtx, { reason: 'Unit test restore reason' });
     expect(restored().data.roles).toEqual([
       { id: a, name: 'cvz-a', description: '', created_by: null },
       { id: b, name: 'cvz-b', description: null, created_by: '' },
@@ -111,7 +111,7 @@ describe('CSV backup: empty string and NULL stay apart (D-DB-4)', () => {
 
   it('a file written before the change (empty cell for both) still reads as it always did: NULL', async () => {
     const id = randomUUID();
-    await restore(zip({ 'roles.csv': `id,name,description,created_by\n${id},cvz-old,,\n` }), saCtx);
+    await restore(zip({ 'roles.csv': `id,name,description,created_by\n${id},cvz-old,,\n` }), saCtx, { reason: 'Unit test restore reason' });
     expect(restored().data.roles).toEqual([{ id, name: 'cvz-old', description: null, created_by: null }]);
   });
 });

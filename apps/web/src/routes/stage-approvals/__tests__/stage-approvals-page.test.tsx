@@ -43,7 +43,7 @@ const A = row('a');
 const B = row('b', { stageKey: 'DRY_OUT', rejectToStateKey: 'DRY_IN', stageDetails: null, detailsSnapshot: { ...snap('FLT-b'), block: null, ahu: null } });
 const SELF = row('self', { selfRequested: true });
 const ARCHIVE = [
-  row('ok', { status: 'APPROVED', decidedByName: 'qa1', decidedAt: AT }),
+  row('ok', { status: 'APPROVED', decidedByName: 'qa1', decidedAt: AT, decisionRemarks: 'Readings in range' }),
   row('no', { status: 'REJECTED', decidedByName: 'qa2', decidedAt: AT, decisionRemarks: 'Pressure too low' }),
   row('sup', { status: 'SUPERSEDED' }),
   row('odd', { status: 'WEIRD', detailsSnapshot: { ...snap(''), filterName: null } }),
@@ -134,6 +134,8 @@ describe('Stage Approvals — queue and archive', () => {
     expect(await screen.findByText('Approved')).toBeInTheDocument();
     expect(screen.getByText('Rejected')).toBeInTheDocument();
     expect(screen.getByText('Pressure too low')).toBeInTheDocument();
+    // An APPROVED row shows its decision remarks too (2026-12-01), not only a rejected one.
+    expect(screen.getByText('Readings in range')).toBeInTheDocument();
     expect(screen.getByText('Closed (not decided)')).toBeInTheDocument();
     // An unknown status falls back to its raw value; a nameless filter to its id.
     expect(screen.getByText('WEIRD')).toBeInTheDocument();
@@ -266,9 +268,10 @@ describe('Stage Approvals — single decision', () => {
     expect(screen.getByPlaceholderText('What was checked (required)')).toBeInTheDocument();
     expect(screen.queryByText(/Rejecting sends this filter back/)).toBeNull();
     // an approval needs remarks too (D03-13): fewer than 3 characters sends nothing
+    // 2026-12-01: the button waits for them (no toast after the click).
     fireEvent.change(screen.getByLabelText(/Remarks/), { target: { value: ' ok ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    await okDialog('Remarks required', 'Add at least 3 characters.');
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
     expect(api.calls('POST', '/api/stage-approvals/a/approve')).toHaveLength(0);
     fireEvent.change(screen.getByLabelText(/Remarks/), { target: { value: `  ${REMARKS}  ` } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
@@ -289,8 +292,8 @@ describe('Stage Approvals — single decision', () => {
     expect(screen.queryByTestId('stage-details')).toBeNull();
     const box = screen.getByPlaceholderText('Reason for rejection (required)');
     fireEvent.change(box, { target: { value: ' x ' } });
-    fireEvent.click(within(dlgOf('Reject stage')).getByRole('button', { name: 'Reject' }));
-    await okDialog('Remarks required', 'Add at least 3 characters.');
+    // 2026-12-01: the button waits for 3 characters once trimmed.
+    expect(within(dlgOf('Reject stage')).getByRole('button', { name: 'Reject' })).toBeDisabled();
     expect(api.calls('POST', '/api/stage-approvals/b/reject')).toHaveLength(0);
     fireEvent.change(box, { target: { value: '  Filter still damp  ' } });
     fireEvent.click(within(dlgOf('Reject stage')).getByRole('button', { name: 'Reject' }));
@@ -395,8 +398,8 @@ describe('Stage Approvals — bulk decisions', () => {
     expect(screen.getByRole('heading', { name: 'Reject 1 stage' })).toBeInTheDocument();
     expect(screen.getByText('Your password signs all 1 approval below.')).toBeInTheDocument();
     expect(screen.getByText(/Each filter is sent back to its prior cleaning stage/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Reject 1' }));
-    await okDialog('Remarks required', 'Add at least 3 characters.');
+    // 2026-12-01: the button waits for the remarks.
+    expect(screen.getByRole('button', { name: 'Reject 1' })).toBeDisabled();
     expect(api.calls('POST', '/api/stage-approvals/bulk-decide')).toHaveLength(0);
     fireEvent.change(screen.getByPlaceholderText('Reason for rejection (required, applies to all)'), { target: { value: 'Dirty' } });
     fireEvent.click(screen.getByRole('button', { name: 'Reject 1' }));

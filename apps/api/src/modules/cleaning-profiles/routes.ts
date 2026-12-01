@@ -6,7 +6,19 @@ import { CleaningProfileService } from './cleaning-profile.service.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+import { reasonFromRequest } from '../../lib/change-reason.js';
 import { PipelineNodeType } from '@prisma/client';
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md, Phase 4): every change to a
+ * cleaning profile — create, save (new version), activate / deactivate,
+ * archive — carries a typed reason (change reason, >= 5 after trimming).
+ * Checked before the re-auth gate (D03-09) and recorded on the audit row.
+ */
+const REASON_PROP = { reason: remarkSchemaProp('Why the cleaning profile is changed (at least 5 characters). Recorded on the audit row.') };
+const requireProfileReason = (value: unknown): string => requireRemark(value, { kind: 'changeReason' });
+const bodyReason = (body: unknown): unknown => (body as { reason?: unknown } | null | undefined)?.reason;
 
 // M15 (QA 2026-10-19): an unknown nodeType reached Prisma as a
 // PrismaClientValidationError (no code) -> 500 + SYSTEM_ERROR, and PUT accepted a
@@ -104,6 +116,7 @@ export default async function cleaningProfileRoutes(app: FastifyInstance) {
         type: 'object',
         required: ['name', 'stages'],
         properties: {
+          ...REASON_PROP,
           name: { type: 'string', minLength: 1, maxLength: 255 },
           description: { type: 'string' },
           flowMode: { type: 'string', enum: ['STRICT', 'BYPASS_ENABLED'] },
@@ -149,11 +162,12 @@ export default async function cleaningProfileRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     // D03-09 / F-42: every refusal BEFORE the signature (no password spent).
+    const reason = requireProfileReason(bodyReason(req.body));
     await service.assertCanCreate(req.body);
     const { ok } = await enforceReauth('CREATE_CLEANING_PROFILE', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
-    const result = await service.create(ctx, req.body);
+    const result = await service.create(ctx, req.body, reason);
     return reply.code(201).send(result);
   });
 
@@ -171,6 +185,7 @@ export default async function cleaningProfileRoutes(app: FastifyInstance) {
       body: {
         type: 'object',
         properties: {
+          ...REASON_PROP,
           name: { type: 'string', minLength: 1, maxLength: 255 },
           description: { type: 'string' },
           flowMode: { type: 'string', enum: ['STRICT', 'BYPASS_ENABLED'] },
@@ -220,10 +235,11 @@ export default async function cleaningProfileRoutes(app: FastifyInstance) {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
     // D03-09 / F-42: every refusal BEFORE the signature (no password spent).
+    const reason = requireProfileReason(bodyReason(req.body));
     await service.assertCanUpdate(ctx, id, req.body as any);
     const { ok } = await enforceReauth('UPDATE_CLEANING_PROFILE', req, reply);
     if (!ok) return;
-    return service.update(ctx, id, req.body);
+    return service.update(ctx, id, req.body, reason);
   });
 
   // PATCH /:id/toggle-status — Toggle active/inactive
@@ -247,10 +263,11 @@ export default async function cleaningProfileRoutes(app: FastifyInstance) {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
     // D03-09 / F-42: every refusal BEFORE the signature (no password spent).
+    const reason = requireProfileReason(bodyReason(req.body));
     await service.assertCanToggle(ctx, id);
     const { ok: reauthOk } = await enforceReauth('UPDATE_CLEANING_PROFILE', req, reply);
     if (!reauthOk) return;
-    return service.toggleStatus(ctx, id);
+    return service.toggleStatus(ctx, id, reason);
   });
 
   // DELETE /:id — Archive
@@ -259,11 +276,13 @@ export default async function cleaningProfileRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Cleaning Profiles'],
       summary: 'Archive cleaning profile',
+      description: 'Requires a reason (>= 5 characters) in the body or as `?reason=`.',
       params: {
         type: 'object',
         required: ['id'],
         properties: { id: { type: 'string', format: 'uuid' } },
       },
+      querystring: { type: 'object', properties: { ...REASON_PROP } },
       response: {
         200: { type: 'object', properties: { success: { type: 'boolean' } } },
         ...errorResponses,
@@ -273,10 +292,11 @@ export default async function cleaningProfileRoutes(app: FastifyInstance) {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
     // D03-09 / F-42: every refusal BEFORE the signature (no password spent).
+    const reason = requireProfileReason(reasonFromRequest(req));
     await service.assertCanArchive(ctx, id);
     const { ok } = await enforceReauth('DELETE_CLEANING_PROFILE', req, reply);
     if (!ok) return;
-    return service.archive(ctx, id);
+    return service.archive(ctx, id, reason);
   });
 
   // Audit 2026-05-09 fix: removed 3 orphan endpoints that had no FE caller:

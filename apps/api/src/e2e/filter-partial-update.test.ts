@@ -80,7 +80,7 @@ describe('Filter partial update — attributes are merged, not replaced', () => 
     app.inject({
       method: 'PUT', url: `/api/hierarchy/filters/${filterId}`,
       headers: { authorization: `Bearer ${token}`, 'x-reauth-password': TEST_PASSWORD },
-      payload,
+      payload: { reason: 'partial update test', ...payload },
     });
 
   const readAttrs = async () =>

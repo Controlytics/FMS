@@ -92,3 +92,12 @@ export async function okDialog(title: string, message?: string | RegExp) {
 
 /** The table row holding `text` (a date, an AHU name …). */
 export const rowWith = (text: string) => screen.getAllByText(text)[0].closest('tr') as HTMLElement;
+
+/**
+ * Type into a mandatory reason box by its data-testid (2026-12-01: every reason
+ * / remarks field is required, >= 3 characters after trimming, and its action
+ * button stays disabled until then): `pm-edit-reason`, `pm-create-reason`,
+ * `pm-delete-reason`, `pm-upload-reason`.
+ */
+export const giveReason = (testId: string, text: string) =>
+  fireEvent.change(screen.getByTestId(testId), { target: { value: text } });

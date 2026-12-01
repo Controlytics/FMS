@@ -298,8 +298,12 @@ describe('Auth endpoints', () => {
       const originalName = originalProfile.fullName;
 
       // Update fullName (H1 reauth gate requires _currentPassword)
+      // Department is mandatory on every profile save since 2026-12-01; the shared
+      // admin may have none on record, so the save carries one.
+      const department = originalProfile.department || 'Quality Assurance';
       const updateRes = await authPut(app, '/api/auth/profile', token, {
         fullName: 'Updated Admin Name',
+        department,
         _currentPassword: ADMIN_PASSWORD,
       });
 
@@ -313,6 +317,7 @@ describe('Auth endpoints', () => {
       // Restore the original name
       const restoreRes = await authPut(app, '/api/auth/profile', token, {
         fullName: originalName,
+        department,
         _currentPassword: ADMIN_PASSWORD,
       });
       expect(restoreRes.statusCode).toBe(200);

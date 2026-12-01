@@ -98,12 +98,12 @@ const post = (url: string, payload: Record<string, unknown>) => app.inject({
 
 describe('a filter pending review is not operable', () => {
   it('cannot be RFID-tagged; an approved filter can', async () => {
-    const res = await post('/api/assets/identifiers', { assetId: pendingId, identifierType: 'RFID', identifierValue: n('TAG-P') });
+    const res = await post('/api/assets/identifiers', { assetId: pendingId, identifierType: 'RFID', identifierValue: n('TAG-P'), reason: 'initial tagging' });
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res.body).error).toBe('FILTER_NOT_APPROVED');
     expect(await prisma.assetIdentifier.count({ where: { assetId: pendingId } })).toBe(0);
 
-    const ok = await post('/api/assets/identifiers', { assetId: approvedId, identifierType: 'RFID', identifierValue: n('TAG-A') });
+    const ok = await post('/api/assets/identifiers', { assetId: approvedId, identifierType: 'RFID', identifierValue: n('TAG-A'), reason: 'initial tagging' });
     expect(ok.statusCode).toBeLessThan(300);
   });
 

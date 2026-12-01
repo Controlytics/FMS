@@ -140,7 +140,7 @@ describe('AHU INTERLOCK is enforced on the advance path (checklist-less pipeline
       method: 'POST',
       url: `/api/filters/${filterId}/advance`,
       headers,
-      payload: { targetState, tapeVersion: await freshTape(), _currentPassword: AIA_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState, tapeVersion: await freshTape(), _currentPassword: AIA_PASSWORD },
     });
 
   /** Fresh cycle on the filter under test, parked at S1 (one advance short of terminal). */

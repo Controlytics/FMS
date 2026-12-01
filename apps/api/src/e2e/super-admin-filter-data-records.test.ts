@@ -520,14 +520,20 @@ describe('DELETE /filter-data/retirements/:id', () => {
 });
 
 describe('POST /filter-data/retirements/:id/unretire', () => {
-  it('validates the reason itself (its schema has no _changeReason): too long, and not a string', async () => {
+  // 2026-12-01: the route's schema now declares `_changeReason` like its
+  // siblings (it was read but undeclared), so length and presence are refused by
+  // the schema and a blank one by readChangeReason (trimmed).
+  it('validates the reason: too long, missing, and blank', async () => {
     const id = await retiredFilter('UNR-R');
     const long = await call('POST', `/api/super-admin/filter-data/retirements/${id}/unretire`, { _changeReason: 'x'.repeat(501) });
     expect(long.statusCode).toBe(400);
-    expect(long.json().error).toBe('REASON_TOO_LONG');
-    const notString = await call('POST', `/api/super-admin/filter-data/retirements/${id}/unretire`, { _changeReason: 12345 });
-    expect(notString.statusCode).toBe(400);
-    expect(notString.json().error).toBe('REASON_REQUIRED');
+    expect(long.json().error).toBe('VALIDATION_ERROR');
+    const missing = await call('POST', `/api/super-admin/filter-data/retirements/${id}/unretire`, {});
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error).toBe('VALIDATION_ERROR');
+    const blank = await call('POST', `/api/super-admin/filter-data/retirements/${id}/unretire`, { _changeReason: '       ' });
+    expect(blank.statusCode).toBe(400);
+    expect(blank.json().error).toBe('REASON_REQUIRED');
     expect((await prisma.assetInstance.findUnique({ where: { id } }))?.status).toBe('Retired');
   });
 

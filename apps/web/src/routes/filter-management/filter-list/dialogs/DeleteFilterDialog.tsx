@@ -1,11 +1,17 @@
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
 type Props = {
   name: string;
   submitting: boolean;
+  /** Why the filter is deleted (2026-12-01, D2): mandatory, at least 5 characters, recorded on the audit row. */
+  reason: string;
+  onReasonChange: (v: string) => void;
   onClose: () => void;
   onSubmit: () => void;
 };
 
-export function DeleteFilterDialog({ name, submitting, onClose, onSubmit }: Props) {
+export function DeleteFilterDialog({ name, submitting, reason, onReasonChange, onClose, onSubmit }: Props) {
+  const reasonOk = isRemarkValid(reason, 'changeReason');
   return (
     <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[55] p-4">
       <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
@@ -23,10 +29,20 @@ export function DeleteFilterDialog({ name, submitting, onClose, onSubmit }: Prop
               </p>
             </div>
           </div>
+          <RemarksField
+            value={reason}
+            onChange={onReasonChange}
+            label="Reason for deleting"
+            kind="changeReason"
+            danger
+            className="mt-4"
+            testId="delete-filter-reason"
+          />
         </div>
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3">
           <button onClick={onClose} className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors">Cancel</button>
-          <button onClick={onSubmit} disabled={submitting}
+          <button onClick={onSubmit} disabled={submitting || !reasonOk}
+            title={!reasonOk ? 'Enter a reason of at least 5 characters' : undefined}
             className="flex-1 px-4 py-2 rounded-lg text-sm font-medium text-white bg-red-600 hover:bg-red-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
             {submitting ? 'Deleting...' : 'Delete Filter'}
           </button>

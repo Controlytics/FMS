@@ -1,7 +1,11 @@
 import { type FastifyInstance } from 'fastify';
 import { buildContext } from '../../lib/build-context.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
+import { remarkSchemaProp } from '../../lib/remarks.js';
 import { reportReviewService as svc, hasDecisionRemarks, DECISION_REMARKS_MESSAGE } from './service.js';
+
+/** Remarks / reason fields (2026-12-01): max length only; the minimum is the trimmed check before the signature. */
+const REMARKS_PROP = remarkSchemaProp('Why (required, at least 3 characters once trimmed). Recorded as the audit row\'s reason.');
 
 // report_reviews.id is @db.Uuid. Validated in the route schema so a mistyped id is
 // a 400 VALIDATION_ERROR, not a Prisma P2023 surfaced as DATA_CONSTRAINT.
@@ -15,6 +19,7 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Report Reviews'],
       summary: 'Send a generated report for review',
+      description: '`reason` is required (2026-12-01: at least 3 characters once trimmed; 400 REMARKS_REQUIRED before the re-auth gate) and recorded as the REPORT_REVIEW_SUBMITTED audit row\'s reason.',
       body: {
         type: 'object',
         required: ['reportType', 'title', 'dataSnapshot'],
@@ -25,10 +30,14 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
           dataSnapshot: {},
           assigneeUserId: { type: 'string' },
           assigneeRole: { type: 'string' },
+          reason: REMARKS_PROP,
         },
       },
     },
   }, async (req, reply) => {
+    // D03-09: input, assignee and reason are checked BEFORE the signature, so a
+    // submission that will be refused costs no password; submit() re-runs them.
+    svc.assertCanSubmit(req.body as any);
     const { ok: reauthOk } = await enforceReauth('SUBMIT_REPORT_REVIEW', req, reply);
     if (!reauthOk) return;
     const ctx = buildContext(req);
@@ -77,7 +86,7 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
         type: 'object', required: ['action'],
         properties: {
           action: { type: 'string', enum: ['approve', 'reject'] },
-          remarks: { type: 'string' },
+          remarks: REMARKS_PROP,
           assigneeUserId: { type: 'string' },
           assigneeRole: { type: 'string' },
           _currentPassword: { type: 'string' },
@@ -107,7 +116,7 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
         type: 'object', required: ['action'],
         properties: {
           action: { type: 'string', enum: ['approve', 'reject'] },
-          remarks: { type: 'string' },
+          remarks: REMARKS_PROP,
           _currentPassword: { type: 'string' },
         },
       },

@@ -159,6 +159,20 @@ export function qnnBatchTag(ref: string | null, index: number, total: number, ah
   return ` Batch ${ref}: ${index} of ${total}${across}.`;
 }
 
+/**
+ * quality_notifications.message is varchar(1000). A message carries the
+ * decider's remarks (up to REMARK_MAX = 2000 characters, 2026-12-01), and the
+ * workflow writes entry → QNN → audit row without one transaction, so an
+ * overlong message used to fail the insert AFTER the entry was already
+ * decided: decided, with no audit row. The message is a notification; the full
+ * remarks stay on the entry and in the audit row's `reason`.
+ */
+export const QNN_MESSAGE_MAX = 1000;
+export function clipQnnMessage(message: string | null | undefined): string | null {
+  if (message == null) return null;
+  return message.length > QNN_MESSAGE_MAX ? `${message.slice(0, QNN_MESSAGE_MAX - 1)}…` : message;
+}
+
 export async function generateQnn(
   action: QnnAction,
   opts: {
@@ -193,7 +207,7 @@ export async function generateQnn(
       pmScheduleEntryId: opts.pmScheduleEntryId ?? null,
       scheduleId: opts.scheduleId ?? null,
       ahuName: opts.ahuName ?? null,
-      message: opts.message ?? null,
+      message: clipQnnMessage(opts.message),
       performedBy: ctx.userSub ?? null,
       performedByName: ctx.userId ?? null,
     },

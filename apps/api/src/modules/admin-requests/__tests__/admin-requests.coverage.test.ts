@@ -59,8 +59,10 @@ async function seedRequest(requestType: string, requestData: Record<string, unkn
   return r.id;
 }
 
+/** Requester remarks are mandatory on the server since 2026-12-01; a body may name its own. */
+const SUBMIT_REMARKS = 'Coverage request remarks';
 async function submit(body: Record<string, unknown>) {
-  const res = await app.inject({ method: 'POST', url: '/api/admin-requests', payload: body });
+  const res = await app.inject({ method: 'POST', url: '/api/admin-requests', payload: { remarks: SUBMIT_REMARKS, ...body } });
   if (res.statusCode === 201) requestIds.push(res.json().requestId);
   return res;
 }
@@ -89,6 +91,9 @@ describe('admin-requests', () => {
     uid.T_EXP = await createUser(T_EXP, R_LOW, PW);
     uid.T_ON = await createUser(T_ON, R_LOW, PW);
     uid.T_OFF = await createUser(T_OFF, R_LOW, PW);
+    // Department is mandatory on every edit since 2026-12-01; an approved role
+    // change edits the account, so the fixture users carry one.
+    await prisma.user.updateMany({ where: { id: { in: Object.values(uid) } }, data: { department: 'Coverage' } });
     uid.T_HIGH = await createUser(T_HIGH, R_HIGH, PW);
     uid.T_SA = await createUser(T_SA, 'SUPER_ADMIN', PW, 'Secret Person');
     uid.EB = await createUser(EMAIL_BASE, R_LOW, PW);
@@ -129,7 +134,7 @@ describe('admin-requests', () => {
     it('CREATE_USER from a known employee ID: real name replaces the typed one; audit names the subject', async () => {
       const res = await submit({
         requestType: 'CREATE_USER', requesterName: 'S*** typed', requesterEmployeeId: APP,
-        requestData: { username: 'CVANEW', fullName: 'New Person', requestedRole: R_LOW }, remarks: '<b>please</b>',
+        requestData: { username: 'CVANEW', fullName: 'New Person', department: 'QA', requestedRole: R_LOW }, remarks: '<b>please</b>',
       });
       expect(res.statusCode).toBe(201);
       const id = res.json().requestId;
@@ -142,7 +147,9 @@ describe('admin-requests', () => {
       expect(audit?.afterValue).toMatchObject({
         name: `Create User: CVANEW (New Person), role ${R_LOW}`, targetUsername: 'CVANEW', targetFullName: 'New Person', requestedRole: R_LOW, requesterRole: R_APP,
       });
-      expect(audit?.reason).toBe(`Create User request for CVANEW (New Person), role ${R_LOW}, submitted by Cov Approver (${APP})`);
+      // 2026-12-01: the requester's remarks (as stored) lead the reason; the system sentence follows.
+      expect(audit?.reason).toBe(`&lt;b&gt;please&lt;/b&gt; — Create User request for CVANEW (New Person), role ${R_LOW}, submitted by Cov Approver (${APP})`);
+      expect(audit?.afterValue).toMatchObject({ remarks: '&lt;b&gt;please&lt;/b&gt;' });
       await expectChained(audit);
       const n = await prisma.notification.findFirst({ where: { type: 'USER_CREATION_REQUEST_SUBMITTED', metadata: { path: ['requestId'], equals: id } } });
       expect(n).toMatchObject({ forRole: 'SUPER_ADMIN', title: 'New Create User Request' });
@@ -294,9 +301,10 @@ describe('admin-requests', () => {
 
     it('CREATE_USER: refuses a missing role / short or taken User ID and hands the request back', async () => {
       const cases: Array<[Record<string, unknown>, RegExp]> = [
-        [{ username: await validUserId(), fullName: 'X' }, /missing requested role/],
-        [{ username: 'cva1', fullName: 'X', requestedRole: R_LOW }, /must be 6–50 characters/],
-        [{ username: T_ON, fullName: 'X', requestedRole: R_LOW }, /is already taken/],
+        // Each carries a department (mandatory since 2026-12-01) so the refusal under test is its own.
+        [{ username: await validUserId(), fullName: 'X', department: 'QA' }, /missing requested role/],
+        [{ username: 'cva1', fullName: 'X', department: 'QA', requestedRole: R_LOW }, /must be 6–50 characters/],
+        [{ username: T_ON, fullName: 'X', department: 'QA', requestedRole: R_LOW }, /is already taken/],
       ];
       for (const [data, msg] of cases) {
         const id = await seedRequest('CREATE_USER', data);
@@ -329,7 +337,7 @@ describe('admin-requests', () => {
       // EMAIL_BASE already exists, so the generator moves to EMAIL_BASE + "2".
       // That handle is lower-case; whether it is accepted depends on the live
       // User ID rule, so assert only what holds either way.
-      const id = await seedRequest('CREATE_USER', { email: `${EMAIL_BASE}@example.com`, fullName: 'Email Person', requestedRole: R_LOW });
+      const id = await seedRequest('CREATE_USER', { email: `${EMAIL_BASE}@example.com`, fullName: 'Email Person', department: 'QA', requestedRole: R_LOW });
       const res = await proc(appTok, id, 'approve');
       const derived = `${EMAIL_BASE}2`;
       createdUsernames.push(derived);
@@ -463,7 +471,7 @@ describe('admin-requests', () => {
     it('CREATE_USER without a full name uses the requester name; FORGOT_PASSWORD without a User ID key is refused', async () => {
       const username = await validUserId();
       createdUsernames.push(username);
-      const id = await seedRequest('CREATE_USER', { username, requestedRole: R_LOW });
+      const id = await seedRequest('CREATE_USER', { username, department: 'QA', requestedRole: R_LOW });
       const res = await proc(appTok, id, 'approve');
       expect(res.statusCode).toBe(200);
       expect((await prisma.user.findUnique({ where: { username } }))?.fullName).toBe('Cov Seed');

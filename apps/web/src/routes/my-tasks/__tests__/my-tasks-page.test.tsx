@@ -331,6 +331,8 @@ describe('My Tasks — Perform', () => {
     expect(dlg).toHaveTextContent('Deviation DEV-0007');
     const confirm = within(dlg).getByRole('button', { name: /Confirm & Continue/ });
     expect(confirm).toBeDisabled();
+    // The reason first (mandatory since 2026-12-01).
+    fireEvent.change(within(dlg).getByLabelText(/^Reason/), { target: { value: 'shutdown overran' } });
     fireEvent.change(within(dlg).getByLabelText('Password'), { target: { value: 'nope' } });
     fireEvent.click(confirm);
     expect(await within(dlg).findByText('Incorrect password. Please try again.')).toBeInTheDocument();
@@ -344,6 +346,7 @@ describe('My Tasks — Perform', () => {
     const posts = api.calls('POST', '/api/pm-schedules/deviations/dv1/acknowledge');
     expect(posts[1].headers['x-reauth-password']).toBe('Secret@123');
     expect(posts[1].json._currentPassword).toBe('Secret@123');
+    expect(posts[1].json.reason).toBe('shutdown overran');
     expect(api.calls('GET', '/api/pm-schedules/due').length).toBeGreaterThan(reads);
     expect(screen.queryByRole('dialog', { name: 'Overdue cleaning confirmation' })).toBeNull();
   });
@@ -386,6 +389,7 @@ describe('OverdueAckDialog — edges', () => {
     ]);
     const onCancel = vi.fn();
     render(<OverdueAckDialog task={t} canConfirm onCancel={onCancel} onAcknowledged={() => {}} />);
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'shutdown overran' } });
     const pw = screen.getByLabelText('Password');
     fireEvent.change(pw, { target: { value: '   ' } });
     fireEvent.keyDown(pw, { key: 'Enter' });
@@ -408,6 +412,7 @@ describe('OverdueAckDialog — edges', () => {
     const onCancel = vi.fn();
     const onAck = vi.fn(() => gate);
     render(<OverdueAckDialog task={t} canConfirm onCancel={onCancel} onAcknowledged={onAck} />);
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'shutdown overran' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Secret@123' } });
     fireEvent.click(screen.getByRole('button', { name: /Confirm & Continue/ }));
     await waitFor(() => expect(onAck).toHaveBeenCalled());

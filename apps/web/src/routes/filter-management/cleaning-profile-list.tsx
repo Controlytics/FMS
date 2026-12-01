@@ -11,6 +11,7 @@ import { usePaginationConfig } from '@/hooks/use-pagination-config';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
 import { Input } from '@/components/ui/input';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import type { CleaningProfile, PaginatedResponse } from '../../types/filter';
 
 const FLOW_COLORS: Record<string, { bg: string; text: string }> = {
@@ -55,6 +56,13 @@ export function CleaningProfileListPage() {
   }, [search]);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // Operator 2026-12-01: a delete and an activate / deactivate of a cleaning
+  // profile each carry a reason (>= 5 characters after trimming), recorded on the
+  // audit row. One box per confirm dialog; the confirm button waits for it.
+  const [toggleConfirm, setToggleConfirm] = useState<{ id: string; name: string; active: boolean } | null>(null);
+  const [toggling, setToggling] = useState(false);
+  const [reason, setReason] = useState('');
+  const reasonOk = isRemarkValid(reason, 'changeReason');
   const swrKey = `/api/filter-cleaning-profiles?page=${page}&limit=${perPage}&status=${status}${debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ''}`;
   const { data, isLoading } = useSWR<PaginatedResponse<CleaningProfile>>(swrKey);
 
@@ -65,23 +73,27 @@ export function CleaningProfileListPage() {
   const confirmDelete = (e: React.MouseEvent, id: string, name: string) => {
     e.stopPropagation();
     e.preventDefault();
+    setReason('');
     setDeleteConfirm({ id, name });
   };
 
   const submitDelete = () => {
     if (!deleteConfirm) return;
     const { id, name } = deleteConfirm;
+    // Read BEFORE execute: the callback runs again after a password prompt.
+    const why = reason.trim();
+    if (!isRemarkValid(why, 'changeReason')) return;
     setDeleting(true);
     reauth.execute(
       'DELETE_CLEANING_PROFILE',
       async (password?: string) => {
-        if (password) await api.deleteWithReauth(`/api/filter-cleaning-profiles/${id}`, password);
-        else await apiClient.delete(`/api/filter-cleaning-profiles/${id}`);
+        if (password) await api.deleteWithReauth(`/api/filter-cleaning-profiles/${id}`, password, { reason: why });
+        else await apiClient.delete(`/api/filter-cleaning-profiles/${id}`, { reason: why });
       },
       {
         onSuccess: () => {
           toast.success('Deleted', `Cleaning profile "${name}" deleted`);
-          setDeleteConfirm(null); setDeleting(false); mutate(swrKey);
+          setDeleteConfirm(null); setDeleting(false); setReason(''); mutate(swrKey);
         },
         onError: (e: any) => {
           const msg = e?.code === 'IN_USE' || /in use/i.test(e?.message ?? '')
@@ -96,20 +108,33 @@ export function CleaningProfileListPage() {
     );
   };
 
-  const toggleStatus = (id: string, e: React.MouseEvent) => {
+  // The switch opens a confirm with the reason box; the PATCH is sent from there.
+  const toggleStatus = (p: { id: string; name: string; status: string }, e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    setReason('');
+    setToggleConfirm({ id: p.id, name: p.name, active: p.status === 'ACTIVE' });
+  };
+
+  const submitToggle = () => {
+    if (!toggleConfirm) return;
+    const { id } = toggleConfirm;
+    const why = reason.trim();
+    if (!isRemarkValid(why, 'changeReason')) return;
+    setToggling(true);
     // A refusal is reported through onError, which the re-auth hook calls only for
     // a REAL failure. Toasting inside the callback also fired for REAUTH_REQUIRED /
     // REAUTH_FAILED, stacking an "Error" modal on the password prompt the hook
     // was already showing (2026-10-21, D7). A cancelled prompt is not an error.
     reauth.execute('UPDATE_CLEANING_PROFILE', async (password?: string) => {
-      if (password) await apiClient.patchWithReauth(`/api/filter-cleaning-profiles/${id}/toggle-status`, { toggle: true }, password);
-      else await apiClient.patch(`/api/filter-cleaning-profiles/${id}/toggle-status`, { toggle: true });
+      const body = { toggle: true, reason: why };
+      if (password) await apiClient.patchWithReauth(`/api/filter-cleaning-profiles/${id}/toggle-status`, body, password);
+      else await apiClient.patch(`/api/filter-cleaning-profiles/${id}/toggle-status`, body);
       mutate(swrKey);
     }, {
-      onError: (err: any) => toast.error('Error', err?.message || 'Failed to toggle status'),
-      onCancel: () => {},
+      onSuccess: () => { setToggleConfirm(null); setToggling(false); setReason(''); },
+      onError: (err: any) => { toast.error('Error', err?.message || 'Failed to toggle status'); setToggling(false); },
+      onCancel: () => setToggling(false),
     });
   };
 
@@ -225,7 +250,7 @@ export function CleaningProfileListPage() {
                     </span>
                     <div className="flex items-center gap-2">
                       {canToggle && p.status !== 'DRAFT' && (
-                        <button onClick={(e) => toggleStatus(p.id, e)}
+                        <button onClick={(e) => toggleStatus(p, e)}
                           aria-label={p.status === 'ACTIVE' ? 'Deactivate profile' : 'Activate profile'}
                           className={`relative w-11 h-6 rounded-full transition-colors duration-200 ${p.status === 'ACTIVE' ? 'bg-emerald-500' : 'bg-slate-300'}`}>
                           <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 ${p.status === 'ACTIVE' ? 'translate-x-5' : 'translate-x-0'}`} />
@@ -272,7 +297,7 @@ export function CleaningProfileListPage() {
         </div>
       )}
       <ReauthDialog open={reauth.isOpen} password={reauth.password} error={reauth.error} isVerifying={reauth.isVerifying}
-        onPasswordChange={reauth.setPassword} onConfirm={reauth.confirm} onCancel={() => { reauth.cancel(); setDeleting(false); }} />
+        onPasswordChange={reauth.setPassword} onConfirm={reauth.confirm} onCancel={() => { reauth.cancel(); setDeleting(false); setToggling(false); }} />
 
       {deleteConfirm && (
         <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center z-50 p-4"
@@ -294,15 +319,50 @@ export function CleaningProfileListPage() {
                   </p>
                 </div>
               </div>
+              <RemarksField value={reason} onChange={setReason} label="Reason" kind="changeReason" danger
+                placeholder="Why is this cleaning profile being deleted?" testId="cp-delete-reason" className="mt-0" />
             </div>
             <div className="px-6 py-4 border-t border-slate-100 flex gap-3">
               <button type="button" onClick={() => setDeleteConfirm(null)} disabled={deleting}
                       className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-sm font-medium hover:bg-slate-200 transition-colors disabled:opacity-50">
                 Cancel
               </button>
-              <button type="button" onClick={submitDelete} disabled={deleting}
+              <button type="button" onClick={submitDelete} disabled={deleting || !reasonOk}
                       className="flex-1 py-2.5 bg-gradient-to-r from-red-500 to-rose-500 text-white rounded-xl text-sm font-semibold hover:from-red-400 hover:to-rose-400 shadow-lg disabled:opacity-50">
                 {deleting ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toggleConfirm && (
+        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center z-50 p-4"
+             onClick={() => !toggling && setToggleConfirm(null)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="cp-toggle-title"
+               className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl"
+               onClick={e => e.stopPropagation()}>
+            <div className="px-6 py-5 space-y-4">
+              <div>
+                <h2 id="cp-toggle-title" className="text-base font-bold text-slate-800">
+                  {toggleConfirm.active ? 'Deactivate cleaning profile' : 'Activate cleaning profile'}
+                </h2>
+                <p className="text-sm text-slate-600 mt-1">
+                  "{toggleConfirm.name}" will be {toggleConfirm.active ? 'deactivated' : 'activated'}.
+                </p>
+              </div>
+              <RemarksField value={reason} onChange={setReason} label="Reason" kind="changeReason"
+                placeholder={toggleConfirm.active ? 'Why is this profile being deactivated?' : 'Why is this profile being activated?'}
+                testId="cp-toggle-reason" className="mt-0" />
+            </div>
+            <div className="px-6 py-4 border-t border-slate-100 flex gap-3">
+              <button type="button" onClick={() => setToggleConfirm(null)} disabled={toggling}
+                      className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-sm font-medium hover:bg-slate-200 transition-colors disabled:opacity-50">
+                Cancel
+              </button>
+              <button type="button" onClick={submitToggle} disabled={toggling || !reasonOk}
+                      className="flex-1 py-2.5 bg-brand-600 text-white rounded-xl text-sm font-semibold hover:bg-brand-700 disabled:opacity-50">
+                {toggling ? 'Saving...' : toggleConfirm.active ? 'Deactivate' : 'Activate'}
               </button>
             </div>
           </div>

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import useSWR from 'swr';
 import { getCachedData } from '@/lib/offline-store';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface CleaningReasonDialogProps {
   dialog: {
@@ -74,9 +75,19 @@ export function CleaningReasonDialog({ dialog, onClose, onSubmit, loading, error
               </button>
             ))}
           </div>
+          {/* Asked only when the chosen reason is configured to need one; then it is
+              mandatory (>= 10 characters once trimmed — the server's rule). */}
           {cleaningReasons.find((r: any) => r.key === selectedReason)?.requiresJustification && (
-            <textarea className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-2 text-slate-800 text-sm placeholder:text-slate-400" rows={2}
-              placeholder="Justification (min 10 characters)" value={justification} onChange={e => setJustification(e.target.value)} />
+            <RemarksField
+              value={justification}
+              onChange={setJustification}
+              label="Justification"
+              kind="justification"
+              className="mt-0"
+              testId="cleaning-justification"
+              placeholder="Justification (min 10 characters)"
+              hint="Recorded on the cycle and in the audit trail."
+            />
           )}
           {error && <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">{error}</div>}
           {(() => {
@@ -87,13 +98,13 @@ export function CleaningReasonDialog({ dialog, onClose, onSubmit, loading, error
             // use-core.ts misclassified that as "queued" (bug fix 2026-05-25).
             const reason = cleaningReasons.find((r: any) => r.key === selectedReason);
             const needsJustification = !!reason?.requiresJustification;
-            const justificationOk = !needsJustification || justification.trim().length >= 10;
+            const justificationOk = !needsJustification || isRemarkValid(justification, 'justification');
             const submitDisabled = loading || !selectedReason || !justificationOk;
             return (
               <div className="flex gap-3">
                 <button onClick={onClose} className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl">Cancel</button>
                 {/* Only a reason that requires one sends a justification (D03-07). */}
-                <button onClick={() => onSubmit(selectedReason, needsJustification ? justification : undefined)} disabled={submitDisabled}
+                <button onClick={() => onSubmit(selectedReason, needsJustification ? justification.trim() : undefined)} disabled={submitDisabled}
                   className="flex-1 py-3 bg-cyan-600 text-white rounded-xl font-bold disabled:opacity-40 hover:bg-cyan-500 transition-colors flex items-center justify-center gap-2">
                   {loading ? <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" /> : 'Start & Submit'}
                 </button>

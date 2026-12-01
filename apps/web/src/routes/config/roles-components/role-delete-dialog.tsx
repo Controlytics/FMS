@@ -1,6 +1,11 @@
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { RoleData } from '@digilog/shared';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
+/** The role-change reason cap (API `lib/change-reason.ts` MAX_CHANGE_REASON). */
+const ROLE_REASON_MAX = 500;
 
 interface RoleDeleteDialogProps {
   open: boolean;
@@ -8,7 +13,8 @@ interface RoleDeleteDialogProps {
   error: string;
   deleting: boolean;
   onClose: () => void;
-  onDelete: () => void;
+  /** Receives the TRIMMED reason (operator 2026-12-01: a role delete says why). */
+  onDelete: (reason: string) => void;
 }
 
 export function RoleDeleteDialog({
@@ -19,6 +25,10 @@ export function RoleDeleteDialog({
   onClose,
   onDelete,
 }: RoleDeleteDialogProps) {
+  // One reason per delete: a fresh box whenever the dialog opens for a role.
+  const [reason, setReason] = useState('');
+  useEffect(() => { if (open) setReason(''); }, [open, role?.name]);
+  const reasonOk = isRemarkValid(reason, 'changeReason', ROLE_REASON_MAX);
   return (
     <Dialog open={open} onClose={onClose} className="max-w-md">
       <DialogHeader>
@@ -54,13 +64,25 @@ export function RoleDeleteDialog({
           This action cannot be undone. The role will be permanently removed from the system.
         </p>
 
+        <RemarksField
+          value={reason}
+          onChange={setReason}
+          label="Reason for this change"
+          kind="changeReason"
+          max={ROLE_REASON_MAX}
+          danger
+          placeholder="Why is this role being deleted?"
+          testId="role-delete-reason"
+          className="mt-0"
+        />
+
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
           <Button
-            onClick={onDelete}
-            disabled={deleting}
+            onClick={() => onDelete(reason.trim())}
+            disabled={deleting || !reasonOk}
             className="bg-red-600 hover:bg-red-700 text-white"
           >
             {deleting ? 'Deleting...' : 'Delete Role'}

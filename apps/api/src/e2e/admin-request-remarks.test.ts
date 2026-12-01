@@ -27,7 +27,8 @@ const TARGET = lc(`arr_tg_${S}`);
 const R_TARGET = `ARR_T_${S}`;
 const R_SIGNER = `ARR_S_${S}`;
 const R_APO = `ARR_A_${S}`;
-const MESSAGE = 'Remarks are required to approve or reject an admin request.';
+// 2026-12-01: THE remarks rule (>= 3 after trimming) — one code and message for every remark.
+const MESSAGE = 'Remarks are required (at least 3 characters).';
 
 let app: FastifyInstance;
 let saTok = '', signerTok = '', apoTok = '';
@@ -83,7 +84,7 @@ describe('admin request decisions need remarks', () => {
     const id = await seed();
     const res = await proc(id, saTok, { action: 'approve' });
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ error: 'VALIDATION', message: MESSAGE });
+    expect(res.json()).toMatchObject({ error: 'REMARKS_REQUIRED', message: MESSAGE });
     expect(await row(id)).toMatchObject({ status: 'PENDING', processedBy: null });
     expect(await targetStatus()).toBe('DISABLED');
     expect(internalErrors).toEqual([]);
@@ -128,10 +129,10 @@ describe('admin request decisions need remarks', () => {
     expect(refused.statusCode).toBe(400);
     expect(refused.json().message).toBe(MESSAGE);
     expect(await reauthRows()).toBe(before);
-    const unsigned = await proc(id, signerTok, { action: 'approve', adminRemarks: 'ok' });
+    const unsigned = await proc(id, signerTok, { action: 'approve', adminRemarks: 'ok, verified' });
     expect(unsigned.statusCode).toBe(401);
     expect(unsigned.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'APPROVE_ADMIN_REQUEST' });
-    const signed = await proc(id, signerTok, { action: 'approve', adminRemarks: 'ok' }, PW);
+    const signed = await proc(id, signerTok, { action: 'approve', adminRemarks: 'ok, verified' }, PW);
     expect(signed.statusCode).toBe(200);
     expect(await targetStatus()).toBe('ENABLED');
   });

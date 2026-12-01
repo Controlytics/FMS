@@ -48,6 +48,8 @@ describe('H1 — PUT /api/auth/profile reauth gate', () => {
         passwordHash,
         fullName: 'H1 Profile Test Admin',
         email: 'h1-profile-test@example.test',
+        // Department is mandatory on every profile save since 2026-12-01.
+        department: 'H1 Dept',
         role: 'SUPER_ADMIN',
         status: 'ENABLED',
         forcePasswordChange: false,
@@ -61,6 +63,7 @@ describe('H1 — PUT /api/auth/profile reauth gate', () => {
         passwordHash,
         fullName: 'H1 Profile Test Admin',
         email: 'h1-profile-test@example.test',
+        department: 'H1 Dept',
         role: 'SUPER_ADMIN',
         status: 'ENABLED',
         forcePasswordChange: false,
@@ -211,7 +214,8 @@ describe('H1 — PUT /api/auth/profile reauth gate', () => {
       app,
       '/api/auth/profile',
       token,
-      { fullName: 'H1 Profile Test Admin', department: '' },
+      // A department can no longer be blanked (2026-12-01): restore the fixture's.
+      { fullName: 'H1 Profile Test Admin', department: 'H1 Dept' },
       TEST_PASSWORD,
     );
     expect(restoreRes.statusCode).toBe(200);

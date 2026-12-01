@@ -18,6 +18,7 @@ import { Pagination } from '@/components/ui/pagination';
 import { PageHeader } from '@/components/ui/page-header';
 import { ALL_ROWS } from '@/lib/page-size';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface Notification {
   id: string;
@@ -144,6 +145,12 @@ export function NotificationsPage() {
   // Selection state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  // Operator 2026-12-01: a notification delete (single or bulk) carries a reason,
+  // >= 5 characters after trimming, recorded on the audit row. The single delete
+  // used to fire on the row's bin icon; it now opens a confirm with the box too.
+  const [singleDelete, setSingleDelete] = useState<{ id: string; title: string } | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const deleteReasonOk = isRemarkValid(deleteReason, 'changeReason');
 
   // SUPER_ADMIN edit of any column (2026-09-05) - same endpoint and rules as
   // the Filter Data Management console's Notifications tab. `forUserId` holds
@@ -313,10 +320,13 @@ export function NotificationsPage() {
   };
 
   const bulkDelete = async () => {
+    // Read BEFORE execute: the callback runs again after a password prompt.
+    const reason = deleteReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     await reauth.execute(
       'BULK_DELETE_NOTIFICATIONS',
       async (password?: string) => {
-        const body = { ids: Array.from(selectedIds) };
+        const body = { ids: Array.from(selectedIds), reason };
         if (password) {
           await api.postWithReauth('/api/notifications/bulk-delete', body, password);
         } else {
@@ -327,6 +337,7 @@ export function NotificationsPage() {
         onSuccess: () => {
           setSelectedIds(new Set());
           setShowDeleteConfirm(false);
+          setDeleteReason('');
           mutate();
           globalMutate('/api/notifications/unread-count');
         },
@@ -340,18 +351,29 @@ export function NotificationsPage() {
     );
   };
 
-  const deleteSingle = async (id: string) => {
+  const openSingleDelete = (n: Notification) => {
+    setDeleteReason('');
+    setSingleDelete({ id: n.id, title: n.title });
+  };
+
+  const deleteSingle = async () => {
+    if (!singleDelete) return;
+    const { id } = singleDelete;
+    const reason = deleteReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     await reauth.execute(
       'DELETE_NOTIFICATION',
       async (password?: string) => {
         if (password) {
-          await api.deleteWithReauth(`/api/notifications/${id}`, password);
+          await api.deleteWithReauth(`/api/notifications/${id}`, password, { reason });
         } else {
-          await apiClient.delete(`/api/notifications/${id}`);
+          await apiClient.delete(`/api/notifications/${id}`, { reason });
         }
       },
       {
         onSuccess: () => {
+          setSingleDelete(null);
+          setDeleteReason('');
           setSelectedIds(prev => {
             const next = new Set(prev);
             next.delete(id);
@@ -442,7 +464,7 @@ export function NotificationsPage() {
               </Button>
             )}
             {can('notifications.delete') && (
-              <Button variant="outline" size="sm" onClick={() => setShowDeleteConfirm(true)} className="gap-1.5 text-red-700 border-red-200 hover:bg-red-50">
+              <Button variant="outline" size="sm" onClick={() => { setDeleteReason(''); setShowDeleteConfirm(true); }} className="gap-1.5 text-red-700 border-red-200 hover:bg-red-50">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                 </svg>
@@ -716,7 +738,7 @@ export function NotificationsPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => deleteSingle(notification.id)}
+                          onClick={() => openSingleDelete(notification)}
                           aria-label={`Delete notification: ${notification.title}`}
                           title="Delete notification"
                           className="text-xs text-red-500 hover:text-red-700 hover:bg-red-50"
@@ -807,12 +829,59 @@ export function NotificationsPage() {
           <p className="text-sm text-slate-600">
             Are you sure you want to permanently delete <span className="font-semibold text-red-700">{selectedIds.size}</span> notification{selectedIds.size > 1 ? 's' : ''}? This action cannot be undone.
           </p>
+          <RemarksField
+            value={deleteReason}
+            onChange={setDeleteReason}
+            label="Reason"
+            kind="changeReason"
+            danger
+            placeholder="Why are these notifications being deleted?"
+            testId="notification-delete-reason"
+            className="mt-0"
+          />
           <div className="flex items-center justify-end gap-3">
             <Button variant="outline" size="sm" onClick={() => setShowDeleteConfirm(false)}>
               Cancel
             </Button>
-            <Button size="sm" onClick={bulkDelete} className="bg-red-600 hover:bg-red-700 text-white">
+            <Button size="sm" onClick={bulkDelete} disabled={!deleteReasonOk} className="bg-red-600 hover:bg-red-700 text-white">
               Delete {selectedIds.size} Notification{selectedIds.size > 1 ? 's' : ''}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Single delete confirmation (operator 2026-12-01: the delete says why). */}
+      <Dialog open={!!singleDelete} onClose={() => setSingleDelete(null)} className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-3">
+            <div className="p-2 rounded-xl bg-red-100 text-red-600">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+            </div>
+            Delete Notification
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            Are you sure you want to permanently delete <span className="font-semibold text-slate-800">{singleDelete?.title}</span>? This action cannot be undone.
+          </p>
+          <RemarksField
+            value={deleteReason}
+            onChange={setDeleteReason}
+            label="Reason"
+            kind="changeReason"
+            danger
+            placeholder="Why is this notification being deleted?"
+            testId="notification-delete-reason"
+            className="mt-0"
+          />
+          <div className="flex items-center justify-end gap-3">
+            <Button variant="outline" size="sm" onClick={() => setSingleDelete(null)}>
+              Cancel
+            </Button>
+            <Button size="sm" onClick={deleteSingle} disabled={!deleteReasonOk} className="bg-red-600 hover:bg-red-700 text-white">
+              Delete Notification
             </Button>
           </div>
         </div>

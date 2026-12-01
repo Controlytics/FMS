@@ -7,10 +7,11 @@
  * lose focus on every keystroke.
  */
 import { useId } from 'react';
+import { CHANGE_REASON_MIN } from '@digilog/shared';
 
 /** Minimum length of the mandatory change reason — mirrors the API's checks
  *  (`super-admin/manual-change.ts` MIN_REASON_LEN, `lib/change-reason.ts`). */
-export const MIN_REASON_LEN = 5;
+export const MIN_REASON_LEN = CHANGE_REASON_MIN; // THE remarks rule, @digilog/shared remarks.ts
 export const reasonOk = (r: string) => r.trim().length >= MIN_REASON_LEN;
 
 export function ReasonBox({ value, onChange, danger, hint, placeholder }: { value: string; onChange: (v: string) => void; danger?: boolean; hint?: string; placeholder?: string }) {

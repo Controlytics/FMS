@@ -28,14 +28,14 @@ import type { CleaningCycle, FilterInstance, PaginatedResponse } from '../../typ
 // for the 2026-06-08 column redefinition (Duration = dryer duration; Dry In =
 // dryer-duration submission time; 'Dry By' + cycle-duration dropped).
 import { CC_COL_KEYS as CC_COLS, getStageInfo, getReading, fmtMinutes, getDryerStart, effectiveCycleStatus,
-  maxReachedStageIndex, resolveStageCell, stageCellText, performerLabel } from '@/lib/cleaning-cycle-report';
+  maxReachedStageIndex, resolveStageCell, stageCellText, performerLabel,
+  CC_REMARK_KEYS, cycleRemarkCells, MSU_COL_KEYS, manualStatusUpdateRows } from '@/lib/cleaning-cycle-report';
 import { DateRangeFilter } from '@/components/ui/date-range-filter';
 import { downloadName } from '@/lib/download-name';
 import { readCleaningRecordExport, type CleaningRecordExport } from '@/lib/cleaning-record-export';
 import { PageHeader } from '@/components/ui/page-header';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-const MSU_COLS = ['sNo', 'filter', 'statusChange', 'dateTime', 'updatedBy', 'remarks'];
 
 const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; dot: string; border: string }> = {
   IN_PROGRESS: { label: 'In Progress', bg: 'bg-blue-50', text: 'text-blue-700', dot: 'bg-blue-400 animate-pulse', border: 'border-blue-200' },
@@ -59,7 +59,10 @@ export function CleaningCycleHistoryPage() {
   const ccL = labelsFor('cleaning-cycles');
   const msuL = labelsFor('manual-status-updates');
   const ccHead = CC_COLS.map((k) => ccL.columns[k]);
-  const msuHead = MSU_COLS.map((k) => msuL.columns[k]);
+  // Justification / Termination reason / Stage remarks (2026-12-01). Kept out of
+  // CC_COLS: the PDF's 14-column grid is measured to the millimetre.
+  const ccRemarkHead = CC_REMARK_KEYS.map((k) => ccL.columns[k]);
+  const msuHead = MSU_COL_KEYS.map((k) => msuL.columns[k]);
   // Phase 5C: cleaning_record.export gate = ['REPORT_EXPORT','REPORT_GENERATE'] — SAME as old check.
   const can = useCan();
   const canExportPdf = can('cleaning_record.export');
@@ -186,22 +189,39 @@ export function CleaningCycleHistoryPage() {
    * live in lib/cleaning-record-export.ts. Returns null (after toasting) when
    * the record is over the export limit.
    */
-  const fetchExportCycles = async (): Promise<Extract<CleaningRecordExport, { tooLarge: false }> | null> => {
-    const record = await readCleaningRecordExport((page, pageSize) => {
+  type ExportRecord = Extract<CleaningRecordExport, { tooLarge: false }> & { manual: any[] };
+  const fetchExportCycles = async (): Promise<ExportRecord | null> => {
+    // The manual status updates ride on the same pages: collected here, as each
+    // page arrives, for the export's Manual Status Updates table (2026-12-01).
+    // readCleaningRecordExport keeps returning cycles only (its count rules).
+    const manual: any[] = [];
+    const record = await readCleaningRecordExport(async (page, pageSize) => {
       const u = new URLSearchParams(queryParams);
       u.set('page', String(page));
       u.set('limit', String(pageSize));
-      return api.get(`/api/filters/cleaning-record?${u.toString()}`);
+      const res = await api.get<any>(`/api/filters/cleaning-record?${u.toString()}`);
+      manual.push(...((res?.data ?? []) as any[]).filter((r) => r?._kind === 'manual'));
+      return res;
     }, exportLimit.maxRecords);
     if (record.tooLarge) {
       toast.error('Export too large', exportLimit.tooLargeMessage(record.cycleCount));
       return null;
     }
+    // The manual status updates are on the document too (2026-12-01), so they
+    // count toward the export limit and toward what the export log records.
+    if (record.cycles.length + manual.length > exportLimit.maxRecords) {
+      toast.error('Export too large', exportLimit.tooLargeMessage(record.cycles.length + manual.length));
+      return null;
+    }
     if (record.truncated) {
       toast.warning('Export incomplete', `The server returned ${record.read.toLocaleString()} of ${record.total.toLocaleString()} records, so cycles may be missing. Narrow the period or filter and export again.`);
     }
-    return record;
+    return { ...record, manual };
   };
+
+  /** Excel: the 14 record columns, then Justification / Termination reason / Stage remarks. */
+  const buildExcelRows = (rows: any[]): string[][] =>
+    buildCleaningRows(rows).map((cells, i) => [...cells, ...cycleRemarkCells(rows[i])]);
 
   const buildCleaningRows = (rows: any[]): string[][] =>
     rows.map((c, idx: number) => {
@@ -242,7 +262,7 @@ export function CleaningCycleHistoryPage() {
         ];
       });
 
-  const buildHistoryReport = async (record: Extract<CleaningRecordExport, { tooLarge: false }>) => {
+  const buildHistoryReport = async (record: ExportRecord) => {
     const rows = record.cycles;
     if (rows.length === 0) return null;
     const period = fromDate || toDate
@@ -314,6 +334,39 @@ export function CleaningCycleHistoryPage() {
         13: { cellWidth: 18 },                   // Status
       },
     });
+    // The typed text of each cycle (2026-12-01): a second table, keyed by the
+    // grid's S.No, because three free-text columns do not fit the grid above.
+    // Only cycles that carry any of it are listed.
+    const remarkRows = rows
+      .map((c, i) => ({ c, i, cells: cycleRemarkCells(c) }))
+      .filter(({ cells }) => cells.some((v) => v !== '-'))
+      .map(({ c, i, cells }) => [String(i + 1), c.filterName ?? '-', ...cells]);
+    if (remarkRows.length > 0) {
+      report.addSectionTitle('Justification, termination reason and stage remarks (by S.No above)');
+      report.addTable({
+        head: [ccHead[0], ccHead[1], ...ccRemarkHead],
+        body: remarkRows,
+        fontSize: 7,
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 12 },
+          1: { cellWidth: 45 },
+          2: { cellWidth: 55 },
+          3: { cellWidth: 55 },
+          4: { cellWidth: 100 },
+        },
+      });
+    }
+    // Manual status updates and their remarks: the table MSU_COL_KEYS defined
+    // and nothing rendered.
+    if (record.manual.length > 0) {
+      report.addSectionTitle(`${msuL.title} (${record.manual.length})`);
+      report.addTable({
+        head: msuHead,
+        body: manualStatusUpdateRows(record.manual, formatDateTime),
+        fontSize: 7,
+        columnStyles: { 0: { halign: 'center', cellWidth: 12 }, 1: { cellWidth: 45 }, 2: { cellWidth: 60 }, 5: { cellWidth: 90 } },
+      });
+    }
     return report;
   };
 
@@ -335,7 +388,7 @@ export function CleaningCycleHistoryPage() {
       if (rows.length === 0) { toast.error('Nothing to export', 'This selection contains no cleaning cycles.'); return; }
       const report = await buildHistoryReport(record);
       if (!report) return;
-      await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'PDF', recordCount: rows.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
+      await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'PDF', recordCount: rows.length + record.manual.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
       report.save(`${downloadName('cleaning-cycles', selectedFilterName)}.pdf`);
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
@@ -354,8 +407,13 @@ export function CleaningCycleHistoryPage() {
       if (!record) return;
       const rows = record.cycles;
       if (rows.length === 0) { toast.error('Nothing to export', 'This selection contains no cleaning cycles.'); return; }
-      await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'Excel', recordCount: rows.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
-      exportToExcel({ filename: `cleaning-cycles-${selectedFilterName.replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}`, sheetName: 'Cleaning Record', head: ccHead, rows: buildCleaningRows(rows) });
+      await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'Excel', recordCount: rows.length + record.manual.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
+      // One sheet: the cycles (with their remark columns), then - when the
+      // selection has any - the manual status updates under their own heading row.
+      const manualSection: string[][] = record.manual.length > 0
+        ? [[], [`${msuL.title} (${record.manual.length})`], msuHead, ...manualStatusUpdateRows(record.manual, formatDateTime)]
+        : [];
+      exportToExcel({ filename: `cleaning-cycles-${selectedFilterName.replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}`, sheetName: 'Cleaning Record', head: [...ccHead, ...ccRemarkHead], rows: [...buildExcelRows(rows), ...manualSection] });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 
@@ -480,7 +538,7 @@ export function CleaningCycleHistoryPage() {
           <table className="w-full text-sm">
             <thead className="sticky top-0 z-10 bg-slate-50">
               <tr>
-                {[...ccHead, ''].map((h, i) => (
+                {[...ccHead, ...ccRemarkHead, ''].map((h, i) => (
                   <th key={i} className="h-10 text-left px-4 text-xs font-semibold text-slate-600 whitespace-nowrap bg-slate-50">{h}</th>
                 ))}
               </tr>
@@ -524,6 +582,11 @@ export function CleaningCycleHistoryPage() {
                       <td className="px-4 py-2.5">
                         <span className={`inline-flex items-center px-2.5 py-1 text-[11px] font-bold rounded-full whitespace-nowrap border ${mInfo.color}`}>{mInfo.label}</span>
                       </td>
+                      {/* A manual update has no start justification or termination;
+                          its one remark goes in the stage-remarks column. */}
+                      <td className="px-4 py-2.5 text-[13px] text-slate-300">-</td>
+                      <td className="px-4 py-2.5 text-[13px] text-slate-300">-</td>
+                      <td className="px-4 py-2.5 text-[13px] text-slate-600 min-w-[14rem] max-w-md whitespace-pre-wrap break-words">{c.remarks?.trim() || '-'}</td>
                       <td className="px-4 py-2.5">
                         <span className="inline-flex items-center gap-1">
                           {isSuperAdmin && <SuperAdminEditButton onClick={() => setSaEdit({ cycle: null, events: [c], title: `Edit manual status update - ${c.filterName ?? ''}` })} />}
@@ -611,6 +674,11 @@ export function CleaningCycleHistoryPage() {
                         {sc?.label ?? eff}
                       </span>
                     </td>
+                    {/* Justification / Termination reason / Stage remarks, in full
+                        (2026-12-01) — wrapped, never hover-only. */}
+                    {cycleRemarkCells(c).map((v, ri) => (
+                      <td key={`rm-${ri}`} className={`px-4 py-2.5 text-[13px] whitespace-pre-wrap break-words ${ri === 2 ? 'min-w-[14rem] max-w-md' : 'min-w-[10rem] max-w-xs'} ${v === '-' ? 'text-slate-300' : 'text-slate-600'}`}>{v}</td>
+                    ))}
                     <td className="px-4 py-2.5">
                       <span className="inline-flex items-center gap-1">
                         {isSuperAdmin && <SuperAdminEditButton onClick={() => setSaEdit({ cycle: c, events: c.events ?? [], title: `Edit cleaning record - ${c.filterName ?? ''}` })} />}

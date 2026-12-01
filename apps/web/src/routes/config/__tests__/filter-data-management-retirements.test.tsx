@@ -35,7 +35,8 @@ describe('Filter Data Management — access', () => {
     expect(within(row('FLT-001')).getByText('AHU-01')).toBeInTheDocument();
     expect(within(row('FLT-001')).getByText('Set A')).toBeInTheDocument();
     expect(within(row('FLT-001')).getByText('2026-07-15 09:30')).toBeInTheDocument();
-    expect(within(row('FLT-002')).getAllByText('--')).toHaveLength(2);
+    // parent, set and (2026-12-01) remarks
+    expect(within(row('FLT-002')).getAllByText('--')).toHaveLength(3);
     // Retirements tab has no status filter, only the date range.
     expect(screen.queryByText('Status')).toBeNull();
     expect(screen.getByLabelText('Records from date')).toBeInTheDocument();

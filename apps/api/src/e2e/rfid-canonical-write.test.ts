@@ -57,7 +57,7 @@ describe('RFID identifier — canonical write + canonical duplicate check', () =
   const post = (assetId: string, identifierValue: string) => app.inject({
     method: 'POST', url: '/api/assets/identifiers',
     headers: { authorization: `Bearer ${token}`, 'x-reauth-password': TEST_PASSWORD },
-    payload: { assetId, identifierType: 'RFID', identifierValue },
+    payload: { assetId, identifierType: 'RFID', identifierValue, reason: 'canonical write test' },
   });
 
   beforeAll(async () => {

@@ -64,13 +64,13 @@ afterAll(async () => {
 
 describe('lifecycle-state — gates', () => {
   it('needs FILTER_STATUS_UPDATE (ASSET_UPDATE is not enough), schema-valid input and, when configured, the password', async () => {
-    const forbidden = await move(editOnly, fA, { lifecycleState: 'WASH_IN', remarks: 'x' });
+    const forbidden = await move(editOnly, fA, { lifecycleState: 'WASH_IN', remarks: 'xyz' });
     expect(forbidden.status).toBe(403);
     internalErrors.length = 0;
-    expect((await move(sa, fA, { lifecycleState: 'BOGUS', remarks: 'x' }, PASSWORD)).status).toBe(400);
+    expect((await move(sa, fA, { lifecycleState: 'BOGUS', remarks: 'xyz' }, PASSWORD)).status).toBe(400);
     expect((await move(sa, fA, { lifecycleState: 'WASH_IN' }, PASSWORD)).status).toBe(400);
     expect((await move(sa, fA, { lifecycleState: 'WASH_IN', remarks: '' }, PASSWORD)).status).toBe(400);
-    const noPw = await move(lc, fA, { lifecycleState: 'WASH_IN', remarks: 'x', cleaningReasonKey: 'PM' });
+    const noPw = await move(lc, fA, { lifecycleState: 'WASH_IN', remarks: 'xyz', cleaningReasonKey: 'PM' });
     expect(noPw.status).toBe(401);
     expect(noPw.body).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'UPDATE_FILTER_LIFECYCLE' });
     expect(await prisma.filterEvent.count({ where: { filterId: fA } })).toBe(0);
@@ -78,16 +78,16 @@ describe('lifecycle-state — gates', () => {
   });
 
   it('refuses a filter that has not passed the creation workflow, naming why', async () => {
-    const pending = await move(sa, fPending, { lifecycleState: 'INSTALLED', remarks: 'x' }, PASSWORD);
+    const pending = await move(sa, fPending, { lifecycleState: 'INSTALLED', remarks: 'xyz' }, PASSWORD);
     expect(pending.status).toBe(409);
     expect(pending.body).toMatchObject({
       error: 'FILTER_NOT_APPROVED',
       message: `Filter "${own.n('FP-PEND')}" is still awaiting review/approval, so it cannot be operated yet.`,
       details: { approvalStatus: 'PENDING_REVIEW' },
     });
-    const rejected = await move(sa, fRejected, { lifecycleState: 'INSTALLED', remarks: 'x' }, PASSWORD);
+    const rejected = await move(sa, fRejected, { lifecycleState: 'INSTALLED', remarks: 'xyz' }, PASSWORD);
     expect(rejected.body.message).toBe(`Filter "${own.n('FP-REJ')}" was rejected and must be corrected and re-submitted, so it cannot be operated yet.`);
-    const missing = await move(sa, randomUUID(), { lifecycleState: 'INSTALLED', remarks: 'x' }, PASSWORD);
+    const missing = await move(sa, randomUUID(), { lifecycleState: 'INSTALLED', remarks: 'xyz' }, PASSWORD);
     expect(missing.status).toBe(404);
   });
 
@@ -98,11 +98,11 @@ describe('lifecycle-state — gates', () => {
   });
 
   it('a move that starts a cycle needs a valid cleaning reason (and a justification when the reason demands one)', async () => {
-    const none = await move(sa, fA, { lifecycleState: 'WASH_IN', remarks: 'go' }, PASSWORD);
+    const none = await move(sa, fA, { lifecycleState: 'WASH_IN', remarks: 'go on' }, PASSWORD);
     expect(none.body).toMatchObject({ error: 'REASON_REQUIRED' });
-    const bad = await move(sa, fA, { lifecycleState: 'WASH_IN', remarks: 'go', cleaningReasonKey: 'NOPE' }, PASSWORD);
+    const bad = await move(sa, fA, { lifecycleState: 'WASH_IN', remarks: 'go on', cleaningReasonKey: 'NOPE' }, PASSWORD);
     expect(bad.body).toMatchObject({ error: 'INVALID_REASON', message: 'Invalid cleaning reason: NOPE' });
-    const short = await move(sa, fA, { lifecycleState: 'WASH_IN', remarks: 'go', cleaningReasonKey: 'BD', cleaningJustification: 'too short' }, PASSWORD);
+    const short = await move(sa, fA, { lifecycleState: 'WASH_IN', remarks: 'go on', cleaningReasonKey: 'BD', cleaningJustification: 'too short' }, PASSWORD);
     expect(short.body).toMatchObject({ error: 'JUSTIFICATION_REQUIRED' });
     expect(await prisma.cleaningCycle.count({ where: { filterId: fA } })).toBe(0);
   });
@@ -131,8 +131,8 @@ describe('lifecycle-state — the cycle it drives', () => {
     expect(events[1].checksum).toMatch(/^[0-9a-f]{64}$/);
     const [audit] = await auditFor(fA, 'FILTER_LIFECYCLE_STATE_CHANGED');
     expect(audit.beforeValue).toEqual({ currentLifecycleState: null });
-    expect(audit.afterValue).toEqual({ currentLifecycleState: 'WASH_IN', newCycleReason: 'PM' });
-    expect(audit.reason).toBe('Lifecycle state: "None" → "WASH_IN" (new cleaning cycle started) —  manual start ');
+    expect(audit.afterValue).toEqual({ currentLifecycleState: 'WASH_IN', newCycleReason: 'PM', remarks: 'manual start' });
+    expect(audit.reason).toBe('manual start — Lifecycle state: "None" → "WASH_IN" (new cleaning cycle started)');
     expect(audit.signatureAuditId).toBeTruthy();
   });
 
@@ -143,7 +143,7 @@ describe('lifecycle-state — the cycle it drives', () => {
     const last = (await eventsOf(fA)).at(-1)!;
     expect(last).toMatchObject({ eventType: 'STATE_TRANSITION', fromState: 'WASH_IN', toState: 'WASH_OUT', cycleId: cycle1 });
     const [audit] = await auditFor(fA, 'FILTER_LIFECYCLE_STATE_CHANGED');
-    expect(audit.afterValue).toEqual({ currentLifecycleState: 'WASH_OUT' });
+    expect(audit.afterValue).toEqual({ currentLifecycleState: 'WASH_OUT', remarks: 'next' });
   });
 
   it('BACKWARD with a running cycle: breaks it (TERMINATED, broken event) and starts a fresh one from the target stage', async () => {
@@ -159,7 +159,8 @@ describe('lifecycle-state — the cycle it drives', () => {
     const broken = await prisma.filterEvent.findFirst({ where: { cycleId: cycle1, eventType: 'CYCLE_TERMINATED' } });
     expect(broken!.attributes).toMatchObject({ manual: true, broken: true, reason: 'Interrupted by backward manual move to WASH_IN' });
     const [audit] = await auditFor(fA, 'FILTER_LIFECYCLE_STATE_CHANGED');
-    expect(audit.afterValue).toEqual({ currentLifecycleState: 'WASH_IN', cycleBrokenAndRestarted: true, newCycleReason: 'BD' });
+    expect(audit.afterValue).toEqual({ currentLifecycleState: 'WASH_IN', cycleBrokenAndRestarted: true, newCycleReason: 'BD', cleaningJustification: 'pressure dropped mid wash', remarks: 'redo' });
+    expect(audit.reason).toMatch(/^redo — Lifecycle state: /);
     expect(audit.reason).toContain('(active cleaning cycle interrupted/broken; new cycle started)');
   });
 
@@ -171,7 +172,7 @@ describe('lifecycle-state — the cycle it drives', () => {
     const done = await prisma.filterEvent.findFirst({ where: { cycleId: cycle2, eventType: 'CYCLE_COMPLETED' } });
     expect(done!.attributes).toMatchObject({ manualForceComplete: true, remarks: 'done by hand', sequenceNumber: 2 });
     const [audit] = await auditFor(fA, 'FILTER_LIFECYCLE_STATE_CHANGED');
-    expect(audit.afterValue).toEqual({ currentLifecycleState: 'CLEANING_CYCLE_COMPLETED', cycleForceCompleted: true });
+    expect(audit.afterValue).toEqual({ currentLifecycleState: 'CLEANING_CYCLE_COMPLETED', cycleForceCompleted: true, remarks: 'done by hand' });
     expect(audit.signatureMeaning).toContain('and its active cleaning cycle was force-completed');
     const read = await sa.call('GET', `/api/hierarchy/filters/${fA}`);
     expect(read.body.lastCleanedAt).not.toBeNull();

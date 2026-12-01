@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify';
+import { REMARK_MIN } from '@digilog/shared';
 import { AppError } from './errors.js';
 
 /**
@@ -11,7 +12,7 @@ import { AppError } from './errors.js';
  * a decision that will be refused for having no reason costs no signature; the
  * service checks it again (`requireDecisionRemarks`) for any other caller.
  */
-export const DECISION_REMARKS_MIN = 3;
+export const DECISION_REMARKS_MIN = REMARK_MIN; // THE remarks rule, @digilog/shared remarks.ts
 export const DECISION_REMARKS_MESSAGE = `Remarks are required (at least ${DECISION_REMARKS_MIN} characters).`;
 
 export function hasDecisionRemarks(remarks: unknown): remarks is string {

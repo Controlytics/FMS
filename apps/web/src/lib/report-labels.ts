@@ -61,6 +61,8 @@ export const REPORT_DEFS: ReportDef[] = [
       { key: 'role', default: 'Role' },
       { key: 'targetType', default: 'Target Type' },
       { key: 'description', default: 'Description' },
+      // 2026-12-01: the row's reason column (every remark / reason typed in the app).
+      { key: 'reason', default: 'Reason' },
       { key: 'ipAddress', default: 'IP Address' },
     ],
   },
@@ -92,6 +94,12 @@ export const REPORT_DEFS: ReportDef[] = [
       { key: 'dryOut', default: 'Dry Out' },
       { key: 'dryBy', default: 'Dry By' },
       { key: 'status', default: 'Status' },
+      // 2026-12-01: the cycle's typed text. NOT part of the 14-column PDF grid
+      // (CC_COL_KEYS): the screen and the Excel append them, the PDF prints them
+      // as a second table (CC_REMARK_KEYS in lib/cleaning-cycle-report.ts).
+      { key: 'justification', default: 'Justification' },
+      { key: 'terminationReason', default: 'Termination Reason' },
+      { key: 'stageRemarks', default: 'Stage Remarks' },
     ],
   },
   {
@@ -117,6 +125,9 @@ export const REPORT_DEFS: ReportDef[] = [
       { key: 'status', default: 'Status' },
       { key: 'started', default: 'Started' },
       { key: 'completed', default: 'Completed' },
+      // 2026-12-01: start justification + why the cycle ended.
+      { key: 'justification', default: 'Justification' },
+      { key: 'termination', default: 'Termination Reason' },
       { key: 'seq', default: '#' },
     ],
   },
@@ -141,6 +152,8 @@ export const REPORT_DEFS: ReportDef[] = [
     defaultTitle: 'Filter Replacement List',
     columns: [
       { key: 'sNo', default: 'S.No' },
+      // 2026-12-01: the AHU / Block the screen shows, now in the export too.
+      { key: 'ahu', default: 'AHU / Block' },
       { key: 'oldFilter', default: 'Old Filter ID' },
       { key: 'newFilter', default: 'New Filter ID' },
       { key: 'replacedOn', default: 'Replaced On' },
@@ -154,10 +167,13 @@ export const REPORT_DEFS: ReportDef[] = [
     defaultTitle: 'Filter Retirement List',
     columns: [
       { key: 'sNo', default: 'S.No' },
+      // 2026-12-01: AHU / Block and Retired vs Replaced, on the export too.
+      { key: 'ahu', default: 'AHU / Block' },
       { key: 'filter', default: 'Filter' },
       { key: 'set', default: 'Set' },
       { key: 'retiredOn', default: 'Retired On' },
       { key: 'retiredBy', default: 'Retired By' },
+      { key: 'status', default: 'Status' },
       { key: 'remarks', default: 'Remarks' },
     ],
   },

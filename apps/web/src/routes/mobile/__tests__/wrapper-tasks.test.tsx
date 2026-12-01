@@ -255,11 +255,14 @@ describe('My Tasks — overdue confirmation (OQ-06)', () => {
     expect(dlg).toHaveTextContent('These AHU-03 filters are already overdue by 11 days (2 filters).');
     expect(dlg).toHaveTextContent('Deviation DEV-0042');
     const dueBefore = api.calls('GET', '/api/pm-schedules/due').length;
+    // The shared dialog asks why first (mandatory since 2026-12-01).
+    fireEvent.change(within(dlg).getByLabelText(/^Reason/), { target: { value: 'shutdown overran' } });
     fireEvent.change(within(dlg).getByLabelText('Password'), { target: { value: 'Secret@123' } });
     fireEvent.click(within(dlg).getByRole('button', { name: /Confirm & Continue/ }));
     expect(await screen.findByTestId('ops')).toHaveTextContent('ops stage=DRY_IN block=b2');
     const ack = api.calls('POST', '/api/pm-schedules/deviations/dev-1/acknowledge')[0];
     expect(ack.headers['x-reauth-password']).toBe('Secret@123');
+    expect(ack.json.reason).toBe('shutdown overran');
     expect(api.calls('GET', '/api/pm-schedules/due').length).toBeGreaterThan(dueBefore);
   });
 

@@ -3,7 +3,15 @@ import { PERMISSIONS } from '@digilog/shared';
 import { auditLog } from '../../lib/audit.js';
 import { AppError, NotFoundError, ConflictError, ValidationError } from '../../lib/errors.js';
 import type { RequestContext } from '../../types/context.js';
+import { requireChangeReason } from '../../lib/change-reason.js';
 import { roleRepository } from './role.repository.js';
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): role create / update / delete
+ * each carry a typed reason (>= 5). The routes check it before the signature;
+ * the writes check it again and record it in the audit row's `reason`.
+ */
+const roleChangeReason = (reason: unknown): string => requireChangeReason({ reason });
 
 // ---------------------------------------------------------------------------
 // Privilege boundary
@@ -290,7 +298,8 @@ export const roleService = {
     return parsed.data;
   },
 
-  async create(data: unknown, ctx: RequestContext) {
+  async create(data: unknown, ctx: RequestContext, reason: string) {
+    const why = roleChangeReason(reason);
     const parsed = { data: await roleService.assertCanCreate(data, ctx) };
 
     const role = await roleRepository.create({
@@ -310,6 +319,7 @@ export const roleService = {
       targetType: 'role',
       targetId: role.name,
       afterValue: role,
+      reason: why,
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,
       sessionId: ctx.sessionId,
@@ -339,7 +349,8 @@ export const roleService = {
     return { parsed: parsed.data, existing };
   },
 
-  async update(name: string, data: unknown, ctx: RequestContext, reason?: string) {
+  async update(name: string, data: unknown, ctx: RequestContext, reason: string) {
+    const why = roleChangeReason(reason);
     const checked = await roleService.assertCanUpdate(name, data, ctx);
     const parsed = { data: checked.parsed };
     const existing = checked.existing;
@@ -374,7 +385,7 @@ export const roleService = {
       targetId: role.name,
       beforeValue: existing,
       afterValue: role,
-      ...(reason ? { reason } : {}),
+      reason: why,
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,
       sessionId: ctx.sessionId,
@@ -415,7 +426,8 @@ export const roleService = {
   },
 
   /** Delete a role. Checks for assigned users first. */
-  async delete(name: string, ctx: RequestContext) {
+  async delete(name: string, ctx: RequestContext, reason: string) {
+    const why = roleChangeReason(reason);
     const existing = await roleService.assertCanDelete(name, ctx);
 
     await roleRepository.delete(name);
@@ -433,6 +445,7 @@ export const roleService = {
         permissions: existing.permissions,
       },
       afterValue: { deleted: true },
+      reason: why,
       signatureMeaning: `Custom role "${existing.displayName}" permanently deleted`,
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,

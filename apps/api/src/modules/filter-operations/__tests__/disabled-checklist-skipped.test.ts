@@ -154,7 +154,8 @@ describe('disabled checklist is skipped everywhere; in-use checklist cannot be d
   it('C: refuses to disable a checklist a live cleaning profile uses (409 CHECKLIST_IN_USE, names the profile)', async () => {
     const res = await app.inject({
       method: 'PUT', url: `/api/checklist-profiles/${midId}`, headers,
-      payload: { isActive: false, _currentPassword: PASSWORD },
+      // Checklist / cleaning-profile writes carry a change reason (2026-12-01).
+      payload: { isActive: false, reason: 'Test checklist change', _currentPassword: PASSWORD },
     });
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toBe('CHECKLIST_IN_USE');
@@ -166,7 +167,7 @@ describe('disabled checklist is skipped everywhere; in-use checklist cannot be d
   it('C: other edits to an in-use checklist still save', async () => {
     const res = await app.inject({
       method: 'PUT', url: `/api/checklist-profiles/${midId}`, headers,
-      payload: { description: 'renamed while in use', _currentPassword: PASSWORD },
+      payload: { description: 'renamed while in use', reason: 'Test checklist change', _currentPassword: PASSWORD },
     });
     expect(res.statusCode).toBe(200);
   });
@@ -178,7 +179,7 @@ describe('disabled checklist is skipped everywhere; in-use checklist cannot be d
         method: 'POST', url: '/api/filter-cleaning-profiles', headers,
         payload: {
           name: `DCLS Bad ${SUFFIX}`,
-          _currentPassword: PASSWORD,
+          reason: 'Test checklist change', _currentPassword: PASSWORD,
           stages: [
             { nodeType: 'START', sortOrder: 0 },
             { nodeType: 'STAGE', stateKey: 'S1', sortOrder: 1 },
@@ -210,7 +211,7 @@ describe('disabled checklist is skipped everywhere; in-use checklist cannot be d
 
     const toS1 = await app.inject({
       method: 'POST', url: `/api/filters/${filterId}/advance`, headers,
-      payload: { targetState: 'S1', tapeVersion: (await state()).tapeVersion, _currentPassword: PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'S1', tapeVersion: (await state()).tapeVersion, _currentPassword: PASSWORD },
     });
     expect(toS1.statusCode).toBe(200);
 
@@ -244,7 +245,7 @@ describe('disabled checklist is skipped everywhere; in-use checklist cannot be d
   it('A: advancing past both disabled checklists completes the cycle and names each skip on the event', async () => {
     const toS2 = await app.inject({
       method: 'POST', url: `/api/filters/${filterId}/advance`, headers,
-      payload: { targetState: 'S2', tapeVersion: (await state()).tapeVersion, _currentPassword: PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'S2', tapeVersion: (await state()).tapeVersion, _currentPassword: PASSWORD },
     });
     expect(toS2.statusCode).toBe(200);
 
@@ -263,7 +264,7 @@ describe('disabled checklist is skipped everywhere; in-use checklist cannot be d
   it('C: re-enabling a checklist is always allowed', async () => {
     const res = await app.inject({
       method: 'PUT', url: `/api/checklist-profiles/${midId}`, headers,
-      payload: { isActive: true, _currentPassword: PASSWORD },
+      payload: { isActive: true, reason: 'Test checklist change', _currentPassword: PASSWORD },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().isActive).toBe(true);
@@ -279,7 +280,7 @@ describe('disabled checklist is skipped everywhere; in-use checklist cannot be d
     cycleId = start.json().id;
     const toS1 = await app.inject({
       method: 'POST', url: `/api/filters/${filterId}/advance`, headers,
-      payload: { targetState: 'S1', tapeVersion: (await state()).tapeVersion, _currentPassword: PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'S1', tapeVersion: (await state()).tapeVersion, _currentPassword: PASSWORD },
     });
     expect(toS1.statusCode).toBe(200);
     const tapeVersion = (await state()).tapeVersion;

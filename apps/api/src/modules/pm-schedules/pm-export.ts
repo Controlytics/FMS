@@ -15,6 +15,22 @@ const STATUS_LABEL: Record<string, string> = {
   PENDING: 'Pending', PENDING_REVIEW: 'To Review', PENDING_APPROVAL: 'To Approve',
   APPROVED: 'Approved', REJECTED: 'Rejected',
 };
+/**
+ * Which column each stored remark belongs in. `approvalRemarks` holds the
+ * APPROVER's comment on an approved entry but the REJECTION reason on a rejected
+ * one (a rejection at review writes it there too: pm-approval.ts
+ * rejectionUpdate), so it is split by status rather than shown under one name.
+ * `reviewRemarks` is the reviewer's own remark. Shared by the replacement export.
+ */
+export function pmRemarkColumns(e: { approvalStatus: string; reviewRemarks?: string | null; approvalRemarks?: string | null }) {
+  const rejected = e.approvalStatus === 'REJECTED';
+  return {
+    reviewRemarks: e.reviewRemarks ?? '',
+    approvalRemarks: rejected ? '' : (e.approvalRemarks ?? ''),
+    rejectionRemarks: rejected ? (e.approvalRemarks ?? '') : '',
+  };
+}
+
 export async function exportEntriesXlsx(_ctx: RequestContext, year: number): Promise<Buffer> {
   await checkPmEnabled();
   // Dates in the configured format + timezone (Config → Date & Time), not raw
@@ -54,7 +70,14 @@ export async function exportEntriesXlsx(_ctx: RequestContext, year: number): Pro
     { header: 'Rejected By', key: 'rejectedBy', width: 20 },
     { header: 'Rejected At', key: 'rejectedAt', width: 18 },
     { header: 'Reject Stage', key: 'rejStage', width: 12 },
-    { header: 'Remarks', key: 'remarks', width: 40 },
+    // Separate columns (2026-12-01): one "Remarks" column showed the approval
+    // remarks and HID the review remarks whenever both existed.
+    { header: 'Review Remarks', key: 'reviewRemarks', width: 40 },
+    { header: 'Approval Remarks', key: 'approvalRemarks', width: 40 },
+    { header: 'Rejection Remarks', key: 'rejectionRemarks', width: 40 },
+    { header: 'Not Performed - Reason', key: 'skipReason', width: 40 },
+    { header: 'Not Performed - By', key: 'skippedBy', width: 20 },
+    { header: 'Not Performed - At', key: 'skippedAt', width: 18 },
   ];
   ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
@@ -78,7 +101,10 @@ export async function exportEntriesXlsx(_ctx: RequestContext, year: number): Pro
       rejectedBy: e.rejectedByName ?? '',
       rejectedAt: fmtDT(e.rejectedAt),
       rejStage: e.rejectionStage ?? '',
-      remarks: e.approvalRemarks ?? e.reviewRemarks ?? '',
+      ...pmRemarkColumns(e),
+      skipReason: e.skipReason ?? '',
+      skippedBy: e.skippedByName ?? '',
+      skippedAt: fmtDT(e.skippedAt),
     }));
   });
 

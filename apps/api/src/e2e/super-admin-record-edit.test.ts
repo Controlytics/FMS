@@ -267,6 +267,11 @@ describe('PUT /filter-data/filters/:id (Filters page, every column)', () => {
     // The owning services wrote their own rows.
     expect(await prisma.auditTrail.count({ where: { targetId: id, action: 'ASSET_UPDATED' } })).toBe(1);
     expect(await prisma.auditTrail.count({ where: { action: 'ASSET_IDENTIFIER_CREATED', afterValue: { path: ['identifierValue'], equals: tag('FP1') } } })).toBe(1);
+    // 2026-12-01: those rows carry the Super Admin's change reason (typed text first).
+    const updatedRow = await prisma.auditTrail.findFirst({ where: { targetId: id, action: 'ASSET_UPDATED' } });
+    expect(updatedRow?.reason?.startsWith(REASON), String(updatedRow?.reason)).toBe(true);
+    const assignedRow = await prisma.auditTrail.findFirst({ where: { action: 'ASSET_IDENTIFIER_CREATED', afterValue: { path: ['identifierValue'], equals: tag('FP1') } } });
+    expect(assignedRow?.reason?.startsWith(REASON), String(assignedRow?.reason)).toBe(true);
 
     // Re-sending the same state / tag is not a change; '' clears the set and removes the tag.
     const res2 = await call('PUT', url(id), { _changeReason: REASON, lifecycleState: 'INSTALLED', rfidNumber: tag('FP1'), ahuId: ahu2 });

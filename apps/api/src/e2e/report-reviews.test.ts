@@ -36,6 +36,8 @@ const tok: Record<string, string> = {};
 const uid: Record<string, string> = {};
 let reauthAdded: ReauthGrant = [];
 const base = '/api/report-reviews';
+// "Send for review" says why (required since 2026-12-01).
+const SEND_REASON = 'monthly QA sign-off';
 
 const call = (method: 'GET' | 'POST', url: string, who: string, payload?: unknown, pw: string | null = PW) =>
   app.inject({
@@ -44,7 +46,7 @@ const call = (method: 'GET' | 'POST', url: string, who: string, payload?: unknow
     ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}),
   });
 const submit = async (who: string, assignee: { assigneeUserId?: string; assigneeRole?: string }, title = `${PREFIX} report`) => {
-  const res = await call('POST', base, who, { reportType: 'cleaning-record', title, subtitle: 'Block A', dataSnapshot: { rows: [1, 2, 3] }, ...assignee });
+  const res = await call('POST', base, who, { reason: SEND_REASON, reportType: 'cleaning-record', title, subtitle: 'Block A', dataSnapshot: { rows: [1, 2, 3] }, ...assignee });
   expect(res.statusCode).toBe(200);
   return res.json().id as string;
 };
@@ -90,19 +92,19 @@ afterAll(async () => {
 
 describe('POST / (send for review)', () => {
   it('needs REPORT_REVIEW_SUBMIT and honours the re-auth policy', async () => {
-    expect((await call('POST', base, U.NOBODY, { reportType: 't', title: 't', dataSnapshot: {}, assigneeRole: R.REV })).statusCode).toBe(403);
-    const noPw = await call('POST', base, U.GEN, { reportType: 't', title: 't', dataSnapshot: {}, assigneeRole: R.REV }, null);
+    expect((await call('POST', base, U.NOBODY, { reason: SEND_REASON, reportType: 't', title: 't', dataSnapshot: {}, assigneeRole: R.REV })).statusCode).toBe(403);
+    const noPw = await call('POST', base, U.GEN, { reason: SEND_REASON, reportType: 't', title: 't', dataSnapshot: {}, assigneeRole: R.REV }, null);
     expect(noPw.statusCode).toBe(401);
     expect(noPw.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'SUBMIT_REPORT_REVIEW' });
   });
 
   it('refuses missing input and a missing assignee before writing anything', async () => {
     const before = await prisma.reportReview.count({ where: { generatedBy: uid[U.GEN] } });
-    expect((await call('POST', base, U.GEN, { reportType: 't', title: 't' })).statusCode).toBe(400); // schema: dataSnapshot required
-    const nullSnap = await call('POST', base, U.GEN, { reportType: 't', title: 't', dataSnapshot: null, assigneeRole: R.REV });
+    expect((await call('POST', base, U.GEN, { reason: SEND_REASON, reportType: 't', title: 't' })).statusCode).toBe(400); // schema: dataSnapshot required
+    const nullSnap = await call('POST', base, U.GEN, { reason: SEND_REASON, reportType: 't', title: 't', dataSnapshot: null, assigneeRole: R.REV });
     expect(nullSnap.json()).toMatchObject({ error: 'INVALID_INPUT' });
-    expect((await call('POST', base, U.GEN, { reportType: 't', title: '', dataSnapshot: {}, assigneeRole: R.REV })).json().error).toBe('INVALID_INPUT');
-    const noAssignee = await call('POST', base, U.GEN, { reportType: 't', title: 't', dataSnapshot: {}, assigneeUserId: '  ', assigneeRole: ' ' });
+    expect((await call('POST', base, U.GEN, { reason: SEND_REASON, reportType: 't', title: '', dataSnapshot: {}, assigneeRole: R.REV })).json().error).toBe('INVALID_INPUT');
+    const noAssignee = await call('POST', base, U.GEN, { reason: SEND_REASON, reportType: 't', title: 't', dataSnapshot: {}, assigneeUserId: '  ', assigneeRole: ' ' });
     expect(noAssignee.json()).toMatchObject({ error: 'ASSIGNEE_REQUIRED', message: 'Choose a user or a role to send this to.' });
     expect(await prisma.reportReview.count({ where: { generatedBy: uid[U.GEN] } })).toBe(before);
   });
@@ -112,7 +114,7 @@ describe('POST / (send for review)', () => {
     // signature text that embeds it must still fit audit_trail.signature_meaning
     // (varchar 255) - before 2026-10-21 it overflowed AFTER the row was written.
     const res = await call('POST', base, U.GEN, {
-      reportType: 'cleaning-record', title: `${PREFIX} ${'T'.repeat(600)}`, subtitle: 'S'.repeat(1200), dataSnapshot: { rows: [{ a: 1 }] },
+      reason: SEND_REASON, reportType: 'cleaning-record', title: `${PREFIX} ${'T'.repeat(600)}`, subtitle: 'S'.repeat(1200), dataSnapshot: { rows: [{ a: 1 }] },
       assigneeUserId: uid[U.REV1], assigneeRole: R.REV,
     });
     expect(res.statusCode, res.body).toBe(200);
@@ -124,6 +126,7 @@ describe('POST / (send for review)', () => {
     expect(r!.subtitle).toHaveLength(1000);
     const [a] = await audits(id);
     expect(a).toMatchObject({ action: 'REPORT_REVIEW_SUBMITTED', userId: U.GEN, userRole: R.SUB, targetType: 'report_review' });
+    expect(a.reason).toBe(SEND_REASON); // the typed reason is the audit row's reason (2026-12-01)
     expect(a.afterValue).toMatchObject({ reportType: 'cleaning-record', assignee: { assigneeUserId: uid[U.REV1], assigneeRole: null } });
     expect(a.signatureMeaning).toMatch(/submitted for review$/);
     expect(a.signatureMeaning!.length).toBeLessThanOrEqual(255);
@@ -139,8 +142,38 @@ describe('POST / (send for review)', () => {
     const ghost = await submit(U.GEN, { assigneeUserId: randomUUID() });
     expect((await row(ghost))?.status).toBe('PENDING_REVIEW');
     expect(await noteFor(ghost, 'REPORT_REVIEW_REQUESTED')).toBeNull();
-    const noSubtitle = await call('POST', base, U.GEN, { reportType: 't', title: `${PREFIX} plain`, dataSnapshot: [], assigneeRole: R.REV });
+    const noSubtitle = await call('POST', base, U.GEN, { reason: SEND_REASON, reportType: 't', title: `${PREFIX} plain`, dataSnapshot: [], assigneeRole: R.REV });
     expect((await row(noSubtitle.json().id))?.subtitle).toBeNull();
+  });
+});
+
+// 2026-12-01 (remarks mandatory, D2): "Send for review" says why. Checked with the
+// input and the assignee BEFORE the SUBMIT_REPORT_REVIEW signature (GEN's role has
+// the policy on and sends the right password, so a gate that ran first would sign).
+describe('POST / needs a reason, before the signature', () => {
+  it('a missing / blank / short / over-long reason is refused, unsigned, nothing created; the reason is the audit reason', async () => {
+    const before = await prisma.reportReview.count({ where: { generatedBy: uid[U.GEN] } });
+    for (const reason of [undefined, '', '     ', ' ab ', 'r'.repeat(2001)]) {
+      const since = new Date();
+      const body = { reportType: 't', title: `${PREFIX} reason-probe`, dataSnapshot: { x: 1 }, assigneeRole: R.REV, ...(reason === undefined ? {} : { reason }) };
+      const res = await call('POST', base, U.GEN, body);
+      expect(res.statusCode, String(reason)).toBe(400);
+      if (reason === undefined || reason.length <= 2000) expect(res.json().error).toBe('REMARKS_REQUIRED');
+      expect(await prisma.auditTrail.count({ where: { userId: U.GEN, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(0);
+    }
+    // An invalid assignee is refused before the signature too (it used to be after it).
+    const since = new Date();
+    const noAssignee = await call('POST', base, U.GEN, { reportType: 't', title: 't', dataSnapshot: {}, reason: SEND_REASON });
+    expect(noAssignee.json().error).toBe('ASSIGNEE_REQUIRED');
+    expect(await prisma.auditTrail.count({ where: { userId: U.GEN, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(0);
+    expect(await prisma.reportReview.count({ where: { generatedBy: uid[U.GEN] } })).toBe(before);
+
+    const ok = await call('POST', base, U.GEN, { reportType: 't', title: `${PREFIX} reason-ok`, dataSnapshot: { x: 1 }, assigneeRole: R.REV, reason: '  for the monthly QA review  ' });
+    expect(ok.statusCode, ok.body).toBe(200);
+    const [a] = await audits(ok.json().id);
+    expect(a).toMatchObject({ action: 'REPORT_REVIEW_SUBMITTED', reason: 'for the monthly QA review' });
+    // The assignee's notification quotes it.
+    expect((await noteFor(ok.json().id, 'REPORT_REVIEW_REQUESTED'))?.message).toContain('Reason: for the monthly QA review');
   });
 });
 
@@ -153,7 +186,7 @@ describe('a failed audit write leaves no report behind (one transaction)', () =>
     const res = await app.inject({
       method: 'POST', url: base, remoteAddress: 'f'.repeat(60),
       headers: { authorization: `Bearer ${tok[U.OTHER]}` },
-      payload: { reportType: 'cleaning-record', title, dataSnapshot: { x: 1 }, assigneeRole: R.REV },
+      payload: { reason: SEND_REASON, reportType: 'cleaning-record', title, dataSnapshot: { x: 1 }, assigneeRole: R.REV },
     });
     expect(res.statusCode).toBeGreaterThanOrEqual(400);
     expect(await prisma.reportReview.count({ where: { title } })).toBe(0);
@@ -254,6 +287,7 @@ describe('review stage', () => {
     const reviewed = (await audits(id)).find((a) => a.action === 'REPORT_REVIEW_REVIEWED');
     expect(reviewed).toMatchObject({ userId: U.REV1, userRole: R.REV });
     expect(reviewed?.afterValue).toMatchObject({ status: 'PENDING_APPROVAL', reviewRemarks: 'fine', approvalRemarks: null });
+    expect(reviewed?.reason).toBe('fine'); // the decision's remarks are the audit reason (2026-12-01)
     expect(reviewed?.signatureMeaning).toBe(`Report "${PREFIX} report" reviewed (sent for approval)`);
     expect(reviewed?.signatureAuditId).toBeTruthy(); // linked to the REAUTH_SUCCESS row of this request
     const n = (await prisma.notification.findMany({ where: { type: 'REPORT_REVIEW_REQUESTED', forUserId: U.APP1, metadata: { path: ['reportReviewId'], equals: id } } }));
@@ -273,6 +307,7 @@ describe('review stage', () => {
     expect(res.json()).toEqual({ id, status: 'REJECTED' });
     expect(await row(id)).toMatchObject({ rejectionStage: 'REVIEW', rejectedBy: uid[U.REV2], rejectedByName: U.REV2, reviewRemarks: 'wrong block', assigneeUserId: null, assigneeRole: null });
     expect((await audits(id)).find((a) => a.action === 'REPORT_REVIEW_REJECTED')?.afterValue).toMatchObject({ status: 'REJECTED', reviewRemarks: 'wrong block' });
+    expect((await audits(id)).find((a) => a.action === 'REPORT_REVIEW_REJECTED')?.reason).toBe('wrong block');
     expect(await noteFor(id, 'REPORT_REVIEW_REJECTED')).toMatchObject({ forUserId: U.GEN, title: 'Report rejected at review' });
     expect((await call('GET', `${base}/${id}`, U.REV2)).statusCode).toBe(200); // the rejecter keeps access
   });

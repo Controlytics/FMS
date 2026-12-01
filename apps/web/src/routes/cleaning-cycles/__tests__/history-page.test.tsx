@@ -169,7 +169,8 @@ describe('Filter Cleaning Record — table', () => {
     expect(screen.getByRole('heading', { name: 'FLT-MAN' })).toBeInTheDocument();
     expect(screen.getByText('AHU: AHU-1')).toBeInTheDocument();
     expect(screen.getByText('Dry In', { selector: '.rounded-md.border' })).toBeInTheDocument();
-    expect(screen.getByText('fix')).toHaveClass('italic');
+    // 'fix' is also in the row's Stage Remarks cell behind the overlay (2026-12-01).
+    expect(screen.getAllByText('fix').some((el) => el.classList.contains('italic'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: /Back to History/ }));
     expect(screen.queryByText('Manual Update')).toBeNull();
   });
@@ -261,7 +262,7 @@ describe('Filter Cleaning Record — export', () => {
     expect(screen.queryByRole('button', { name: /Export/ })).toBeNull();
   });
 
-  it('Excel: reads the WHOLE filtered record (100/page), drops manual rows, logs, then builds rows via the shared stage rule', async () => {
+  it('Excel: reads the WHOLE filtered record (100/page), cycles in the grid and manual rows in their own section, logs, then builds rows via the shared stage rule', async () => {
     const many = Array.from({ length: 150 }, (_, i) => ({ ...C_TERM, id: `t${i}`, filterName: `T-${i}` }));
     const api = open(role('QA', ['REPORT_EXPORT']), [], {}, recordRoute(ROWS, [C1, M1, ...many]));
     vi.mocked(exportToExcel).mockImplementation(async () => { expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(1); });
@@ -273,15 +274,20 @@ describe('Filter Cleaning Record — export', () => {
     const exportReads = api.calls('GET', '/api/filters/cleaning-record').filter((r) => r.query.get('limit') === '100');
     expect(exportReads.map((r) => r.query.get('page'))).toEqual(['1', '2']);
     expect(exportReads[0].query.get('status')).toBe('COMPLETED');
-    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Cleaning Record', format: 'Excel', recordCount: 151, filters: { Status: 'Completed' } });
+    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Cleaning Record', format: 'Excel', recordCount: 152, filters: { Status: 'Completed' } });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.sheetName).toBe('Cleaning Record');
     expect(arg.filename).toMatch(/^cleaning-cycles-All-Filters-\d{4}-\d{2}-\d{2}$/);
-    expect(arg.head).toHaveLength(14);
-    expect(arg.rows).toHaveLength(151);
-    expect(arg.rows[0]).toEqual(['1', 'FLT-001', '610X610X292', '6.123 bar', '2 bar', '2026-10-01 08:00', '2026-10-01 09:00', 'opr1', '1h 30m', '2026-10-01 10:00', '55 °C', '2026-10-01 12:00', 'opr3', 'Completed']);
+    // the 14 record columns + Justification / Termination Reason / Stage Remarks (2026-12-01)
+    expect(arg.head).toHaveLength(17);
+    expect(arg.head.slice(14)).toEqual(['Justification', 'Termination Reason', 'Stage Remarks']);
+    // 151 cycles, then a blank row, the manual-updates heading, its header row and M1.
+    expect(arg.rows).toHaveLength(151 + 3 + 1);
+    expect(arg.rows[152]).toEqual(['Manual Status Updates (1)']);
+    expect(arg.rows[154]).toEqual(['1', 'FLT-MAN', 'Wash In -> Dry In', expect.any(String), 'admin1', 'fix']);
+    expect(arg.rows[0]).toEqual(['1', 'FLT-001', '610X610X292', '6.123 bar', '2 bar', '2026-10-01 08:00', '2026-10-01 09:00', 'opr1', '1h 30m', '2026-10-01 10:00', '55 °C', '2026-10-01 12:00', 'opr3', 'Completed', '-', '-', '-']);
     // the export says Skipped / Terminated exactly where the screen does
-    expect(arg.rows[1]).toEqual(['2', 'T-0', '-', '-', '-', 'Skipped', '2026-10-01 05:00', 'opr9', 'Terminated', 'Terminated', 'Terminated', 'Terminated', '-', 'Terminated']);
+    expect(arg.rows[1]).toEqual(['2', 'T-0', '-', '-', '-', 'Skipped', '2026-10-01 05:00', 'opr9', 'Terminated', 'Terminated', 'Terminated', 'Terminated', '-', 'Terminated', '-', '-', '-']);
   });
 
   it('PDF: subtitle names filter, status, period and cycle count; landscape table at 7pt; saved after logging', async () => {
@@ -300,7 +306,13 @@ describe('Filter Cleaning Record — export', () => {
     expect(table.fontSize).toBe(7);
     expect(table.body).toHaveLength(6);
     expect(report.save.mock.calls[0][0]).toMatch(/cleaning-cycles.*FLT-001.*\.pdf$/);
-    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ reportType: 'Cleaning Record', format: 'PDF', recordCount: 6 });
+    // 2026-12-01: the 3 manual status updates are printed in their own table,
+    // remarks included, so the export log counts them too (6 + 3).
+    const msu = report.tables().find((t: any) => t.head?.[2] === 'Status Change');
+    expect(msu?.head).toEqual(['S.No', 'Filter', 'Status Change', 'Date & Time', 'Updated By', 'Remarks']);
+    expect(msu?.body).toHaveLength(3);
+    expect(msu?.body[0][5]).toBe('fix');
+    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ reportType: 'Cleaning Record', format: 'PDF', recordCount: 6 + 3 });
   });
 
   it('PDF period with only a To date reads "Start to …"', async () => {
@@ -323,6 +335,16 @@ describe('Filter Cleaning Record — export', () => {
     expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(0);
     expect(exportToExcel).not.toHaveBeenCalled();
     expect(createReport).not.toHaveBeenCalled();
+  });
+
+  it('the manual status updates on the document count toward the export limit (2026-12-01)', async () => {
+    const manual = Array.from({ length: 5 }, (_, i) => ({ ...M1, id: `mx${i}` }));
+    const api = open(SA, [], { exportLimit: { maxRecords: 5, message: '{count} rows is over {max}' } }, recordRoute(ROWS, [C1, ...manual]));
+    await screen.findByText('FLT-001', { selector: 'td div' });
+    await exportVia('Excel');
+    expect(await screen.findByText('6 rows is over 5')).toBeInTheDocument();
+    expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(0);
+    expect(exportToExcel).not.toHaveBeenCalled();
   });
 
   it('a whole record above the export limit is refused before it is all fetched', async () => {
@@ -361,8 +383,14 @@ describe('Filter Cleaning Record — export', () => {
     await exportVia('Excel');
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1), { timeout: 10000 });
     expect(api.calls('GET', '/api/filters/cleaning-record').filter((r) => r.query.get('limit') === '100')).toHaveLength(101);
-    expect(vi.mocked(exportToExcel).mock.calls[0][0].rows).toHaveLength(60);
-    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ recordCount: 60 });
+    // Every cycle, then (2026-12-01) the manual updates under their own heading row.
+    const xrows = vi.mocked(exportToExcel).mock.calls[0][0].rows;
+    expect(xrows.slice(0, 60).every((r: any[]) => String(r[1]).startsWith('T-'))).toBe(true);
+    expect(xrows[60]).toEqual([]);
+    expect(xrows[61]).toEqual(['Manual Status Updates (9990)']);
+    expect(xrows).toHaveLength(60 + 3 + 9990);
+    // 60 cycles + the 9,990 manual updates the file now carries (2026-12-01)
+    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ recordCount: 60 + 9990 });
     expect(screen.queryByText('Export incomplete')).toBeNull();
   });
 
@@ -481,7 +509,7 @@ describe('Filter Cleaning Record — edges', () => {
     await screen.findByText('FLT-001', { selector: 'td div' });
     await exportVia('Excel');
     await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
-    expect(vi.mocked(exportToExcel).mock.calls[0][0].rows[0]).toEqual(['1', 'FLT-NOEV', '-', '-', '-', 'Skipped', 'Skipped', '-', 'NA', 'NA', 'NA', 'NA', '-', 'Completed']);
+    expect(vi.mocked(exportToExcel).mock.calls[0][0].rows[0]).toEqual(['1', 'FLT-NOEV', '-', '-', '-', 'Skipped', 'Skipped', '-', 'NA', 'NA', 'NA', 'NA', '-', 'Completed', '-', '-', '-']);
     // over the limit in the PDF path too
     api.add({ path: /\/api\/filters\/cleaning-record\?.*limit=100/, body: { data: [C_NOEV, C_NOEV], total: 2 } });
     await exportVia('PDF');

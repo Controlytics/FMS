@@ -21,8 +21,17 @@ import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { sanitizeStrings } from '../../lib/sanitize.js';
 import { fetchReadingObject, type ReadingObjectResult } from './instrument-fetch.js';
+import { requireRemark } from '../../lib/remarks.js';
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): each write carries the typed
+ * change reason (>= 5). The routes check it before the signature; the writes
+ * check it again and record it in the audit row's `reason` (and, for an update,
+ * as the archived version's change notes).
+ */
+const changeReason = (reason: unknown): string => requireRemark(reason, { kind: 'changeReason' });
 
 /**
  * Snapshot the current group + instruments composite into the versions table,
@@ -214,7 +223,8 @@ export class EquipmentGroupsService {
     return existing;
   }
 
-  async create(ctx: RequestContext, data: any) {
+  async create(ctx: RequestContext, data: any, reason: string) {
+    const why = changeReason(reason);
     const sanitized = sanitizeStrings(data);
     const { name, blockId, instruments } = sanitized;
     const readingUrl = normalizeReadingUrl(sanitized.readingUrl);
@@ -274,13 +284,15 @@ export class EquipmentGroupsService {
       userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_CREATED',
       targetType: 'equipment_group', targetId: group!.id,
       afterValue: { name, blockId },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return group;
   }
 
-  async update(ctx: RequestContext, id: string, data: any) {
+  async update(ctx: RequestContext, id: string, data: any, reason: string) {
+    const why = changeReason(reason);
     const sanitized = sanitizeStrings(data);
     const { name, instruments } = sanitized;
     const readingUrl = normalizeReadingUrl(sanitized.readingUrl);
@@ -291,7 +303,10 @@ export class EquipmentGroupsService {
       // Phase A.4: snapshot-then-bump. Freeze the OUTGOING composite (group +
       // 3 instruments, ordered by sortOrder) into the versions table BEFORE
       // mutating anything live, then bump version on the live group row.
-      await snapshotAndBump(tx, id, data.changeNotes ?? null, ctx);
+      // The typed reason is the version's change note (2026-12-01); a legacy
+      // `changeNotes` sent by a client is kept after it.
+      const legacyNotes = typeof data.changeNotes === 'string' && data.changeNotes.trim() ? ` — ${data.changeNotes.trim()}` : '';
+      await snapshotAndBump(tx, id, `${why}${legacyNotes}`, ctx);
 
       // Update the group's name + reading URL (one endpoint for all instruments).
       await tx.equipmentGroup.update({
@@ -334,6 +349,7 @@ export class EquipmentGroupsService {
       targetType: 'equipment_group', targetId: id,
       beforeValue: { name: existing.name, version: existing.version },
       afterValue: { name: name?.trim() ?? existing.name, version: (group?.version ?? existing.version + 1) },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
@@ -561,7 +577,8 @@ export class EquipmentGroupsService {
     return fetchReadingObject(url);
   }
 
-  async delete(ctx: RequestContext, id: string) {
+  async delete(ctx: RequestContext, id: string, reason: string) {
+    const why = changeReason(reason);
     const existing = await prisma.equipmentGroup.findFirst({
       where: { id },
     });
@@ -583,6 +600,7 @@ export class EquipmentGroupsService {
       userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_DELETED',
       targetType: 'equipment_group', targetId: id,
       afterValue: { name: existing.name },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 

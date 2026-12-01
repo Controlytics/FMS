@@ -26,6 +26,8 @@ export const AWAITING_CHECKLIST = {
   stageLookup: { WASH_IN: { nextStages: ['WASH_OUT'], leadsToEnd: false, pendingChecklistProfileIds: ['cl1'], interlockGated: false } },
 };
 export const REAUTH_FAILED: MockRoute['body'] = { error: 'REAUTH_FAILED', message: 'Invalid password' };
+/** The remark scanAndSubmit types when a test gives none (mandatory since 2026-12-01). */
+export const STAGE_REMARK = 'Stage scan remark';
 
 export function setup(o: { reauthActions?: string[]; state: unknown; routes?: MockRoute[] }) {
   return mockApi([
@@ -77,7 +79,9 @@ export async function scanAndSubmit(
     fireEvent.click(screen.getByRole('button', { name: /Add to Queue/ }));
     await screen.findAllByText(name);
   }
-  if (opts.remarks !== undefined) fireEvent.change(screen.getByPlaceholderText('Remarks (optional)'), { target: { value: opts.remarks } });
+  // The stage remark is mandatory (2026-12-01): one remark per submit, typed as
+  // an operator must. A test that checks the remark itself passes its own.
+  fireEvent.change(screen.getByTestId('stage-remarks'), { target: { value: opts.remarks ?? STAGE_REMARK } });
   const submit = new RegExp(`Submit Selected \\(${names.length}\\)`);
   fireEvent.click(await screen.findByRole('button', { name: submit }));
 }

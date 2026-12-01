@@ -290,7 +290,7 @@ describe('notificationService', () => {
       mockNotifRepo.findById.mockResolvedValue(notif);
       mockNotifRepo.delete.mockResolvedValue({});
 
-      const result = await notificationService.delete('n1', ctx);
+      const result = await notificationService.delete('n1', ctx, 'Test change reason');
       expect(result.success).toBe(true);
       expect(mockNotifRepo.delete).toHaveBeenCalledWith('n1', 'TX');
     });
@@ -299,7 +299,7 @@ describe('notificationService', () => {
       mockNotifRepo.findById.mockResolvedValue(notif);
       mockNotifRepo.delete.mockResolvedValue({});
 
-      await notificationService.delete('n1', ctx);
+      await notificationService.delete('n1', ctx, 'Test change reason');
 
       expect(mockAuditLog).toHaveBeenCalledTimes(1);
       const [entry, tx] = mockAuditLog.mock.calls[0];
@@ -318,7 +318,7 @@ describe('notificationService', () => {
 
     it('does not audit when the notification does not exist', async () => {
       mockNotifRepo.findById.mockResolvedValue(null);
-      await expect(notificationService.delete('bad', ctx)).rejects.toThrow('not found');
+      await expect(notificationService.delete('bad', ctx, 'Test change reason')).rejects.toThrow('not found');
       expect(mockAuditLog).not.toHaveBeenCalled();
       expect(mockNotifRepo.delete).not.toHaveBeenCalled();
     });
@@ -333,7 +333,7 @@ describe('notificationService', () => {
       mockNotifRepo.findBulkDeletable.mockResolvedValue(doomed);
       mockNotifRepo.bulkDelete.mockResolvedValue({ count: 2 });
 
-      const result = await notificationService.bulkDelete(['n1', 'n2'], ctx);
+      const result = await notificationService.bulkDelete(['n1', 'n2'], ctx, 'Test change reason');
       expect(result.count).toBe(2);
 
       expect(mockAuditLog).toHaveBeenCalledTimes(1);
@@ -351,7 +351,7 @@ describe('notificationService', () => {
       mockNotifRepo.findBulkDeletable.mockResolvedValue([]);
       mockNotifRepo.bulkDelete.mockResolvedValue({ count: 0 });
 
-      const result = await notificationService.bulkDelete(['nope'], ctx);
+      const result = await notificationService.bulkDelete(['nope'], ctx, 'Test change reason');
       expect(result.count).toBe(0);
       expect(mockAuditLog).not.toHaveBeenCalled();
     });

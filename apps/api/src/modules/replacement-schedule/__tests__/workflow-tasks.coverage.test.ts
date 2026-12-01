@@ -147,9 +147,11 @@ describe('review step', () => {
     expect(await get(id)).toMatchObject({ approvalStatus: 'PENDING_APPROVAL', reviewedBy: ids.rev, reviewedByName: U.rev, reviewRemarks: 'looks right' });
     const q = await prisma.qualityNotification.findFirst({ where: { pmScheduleEntryId: id } });
     expect(q).toMatchObject({ action: 'REVIEW', scheduleId, ahuName: `cvoW${S}-AHU` });
-    expect(q!.message).toMatch(new RegExp(`^Filter replacement for cvoW${S}-AHU \\(2 filters, 10 micron, size 610x610x150, due \\S+\\) reviewed\\. Sent for approval\\.$`));
+    expect(q!.message).toMatch(new RegExp(`^Filter replacement for cvoW${S}-AHU \\(2 filters, 10 micron, size 610x610x150, due \\S+\\) reviewed\\. Sent for approval\\. Remarks: looks right\\.$`));
     const a = await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_REVIEWED', targetId: id } });
     expect(a!.afterValue).toMatchObject({ name: `AHU: cvoW${S}-AHU · Size: 610x610x150 · Micron: 10µ · Qty: 2`, filterMicron: '10', qty: 2 });
+    // The typed remarks are the audit row's reason (2026-12-01), trimmed.
+    expect(a!.reason).toBe('looks right');
   });
 
   it('a review needs remarks, refused before the signature (D03-13); labels omit absent size / micron', async () => {
@@ -162,7 +164,7 @@ describe('review step', () => {
     const a = await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_REVIEWED', targetId: id } });
     expect((a!.afterValue as any).name).toBe(`AHU: cvoW${S}-AHU · Qty: 2`);
     const q = await prisma.qualityNotification.findFirst({ where: { pmScheduleEntryId: id } });
-    expect(q!.message).toMatch(new RegExp(`^Filter replacement for cvoW${S}-AHU \\(2 filters, due \\S+\\) reviewed\\. Sent for approval\\.$`));
+    expect(q!.message).toMatch(new RegExp(`^Filter replacement for cvoW${S}-AHU \\(2 filters, due \\S+\\) reviewed\\. Sent for approval\\. Remarks: sizes checked\\.$`));
   });
 
   it('reject needs remarks (>= 3 chars after trim); with them → REJECTED at REVIEW', async () => {
@@ -210,14 +212,17 @@ describe('review step', () => {
     const calls: Array<[string, () => Promise<any>]> = [
       ['APPROVE_REPLACEMENT_SCHEDULE', () => authPost(app, `${R}/entries/approve`, tok.badrev, { entryIds: [pa], comment: 'released' })],
       ['REJECT_REPLACEMENT_SCHEDULE', () => authPost(app, `${R}/entries/reject`, tok.badrev, { entryIds: [pa], remarks: 'not now' })],
-      ['REVIEW_REPLACEMENT_SCHEDULE', () => authPost(app, `${R}/entries/${rj}/resubmit`, tok.badrev, { scheduleDate: iso(day(5)) })],
-      ['REVIEW_REPLACEMENT_SCHEDULE', () => authPut(app, `${R}/entries/${pr}/review-edit`, tok.badrev, { scheduleDate: iso(day(5)) })],
+      ['REVIEW_REPLACEMENT_SCHEDULE', () => authPost(app, `${R}/entries/${rj}/resubmit`, tok.badrev, { scheduleDate: iso(day(5)), reason: 'date corrected' })],
     ];
     for (const [action, call] of calls) {
       const res = await call();
       expect(res.statusCode, action).toBe(401);
       expect(res.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action });
     }
+    // D03-09 (2026-12-01): a reviewer change from a role that is not the
+    // configured review role is refused BEFORE the signature (it used to sign first).
+    const notReviewer = await authPut(app, `${R}/entries/${pr}/review-edit`, tok.badrev, { scheduleDate: iso(day(5)), reason: 'date corrected' });
+    expect([notReviewer.statusCode, notReviewer.json().error]).toEqual([403, 'FORBIDDEN_ROLE']);
     expect((await get(pa))!.approvalStatus).toBe('PENDING_APPROVAL');
     expect((await get(rj))!.approvalStatus).toBe('REJECTED');
     expect(iso((await get(pr))!.scheduleDate)).toBe(iso(day(0)));
@@ -291,7 +296,9 @@ describe('approval step', () => {
     expect((await authPost(app, `${R}/entries/reject`, tok.appr, { entryIds: [randomUUID()], remarks: 'nope nope' }, PW)).statusCode).toBe(404);
     const short = await authPost(app, `${R}/entries/reject`, tok.appr, { entryIds: [a], remarks: 'no' }, PW);
     expect(short.statusCode).toBe(400);
-    expect(short.json().error).toBe('VALIDATION_ERROR');
+    // The schema has no minLength since 2026-12-01 (AJV counted spaces): the one
+    // trimmed check answers, before the signature.
+    expect(short.json().error).toBe('VALIDATION');
   });
 });
 
@@ -312,7 +319,7 @@ describe('resubmit + reviewer edit', () => {
     const rej = await entry(hier!.ahuId, { approvalStatus: 'REJECTED', rejectedBy: ids.rev, rejectionStage: 'REVIEW', reviewedBy: ids.rev, approvalRemarks: 'x' });
     const date = iso(day(20));
     // An uploader role, not a Super Admin (2026-10-24: a Super Admin's own resubmit is approved at once — next test).
-    const res = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.badrev, { scheduleDate: date, toleranceDays: 2, qty: 5 }, PW);
+    const res = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.badrev, { scheduleDate: date, toleranceDays: 2, qty: 5, reason: '  date corrected  ' }, PW);
     expect(res.statusCode).toBe(200);
     expect(res.json().qnn).toMatch(/^QN-/);
     const e = await get(rej);
@@ -322,13 +329,14 @@ describe('resubmit + reviewer edit', () => {
     const a = await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_RESUBMITTED', targetId: rej } });
     expect(a!.afterValue).toMatchObject({ scheduleDate: date, toleranceDays: 2 });
     expect(a!.afterValue).not.toHaveProperty('superAdminExemptGates');
+    expect(a!.reason).toBe('date corrected'); // the typed reason, trimmed (2026-12-01)
     expect((await prisma.qualityNotification.findFirst({ where: { pmScheduleEntryId: rej, action: 'RESUBMIT' } }))!.message).toMatch(/^Filter replacement for .+ resubmitted\. Waiting for review\.$/);
   });
 
   // 2026-10-24 (operator: a Super Admin's own work is not held).
   it('workflow ON: a Super Admin\'s own resubmit is approved at once, recorded REPLACEMENT_REVIEW', async () => {
     const rej = await entry(hier!.ahuId, { approvalStatus: 'REJECTED', rejectedBy: ids.rev, rejectionStage: 'REVIEW', reviewedBy: ids.rev });
-    const res = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.up, { scheduleDate: iso(day(40)) }, PW);
+    const res = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.up, { scheduleDate: iso(day(40)), reason: 'date corrected' }, PW);
     expect(res.statusCode).toBe(200);
     expect(await get(rej)).toMatchObject({ approvalStatus: 'APPROVED', submittedBy: ids.up, reviewedBy: null, approvedBy: null });
     const a = await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_RESUBMITTED', targetId: rej } });
@@ -339,7 +347,7 @@ describe('resubmit + reviewer edit', () => {
     await setApproval({ ...WF_ON, workflowEnabled: false });
     try {
       const rej = await entry(hier!.ahuId, { approvalStatus: 'REJECTED', toleranceDays: 4, qty: 3 });
-      const res = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.up, { scheduleDate: iso(day(30)) }, PW);
+      const res = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.up, { scheduleDate: iso(day(30)), reason: 'date corrected' }, PW);
       expect(res.statusCode).toBe(200);
       const e = await get(rej);
       expect(e).toMatchObject({ approvalStatus: 'APPROVED', toleranceDays: 4, qty: 3 });
@@ -364,17 +372,104 @@ describe('resubmit + reviewer edit', () => {
     expect(forb.json().error).toBe('FORBIDDEN_ROLE');
   });
 
+  // 2026-12-01 (remarks mandatory, D2): a resubmit and a reviewer change say why.
+  // Both routes used to take the signature FIRST; the refusals now run before it.
+  it('resubmit and reviewer edit need a reason, refused before the signature; a valid one is the audit reason', async () => {
+    const sigs = (since: Date) => prisma.auditTrail.count({ where: { userId: U.badrev, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    const rej = await entry(hier!.ahuId, { approvalStatus: 'REJECTED' });
+    const pend = await entry(hier!.ahuId);
+    // badrev's role carries the REVIEW_REPLACEMENT_SCHEDULE signature; make it the review role here.
+    await setApproval({ ...WF_ON, reviewRole: ROLE_REV });
+    try {
+      for (const reason of [undefined, '', '     ', ' ab ']) {
+        const body = (b: Record<string, unknown>) => (reason === undefined ? b : { ...b, reason });
+        const since = new Date();
+        const r1 = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.badrev, body({ scheduleDate: iso(day(6)) }), PW);
+        expect([r1.statusCode, r1.json().error], String(reason)).toEqual([400, 'REMARKS_REQUIRED']);
+        const r2 = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.badrev, body({ scheduleDate: iso(day(6)) }), PW);
+        expect([r2.statusCode, r2.json().error], String(reason)).toEqual([400, 'REMARKS_REQUIRED']);
+        expect(await sigs(since)).toBe(0);
+      }
+      const longSince = new Date();
+      expect((await authPost(app, `${R}/entries/${rej}/resubmit`, tok.badrev, { scheduleDate: iso(day(6)), reason: 'r'.repeat(2001) }, PW)).statusCode).toBe(400);
+      expect(await sigs(longSince)).toBe(0);
+      expect((await get(rej))!.approvalStatus).toBe('REJECTED');
+      expect(iso((await get(pend))!.scheduleDate)).toBe(iso(day(0)));
+
+      const ok = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.badrev, { scheduleDate: iso(day(6)), reason: '  moved to the shutdown  ' }, PW);
+      expect(ok.statusCode, ok.body).toBe(200);
+      expect((await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_REVIEW_MODIFIED', targetId: pend } }))!.reason).toBe('moved to the shutdown');
+    } finally {
+      await setApproval(WF_ON);
+    }
+  });
+
+  // 2026-12-01: a re-submission is held to step 1 of the separation-of-duties
+  // chain, the configured UPLOAD role, as the upload is. Before the signature.
+  it('a role holding REPLACEMENT_SCHEDULE_UPLOAD but not the configured upload role cannot resubmit (FORBIDDEN_ROLE, no REAUTH row); a Super Admin still can', async () => {
+    const sigs = (since: Date) => prisma.auditTrail.count({ where: { userId: U.badrev, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    const rej = await entry(hier!.ahuId, { approvalStatus: 'REJECTED' });
+    await setApproval({ ...WF_ON, uploadRole: ['SUPERVISOR'] });
+    try {
+      let since = new Date();
+      const refused = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.badrev, { scheduleDate: iso(day(6)), reason: 'date corrected' }, PW);
+      expect([refused.statusCode, refused.json().error]).toEqual([403, 'FORBIDDEN_ROLE']);
+      expect(refused.json().message).toBe('Only users with role "SUPERVISOR" can re-submit replacement schedules');
+      expect(await sigs(since)).toBe(0);
+      expect((await get(rej))!.approvalStatus).toBe('REJECTED');
+
+      // The configured upload role passes, signed (badrev's role carries REVIEW_REPLACEMENT_SCHEDULE).
+      await setApproval({ ...WF_ON, uploadRole: [ROLE_REV] });
+      since = new Date();
+      const ok = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.badrev, { scheduleDate: iso(day(6)), reason: 'date corrected' }, PW);
+      expect(ok.statusCode, ok.body).toBe(200);
+      expect(await sigs(since)).toBe(1);
+      expect((await get(rej))!.approvalStatus).toBe('PENDING_REVIEW');
+
+      // A Super Admin passes whatever the upload role; its own work is still approved at once (2026-10-24).
+      const rej2 = await entry(hier!.ahuId, { approvalStatus: 'REJECTED' });
+      await setApproval({ ...WF_ON, uploadRole: ['SUPERVISOR'] });
+      const sa = await authPost(app, `${R}/entries/${rej2}/resubmit`, tok.up, { scheduleDate: iso(day(6)), reason: 'date corrected' }, PW);
+      expect(sa.statusCode, sa.body).toBe(200);
+      expect(await get(rej2)).toMatchObject({ approvalStatus: 'APPROVED', submittedBy: ids.up });
+    } finally {
+      await setApproval(WF_ON);
+    }
+  });
+
+  // 2026-12-01: qty is an Int column; a larger value reached Prisma and answered a bare 500.
+  it('an over-large qty is a clean 400 on resubmit and reviewer edit (schema maximum), before the signature; the Int maximum itself is accepted', async () => {
+    const sigs = (since: Date) => prisma.auditTrail.count({ where: { userId: { in: [U.up, U.rev] }, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    const rej = await entry(hier!.ahuId, { approvalStatus: 'REJECTED' });
+    const pend = await entry(hier!.ahuId);
+    const since = new Date();
+    const tooBig = 2147483648;
+    const r1 = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.up, { scheduleDate: iso(day(6)), qty: tooBig, reason: 'qty corrected' }, PW);
+    expect(r1.statusCode, r1.body).toBe(400);
+    const r2 = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.rev, { scheduleDate: iso(day(6)), qty: tooBig, reason: 'qty corrected' }, PW);
+    expect(r2.statusCode, r2.body).toBe(400);
+    expect(internalErrors).toEqual([]);
+    expect(await sigs(since)).toBe(0);
+    expect((await get(rej))!.approvalStatus).toBe('REJECTED');
+    expect((await get(pend))!.qty).toBe(2);
+    const max = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.rev, { scheduleDate: iso(day(6)), qty: 2147483647, reason: 'qty corrected' }, PW);
+    expect(max.statusCode, max.body).toBe(200);
+    expect((await get(pend))!.qty).toBe(2147483647);
+  });
+
   it('reviewer edit moves the date in place, stays in review, stamps the reviewer, QNN EDIT + audit', async () => {
     const pend = await entry(hier!.ahuId, { toleranceDays: 1, qty: 2 });
-    const res = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.rev, { scheduleDate: iso(day(9)) }, PW);
+    const res = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.rev, { scheduleDate: iso(day(9)), reason: 'moved to shutdown' }, PW);
     expect(res.statusCode).toBe(200);
     const e = await get(pend);
     expect(e).toMatchObject({ approvalStatus: 'PENDING_REVIEW', reviewedBy: ids.rev, toleranceDays: 1, qty: 2 });
     expect(iso(e!.scheduleDate)).toBe(iso(day(9)));
     expect(iso(e!.windowStart)).toBe(iso(day(8)));
-    const res2 = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.rev, { scheduleDate: iso(day(9)), toleranceDays: 0, qty: 7 }, PW);
+    const res2 = await authPut(app, `${R}/entries/${pend}/review-edit`, tok.rev, { scheduleDate: iso(day(9)), toleranceDays: 0, qty: 7, reason: 'qty recounted' }, PW);
     expect(res2.json()).toMatchObject({ qty: 7, toleranceDays: 0 });
     expect(await prisma.auditTrail.count({ where: { action: 'REPLACEMENT_SCHEDULE_REVIEW_MODIFIED', targetId: pend } })).toBe(2);
+    const reasons = (await prisma.auditTrail.findMany({ where: { action: 'REPLACEMENT_SCHEDULE_REVIEW_MODIFIED', targetId: pend }, orderBy: { chainPosition: 'asc' } })).map((r) => r.reason);
+    expect(reasons).toEqual(['moved to shutdown', 'qty recounted']);
     expect(await prisma.qualityNotification.count({ where: { pmScheduleEntryId: pend, action: 'EDIT' } })).toBe(2);
   });
 });
@@ -483,8 +578,8 @@ describe('POST /entries/:id/execute', () => {
   it('requires FILTER_REPLACE, then the REPLACE_FILTER e-signature', async () => {
     const id = await entry(hier!.ahuId, { approvalStatus: 'APPROVED' });
     const f = await filterUnder(hier!.ahuId, 'SIG');
-    expect((await exec(id, { oldFilterId: f }, tok.op)).statusCode).toBe(403);
-    const nopw = await exec(id, { oldFilterId: f }, tok.rpl, null);
+    expect((await exec(id, { oldFilterId: f, remarks: 'media torn' }, tok.op)).statusCode).toBe(403);
+    const nopw = await exec(id, { oldFilterId: f, remarks: 'media torn' }, tok.rpl, null);
     expect(nopw.statusCode).toBe(401);
     expect(nopw.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'REPLACE_FILTER' });
   });
@@ -540,9 +635,10 @@ describe('POST /entries/:id/execute', () => {
     expect(x1).toMatchObject({ newFilterId: b1.newFilterId, performedBy: ids.rpl, performedByName: U.rpl, isWithinWindow: true });
     expect(x1!.remarks).not.toContain('<b>');
 
-    const r2 = await exec(id, { oldFilterId: f2 });
+    // Remarks are required since 2026-12-01 and stored trimmed.
+    const r2 = await exec(id, { oldFilterId: f2, remarks: '  second swap  ' });
     expect(r2.json()).toMatchObject({ total: 2, replaced: 2, qtyRemaining: 0, status: 'COMPLETED' });
-    expect((await prisma.replacementExecution.findFirst({ where: { entryId: id, oldFilterId: f2 } }))!.remarks).toBeNull();
+    expect((await prisma.replacementExecution.findFirst({ where: { entryId: id, oldFilterId: f2 } }))!.remarks).toBe('second swap');
     expect((await get(id))).toMatchObject({ qtyReplaced: 2, status: 'COMPLETED' });
   });
 
@@ -554,7 +650,7 @@ describe('POST /entries/:id/execute', () => {
     const f1 = await filterUnder(ahu, 'C1');
     await filterUnder(ahu, 'C2');
     const id = await entry(ahu, { approvalStatus: 'APPROVED' });
-    const fitted = (await exec(id, { oldFilterId: f1 })).json().newFilterId as string;
+    const fitted = (await exec(id, { oldFilterId: f1, remarks: 'media torn' })).json().newFilterId as string;
     const execsBefore = await prisma.replacementExecution.count({ where: { entryId: id } });
     const again = await exec(id, { oldFilterId: fitted }, tok.rpl, null);
     expect(again.statusCode).toBe(409);
@@ -569,12 +665,40 @@ describe('POST /entries/:id/execute', () => {
     const f1 = await filterUnder(ahu, 'T1');
     await filterUnder(ahu, 'T2');
     const id = await entry(ahu, { approvalStatus: 'APPROVED' });
-    expect((await exec(id, { oldFilterId: f1 })).statusCode).toBe(200);
+    expect((await exec(id, { oldFilterId: f1, remarks: 'media torn' })).statusCode).toBe(200);
     const before = await prisma.assetInstance.count({ where: { parentId: ahu } });
-    const again = await exec(id, { oldFilterId: f1 });
+    const again = await exec(id, { oldFilterId: f1, remarks: 'media torn' });
     expect(again.statusCode).toBe(409);
     expect(again.json().error).toBe('FILTER_NOT_IN_TASK_AHU');
     expect(await prisma.assetInstance.count({ where: { parentId: ahu } })).toBe(before);
+  });
+
+  // 2026-12-01: the remarks were optional here (`remarks ?? ''`), bypassing the
+  // rule /replace applies. Now required, checked before the REPLACE_FILTER signature.
+  it('remarks are required (>= 3 once trimmed), refused before the signature; nothing is replaced', async () => {
+    const ahu = await newAhu('RMK');
+    const f = await filterUnder(ahu, 'R1');
+    const id = await entry(ahu, { approvalStatus: 'APPROVED', qty: 1 });
+    for (const remarks of [undefined, '', '   ', ' x ', 'r'.repeat(2001)]) {
+      const since = new Date();
+      const res = await exec(id, remarks === undefined ? { oldFilterId: f } : { oldFilterId: f, remarks });
+      expect(res.statusCode, String(remarks)).toBe(400);
+      if (remarks === undefined || remarks.length <= 2000) expect(res.json().error).toBe('REMARKS_REQUIRED');
+      expect(await prisma.auditTrail.count({ where: { userId: U.rpl, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(0);
+    }
+    expect(await prisma.replacementExecution.count({ where: { entryId: id } })).toBe(0);
+    expect((await prisma.assetInstance.findUnique({ where: { id: f } }))!.isActive).toBe(true);
+
+    const ok = await exec(id, { oldFilterId: f, remarks: '  media torn  ' });
+    expect(ok.statusCode, ok.body).toBe(200);
+    filterIds.push(ok.json().newFilterId);
+    expect((await prisma.replacementExecution.findFirst({ where: { entryId: id } }))!.remarks).toBe('media torn');
+    // The replacement's FILTER_REPLACED audit row carries them as its reason (filter-operations replace()).
+    expect((await prisma.auditTrail.findFirst({ where: { action: 'FILTER_REPLACED', targetId: f }, orderBy: { chainPosition: 'desc' } }))?.reason).toBe('media torn');
+    // The list page and the export show it, against the filter it replaced.
+    const web = (await authGet(app, R, tok.up)).json().data.find((x: any) => x.id === scheduleId);
+    const row = web.entries.find((e: any) => e.id === id);
+    expect(row.executions).toEqual([expect.objectContaining({ oldFilterId: f, oldFilterName: `cvoW${S}-R1-00`, remarks: 'media torn', performedByName: U.rpl })]);
   });
 
   it('a replacement after the window closed is recorded as outside the window', async () => {
@@ -596,7 +720,7 @@ describe('POST /entries/:id/execute', () => {
 // because the tablet asked for it, and the AHU was blocked from cleaning.
 describe('rows on one AHU: one per micron, and a replacement stays counted', () => {
   const exec = (entryId: string, oldFilterId: string) =>
-    authPost(app, `${R}/entries/${entryId}/execute`, tok.rpl, { oldFilterId }, PW);
+    authPost(app, `${R}/entries/${entryId}/execute`, tok.rpl, { oldFilterId, remarks: 'replaced on schedule' }, PW);
   const tasks = async (ahuId: string) => {
     const res = await authGet(app, `${R}/tasks`, tok.op);
     expect(res.statusCode).toBe(200);
@@ -690,7 +814,7 @@ describe('rows on one AHU: one per micron, and a replacement stays counted', () 
 // blocks it; completed → frozen. A new filter counts once approved.
 describe('Qty follows the AHU (2026-10-26)', () => {
   const exec = (entryId: string, oldFilterId: string) =>
-    authPost(app, `${R}/entries/${entryId}/execute`, tok.rpl, { oldFilterId }, PW);
+    authPost(app, `${R}/entries/${entryId}/execute`, tok.rpl, { oldFilterId, remarks: 'replaced on schedule' }, PW);
   const task = async (entryId: string) => {
     const res = await authGet(app, `${R}/tasks`, tok.op);
     expect(res.statusCode).toBe(200);

@@ -79,10 +79,10 @@ export function AuditTable({
   onEditRecord,
   onHardDeleteRecord,
 }: AuditTableProps) {
-  // Timestamp, Description, Action, Performed By, Status, Details — plus the
-  // selection checkbox when the viewer can destroy. Counted rather than
+  // Timestamp, Description, Reason, Action, Performed By, Status, Details — plus
+  // the selection checkbox when the viewer can destroy. Counted rather than
   // hardcoded; the previous literals (8 / 5) over-spanned the empty state.
-  const columnCount = 6 + (canDestroy ? 1 : 0);
+  const columnCount = 7 + (canDestroy ? 1 : 0);
   return (
     <Card className="border-slate-200/60 shadow-soft overflow-hidden">
       <CardContent className="p-0">
@@ -119,6 +119,10 @@ export function AuditTable({
                     </button>
                   </TableHead>
                   <TableHead className="font-semibold text-slate-600">Description</TableHead>
+                  {/* The row's own reason COLUMN, for every action (2026-12-01:
+                      every remark / reason typed in the app lands there). Shown
+                      verbatim — a system sentence on older rows reads as written. */}
+                  <TableHead className="font-semibold text-slate-600">Reason</TableHead>
                   <TableHead>
                     <button onClick={() => toggleSort('action')} className="flex items-center gap-1.5 font-semibold text-slate-600 hover:text-brand-700 transition-colors group">
                       Action
@@ -267,6 +271,13 @@ export function AuditTable({
                           </div>
                         );
                       })()}
+                    </TableCell>
+                    <TableCell className="align-top">
+                      {/* Wrapped in full, never cut: a tablet has no hover, so a
+                          title-only remainder would be unreachable there. */}
+                      {record.reason?.trim()
+                        ? <p className="min-w-[10rem] max-w-[22rem] text-sm text-slate-700 whitespace-pre-wrap break-words" data-testid="audit-reason">{record.reason}</p>
+                        : <span className="text-xs text-slate-300">—</span>}
                     </TableCell>
                     <TableCell>
                       <span

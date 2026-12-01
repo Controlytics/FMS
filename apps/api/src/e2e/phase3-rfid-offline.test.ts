@@ -163,6 +163,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       adminToken,
       {
         assetId: assetA,
+        reason: 'phase3 tagging',
         identifierType: 'RFID',
         identifierValue: identValueA,
         isPrimary: true,
@@ -202,6 +203,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       adminToken,
       {
         assetId: assetA,
+        reason: 'phase3 tagging',
         identifierType: 'QR',
         identifierValue: `OTHER-${SUFFIX}`,
       },
@@ -223,6 +225,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       adminToken,
       {
         assetId: assetB,
+        reason: 'phase3 tagging',
         identifierType: 'RFID',
         identifierValue: identValueA,   // same value as assetA's identifier
       },
@@ -244,6 +247,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       adminToken,
       {
         assetId: assetA,
+        reason: 'phase3 tagging',
         identifierType: 'RFID',
         identifierValue: identValueA2,
         replaceExisting: true,
@@ -279,13 +283,13 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
     // The route has a body schema (type:'object') for the optional `reason` field.
     // Fastify rejects a bodyless DELETE with 400; the web client (api-client.ts)
     // already sends `body: JSON.stringify({})` for all DELETE calls (2026-05-21
-    // Android Content-Type fix). Pass {} here to match that real-client behaviour.
+    // Android Content-Type fix). The reason is mandatory since 2026-12-01.
     const res = await authDelete(
       app,
       `/api/assets/identifiers/${identifierA}`,
       adminToken,
       ADMIN_PASSWORD,
-      {},
+      { reason: 'phase3 removal' },
     );
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
@@ -348,6 +352,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
         assetId: assetB,
+        reason: 'phase3 tagging',
         identifierType: 'RFID',
         identifierValue: `${identValueB}-gatecheck`,
       },
@@ -369,6 +374,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       },
       payload: {
         assetId: assetB,
+        reason: 'phase3 tagging',
         identifierType: 'RFID',
         identifierValue: identValueB,
       },
@@ -387,6 +393,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       },
       payload: {
         assetId: assetB,
+        reason: 'phase3 tagging',
         identifierType: 'RFID',
         identifierValue: identValueB,
       },
@@ -407,6 +414,7 @@ describe('Phase 3 — RFID & Offline (identifier lookup + offline-replay header)
       },
       payload: {
         assetId: assetB,
+        reason: 'phase3 tagging',
         identifierType: 'RFID',
         identifierValue: `${identValueB}-legacy-rejected`,
       },

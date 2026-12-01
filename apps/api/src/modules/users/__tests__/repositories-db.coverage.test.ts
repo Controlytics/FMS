@@ -70,12 +70,16 @@ describe('repository functions without a route', () => {
   });
 
   it('adminRequestService.create with no employee ID records the claim as unverified:unknown; getById reads it back', async () => {
-    const req = await adminRequestService.create({ requestType: 'UNLOCK', requesterName: 'Walk-in', requestData: { username: A } });
+    // 2026-12-01: the requester's remarks are mandatory on the server too, and
+    // lead the audit reason (the system sentence follows).
+    await expect(adminRequestService.create({ requestType: 'UNLOCK', requesterName: 'Walk-in', requestData: { username: A } }))
+      .rejects.toMatchObject({ code: 'REMARKS_REQUIRED' });
+    const req = await adminRequestService.create({ requestType: 'UNLOCK', requesterName: 'Walk-in', requestData: { username: A }, remarks: ' Locked out ' });
     requestIds.push(req.id);
-    expect(req).toMatchObject({ requesterEmployeeId: null, requesterEmail: null, remarks: null, status: 'PENDING' });
+    expect(req).toMatchObject({ requesterEmployeeId: null, requesterEmail: null, remarks: 'Locked out', status: 'PENDING' });
     const audit = await auditFor('ADMIN_REQUEST_SUBMITTED', req.id);
     expect(audit).toMatchObject({ userId: 'unverified:unknown', userRole: null });
-    expect(audit?.reason).toBe(`Unlock Account request for ${A}, submitted by Walk-in`);
+    expect(audit?.reason).toBe(`Locked out — Unlock Account request for ${A}, submitted by Walk-in`);
     expect((await adminRequestService.getById(req.id))?.id).toBe(req.id);
     expect(await adminRequestService.getById('00000000-0000-4000-8000-0000000000f1')).toBeNull();
   });

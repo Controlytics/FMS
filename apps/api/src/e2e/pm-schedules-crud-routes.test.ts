@@ -93,7 +93,7 @@ describe('module switch', () => {
       expect(res.statusCode, url).toBe(404);
       expect(res.json()).toMatchObject({ error: 'PM_DISABLED' });
     }
-    const create = await inject('POST', '/api/pm-schedules', 'sa', {
+    const create = await inject('POST', '/api/pm-schedules', 'sa', { reason: 'annual plan',
       entityId: ahu2Id, year: YEAR, entries: [{ month: 1, plannedDate: `${YEAR}-01-10` }],
     });
     expect(create.statusCode).toBe(404);
@@ -176,6 +176,7 @@ describe('GET /template.csv', () => {
 
 describe('POST / — create a schedule', () => {
   const body = () => ({
+    reason: 'annual plan', // required since 2026-12-01
     entityId: ahu2Id, year: YEAR,
     entries: [
       { month: 3, plannedDate: `${YEAR}-03-10`, toleranceDays: 5, notes: 'first visit' },
@@ -191,16 +192,16 @@ describe('POST / — create a schedule', () => {
   });
 
   it('rejects a schema-invalid body with 400', async () => {
-    const bad = await inject('POST', '/api/pm-schedules', 'sa', { entityId: ahu2Id, year: YEAR, entries: [{ month: 13, plannedDate: `${YEAR}-01-01` }] });
+    const bad = await inject('POST', '/api/pm-schedules', 'sa', { reason: 'annual plan', entityId: ahu2Id, year: YEAR, entries: [{ month: 13, plannedDate: `${YEAR}-01-01` }] });
     expect(bad.statusCode).toBe(400);
-    const missing = await inject('POST', '/api/pm-schedules', 'sa', { entityId: ahu2Id, year: YEAR });
+    const missing = await inject('POST', '/api/pm-schedules', 'sa', { reason: 'annual plan', entityId: ahu2Id, year: YEAR });
     expect(missing.statusCode).toBe(400);
-    const notUuid = await inject('POST', '/api/pm-schedules', 'sa', { entityId: 'nope', year: YEAR, entries: [] });
+    const notUuid = await inject('POST', '/api/pm-schedules', 'sa', { reason: 'annual plan', entityId: 'nope', year: YEAR, entries: [] });
     expect(notUuid.statusCode).toBe(400);
   });
 
   it('refuses overlapping visits with 409 PM_VISIT_OVERLAP and writes nothing', async () => {
-    const res = await inject('POST', '/api/pm-schedules', 'sa', {
+    const res = await inject('POST', '/api/pm-schedules', 'sa', { reason: 'annual plan',
       entityId: ahu2Id, year: YEAR,
       entries: [
         { month: 3, plannedDate: `${YEAR}-03-10`, toleranceDays: 15 },
@@ -256,6 +257,7 @@ describe('POST / — create a schedule', () => {
     expect(audit).toMatchObject({ userId: sa.username, userRole: 'SUPER_ADMIN', targetType: 'pm_schedule' });
     // A Super Admin's own schedule records that it skipped the approval step (2026-10-24).
     expect(audit?.afterValue).toEqual({ entityId: ahu2Id, year: YEAR, entryCount: 2, superAdminExemptGates: ['PM_REVIEW'] });
+    expect(audit?.reason).toBe('annual plan'); // the typed reason (2026-12-01)
     const signature = await prisma.auditTrail.findUnique({ where: { id: audit!.signatureAuditId! } });
     expect(signature?.action).toBe('REAUTH_SUCCESS');
   });
@@ -323,13 +325,13 @@ describe('PUT /:id — new version (archive + recreate)', () => {
   });
 
   it('refuses a role without PM_UPDATE', async () => {
-    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'read', { entries: [{ month: 2, plannedDate: `${year}-02-10` }] });
+    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'read', { reason: 'new version', entries: [{ month: 2, plannedDate: `${year}-02-10` }] });
     expect(res.statusCode).toBe(403);
     expect(res.json().requiredPermission).toBe('PM_UPDATE');
   });
 
   it('an empty entry list fails schema validation (minItems) before the handler', async () => {
-    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', { entries: [] });
+    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', { reason: 'new version', entries: [] });
     expect(res.statusCode).toBe(400);
     expect((await prisma.pmSchedule.findUnique({ where: { id: scheduleId } }))?.status).toBe('ACTIVE');
   });
@@ -341,7 +343,7 @@ describe('PUT /:id — new version (archive + recreate)', () => {
   });
 
   it('refuses to drop a visit that carries evidence (approval / execution) — 409, nothing archived', async () => {
-    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', { entries: [{ month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }] });
+    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', { reason: 'new version', entries: [{ month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }] });
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toBe('PM_ENTRY_HAS_EVIDENCE');
     expect(res.json().message).toContain(`${year}-02-10`);
@@ -349,7 +351,7 @@ describe('PUT /:id — new version (archive + recreate)', () => {
   });
 
   it('refuses an overlapping replacement set — 409 PM_VISIT_OVERLAP, nothing archived', async () => {
-    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', {
+    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', { reason: 'new version',
       entries: [
         { month: 2, plannedDate: `${year}-02-10`, toleranceDays: 3 },
         { month: 2, plannedDate: `${year}-02-14`, toleranceDays: 3 },
@@ -362,7 +364,7 @@ describe('PUT /:id — new version (archive + recreate)', () => {
 
   it('archives v1, creates v2, carries the approved visit forward and re-points its execution', async () => {
     cfg.set('action-reauth', { UPDATE_PM_SCHEDULE: [fx.roleName('UPD')] });
-    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'upd', {
+    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'upd', { reason: 'new version',
       entries: [
         { month: 2, plannedDate: `${year}-02-10`, toleranceDays: 3 },  // same date as the approved visit
         { month: 8, plannedDate: `${year}-08-10`, toleranceDays: 4, notes: 'new' }, // the PENDING May visit is dropped (no evidence)
@@ -387,6 +389,7 @@ describe('PUT /:id — new version (archive + recreate)', () => {
     expect(audit).toMatchObject({ userId: users.upd.username, userRole: fx.roleName('UPD'), targetType: 'pm_schedule' });
     expect(audit?.beforeValue).toEqual({ version: 1 });
     expect(audit?.afterValue).toEqual({ version: 2 });
+    expect(audit?.reason).toBe('new version'); // the typed reason (2026-12-01)
     expect(audit?.signatureAuditId).toBeTruthy();
 
     const history = (await inject('GET', `/api/pm-schedules/${ahuId}/history`, 'read')).json();
@@ -396,7 +399,7 @@ describe('PUT /:id — new version (archive + recreate)', () => {
   it('a further version: re-auth is asked first, and a visit sent without a tolerance gets a zero-day window', async () => {
     const v2 = await prisma.pmSchedule.findFirstOrThrow({ where: { entityId: ahuId, year, status: 'ACTIVE' } });
     cfg.set('action-reauth', { UPDATE_PM_SCHEDULE: ['SUPER_ADMIN'] });
-    const body = { entries: [{ month: 2, plannedDate: `${year}-02-10` }, { month: 8, plannedDate: `${year}-08-10`, toleranceDays: 4 }] };
+    const body = { reason: 'new version', entries: [{ month: 2, plannedDate: `${year}-02-10` }, { month: 8, plannedDate: `${year}-08-10`, toleranceDays: 4 }] };
     const refused = await inject('PUT', `/api/pm-schedules/${v2.id}`, 'sa', body);
     expect(refused.statusCode).toBe(401);
     expect(refused.json().error).toBe('REAUTH_REQUIRED');
@@ -439,8 +442,9 @@ describe('DELETE /:id', () => {
 
   it('deletes the schedule, its entries and their executions, and audits DELETED', async () => {
     cfg.set('action-reauth', { DELETE_PM_SCHEDULE: ['SUPER_ADMIN'] });
-    expect((await inject('DELETE', `/api/pm-schedules/${scheduleId}`, 'sa')).statusCode).toBe(401);
-    const res = await inject('DELETE', `/api/pm-schedules/${scheduleId}`, 'sa', undefined, fx.password);
+    // A delete says why (2026-12-01): `?reason=` (or a body `reason`).
+    expect((await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa')).statusCode).toBe(401);
+    const res = await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa', undefined, fx.password);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ success: true });
     expect(await prisma.pmSchedule.count({ where: { id: scheduleId } })).toBe(0);
@@ -448,6 +452,7 @@ describe('DELETE /:id', () => {
     expect(await prisma.pmExecution.count({ where: { scheduleEntryId: entryId } })).toBe(0);
     const audit = await latestAudit('DELETED', scheduleId);
     expect(audit?.beforeValue).toEqual({ entityId: ahu2Id, year, version: 1 });
+    expect(audit?.reason).toBe('duplicate schedule');
   });
 
   it('404s for an unknown schedule', async () => {
@@ -540,8 +545,9 @@ describe('POST /api/pm-executions — start a PM task', () => {
 
   it('starts an execution against the entry\'s own AHU (never the body\'s), and audits PM_STARTED', async () => {
     cfg.set('action-reauth', { START_PM_TASK: ['SUPER_ADMIN'] });
-    expect((await inject('POST', '/api/pm-executions', 'sa', { scheduleEntryId: approvedEntry, entityId: ahuId })).statusCode).toBe(401);
-    const res = await inject('POST', '/api/pm-executions', 'sa', { scheduleEntryId: approvedEntry, entityId: ahuId, filterSet: 'SET_A' }, fx.password);
+    // Starting a PM task says why (2026-12-01).
+    expect((await inject('POST', '/api/pm-executions', 'sa', { scheduleEntryId: approvedEntry, entityId: ahuId, reason: 'monthly PM due' })).statusCode).toBe(401);
+    const res = await inject('POST', '/api/pm-executions', 'sa', { scheduleEntryId: approvedEntry, entityId: ahuId, filterSet: 'SET_A', reason: '  monthly PM due  ' }, fx.password);
     expect(res.statusCode).toBe(201);
     const ex = res.json();
     expect(ex).toMatchObject({ scheduleEntryId: approvedEntry, entityId: ahuFreshId, status: 'IN_PROGRESS', performedBy: sa.id, filterSet: 'SET_A' });
@@ -550,8 +556,10 @@ describe('POST /api/pm-executions — start a PM task', () => {
     expect(ex.isWithinWindow).toBe(true);
     const audit = await latestAudit('PM_STARTED', ex.id);
     expect(audit?.afterValue).toMatchObject({ entityId: ahuFreshId, isWithinWindow: true, filterSet: 'SET_A' });
+    expect(audit?.reason).toBe('monthly PM due');
+    expect(ex.notes).toBe('monthly PM due');
 
-    const again = await inject('POST', '/api/pm-executions', 'sa', { scheduleEntryId: approvedEntry, entityId: ahuFreshId }, fx.password);
+    const again = await inject('POST', '/api/pm-executions', 'sa', { scheduleEntryId: approvedEntry, entityId: ahuFreshId, reason: 'monthly PM due' }, fx.password);
     expect(again.statusCode).toBe(409);
     expect(again.json().error).toBe('CONFLICT');
   });

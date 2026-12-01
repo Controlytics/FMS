@@ -21,6 +21,8 @@ vi.mock('../../../lib/audit.js', () => ({ auditLog: mockAuditLog }));
 import { roleService } from '../role.service.js';
 
 const ctx = { userId: 'admin', userSub: 'sub-1', userRole: 'SUPER_ADMIN', ipAddress: '127.0.0.1', userAgent: 'test', sessionId: 'sess-1' };
+// 2026-12-01: role create / update / delete carry a reason (>= 5).
+const R = "Test change reason";
 
 describe('roleService', () => {
   beforeEach(() => {
@@ -104,7 +106,7 @@ describe('roleService', () => {
 
       const result = await roleService.create({
         name: 'CUSTOM_ROLE', displayName: 'Custom', hierarchyLevel: 3, permissions: [], color: '#ff0000',
-      }, ctx);
+      }, ctx, R);
 
       expect(result.success).toBe(true);
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_CREATED' }));
@@ -115,13 +117,13 @@ describe('roleService', () => {
 
       await expect(roleService.create({
         name: 'EXISTS', displayName: 'Dup', hierarchyLevel: 1,
-      }, ctx)).rejects.toThrow('already exists');
+      }, ctx, R)).rejects.toThrow('already exists');
     });
 
     it('rejects invalid name format', async () => {
       await expect(roleService.create({
         name: 'lowercase', displayName: 'Bad', hierarchyLevel: 1,
-      }, ctx)).rejects.toThrow();
+      }, ctx, R)).rejects.toThrow();
     });
 
     // 2026-10-21: audit_trail.user_role is VarChar(20); a longer role name made
@@ -131,8 +133,8 @@ describe('roleService', () => {
       mockRoleRepo.create.mockResolvedValue({ name: 'A'.repeat(20), displayName: 'Twenty' });
       await expect(roleService.create({
         name: 'QUALITY_ASSURANCE_LEAD', displayName: 'Too long', hierarchyLevel: 1,
-      }, ctx)).rejects.toThrow();
-      const ok = await roleService.create({ name: 'A'.repeat(20), displayName: 'Twenty', hierarchyLevel: 1 }, ctx);
+      }, ctx, R)).rejects.toThrow();
+      const ok = await roleService.create({ name: 'A'.repeat(20), displayName: 'Twenty', hierarchyLevel: 1 }, ctx, R);
       expect(ok.success).toBe(true);
     });
   });
@@ -142,7 +144,7 @@ describe('roleService', () => {
       mockRoleRepo.findByName.mockResolvedValue({ name: 'CUSTOM', isSystem: false });
       mockRoleRepo.update.mockResolvedValue({ name: 'CUSTOM', displayName: 'Updated' });
 
-      const result = await roleService.update('CUSTOM', { displayName: 'Updated', hierarchyLevel: 4 }, ctx);
+      const result = await roleService.update('CUSTOM', { displayName: 'Updated', hierarchyLevel: 4 }, ctx, R);
       expect(result.success).toBe(true);
     });
 
@@ -150,7 +152,7 @@ describe('roleService', () => {
       mockRoleRepo.findByName.mockResolvedValue({ name: 'ADMIN', isSystem: true });
       mockRoleRepo.update.mockResolvedValue({ name: 'ADMIN', color: '#000' });
 
-      await roleService.update('ADMIN', { color: '#000', hierarchyLevel: 10 }, ctx);
+      await roleService.update('ADMIN', { color: '#000', hierarchyLevel: 10 }, ctx, R);
 
       // hierarchyLevel should NOT be in the update call for system roles
       const updateCall = mockRoleRepo.update.mock.calls[0];
@@ -159,7 +161,7 @@ describe('roleService', () => {
 
     it('throws NotFoundError', async () => {
       mockRoleRepo.findByName.mockResolvedValue(null);
-      await expect(roleService.update('MISSING', {}, ctx)).rejects.toThrow('not found');
+      await expect(roleService.update('MISSING', {}, ctx, R)).rejects.toThrow('not found');
     });
   });
 
@@ -169,7 +171,7 @@ describe('roleService', () => {
       mockRoleRepo.countUsersByRole.mockResolvedValue(0);
       mockRoleRepo.delete.mockResolvedValue({});
 
-      const result = await roleService.delete('OLD_ROLE', ctx);
+      const result = await roleService.delete('OLD_ROLE', ctx, R);
       expect(result.success).toBe(true);
     });
 
@@ -177,12 +179,12 @@ describe('roleService', () => {
       mockRoleRepo.findByName.mockResolvedValue({ name: 'BUSY_ROLE' });
       mockRoleRepo.countUsersByRole.mockResolvedValue(5);
 
-      await expect(roleService.delete('BUSY_ROLE', ctx)).rejects.toThrow('assigned users');
+      await expect(roleService.delete('BUSY_ROLE', ctx, R)).rejects.toThrow('assigned users');
     });
 
     it('throws NotFoundError', async () => {
       mockRoleRepo.findByName.mockResolvedValue(null);
-      await expect(roleService.delete('NOPE', ctx)).rejects.toThrow('not found');
+      await expect(roleService.delete('NOPE', ctx, R)).rejects.toThrow('not found');
     });
 
     // C-08 (QA 2026-10-19): a system role with users must be refused as a
@@ -191,7 +193,28 @@ describe('roleService', () => {
     it('refuses a system role with users as SYSTEM_ROLE', async () => {
       mockRoleRepo.findByName.mockResolvedValue({ name: 'OPERATOR', isSystem: true, hierarchyLevel: 2, permissions: [] });
       mockRoleRepo.countUsersByRole.mockResolvedValue(12);
-      await expect(roleService.delete('OPERATOR', ctx)).rejects.toMatchObject({ code: 'SYSTEM_ROLE' });
+      await expect(roleService.delete('OPERATOR', ctx, R)).rejects.toMatchObject({ code: 'SYSTEM_ROLE' });
+    });
+  });
+
+  // 2026-12-01: every role write carries a reason (>= 5), audited verbatim.
+  describe('change reason', () => {
+    it.each([
+      ['create', () => roleService.create({ name: 'R_X', displayName: 'X', hierarchyLevel: 1 }, ctx, '    ')],
+      ['update', () => roleService.update('CUSTOM', { color: '#000' }, ctx, 'abcd')],
+      ['delete', () => roleService.delete('OLD_ROLE', ctx, '')],
+    ])('%s refuses a blank / short reason before any lookup', async (_n, call) => {
+      await expect(call()).rejects.toMatchObject({ code: 'REASON_REQUIRED', statusCode: 400 });
+      expect(mockRoleRepo.findByName).not.toHaveBeenCalled();
+      expect(mockAuditLog).not.toHaveBeenCalled();
+    });
+
+    it('records the trimmed reason on ROLE_DELETED', async () => {
+      mockRoleRepo.findByName.mockResolvedValue({ name: 'OLD_ROLE', displayName: 'Old', hierarchyLevel: 1, permissions: [] });
+      mockRoleRepo.countUsersByRole.mockResolvedValue(0);
+      mockRoleRepo.delete.mockResolvedValue({});
+      await roleService.delete('OLD_ROLE', ctx, '  Role merged into QA  ');
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_DELETED', reason: 'Role merged into QA' }));
     });
   });
 
@@ -211,28 +234,28 @@ describe('roleService', () => {
       mockRoleRepo.findByName.mockImplementation((n: string) => Promise.resolve(byName[n] ?? null));
       // Editing its own ADMIN role is blocked first (own role), so target a lower role
       // and try to grant AUDIT_DELETE which ADMIN does not hold.
-      await expect(roleService.update('OPERATOR', { permissions: ['USER_READ', 'AUDIT_DELETE'] }, adminCtx))
+      await expect(roleService.update('OPERATOR', { permissions: ['USER_READ', 'AUDIT_DELETE'] }, adminCtx, R))
         .rejects.toThrow(/cannot grant permissions/i);
       expect(mockRoleRepo.update).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot modify its own role', async () => {
       mockRoleRepo.findByName.mockImplementation((n: string) => Promise.resolve(byName[n] ?? null));
-      await expect(roleService.update('ADMIN', { color: '#123456' }, adminCtx))
+      await expect(roleService.update('ADMIN', { color: '#123456' }, adminCtx, R))
         .rejects.toThrow(/your own role/i);
       expect(mockRoleRepo.update).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot modify a role at or above its hierarchy level', async () => {
       mockRoleRepo.findByName.mockImplementation((n: string) => Promise.resolve(byName[n] ?? null));
-      await expect(roleService.update('SUPER_ADMIN', { permissions: ['USER_READ'] }, adminCtx))
+      await expect(roleService.update('SUPER_ADMIN', { permissions: ['USER_READ'] }, adminCtx, R))
         .rejects.toThrow(/at or above your own hierarchy level/i);
       expect(mockRoleRepo.update).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot create a role at or above its hierarchy level', async () => {
       mockRoleRepo.findByName.mockImplementation((n: string) => Promise.resolve(n === 'NEW_ROLE' ? null : byName[n] ?? null));
-      await expect(roleService.create({ name: 'NEW_ROLE', displayName: 'New', hierarchyLevel: 5, permissions: ['USER_READ'] }, adminCtx))
+      await expect(roleService.create({ name: 'NEW_ROLE', displayName: 'New', hierarchyLevel: 5, permissions: ['USER_READ'] }, adminCtx, R))
         .rejects.toThrow(/at or above your own/i);
       expect(mockRoleRepo.create).not.toHaveBeenCalled();
     });
@@ -241,7 +264,7 @@ describe('roleService', () => {
       mockRoleRepo.findByName.mockImplementation((n: string) => Promise.resolve(byName[n] ?? null));
       mockRoleRepo.update.mockResolvedValue({ name: 'OPERATOR', color: '#abcabc' });
       // AUDIT_READ is already on OPERATOR (grandfathered) and ADMIN lacks it — must NOT block a color edit.
-      await roleService.update('OPERATOR', { color: '#abcabc', permissions: ['USER_READ', 'AUDIT_READ'] }, adminCtx);
+      await roleService.update('OPERATOR', { color: '#abcabc', permissions: ['USER_READ', 'AUDIT_READ'] }, adminCtx, R);
       expect(mockRoleRepo.update).toHaveBeenCalled();
     });
   });

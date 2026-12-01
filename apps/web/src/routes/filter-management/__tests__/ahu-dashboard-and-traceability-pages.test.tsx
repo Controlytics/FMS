@@ -141,7 +141,7 @@ describe('Filter traceability', () => {
     await screen.findByText('Rinsed twice');
     fireEvent.click(screen.getByRole('button', { name: 'Cycle History' }));
     expect(await screen.findByText('CC-0001')).toBeInTheDocument();
-    expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Code', 'Reason', 'Status', 'Started', 'Completed', '#']);
+    expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Code', 'Reason', 'Status', 'Started', 'Completed', 'Justification', 'Termination Reason', '#']);
     const open2 = screen.getByText('CC-0002').closest('tr')!;
     expect(open2).toHaveTextContent('IN_PROGRESS');
     expect(open2).toHaveTextContent('Breakdown');

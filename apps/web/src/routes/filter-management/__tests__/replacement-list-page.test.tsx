@@ -139,8 +139,10 @@ describe('Replacement List page', () => {
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Replacement List', format: 'Excel', recordCount: 3, filters: {} });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.sheetName).toBe('Replacements');
-    expect(arg.rows[0]).toEqual(['1', 'FLT-001', 'FLT-009', expect.any(String), 'ravi kumar', 'Media torn']);
-    expect(arg.rows[2]).toEqual(['3', '-', '-', '-', '   ', '-']);
+    // 2026-12-01: the AHU / Block the screen shows is exported too.
+    expect(arg.head[1]).toBe('AHU / Block');
+    expect(arg.rows[0]).toEqual(['1', 'AHU-1 / Block A', 'FLT-001', 'FLT-009', expect.any(String), 'ravi kumar', 'Media torn']);
+    expect(arg.rows[2]).toEqual(['3', '-', '-', '-', '-', '   ', '-']);
   });
 
   it('PDF: subtitle carries scope + search; failure and oversize are reported', async () => {

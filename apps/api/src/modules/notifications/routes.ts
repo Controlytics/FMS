@@ -2,7 +2,18 @@ import { type FastifyInstance } from 'fastify';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
 import { buildContext } from '../../lib/build-context.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+import { reasonFromRequest } from '../../lib/change-reason.js';
 import { notificationService } from './notification.service.js';
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md, Phase 4): deleting a
+ * notification — single or bulk — needs a typed reason (change reason, >= 5
+ * after trimming), checked before the re-auth gate and recorded on the
+ * NOTIFICATION_DELETED / NOTIFICATIONS_BULK_DELETED audit row.
+ */
+const DELETE_REASON_PROP = { reason: remarkSchemaProp('Why the notification(s) are deleted (at least 5 characters). Recorded on the audit row.') };
+const requireDeleteReason = (value: unknown): string => requireRemark(value, { kind: 'changeReason' });
 
 export default async function notificationRoutes(app: FastifyInstance) {
   // GET /api/notifications — list notifications for current user
@@ -169,6 +180,7 @@ export default async function notificationRoutes(app: FastifyInstance) {
         required: ['ids'],
         properties: {
           ids: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
+          ...DELETE_REASON_PROP,
         },
       },
       response: {
@@ -179,16 +191,18 @@ export default async function notificationRoutes(app: FastifyInstance) {
             count: { type: 'integer' },
           },
         },
+        ...errorResponses,
       },
     },
   }, async (req, reply) => {
+    const reason = requireDeleteReason((req.body as { reason?: unknown } | null)?.reason);
     // 2026-05-26 audit fix (PA-REAUTH-4): bulk delete is destructive +
     // irreversible. Reauth roles are configurable via the action-reauth
     // admin UI; default is SUPER_ADMIN only per BULK_DELETE_NOTIFICATIONS.
     const { ok } = await enforceReauth('BULK_DELETE_NOTIFICATIONS', req, reply);
     if (!ok) return;
     const { ids } = req.body as { ids: string[] };
-    return notificationService.bulkDelete(ids, buildContext(req));
+    return notificationService.bulkDelete(ids, buildContext(req), reason);
   });
 
   // PUT /api/notifications/:id/read — mark as read
@@ -256,7 +270,7 @@ export default async function notificationRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Notifications'],
       summary: 'Delete a notification',
-      description: 'Permanently delete a notification by its ID.',
+      description: 'Permanently delete a notification by its ID. Requires a reason (>= 5 characters) in the body or as `?reason=`.',
       params: {
         type: 'object',
         required: ['id'],
@@ -264,6 +278,7 @@ export default async function notificationRoutes(app: FastifyInstance) {
           id: { type: 'string', format: 'uuid', description: 'Notification ID' },
         },
       },
+      querystring: { type: 'object', properties: { ...DELETE_REASON_PROP } },
       response: {
         200: {
           type: 'object',
@@ -275,11 +290,12 @@ export default async function notificationRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    const reason = requireDeleteReason(reasonFromRequest(req));
     // 2026-05-26 audit fix (PA-REAUTH-4): single delete uses the same
     // DELETE_NOTIFICATION reauth key — same per-row blast radius as bulk.
     const { ok } = await enforceReauth('DELETE_NOTIFICATION', req, reply);
     if (!ok) return;
     const { id } = req.params as { id: string };
-    return notificationService.delete(id, buildContext(req));
+    return notificationService.delete(id, buildContext(req), reason);
   });
 }

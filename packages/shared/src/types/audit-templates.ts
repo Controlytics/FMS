@@ -342,8 +342,11 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     // 2026-05-20: include the previous stage so operators can audit
     // movement direction (advance vs. rewind on bypass). Genesis transitions
     // out of a null fromState render the "from" half as "(start)".
-    template: 'Filter "{targetName}" advanced from "{fromStage}" to "{stage}" by {actor}',
-    placeholders: ['actor', 'targetName', 'fromStage', 'stage'],
+    // 2026-12-01 (remarks mandatory): the operator's stage remarks are on the
+    // row's reason column. A row with none (before that date, or an offline
+    // replay exempt from the rule) drops the whole "— remarks" clause.
+    template: 'Filter "{targetName}" advanced from "{fromStage}" to "{stage}" by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'fromStage', 'stage', 'reason'],
   },
   // Checklist profile questions — {targetName} is the owning profile's name,
   // since the question row itself has no name an inspector would recognise.
@@ -381,8 +384,8 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   BYPASS_DEVIATION: {
     label: 'Stage Bypassed (Deviation)',
     category: 'Filter Operations',
-    template: 'Stage "{stage}" bypassed for filter "{targetName}" by {actor} — deviation recorded',
-    placeholders: ['actor', 'targetName', 'stage'],
+    template: 'Stage "{stage}" bypassed for filter "{targetName}" by {actor} — deviation recorded; justification: "{reason}"',
+    placeholders: ['actor', 'targetName', 'stage', 'reason'],
   },
   CYCLE_TERMINATED: {
     label: 'Cleaning Cycle Terminated',
@@ -393,14 +396,14 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   STAGE_APPROVAL_APPROVED: {
     label: 'Cleaning Stage Approved (Interlock)',
     category: 'Filter Operations',
-    template: 'Cleaning stage "{stageKey}" approved for filter "{filterName}" by {actor}',
-    placeholders: ['actor', 'stageKey', 'filterName'],
+    template: 'Cleaning stage "{stageKey}" approved for filter "{filterName}" by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'stageKey', 'filterName', 'reason'],
   },
   STAGE_APPROVAL_REJECTED: {
     label: 'Cleaning Stage Rejected (Interlock)',
     category: 'Filter Operations',
-    template: 'Cleaning stage "{stageKey}" rejected for filter "{filterName}" by {actor} — restart from "{rejectToStateKey}"',
-    placeholders: ['actor', 'stageKey', 'filterName', 'rejectToStateKey'],
+    template: 'Cleaning stage "{stageKey}" rejected for filter "{filterName}" by {actor} — restart from "{rejectToStateKey}"; reason: "{reason}"',
+    placeholders: ['actor', 'stageKey', 'filterName', 'rejectToStateKey', 'reason'],
   },
   STAGE_APPROVAL_SUPERSEDED: {
     label: 'Cleaning Stage Approval Superseded (Closed Undecided)',
@@ -504,8 +507,8 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   PM_SCHEDULE_DELETED: {
     label: 'PM Schedule Deleted',
     category: 'PM Schedules',
-    template: 'PM schedule deleted for "{targetName}" by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'PM schedule deleted for "{targetName}" by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
 
   // Admin Requests
@@ -652,38 +655,38 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   PM_SCHEDULE_APPROVED: {
     label: 'PM Schedule Approved',
     category: 'PM Schedules',
-    template: 'PM schedule "{targetName}" approved by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'PM schedule "{targetName}" approved by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   PM_SCHEDULE_REJECTED: {
     label: 'PM Schedule Rejected',
     category: 'PM Schedules',
-    template: 'PM schedule "{targetName}" rejected by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'PM schedule "{targetName}" rejected by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   PM_SCHEDULE_REVIEWED: {
     label: 'PM Schedule Reviewed',
     category: 'PM Schedules',
-    template: 'PM schedule "{targetName}" reviewed by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'PM schedule "{targetName}" reviewed by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   PM_SCHEDULE_REVIEW_MODIFIED: {
     label: 'PM Schedule Revised in Review',
     category: 'PM Schedules',
-    template: 'PM schedule "{targetName}" modified during review by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'PM schedule "{targetName}" modified during review by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   PM_SCHEDULE_EDIT_REQUESTED: {
     label: 'PM Schedule Edit Requested',
     category: 'PM Schedules',
-    template: 'Edit requested for PM schedule "{targetName}" by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Edit requested for PM schedule "{targetName}" by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   PM_SCHEDULE_RESUBMITTED: {
     label: 'PM Schedule Resubmitted',
     category: 'PM Schedules',
-    template: 'PM schedule "{targetName}" resubmitted by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'PM schedule "{targetName}" resubmitted by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   PM_SCHEDULE_IMPORTED: {
     label: 'PM Schedule Imported',
@@ -725,14 +728,14 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   FILTER_REPLACED: {
     label: 'Filter Replaced',
     category: 'Filter Management',
-    template: 'Filter "{oldFilterName}" replaced with "{newFilterName}" by {actor}',
-    placeholders: ['actor', 'oldFilterName', 'newFilterName'],
+    template: 'Filter "{oldFilterName}" replaced with "{newFilterName}" by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'oldFilterName', 'newFilterName', 'reason'],
   },
   FILTER_RETIRED: {
     label: 'Filter Retired',
     category: 'Filter Management',
-    template: 'Filter "{targetName}" retired by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Filter "{targetName}" retired by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   // Filter creation workflow (2026-09-04). One row per FILTER, not per batch —
   // an inspector asks who approved THIS filter, and a batch-level row cannot
@@ -740,14 +743,14 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   FILTER_REVIEWED: {
     label: 'Filter Reviewed',
     category: 'Filter Management',
-    template: 'New filter "{targetName}" reviewed by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'New filter "{targetName}" reviewed by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   FILTER_APPROVED: {
     label: 'Filter Approved',
     category: 'Filter Management',
-    template: 'New filter "{targetName}" approved for use by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'New filter "{targetName}" approved for use by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   FILTER_REJECTED: {
     label: 'Filter Rejected',
@@ -758,8 +761,8 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   FILTER_RESUBMITTED: {
     label: 'Filter Resubmitted',
     category: 'Filter Management',
-    template: 'Rejected filter "{targetName}" corrected and resubmitted by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Rejected filter "{targetName}" corrected and resubmitted by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   BULK_FILTER_UPLOAD: {
     label: 'Filters Bulk Uploaded',
@@ -770,22 +773,22 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   BLOCK_CHANGE_REQUESTED: {
     label: 'Block Change Requested',
     category: 'Filter Management',
-    template: 'Block change requested for filter "{targetName}" by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Block change requested for filter "{targetName}" by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   // Audit 2026-09-24: emitted by block-change.service.ts but never templated,
   // so the Audit Trail rendered the raw action key + a UUID.
   BLOCK_CHANGE_APPROVED: {
     label: 'Block Change Approved',
     category: 'Filter Management',
-    template: 'Block change for filter "{targetName}" approved by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Block change for filter "{targetName}" approved by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   BLOCK_CHANGE_REJECTED: {
     label: 'Block Change Rejected',
     category: 'Filter Management',
-    template: 'Block change for filter "{targetName}" rejected by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Block change for filter "{targetName}" rejected by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   REPLACEMENT_SCHEDULE_UPLOADED: {
     label: 'Replacement Schedule Uploaded',
@@ -796,32 +799,32 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   REPLACEMENT_SCHEDULE_APPROVED: {
     label: 'Replacement Schedule Approved',
     category: 'Filter Management',
-    template: 'Replacement schedule "{targetName}" approved by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Replacement schedule "{targetName}" approved by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   REPLACEMENT_SCHEDULE_REJECTED: {
     label: 'Replacement Schedule Rejected',
     category: 'Filter Management',
-    template: 'Replacement schedule "{targetName}" rejected by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Replacement schedule "{targetName}" rejected by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   REPLACEMENT_SCHEDULE_REVIEWED: {
     label: 'Replacement Schedule Reviewed',
     category: 'Filter Management',
-    template: 'Replacement schedule "{targetName}" reviewed by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Replacement schedule "{targetName}" reviewed by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   REPLACEMENT_SCHEDULE_REVIEW_MODIFIED: {
     label: 'Replacement Schedule Revised in Review',
     category: 'Filter Management',
-    template: 'Replacement schedule "{targetName}" modified during review by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Replacement schedule "{targetName}" modified during review by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   REPLACEMENT_SCHEDULE_RESUBMITTED: {
     label: 'Replacement Schedule Resubmitted',
     category: 'Filter Management',
-    template: 'Replacement schedule "{targetName}" resubmitted by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Replacement schedule "{targetName}" resubmitted by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
 
   // Data & Approvals
@@ -834,28 +837,28 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   REPORT_REVIEW_SUBMITTED: {
     label: 'Report Sent for Review',
     category: 'Data & Approvals',
-    template: 'Report "{targetName}" sent for review by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Report "{targetName}" sent for review by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   // Audit 2026-09-24: the other three report-review outcomes were emitted
   // (report-reviews/service.ts) but untemplated.
   REPORT_REVIEW_REVIEWED: {
     label: 'Report Reviewed',
     category: 'Data & Approvals',
-    template: 'Report "{targetName}" reviewed and sent for approval by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Report "{targetName}" reviewed and sent for approval by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   REPORT_REVIEW_APPROVED: {
     label: 'Report Approved',
     category: 'Data & Approvals',
-    template: 'Report "{targetName}" approved by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Report "{targetName}" approved by {actor} — remarks: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
   REPORT_REVIEW_REJECTED: {
     label: 'Report Rejected',
     category: 'Data & Approvals',
-    template: 'Report "{targetName}" rejected by {actor}',
-    placeholders: ['actor', 'targetName'],
+    template: 'Report "{targetName}" rejected by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
   },
 
   // User Management

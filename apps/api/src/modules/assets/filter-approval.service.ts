@@ -22,6 +22,9 @@ import { getFilterWorkflowConfig, assertPmRole, initialApprovalStatus, filterRev
 import { superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
 import { mintFilterQnns, filterSubmissionNote } from './filter-qnn.js';
 import { qnnReason } from '../pm-schedules/qnn-message.js';
+import { requireRemark } from '../../lib/remarks.js';
+import { filterService } from './services/filter.service.js';
+import type { FilterEditFields } from './filter-edit-fields.js';
 
 /** Filters in the workflow, for the Filters page's review actions. */
 export async function listPendingFilters(_ctx: RequestContext, status?: string) {
@@ -116,18 +119,18 @@ async function auditEach(rows: { id: string; name: string }[], ctx: RequestConte
 /**
  * Approval/decision flows require remarks (CLAUDE.md): a review or an approval
  * says why as much as a rejection does (2026-10-22; both used to be optional).
- * The routes refuse a blank one BEFORE the re-auth gate (400 VALIDATION, see
- * `hasDecisionRemarks` / `DECISION_REMARKS_MESSAGE`); this is the same rule for
- * any other caller of the service.
+ * THE remarks rule since 2026-12-01 (`@digilog/shared` remarks.ts): at least 3
+ * characters once trimmed, at most 2000. This file used to accept a single
+ * character, which the web dialogs sent and every other decision refused.
+ * The routes refuse a short one BEFORE the re-auth gate (400 REMARKS_REQUIRED,
+ * `requireRemark`); each decision below runs the same rule again for any other
+ * caller of the service.
  */
-export const DECISION_REMARKS_MESSAGE = 'Remarks are required to review, approve or reject filters.';
-export function hasDecisionRemarks(remarks: unknown): remarks is string {
-  return typeof remarks === 'string' && remarks.trim().length > 0;
-}
-function requireDecisionRemarks(remarks: unknown): string {
-  if (!hasDecisionRemarks(remarks)) throw new AppError(400, 'REMARKS_REQUIRED', DECISION_REMARKS_MESSAGE);
-  return remarks.trim();
-}
+export { DECISION_REMARKS_MESSAGE, hasDecisionRemarks } from '../../lib/decision-remarks.js';
+const requireDecisionRemarks = (remarks: unknown) => requireRemark(remarks, { label: 'Remarks' });
+const requireRejectionReason = (remarks: unknown) => requireRemark(remarks, { label: 'Rejection reason' });
+/** Resubmitting is an operational action: a reason of at least 3 characters (2026-12-01, D2). */
+export const requireResubmitReason = (reason: unknown) => requireRemark(reason, { label: 'Reason for resubmitting' });
 
 /**
  * D03-09 / F-42 (2026-10-22): every refusal a decision can give, with no write.
@@ -204,7 +207,7 @@ export async function approveFilters(ctx: RequestContext, filterIds: string[], r
  * corrects that same row (see resubmitFilter). Its name therefore stays taken.
  */
 export async function assertCanReject(ctx: RequestContext, filterIds: string[], remarks: string) {
-  if (!remarks?.trim()) throw new AppError(400, 'REASON_REQUIRED', 'A rejection reason is required');
+  const why = requireRejectionReason(remarks);
   const cfg = await getFilterWorkflowConfig();
   const rows = await loadInState(filterIds, ['PENDING_REVIEW', 'PENDING_APPROVAL'], 'reject');
   if (ctx.userRole !== 'SUPER_ADMIN') {
@@ -216,24 +219,24 @@ export async function assertCanReject(ctx: RequestContext, filterIds: string[], 
     }
   }
   assertNotOwnFilter(ctx, rows, 'reject');
-  return rows;
+  return { why, rows };
 }
 
 export async function rejectFilters(ctx: RequestContext, filterIds: string[], remarks: string) {
-  const rows = await assertCanReject(ctx, filterIds, remarks);
+  const { why, rows } = await assertCanReject(ctx, filterIds, remarks);
 
   await prisma.assetInstance.updateMany({
     where: { id: { in: filterIds } },
     data: {
       approvalStatus: 'REJECTED',
       rejectedBy: ctx.userSub ?? null, rejectedByName: ctx.userId ?? null,
-      rejectedAt: new Date(), rejectionRemarks: remarks.trim(),
+      rejectedAt: new Date(), rejectionRemarks: why,
     },
   });
-  await auditEach(rows, ctx, 'FILTER_REJECTED', { rejectionRemarks: remarks.trim() }, remarks.trim());
+  await auditEach(rows, ctx, 'FILTER_REJECTED', { rejectionRemarks: why }, why);
   // The step each filter was rejected at, from the status it had (rows were read before the update).
   const stepOf = new Map(rows.map((r) => [r.id, r.approvalStatus === 'PENDING_REVIEW' ? 'review' : 'approval']));
-  const qnns = await mintFilterQnns('REJECT', rows, ctx, (f) => `rejected at ${stepOf.get(f.id)}.${qnnReason(remarks)}`);
+  const qnns = await mintFilterQnns('REJECT', rows, ctx, (f) => `rejected at ${stepOf.get(f.id)}.${qnnReason(why)}`);
   return { rejected: rows.length, filters: rows.map(r => r.name), qnns };
 }
 
@@ -242,37 +245,73 @@ export async function rejectFilters(ctx: RequestContext, filterIds: string[], re
  * it back at the start, exactly as PM's resubmitEntry does — a rejection you can
  * only resubmit unchanged would be a dead end.
  *
- * Corrected VALUES are applied by the normal filter-update endpoint before this
- * is called; this moves the state. Keeping the two apart means resubmit cannot
- * become a second, unvalidated write path into the filter's fields.
+ * Edit-and-resubmit in ONE step (operator 2026-12-01): the request may carry the
+ * corrected values — the fields of the FILTER_EDIT dialog (name, set, field
+ * options, last-cleaning date). They go through filterService.prepareUpdate /
+ * applyUpdateTx, the SAME validation and write as PUT /api/hierarchy/filters/:id
+ * (never a second write path), and are applied in the SAME transaction as the
+ * REJECTED → PENDING_REVIEW flip, under the resubmit's one signature. Values
+ * equal to the stored ones are no change; a resubmit with none still works.
  */
-export async function assertCanResubmit(ctx: RequestContext, filterId: string) {
+export async function assertCanResubmit(ctx: RequestContext, filterId: string, reason: unknown, fields?: FilterEditFields) {
+  // The reason first (2026-12-01, D2): it is the cheapest check, and the request
+  // used to carry no reason at all, so the FILTER_RESUBMITTED row said nothing.
+  const why = requireResubmitReason(reason);
   const rows = await loadInState([filterId], ['REJECTED'], 're-submit');
   const cfg = await getFilterWorkflowConfig();
   assertPmRole(ctx.userRole, cfg.uploadRole, 're-submit', 'filters');
-  return { rows, cfg };
+  // The corrections: name, duplicate name, retired / deactivated filter, field
+  // values — refused here, before the signature (D03-09).
+  const edit = fields ? await filterService.prepareUpdate(filterId, fields) : null;
+  return { why, rows, cfg, edit };
 }
 
-export async function resubmitFilter(ctx: RequestContext, filterId: string) {
-  const { rows, cfg } = await assertCanResubmit(ctx, filterId);
+export async function resubmitFilter(ctx: RequestContext, filterId: string, reason: unknown, fields?: FilterEditFields) {
+  const { why, rows, cfg, edit } = await assertCanResubmit(ctx, filterId, reason, fields);
+  const changedFields = edit?.changedFields ?? [];
   // A Super Admin's own re-submission is not held for review (2026-10-24): it goes
   // straight to APPROVED, recorded FILTER_REVIEW; everyone else back to review.
   const reviewSkipped = filterReviewSkippedBySuperAdmin(cfg, ctx);
   const nextStatus = reviewSkipped ? initialApprovalStatus(cfg, ctx) : 'PENDING_REVIEW';
+  const name = (changedFields.includes('name') && edit?.name) || rows[0].name;
 
-  await prisma.assetInstance.update({
-    where: { id: filterId },
-    data: {
-      approvalStatus: nextStatus,
-      submittedBy: ctx.userSub ?? null, submittedByName: ctx.userId ?? null, submittedAt: new Date(),
-      reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
-      approvedBy: null, approvedByName: null, approvedAt: null, approvalRemarks: null,
-      rejectedBy: null, rejectedByName: null, rejectedAt: null, rejectionRemarks: null,
-    },
+  // ONE transaction: the corrections (and their ASSET_UPDATED row, reason = the
+  // typed reason), the status flip and the FILTER_RESUBMITTED row. Any refusal
+  // rolls back the corrections with it.
+  await prisma.$transaction(async (tx) => {
+    if (edit && changedFields.length > 0) {
+      await filterService.applyUpdateTx(tx, filterId, edit, ctx, { reason: why });
+    }
+    // Still REJECTED? A decision taken between the checks above and this write
+    // (another tab, a reviewer) must not be overwritten.
+    const flipped = await tx.assetInstance.updateMany({
+      where: { id: filterId, approvalStatus: 'REJECTED' },
+      data: {
+        approvalStatus: nextStatus,
+        submittedBy: ctx.userSub ?? null, submittedByName: ctx.userId ?? null, submittedAt: new Date(),
+        reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
+        approvedBy: null, approvedByName: null, approvedAt: null, approvalRemarks: null,
+        rejectedBy: null, rejectedByName: null, rejectedAt: null, rejectionRemarks: null,
+      },
+    });
+    if (flipped.count !== 1) {
+      throw new AppError(409, 'INVALID_STATUS', `Cannot re-submit: "${rows[0].name}" is no longer REJECTED.`);
+    }
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole,
+      action: 'FILTER_RESUBMITTED', targetType: 'asset_instance', targetId: filterId,
+      afterValue: {
+        filterName: name, resubmitReason: why,
+        ...(changedFields.length > 0 ? { changedFields } : {}),
+        ...superAdminExemptionFields(reviewSkipped ? ['FILTER_REVIEW'] : []),
+      },
+      reason: why,
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    }, tx);
   });
-  await auditEach(rows, ctx, 'FILTER_RESUBMITTED', superAdminExemptionFields(reviewSkipped ? ['FILTER_REVIEW'] : []));
-  const [qnn] = await mintFilterQnns('RESUBMIT', rows, ctx, filterSubmissionNote('resubmitted', nextStatus));
-  return { resubmitted: rows[0].name, approvalStatus: nextStatus, qnn };
+  // The QNN is a notification, not the record: minted after the commit, as before.
+  const [qnn] = await mintFilterQnns('RESUBMIT', [{ ...rows[0], name }], ctx, filterSubmissionNote('resubmitted', nextStatus));
+  return { resubmitted: name, approvalStatus: nextStatus, qnn, changedFields };
 }
 
 /** Counts for the Filters page badges. */

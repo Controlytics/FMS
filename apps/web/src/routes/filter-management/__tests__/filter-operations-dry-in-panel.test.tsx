@@ -69,6 +69,8 @@ async function openPanel(mode: 'POPUP' | 'INTERLOCK' | 'NONE', final: boolean) {
   await waitFor(() => expect(api.calls('GET', '/api/config/ahu-completion-process/current').length).toBeGreaterThan(0));
   fireEvent.click(await screen.findByRole('button', { name: /North/ }));
   await screen.findByText(/No reading to take/);
+  // The panel's remark is mandatory (2026-12-01): typed before Submit, as an operator must.
+  fireEvent.change(await screen.findByTestId('drying-remarks'), { target: { value: 'Dryer cycle done' } });
   await waitFor(() => expect(screen.getByRole('button', { name: /^Submit \(1\)/ })).toBeEnabled());
   return api;
 }

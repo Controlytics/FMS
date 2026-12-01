@@ -52,7 +52,7 @@ describe('CSV (ZIP) importer', () => {
       'users.csv': users,
       'roles.csv': 'id,name',          // header only → empty table
       'README.txt': 'ignored',         // not a .csv
-    }), saCtx);
+    }), saCtx, { reason: 'Unit test restore reason' });
 
     const b = parsed();
     expect(Object.keys(b.data).sort()).toEqual(['roles', 'users']);
@@ -86,7 +86,7 @@ describe('CSV (ZIP) importer', () => {
   it('keeps a quoted multi-line cell (LF and CRLF) in one row', async () => {
     await restore(zip({
       'help_articles.csv': 'id,content,title\r\n1,"line one\nline two",T\r\n2,"a\r\nb, ""c""",U\n',
-    }), saCtx);
+    }), saCtx, { reason: 'Unit test restore reason' });
     // help_articles.id is a uuid column, so its cells stay text (D-DB-3, 2026-10-22:
     // cells are typed by the live column, not guessed from the text).
     expect(parsed().data.help_articles).toEqual([
@@ -100,7 +100,7 @@ describe('CSV (ZIP) importer', () => {
       { id: 'r1', content: 'para one\n\npara two', note: 'has, comma', quote: 'say "hi"', blank: null },
       { id: 'r2', content: 'single', note: '', quote: 'x', blank: null },
     ];
-    await restore(zip({ 'help_articles.csv': generateCsv(rows) }), saCtx);
+    await restore(zip({ 'help_articles.csv': generateCsv(rows) }), saCtx, { reason: 'Unit test restore reason' });
     expect(parsed().data.help_articles).toEqual([
       { id: 'r1', content: 'para one\n\npara two', note: 'has, comma', quote: 'say "hi"', blank: null },
       // An empty string comes back as an empty string, not NULL (D-DB-4, 2026-10-22).
@@ -121,7 +121,7 @@ describe('CSV (ZIP) importer', () => {
       // still safe to open in a spreadsheet: no cell starts with a trigger
       expect(line.split(',')[1].replace(/^"/, '')).not.toMatch(/^[=+\-@\t\r]/);
     }
-    await restore(zip({ 'help_articles.csv': csv }), saCtx);
+    await restore(zip({ 'help_articles.csv': csv }), saCtx, { reason: 'Unit test restore reason' });
     expect(parsed().data.help_articles.map((r: any) => r.text)).toEqual(values);
   });
 
@@ -129,7 +129,7 @@ describe('CSV (ZIP) importer', () => {
   // threw an uncoded AdmZip error, which both routes reported as a 500.
   it('a malformed ZIP is a coded INVALID_ZIP client error on restore and validate', async () => {
     const bad = Buffer.from('PK\x03\x04 not really a zip archive');
-    await expect(restore(bad, saCtx)).rejects.toMatchObject({ code: 'INVALID_ZIP', message: expect.stringMatching(/not a valid ZIP archive/) });
+    await expect(restore(bad, saCtx, { reason: 'Unit test restore reason' })).rejects.toMatchObject({ code: 'INVALID_ZIP', message: expect.stringMatching(/not a valid ZIP archive/) });
     await expect(validate(bad)).rejects.toMatchObject({ code: 'INVALID_ZIP' });
     expect(mockRestoreFromBackup).not.toHaveBeenCalled();
   });
@@ -140,24 +140,24 @@ describe('CSV (ZIP) importer', () => {
     const local = buf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
     const dataStart = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     for (let i = 0; i < 16; i++) buf[dataStart + 4 + i] ^= 0xff;
-    await expect(restore(buf, saCtx)).rejects.toMatchObject({ code: 'INVALID_ZIP' });
+    await expect(restore(buf, saCtx, { reason: 'Unit test restore reason' })).rejects.toMatchObject({ code: 'INVALID_ZIP' });
     expect(mockRestoreFromBackup).not.toHaveBeenCalled();
   });
 
   it('falls back to default metadata when _metadata.json is corrupt or absent', async () => {
     const before = Date.now();
-    await restore(zip({ '_metadata.json': '{ not json', 'users.csv': 'id\nu1' }), saCtx);
+    await restore(zip({ '_metadata.json': '{ not json', 'users.csv': 'id\nu1' }), saCtx, { reason: 'Unit test restore reason' });
     expect(parsed().metadata.generatedBy).toBe('unknown');
     expect(Date.parse(parsed().metadata.timestamp)).toBeGreaterThanOrEqual(before - 1000);
-    await restore(zip({ 'users.csv': 'id\nu9' }), saCtx);
+    await restore(zip({ 'users.csv': 'id\nu9' }), saCtx, { reason: 'Unit test restore reason' });
     expect(parsed().metadata.generatedBy).toBe('unknown');
     expect(parsed().data.users).toEqual([{ id: 'u9' }]);
-    await restore(zip({ '_metadata.json': JSON.stringify({}), 'users.csv': 'id\nu8' }), saCtx);
+    await restore(zip({ '_metadata.json': JSON.stringify({}), 'users.csv': 'id\nu8' }), saCtx, { reason: 'Unit test restore reason' });
     expect(parsed().metadata.generatedBy).toBe('unknown');
   });
 
   it('force=true reaches the repository and is recorded on the BACKUP_RESTORED row as a bypass', async () => {
-    await restore(zip({ 'users.csv': 'id\nu1' }), saCtx, { force: true });
+    await restore(zip({ 'users.csv': 'id\nu1' }), saCtx, { force: true, reason: 'Unit test restore reason' });
     expect(mockRestoreFromBackup.mock.calls.at(-1)![1]).toEqual({ force: true });
     expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
       action: 'BACKUP_RESTORED',
@@ -167,7 +167,7 @@ describe('CSV (ZIP) importer', () => {
   });
 
   it('a CSV file is Super-Admin-only (no server signature to check)', async () => {
-    await expect(restore(zip({ 'users.csv': 'id\nu1' }), adminCtx)).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
+    await expect(restore(zip({ 'users.csv': 'id\nu1' }), adminCtx, { reason: 'Unit test restore reason' })).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
     expect(mockRestoreFromBackup).not.toHaveBeenCalled();
   });
 
@@ -192,7 +192,7 @@ describe('SQL importer — scalar forms', () => {
       `INSERT INTO "t" ("a") VALUES (42);`,
     ].join('\n');
     const before = Date.now();
-    await restore(Buffer.from(sql), saCtx);
+    await restore(Buffer.from(sql), saCtx, { reason: 'Unit test restore reason' });
     const b = parsed();
     expect(b.data.t[0]).toEqual({
       a: null, b: true, c: false, d: -12.5, e: "it's", f: { k: [1, 2] }, g: '{not json', h: ['A', null, 'x"y'], i: 'BAREWORD',
@@ -222,7 +222,7 @@ describe('SQL importer — scalar forms', () => {
       '-- Restore the trigger state captured at the top of this script.',
       'COMMIT;',
     ].join('\n');
-    await restore(Buffer.from(sql), saCtx);
+    await restore(Buffer.from(sql), saCtx, { reason: 'Unit test restore reason' });
     const rows = parsed().data.asset_instances;
     expect(rows.find((r: any) => r.id === 'c1').parent_id).toBe('p1');
     expect(rows.find((r: any) => r.id === 'p1').parent_id).toBeNull();
@@ -239,12 +239,12 @@ describe('SQL importer — scalar forms', () => {
       `UPDATE "asset_instances" SET "parent_id" = 'a' WHERE "id" = 'ghost';`,
       `UPDATE "other_table" SET "parent_id" = 'a' WHERE "id" = 'a';`,
     ].join('\n');
-    await restore(Buffer.from(sql), saCtx);
+    await restore(Buffer.from(sql), saCtx, { reason: 'Unit test restore reason' });
     expect(parsed().data).toEqual({ asset_instances: [{ id: 'a', parent_id: null }] });
   });
 
   it('a row with fewer values than columns fills the rest with null', async () => {
-    await restore(Buffer.from(`-- DigiLog Database Backup\nINSERT INTO "t" ("a", "b") VALUES ('only');`), saCtx);
+    await restore(Buffer.from(`-- DigiLog Database Backup\nINSERT INTO "t" ("a", "b") VALUES ('only');`), saCtx, { reason: 'Unit test restore reason' });
     expect(parsed().data.t).toEqual([{ a: 'only', b: null }]);
   });
 });

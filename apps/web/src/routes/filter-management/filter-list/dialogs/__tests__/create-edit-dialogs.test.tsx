@@ -210,10 +210,13 @@ describe('EditFilterDialog', () => {
     onAhuTypeChange: noop, onFilterTypeChange: noop, onMicronSizeChange: noop, onFilterSizeChange: noop, onLastCleaningChange: noop,
   };
 
-  function Plain({ onSubmit = vi.fn(), onClose = vi.fn(), filterSet = 'A' as 'A' | 'B' | '' }) {
+  function Plain({ onSubmit = vi.fn(), onClose = vi.fn(), filterSet = 'A' as 'A' | 'B' | '', initialReason = 'label misprinted' }) {
     const [name, setName] = useState('FLT-001');
     const [set, setSet] = useState(filterSet);
-    return <EditFilterDialog {...base} name={name} filterSet={set} onNameChange={setName} onFilterSetChange={setSet} onClose={onClose} onSubmit={onSubmit} />;
+    // 2026-12-01 (D2): the FILTER_EDIT dialog has its own mandatory reason (>= 5).
+    const [reason, setReason] = useState(initialReason);
+    return <EditFilterDialog {...base} name={name} filterSet={set} onNameChange={setName} onFilterSetChange={setSet} onClose={onClose} onSubmit={onSubmit}
+      reason={reason} onReasonChange={setReason} />;
   }
 
   it('FILTER_EDIT dialog (no superAdmin): name, set and field details only', () => {
@@ -224,7 +227,8 @@ describe('EditFilterDialog', () => {
     expect(screen.queryByRole('button', { name: 'None' })).toBeNull();
     expect(screen.queryByText('Status')).toBeNull();
     expect(screen.queryByText('RFID tag')).toBeNull();
-    expect(screen.queryByText(/Reason for this change/)).toBeNull();
+    // its own reason box (one, not the Super Admin one)
+    expect(screen.getAllByText(/Reason for this change/)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
     expect(screen.getByRole('button', { name: 'Set B' }).className).toContain('bg-amber-500');
     const save = screen.getByRole('button', { name: 'Save Changes' });
@@ -234,6 +238,23 @@ describe('EditFilterDialog', () => {
     fireEvent.change(nameInput, { target: { value: ' ' } });
     expect(save).toBeDisabled();
     fireEvent.change(nameInput, { target: { value: 'FLT-001A' } });
+    fireEvent.click(save);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('FILTER_EDIT dialog: Save waits for a reason of at least 5 characters once trimmed (2026-12-01)', () => {
+    const onSubmit = vi.fn();
+    render(<Plain onSubmit={onSubmit} initialReason="" />);
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    const box = screen.getByLabelText(/Reason for this change/);
+    expect(box).toHaveAttribute('aria-required', 'true');
+    expect(save).toBeDisabled();
+    fireEvent.change(box, { target: { value: '      ' } });
+    expect(save).toBeDisabled();
+    fireEvent.change(box, { target: { value: ' typo ' } });
+    expect(save).toBeDisabled();
+    fireEvent.change(box, { target: { value: 'typo fix' } });
+    expect(save).toBeEnabled();
     fireEvent.click(save);
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
@@ -325,5 +346,62 @@ describe('EditFilterDialog', () => {
     expect(screen.queryByRole('option', { name: '-- select AHU --' })).toBeNull();
     fireEvent.change(screen.getByPlaceholderText(/At least 5 characters/), { target: { value: 'Long enough' } });
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+  });
+});
+
+// Operator 2026-12-01: a rejected filter is corrected and resubmitted in ONE
+// step — the Edit Filter form in resubmit mode, not a separate copy of it.
+describe('EditFilterDialog — resubmit mode', () => {
+  const rbase = {
+    error: '', submitting: false, fieldOptions: OPTS, ahuType: 'Supply', filterType: 'HEPA', micronSize: '0.3', filterSize: '610',
+    lastCleaning: { na: false, date: '2026-01-05' } as LastCleaningDateState,
+    onAhuTypeChange: vi.fn(), onFilterTypeChange: vi.fn(), onMicronSizeChange: vi.fn(), onFilterSizeChange: vi.fn(), onLastCleaningChange: vi.fn(),
+  };
+  function Resubmit({ onSubmit = vi.fn(), onClose = vi.fn(), submitting = false, withSa = false }) {
+    const [name, setName] = useState('FLT-009');
+    const [set, setSet] = useState<'A' | 'B' | ''>('A');
+    const [reason, setReason] = useState('');
+    const sa = withSa ? ({ reason: '', onReasonChange: vi.fn(), showHierarchy: true } as unknown as EditFilterSuperAdminProps) : undefined;
+    return <EditFilterDialog {...rbase} submitting={submitting} name={name} filterSet={set} onNameChange={setName} onFilterSetChange={setSet}
+      onClose={onClose} onSubmit={onSubmit} reason={reason} onReasonChange={setReason}
+      resubmit={{ rejectionRemarks: 'wrong micron size', rejectedByName: 'qa1' }} superAdmin={sa} />;
+  }
+
+  it('shows the rejection on top, the Edit Filter fields prefilled, and Save & resubmit gated by a 3-character reason', () => {
+    const onSubmit = vi.fn();
+    render(<Resubmit onSubmit={onSubmit} />);
+    const dlg = screen.getByRole('dialog', { name: 'Resubmit FLT-009' });
+    expect(within(dlg).getByRole('heading', { name: 'Resubmit Filter' })).toBeInTheDocument();
+    expect(within(dlg).getByTestId('resubmit-rejection')).toHaveTextContent('Rejected by qa1: “wrong micron size”');
+    // the same fields as Edit Filter
+    expect(within(dlg).getByDisplayValue('FLT-009')).toBeInTheDocument();
+    expect(within(dlg).getByRole('button', { name: 'Set B' })).toBeInTheDocument();
+    expect(within(dlg).getByDisplayValue('2026-01-05')).toBeInTheDocument();
+    const send = within(dlg).getByRole('button', { name: 'Save & resubmit' });
+    const reason = within(dlg).getByLabelText(/Reason for resubmitting/);
+    expect(reason).toHaveAttribute('aria-required', 'true');
+    expect(send).toBeDisabled();
+    fireEvent.change(reason, { target: { value: '    ' } });
+    expect(send).toBeDisabled();
+    fireEvent.change(reason, { target: { value: ' ok ' } });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute('title', 'Enter a reason of at least 3 characters');
+    fireEvent.change(reason, { target: { value: 'fix' } }); // 3 is enough here (a remark, not a change reason)
+    expect(send).toBeEnabled();
+    fireEvent.change(within(dlg).getByDisplayValue('FLT-009'), { target: { value: '  ' } });
+    expect(send).toBeDisabled(); // a name is still required
+    fireEvent.change(within(dlg).getByDisplayValue(''), { target: { value: 'FLT-009B' } });
+    fireEvent.click(send);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('never shows the Super Admin extension; while submitting it reads Resubmitting… and cannot be cancelled', () => {
+    const onClose = vi.fn();
+    render(<Resubmit withSa submitting onClose={onClose} />);
+    expect(screen.queryByText('RFID tag')).toBeNull();
+    expect(screen.queryByText('Status')).toBeNull();
+    expect(screen.getAllByText(/Reason for/)).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Resubmitting…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
   });
 });

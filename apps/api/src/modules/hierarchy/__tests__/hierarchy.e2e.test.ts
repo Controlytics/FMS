@@ -15,6 +15,8 @@ import { internalErrors } from '../../../e2e/test-helper.js';
 import { buildSliceApp, SliceOwner, runTag, PASSWORD, auditFor, type Caller } from '../../assets/__tests__/slice-support.js';
 
 const own = new SliceOwner(runTag('CVHY'));
+/** A filter edit / delete carries a reason since 2026-12-01 (D2); it is the audit reason. */
+const R = 'suite change reason';
 let app: FastifyInstance;
 let sa: { id: string; call: Caller };
 let hy: { id: string; username: string; call: Caller };
@@ -274,9 +276,9 @@ describe('hierarchy — filters (write)', () => {
   });
 
   it('update overlays sent fields, clears a field sent blank, sets Set B and audits; refuses unknown / retired / taken names', async () => {
-    const noPw = await hy.call('PUT', `/api/hierarchy/filters/${created}`, { body: { filterSet: 'B' } });
+    const noPw = await hy.call('PUT', `/api/hierarchy/filters/${created}`, { body: { reason: R, filterSet: 'B' } });
     expect(noPw.status).toBe(401);
-    const res = await hy.call('PUT', `/api/hierarchy/filters/${created}`, { pw: PASSWORD, body: { name: own.n('NEW-2'), ahuType: '', filterSet: 'B' } });
+    const res = await hy.call('PUT', `/api/hierarchy/filters/${created}`, { pw: PASSWORD, body: { reason: R, name: own.n('NEW-2'), ahuType: '', filterSet: 'B' } });
     expect(res.status).toBe(200);
     expect(res.body.data.name).toBe(own.n('NEW-2'));
     expect(res.body.data.attributes).toEqual({ filterSize: '610×610×292mm', lastCleaningDate: '2026-02-01' });
@@ -284,35 +286,36 @@ describe('hierarchy — filters (write)', () => {
     const [audit] = await auditFor(created, 'ASSET_UPDATED');
     expect(audit.beforeValue).toMatchObject({ name: own.n('NEW'), filterSet: 'SET_A' });
     expect(audit.afterValue).toMatchObject({ name: own.n('NEW-2'), filterSet: 'SET_B', attributes: { filterSize: '610×610×292mm', lastCleaningDate: '2026-02-01' } });
+    expect(audit.reason).toBe(R);
 
-    const unknown = await sa.call('PUT', `/api/hierarchy/filters/${randomUUID()}`, { body: { name: 'x' } });
+    const unknown = await sa.call('PUT', `/api/hierarchy/filters/${randomUUID()}`, { body: { reason: R, name: 'x' } });
     expect(unknown.status).toBe(404);
     expect(unknown.body).toMatchObject({ error: 'NOT_FOUND', message: 'Filter not found' });
-    const retired = await sa.call('PUT', `/api/hierarchy/filters/${f4Dead}`, { body: { name: own.n('ZZ') } });
+    const retired = await sa.call('PUT', `/api/hierarchy/filters/${f4Dead}`, { body: { reason: R, name: own.n('ZZ') } });
     expect(retired.status).toBe(409);
     expect(retired.body.error).toBe('FILTER_INACTIVE');
-    const taken = await sa.call('PUT', `/api/hierarchy/filters/${created}`, { body: { name: own.n('F3') } });
+    const taken = await sa.call('PUT', `/api/hierarchy/filters/${created}`, { body: { reason: R, name: own.n('F3') } });
     expect(taken.status).toBe(400);
     expect(taken.body.message).toBe(`A filter with the name "${own.n('F3')}" already exists`);
-    const blank = await sa.call('PUT', `/api/hierarchy/filters/${created}`, { body: { name: '  ' } });
+    const blank = await sa.call('PUT', `/api/hierarchy/filters/${created}`, { body: { reason: R, name: '  ' } });
     expect(blank.body.message).toBe('Filter Name is required');
-    const badField = await sa.call('PUT', `/api/hierarchy/filters/${created}`, { body: { lastCleaningDate: 'yesterday' } });
+    const badField = await sa.call('PUT', `/api/hierarchy/filters/${created}`, { body: { reason: R, lastCleaningDate: 'yesterday' } });
     expect(badField.status).toBe(400);
   });
 
   it('delete refuses while the filter is mid-cycle, ignores a stale pointer at a finished cycle, and cascades the RFID tag with audit rows', async () => {
     const live = await own.cycle(created, cpId);
     await prisma.filterDetails.update({ where: { assetInstanceId: created }, data: { currentCycleId: live } });
-    const blocked = await sa.call('DELETE', `/api/hierarchy/filters/${created}`, { pw: PASSWORD });
+    const blocked = await sa.call('DELETE', `/api/hierarchy/filters/${created}`, { pw: PASSWORD, body: { reason: R } });
     expect(blocked.status).toBe(409);
     expect(blocked.body.error).toBe('FILTER_CYCLE_IN_PROGRESS');
     expect(blocked.body.message).toContain(own.n('NEW-2'));
     await prisma.cleaningCycle.update({ where: { id: live }, data: { status: 'COMPLETED', completedAt: new Date() } });
 
     const tag = await prisma.assetIdentifier.create({ data: { assetId: created, identifierType: 'RFID', identifierValue: own.n('TAG-1') } });
-    const noPw = await hy.call('DELETE', `/api/hierarchy/filters/${created}`);
+    const noPw = await hy.call('DELETE', `/api/hierarchy/filters/${created}?reason=${encodeURIComponent(R)}`);
     expect(noPw.status).toBe(401);
-    const res = await hy.call('DELETE', `/api/hierarchy/filters/${created}`, { pw: PASSWORD });
+    const res = await hy.call('DELETE', `/api/hierarchy/filters/${created}`, { pw: PASSWORD, body: { reason: R } });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true });
     expect((await prisma.filter.findUnique({ where: { id: created } }))!.isActive).toBe(false);
@@ -320,17 +323,18 @@ describe('hierarchy — filters (write)', () => {
     expect(await prisma.assetIdentifier.count({ where: { id: tag.id } })).toBe(0);
     const [identAudit] = await auditFor(tag.id, 'ASSET_IDENTIFIER_DELETED');
     expect(identAudit.beforeValue).toEqual({ assetId: created, identifierType: 'RFID', identifierValue: own.n('TAG-1'), filterName: own.n('NEW-2') });
-    expect(identAudit.reason).toBe(`Cascade: Filter "${own.n('NEW-2')}" deleted`);
+    expect(identAudit.reason).toBe(`${R} — Cascade: Filter "${own.n('NEW-2')}" deleted`);
     const [del] = await auditFor(created, 'ASSET_DELETED');
     expect(del.afterValue).toEqual({ isActive: false, templateKind: 'FILTER' });
+    expect(del.reason).toBe(R);
     // A filter with no sidecar at all deletes too.
-    const plain = await sa.call('DELETE', `/api/hierarchy/filters/${fNoDetails}`, { pw: PASSWORD });
+    const plain = await sa.call('DELETE', `/api/hierarchy/filters/${fNoDetails}`, { pw: PASSWORD, body: { reason: R } });
     expect(plain.status).toBe(200);
   });
 
   it('deleting a filter that does not exist is 404, like editing one', async () => {
     internalErrors.length = 0;
-    const res = await sa.call('DELETE', `/api/hierarchy/filters/${randomUUID()}`, { pw: PASSWORD });
+    const res = await sa.call('DELETE', `/api/hierarchy/filters/${randomUUID()}`, { pw: PASSWORD, body: { reason: R } });
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: 'NOT_FOUND', message: 'Filter not found' });
     expect(internalErrors).toEqual([]);

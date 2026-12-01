@@ -13,20 +13,52 @@ import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { stageDetailGroups, type StageDetails } from '@/lib/stage-approval';
 import { PencilIcon } from '@/components/super-admin-record-edit';
 
-export function StageApprovalDetailsCard({ stageKey, details, compact = false, onEdit }: {
+/** The approver's decision on a request (2026-12-01: shown in the details too, approved or rejected). */
+export interface StageApprovalDecision {
+  status: string;
+  decidedByName?: string | null;
+  decidedAt?: string | null;
+  decisionRemarks?: string | null;
+}
+
+export function StageApprovalDetailsCard({ stageKey, details, compact = false, onEdit, decision }: {
   stageKey: string;
   details: StageDetails | null | undefined;
   /** Tablet sizing. */
   compact?: boolean;
   onEdit?: () => void;
+  /** A decided request's decision (who, when, remarks); nothing is shown while it is pending. */
+  decision?: StageApprovalDecision | null;
 }) {
   const { formatDateTime } = useDatetimeFormat();
   const groups = stageDetailGroups(stageKey, details, formatDateTime);
-  if (groups.length === 0 && !onEdit) return null;
+  const decided = !!decision && (decision.status === 'APPROVED' || decision.status === 'REJECTED') && !!(decision.decidedByName || decision.decisionRemarks);
+  if (groups.length === 0 && !onEdit && !decided) return null;
   const labelCls = compact ? 'text-[10px]' : 'text-[11px]';
   const valueCls = compact ? 'text-[12px]' : 'text-[13px]';
   return (
     <div className="space-y-2" data-testid="stage-details">
+      {decided && (
+        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden" data-testid="stage-decision">
+          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100">
+            <span className={`${labelCls} font-bold text-slate-500`}>{decision!.status === 'APPROVED' ? 'Approved' : 'Rejected'}</span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {decision!.decidedByName && (
+              <div className="flex items-center justify-between gap-3 px-3 py-1.5">
+                <span className={`${labelCls} text-slate-500 shrink-0`}>By</span>
+                <span className={`${valueCls} font-medium text-slate-700 text-right`}>
+                  {decision!.decidedByName}{decision!.decidedAt ? ` · ${formatDateTime(decision!.decidedAt)}` : ''}
+                </span>
+              </div>
+            )}
+            <div className="flex items-start justify-between gap-3 px-3 py-1.5">
+              <span className={`${labelCls} text-slate-500 shrink-0`}>Remarks</span>
+              <span className={`${valueCls} font-medium text-slate-700 text-right break-words`}>{decision!.decisionRemarks?.trim() || 'none recorded'}</span>
+            </div>
+          </div>
+        </div>
+      )}
       {groups.map((g) => (
         <div key={g.title} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="flex items-center justify-between px-3 py-1.5 bg-slate-50 border-b border-slate-100">

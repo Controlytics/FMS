@@ -14,6 +14,7 @@ import { invalidatePasswordPolicyCache } from '../../plugins/auth.js';
 import { sanitizeAuditValue } from '../../lib/audit-diff.js';
 import { configRegistry } from '../../lib/config-registry.js';
 import { getLogger } from '../../lib/logger.js';
+import { requireChangeReason } from '../../lib/change-reason.js';
 
 const configLog = getLogger('config', 'application');
 
@@ -165,7 +166,10 @@ export const configService = {
     return config ?? { role, sidebarItems: [], homeWidgets: [], permissions: {} };
   },
 
-  async updateRoleConfig(role: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext, reason?: string) {
+  async updateRoleConfig(role: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext, reasonIn: string) {
+    // 2026-12-01: every save carries a reason (route checks it before the
+    // signature; checked again here for any other caller).
+    const reason = requireChangeReason({ reason: reasonIn });
     // Audit 2026-09-24 (F3): this path rewrites `roles.permissions` from the
     // feature toggles and had NONE of the guards `roleService.update` has —
     // no existence check, no own-role check, no hierarchy check, no
@@ -288,7 +292,7 @@ export const configService = {
       targetType: 'role_config', targetId: role,
       beforeValue: beforeValue as any,
       afterValue: { sidebarItems: config.sidebarItems, homeWidgets: config.homeWidgets, permissions: config.permissions },
-      ...(reason ? { reason } : {}),
+      reason,
       signatureMeaning: `Role configuration updated for ${role}`,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
@@ -302,7 +306,9 @@ export const configService = {
     return config ?? { userId, sidebarItems: [], homeWidgets: [], permissions: {} };
   },
 
-  async updateUserConfig(userId: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext, reason?: string) {
+  async updateUserConfig(userId: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext, reasonIn: string) {
+    // 2026-12-01: every save carries a reason (see updateRoleConfig).
+    const reason = requireChangeReason({ reason: reasonIn });
     // D-CFG-2 (2026-10-22): user_configs.user_id has no foreign key, so a save
     // for an id that is no user stored an orphan row and audited a phantom
     // target. Same 404 as the role path's unknown-role check above.
@@ -318,7 +324,7 @@ export const configService = {
       targetType: 'user_config', targetId: userId,
       beforeValue: beforeValue as any,
       afterValue: { sidebarItems: config.sidebarItems, homeWidgets: config.homeWidgets, permissions: config.permissions },
-      ...(reason ? { reason } : {}),
+      reason,
       signatureMeaning: `User-specific configuration updated for ${userId}`,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });

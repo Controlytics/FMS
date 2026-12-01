@@ -140,21 +140,24 @@ describe('D03-09: admin-request decisions refuse before the signature', () => {
 });
 
 describe('D03-09: profile modules refuse before the signature', () => {
+  // Master-data writes carry a change reason since 2026-12-01 (sent here so the
+  // OTHER refusal under test is the one that answers).
+  const R = 'D03-09 master-data reason';
   it('cleaning profile: an invalid pipeline (two START nodes) is 400', async () => {
-    await refusedUnsigned(400, 'POST', '/api/filter-cleaning-profiles', { name: `D0309 ${SUF}`, stages: [{ nodeType: 'START' }, { nodeType: 'START' }], connections: [] });
+    await refusedUnsigned(400, 'POST', '/api/filter-cleaning-profiles', { reason: R, name: `D0309 ${SUF}`, stages: [{ nodeType: 'START' }, { nodeType: 'START' }], connections: [] });
   });
   it('cleaning profile: update / toggle / archive of an unknown profile are 404', async () => {
-    await refusedUnsigned(404, 'PUT', `/api/filter-cleaning-profiles/${NONE()}`, { name: 'x' });
-    await refusedUnsigned(404, 'PATCH', `/api/filter-cleaning-profiles/${NONE()}/toggle-status`, {});
-    await refusedUnsigned(404, 'DELETE', `/api/filter-cleaning-profiles/${NONE()}`);
+    await refusedUnsigned(404, 'PUT', `/api/filter-cleaning-profiles/${NONE()}`, { reason: R, name: 'x' });
+    await refusedUnsigned(404, 'PATCH', `/api/filter-cleaning-profiles/${NONE()}/toggle-status`, { reason: R });
+    await refusedUnsigned(404, 'DELETE', `/api/filter-cleaning-profiles/${NONE()}`, { reason: R });
   });
 
   it('checklist profile: update / delete / question writes / reorder on an unknown profile are 404', async () => {
-    await refusedUnsigned(404, 'PUT', `/api/checklist-profiles/${NONE()}`, { name: 'x' });
-    await refusedUnsigned(404, 'DELETE', `/api/checklist-profiles/${NONE()}`);
-    await refusedUnsigned(404, 'POST', `/api/checklist-profiles/${NONE()}/questions`, { question: 'Q?' });
-    await refusedUnsigned(404, 'PUT', `/api/checklist-profiles/${NONE()}/questions/${NONE()}`, { question: 'Q?' });
-    await refusedUnsigned(404, 'DELETE', `/api/checklist-profiles/${NONE()}/questions/${NONE()}`);
+    await refusedUnsigned(404, 'PUT', `/api/checklist-profiles/${NONE()}`, { reason: R, name: 'x' });
+    await refusedUnsigned(404, 'DELETE', `/api/checklist-profiles/${NONE()}`, { reason: R });
+    await refusedUnsigned(404, 'POST', `/api/checklist-profiles/${NONE()}/questions`, { reason: R, question: 'Q?' });
+    await refusedUnsigned(404, 'PUT', `/api/checklist-profiles/${NONE()}/questions/${NONE()}`, { reason: R, question: 'Q?' });
+    await refusedUnsigned(404, 'DELETE', `/api/checklist-profiles/${NONE()}/questions/${NONE()}`, { reason: R });
     await refusedUnsigned(404, 'PUT', `/api/checklist-profiles/${NONE()}/reorder`, { questionIds: [] });
   });
 
@@ -166,9 +169,9 @@ describe('D03-09: profile modules refuse before the signature', () => {
   });
 
   it('equipment group: an unknown block is 404; update / delete of an unknown group are 404', async () => {
-    await refusedUnsigned(404, 'POST', '/api/equipment-groups', { name: `D0309 ${SUF}`, blockId: NONE(), instruments: INSTRUMENTS });
-    await refusedUnsigned(404, 'PUT', `/api/equipment-groups/${NONE()}`, { instruments: INSTRUMENTS });
-    await refusedUnsigned(404, 'DELETE', `/api/equipment-groups/${NONE()}`);
+    await refusedUnsigned(404, 'POST', '/api/equipment-groups', { reason: R, name: `D0309 ${SUF}`, blockId: NONE(), instruments: INSTRUMENTS });
+    await refusedUnsigned(404, 'PUT', `/api/equipment-groups/${NONE()}`, { reason: R, instruments: INSTRUMENTS });
+    await refusedUnsigned(404, 'DELETE', `/api/equipment-groups/${NONE()}`, { reason: R });
   });
 });
 

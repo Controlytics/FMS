@@ -32,7 +32,8 @@ function linear(keys: string[], mid: Node[] = []) {
   const connections = stages.slice(0, -1).map((_, i) => ({ fromIndex: i, toIndex: i + 1 }));
   return { stages, connections };
 }
-const post = (who: { call: Caller }, body: Record<string, unknown>, pw?: string) => who.call('POST', '/api/filter-cleaning-profiles', { body, pw });
+// A create carries a change reason since 2026-12-01 (a body may name its own).
+const post = (who: { call: Caller }, body: Record<string, unknown>, pw?: string) => who.call('POST', '/api/filter-cleaning-profiles', { body: { reason: 'Cleaning profile test reason', ...body }, pw });
 const archiveMine = () => prisma.filterCleaningProfile.updateMany({ where: { name: { startsWith: own.tag }, status: 'ACTIVE' }, data: { status: 'ARCHIVED' } });
 
 beforeAll(async () => {
@@ -207,19 +208,19 @@ describe('cleaning-profiles — create, list, read', () => {
 
 describe('cleaning-profiles — update (new version)', () => {
   it('asks for the password, and refuses an empty connection list for an otherwise valid pipeline', async () => {
-    const noPw = await cp.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { body: { name: own.n('MAIN-x') } });
+    const noPw = await cp.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { body: { reason: 'Cleaning profile test reason', name: own.n('MAIN-x') } });
     expect(noPw.status).toBe(401);
-    const empty = await sa.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { body: { connections: [] } });
+    const empty = await sa.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { body: { reason: 'Cleaning profile test reason', connections: [] } });
     expect(empty.status).toBe(400);
     expect(empty.body.message).toMatch(/^Pipeline must have at least one connection/);
-    const missing = await sa.call('PUT', `/api/filter-cleaning-profiles/${randomUUID()}`, { body: { name: 'x' } });
+    const missing = await sa.call('PUT', `/api/filter-cleaning-profiles/${randomUUID()}`, { body: { reason: 'Cleaning profile test reason', name: 'x' } });
     expect(missing.status).toBe(404);
     expect((await prisma.filterCleaningProfile.findUnique({ where: { id: p1 } }))!.status).toBe('ACTIVE');
   });
 
   it('a name-only edit archives v1, creates v2 in the same lineage with remapped connections, and moves filter profiles to v2', async () => {
     const fpId = await own.filterProfile('FP-MAIN', p1);
-    const res = await cp.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { pw: PASSWORD, body: { name: own.n('MAIN-v2') } });
+    const res = await cp.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { pw: PASSWORD, body: { reason: 'Cleaning profile test reason', name: own.n('MAIN-v2') } });
     expect(res.status).toBe(200);
     p2 = res.body.id;
     expect(p2).not.toBe(p1);
@@ -240,11 +241,11 @@ describe('cleaning-profiles — update (new version)', () => {
     const v2 = await prisma.filterPipelineStage.findMany({ where: { profileId: p2 }, orderBy: { sortOrder: 'asc' } });
     const conns = [[0, 1], [1, 2], [2, 4]].map(([a, b]) => ({ fromStageId: v2[a].id, toStageId: v2[b].id, label: `${a}-${b}` }));
     // Drop the checklist hop: the CHECKLIST node becomes disconnected → refused.
-    const refused = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { connections: conns } });
+    const refused = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { reason: 'Cleaning profile test reason', connections: conns } });
     expect(refused.status).toBe(400);
     expect(refused.body.message).toBe('Disconnected node found: CHECKLIST');
     const ok = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, {
-      body: { connections: [...conns, { fromStageId: v2[3].id, toStageId: v2[4].id }, { fromStageId: v2[2].id, toStageId: v2[3].id }] },
+      body: { reason: 'Cleaning profile test reason', connections: [...conns, { fromStageId: v2[3].id, toStageId: v2[4].id }, { fromStageId: v2[2].id, toStageId: v2[3].id }] },
     });
     expect(ok.status).toBe(200);
     expect(ok.body.version).toBe(3);
@@ -257,7 +258,7 @@ describe('cleaning-profiles — update (new version)', () => {
 
   it('a new stage list without connections re-validates and reuses the stored edges by position', async () => {
     const stages = [{ nodeType: 'START' }, { nodeType: 'STAGE', stateKey: 'DRY_IN' }, { nodeType: 'STAGE', stateKey: 'DRY_OUT' }, { nodeType: 'CHECKLIST', configuration: { checklistProfileId: ckOn } }, { nodeType: 'END' }];
-    const res = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { stages } });
+    const res = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { reason: 'Cleaning profile test reason', stages } });
     expect(res.status).toBe(200);
     expect(res.body.version).toBe(4);
     expect(res.body.stages.map((s: any) => s.stateKey)).toEqual([null, 'DRY_IN', 'DRY_OUT', null, null]);
@@ -269,13 +270,13 @@ describe('cleaning-profiles — update (new version)', () => {
     const before = await prisma.filterCleaningProfile.count({ where: { lineageId: { in: [...own.cleaningLineages] } } });
     const v = await prisma.filterPipelineStage.findMany({ where: { profileId: p2 }, orderBy: { sortOrder: 'asc' } });
     const base = [[0, 1], [1, 2], [2, 3], [3, 4]].map(([a, b]) => ({ fromStageId: v[a].id, toStageId: v[b].id }));
-    const src = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { connections: [...base, { fromStageId: randomUUID(), toStageId: v[4].id }] } });
+    const src = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { reason: 'Cleaning profile test reason', connections: [...base, { fromStageId: randomUUID(), toStageId: v[4].id }] } });
     expect(src.status).toBe(400);
     expect(src.body.message).toBe('Invalid connection: could not resolve source stage');
-    const tgt = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { connections: [...base, { fromStageId: v[1].id, toStageId: randomUUID() }] } });
+    const tgt = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, { body: { reason: 'Cleaning profile test reason', connections: [...base, { fromStageId: v[1].id, toStageId: randomUUID() }] } });
     expect(tgt.body.message).toBe('Invalid connection: could not resolve target stage');
     const off = await sa.call('PUT', `/api/filter-cleaning-profiles/${p2}`, {
-      body: { stages: [{ nodeType: 'START' }, { nodeType: 'STAGE', stateKey: 'DRY_IN' }, { nodeType: 'STAGE', stateKey: 'DRY_OUT' }, { nodeType: 'CHECKLIST', configuration: { checklistProfileId: ckOff } }, { nodeType: 'END' }] },
+      body: { reason: 'Cleaning profile test reason', stages: [{ nodeType: 'START' }, { nodeType: 'STAGE', stateKey: 'DRY_IN' }, { nodeType: 'STAGE', stateKey: 'DRY_OUT' }, { nodeType: 'CHECKLIST', configuration: { checklistProfileId: ckOff } }, { nodeType: 'END' }] },
     });
     expect(off.status).toBe(400);
     expect(off.body.error).toBe('CHECKLIST_DISABLED');
@@ -285,7 +286,7 @@ describe('cleaning-profiles — update (new version)', () => {
 
   it('editing a superseded (archived) version is refused with 409, nothing changes', async () => {
     internalErrors.length = 0;
-    const res = await sa.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { body: { description: 'stale edit' } });
+    const res = await sa.call('PUT', `/api/filter-cleaning-profiles/${p1}`, { body: { reason: 'Cleaning profile test reason', description: 'stale edit' } });
     expect(res.status).toBe(409);
     expect(res.body).toEqual({
       error: 'CONFLICT',
@@ -322,14 +323,14 @@ describe('cleaning-profiles — versions', () => {
 describe('cleaning-profiles — toggle status and archive', () => {
   it('toggle refuses while an active filter profile references the profile; deactivates and re-activates with audit rows', async () => {
     const fp = await own.filterProfile('FP-TOGGLE', minimal);
-    const blocked = await sa.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { body: {} });
+    const blocked = await sa.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(blocked.status).toBe(409);
     expect(blocked.body.message).toBe('Cannot deactivate: 1 active filter profile(s) reference this cleaning profile');
     await prisma.filterProfile.update({ where: { id: fp }, data: { isActive: false } });
 
-    const noPw = await cp.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { body: {} });
+    const noPw = await cp.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(noPw.status).toBe(401);
-    const off = await cp.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { pw: PASSWORD, body: {} });
+    const off = await cp.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { pw: PASSWORD, body: { reason: 'Cleaning profile test reason',} });
     expect(off.status).toBe(200);
     expect(off.body).toEqual({ success: true, status: 'INACTIVE' });
     expect((await prisma.filterCleaningProfile.findUnique({ where: { id: minimal } }))!.status).toBe('ARCHIVED');
@@ -339,22 +340,22 @@ describe('cleaning-profiles — toggle status and archive', () => {
     const inactive = await sa.call('GET', `/api/filter-cleaning-profiles?status=INACTIVE&search=${own.tag}`);
     expect(inactive.body.data.map((r: any) => r.id)).toEqual([minimal]);
 
-    const on = await sa.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { body: {} });
+    const on = await sa.call('PATCH', `/api/filter-cleaning-profiles/${minimal}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(on.body).toEqual({ success: true, status: 'ACTIVE' });
     const [act] = await auditFor(minimal, 'ACTIVATED');
     expect(act.afterValue).toEqual({ status: 'ACTIVE' });
 
-    const missing = await sa.call('PATCH', `/api/filter-cleaning-profiles/${randomUUID()}/toggle-status`, { body: {} });
+    const missing = await sa.call('PATCH', `/api/filter-cleaning-profiles/${randomUUID()}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(missing.status).toBe(404);
   });
 
   it('re-activating a profile whose checklist has since been disabled is refused', async () => {
     // FP-MAIN followed the lineage to the newest version on every edit; free it first.
     await prisma.filterProfile.updateMany({ where: { name: own.n('FP-MAIN') }, data: { isActive: false } });
-    const off = await sa.call('PATCH', `/api/filter-cleaning-profiles/${p2}/toggle-status`, { body: {} });
+    const off = await sa.call('PATCH', `/api/filter-cleaning-profiles/${p2}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(off.body.status).toBe('INACTIVE');
     await prisma.checklistProfile.update({ where: { id: ckOn }, data: { isActive: false } });
-    const on = await sa.call('PATCH', `/api/filter-cleaning-profiles/${p2}/toggle-status`, { body: {} });
+    const on = await sa.call('PATCH', `/api/filter-cleaning-profiles/${p2}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(on.status).toBe(400);
     expect(on.body.error).toBe('CHECKLIST_DISABLED');
     expect((await prisma.filterCleaningProfile.findUnique({ where: { id: p2 } }))!.status).toBe('ARCHIVED');
@@ -363,19 +364,19 @@ describe('cleaning-profiles — toggle status and archive', () => {
 
   it('archive (DELETE) refuses while an active filter profile references it, then archives with an audit row', async () => {
     const fp = await own.filterProfile('FP-ARCH', minimal);
-    const blocked = await sa.call('DELETE', `/api/filter-cleaning-profiles/${minimal}`);
+    const blocked = await sa.call('DELETE', `/api/filter-cleaning-profiles/${minimal}`, { body: { reason: 'Cleaning profile test reason' } });
     expect(blocked.status).toBe(409);
     expect(blocked.body.message).toBe('Cannot archive: 1 active filter profile(s) reference this cleaning profile');
     await prisma.filterProfile.update({ where: { id: fp }, data: { isActive: false } });
-    const noPw = await cp.call('DELETE', `/api/filter-cleaning-profiles/${minimal}`);
+    const noPw = await cp.call('DELETE', `/api/filter-cleaning-profiles/${minimal}`, { body: { reason: 'Cleaning profile test reason' } });
     expect(noPw.status).toBe(401);
-    const res = await cp.call('DELETE', `/api/filter-cleaning-profiles/${minimal}`, { pw: PASSWORD });
+    const res = await cp.call('DELETE', `/api/filter-cleaning-profiles/${minimal}`, { body: { reason: 'Cleaning profile test reason' }, pw: PASSWORD });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true });
     expect((await prisma.filterCleaningProfile.findUnique({ where: { id: minimal } }))!.status).toBe('ARCHIVED');
     const [audit] = await auditFor(minimal, 'ARCHIVED');
     expect(audit.afterValue).toEqual({ status: 'ARCHIVED' });
-    const missing = await sa.call('DELETE', `/api/filter-cleaning-profiles/${randomUUID()}`);
+    const missing = await sa.call('DELETE', `/api/filter-cleaning-profiles/${randomUUID()}`, { body: { reason: 'Cleaning profile test reason' } });
     expect(missing.status).toBe(404);
   });
 });

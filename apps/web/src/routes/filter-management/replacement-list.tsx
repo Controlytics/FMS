@@ -24,6 +24,26 @@ import { StatCard } from '@/components/ui/stat-card';
 import { Input } from '@/components/ui/input';
 import { usePageSize } from '@/hooks/use-pagination-config';
 
+/** PDF + Excel columns, in order (report-labels 'replacement-list' keys; headers from Config -> Report Labels). */
+export const REPLACEMENT_REPORT_COLS = ['sNo', 'ahu', 'oldFilter', 'newFilter', 'replacedOn', 'performedBy', 'remarks'] as const;
+
+/**
+ * One export row per replacement, in REPLACEMENT_REPORT_COLS order. The AHU /
+ * Block the screen shows is in the export too (2026-12-01), and the remarks are
+ * printed in full.
+ */
+export function replacementReportRows(rows: any[], formatDate: (d: string) => string): string[][] {
+  return rows.map((r: any, i: number) => [
+    String(i + 1),
+    r.ahuName ? `${r.ahuName}${r.blockName ? ` / ${r.blockName}` : ''}` : '-',
+    r.oldFilterName ?? '-',
+    r.newFilterName ?? '-',
+    r.replacedAt ? formatDate(r.replacedAt) : '-',
+    r.performedBy ?? '-',
+    r.remarks?.trim() ? r.remarks.trim() : '-',
+  ]);
+}
+
 export function ReplacementListPage() {
   const { formatDate } = useDatetimeFormat();
   const { toast } = useToast();
@@ -143,21 +163,13 @@ export function ReplacementListPage() {
   // head/rows builder so they never drift, and cover the full filtered set. ───
   const { labelsFor } = useReportLabels();
   const reportL = labelsFor('replacement-list');
-  const REPORT_COLS = ['sNo', 'oldFilter', 'newFilter', 'replacedOn', 'performedBy', 'remarks'];
-  const reportHead = REPORT_COLS.map(k => reportL.columns[k]);
+  const reportHead = REPLACEMENT_REPORT_COLS.map(k => reportL.columns[k]);
   const reportSubtitle = reportL.subtitle || `Total: ${filtered.length} replacement${filtered.length === 1 ? '' : 's'}${scope.scopeLabel ? ` — ${scope.scopeLabel}` : ''}${search.trim() ? ` (filtered by "${search.trim()}")` : ''}`;
   // Phase 5C: replacement_list.export gate = ['REPLACEMENT_LIST_EXPORT'] — SAME as old isSuperAdmin||REPLACEMENT_LIST_EXPORT.
   const canExport = can('replacement_list.export');
 
   const [exporting, setExporting] = useState(false);
-  const reportRows = (): string[][] => filtered.map((r: any, i: number) => [
-    String(i + 1),
-    r.oldFilterName ?? '-',
-    r.newFilterName ?? '-',
-    r.replacedAt ? formatDate(r.replacedAt) : '-',
-    r.performedBy ?? '-',
-    r.remarks ?? '-',
-  ]);
+  const reportRows = (): string[][] => replacementReportRows(filtered, formatDate);
 
   const downloadReport = async () => {
     if (filtered.length === 0) { toast.error('Nothing to export', 'No replacements to include'); return; }
@@ -171,7 +183,8 @@ export function ReplacementListPage() {
         orientation: 'landscape',
         formatDateTime: (d: string) => formatDate(d),
       });
-      report.addTable({ head: reportHead, body: reportRows(), columnStyles: { 0: { halign: 'center', cellWidth: 14 } } });
+      // Remarks gets the room: it is printed in full.
+      report.addTable({ head: reportHead, body: reportRows(), columnStyles: { 0: { halign: 'center', cellWidth: 14 }, 6: { cellWidth: 75 } } });
       await requireExportReauth(reauth, { reportType: 'Replacement List', format: 'PDF', recordCount: filtered.length, search: search.trim() || undefined, filters: { ...scope.exportFilters, Search: search.trim() } }, toast.warning);
       report.save(`${downloadName('replacement-list')}.pdf`);
     } catch (e: any) {
@@ -346,8 +359,12 @@ export function ReplacementListPage() {
                         </div>
                       ) : <span className="text-xs text-slate-300">—</span>}
                     </td>
-                    <td className="px-4 py-2.5 text-sm text-slate-500 max-w-xs">
-                      <span className="block truncate" title={r.remarks ?? ''}>{r.remarks ?? '—'}</span>
+                    {/* In full, wrapped (2026-12-01): truncate + title was hover-only,
+                        and a tablet has no hover. */}
+                    <td className="px-4 py-2.5 text-sm text-slate-500 min-w-[12rem] max-w-md">
+                      {r.remarks?.trim()
+                        ? <span className="block whitespace-pre-wrap break-words">{r.remarks}</span>
+                        : <span className="text-slate-300">—</span>}
                     </td>
                     {isSuperAdmin && (
                       <td className="px-4 py-2.5 text-right">

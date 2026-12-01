@@ -37,6 +37,11 @@ async function openAssign(o: Parameters<typeof renderWrapper>[0] = {}) {
 }
 const tagInput = () => screen.getByPlaceholderText('Scan or enter tag value...');
 const typeTag = (v: string) => fireEvent.change(tagInput(), { target: { value: v } });
+// 2026-12-01 (D2): assign / replace / remove each need a reason (>= 3 once trimmed).
+const reasonBox = () => screen.getByTestId('m-rfid-reason');
+const giveReason = (v = 'tag damaged') => fireEvent.change(reasonBox(), { target: { value: v } });
+// 2026-12-01: a schedule-task replacement needs the operator's remarks (>= 3); no fallback text.
+const giveTaskRemarks = (v = 'Annual swap') => fireEvent.change(screen.getByTestId('m-repltask-remarks'), { target: { value: v } });
 
 describe('RFID Assign — choosing a filter', () => {
   it('lists only APPROVED live filters, coloured by whether they carry an RFID tag', async () => {
@@ -109,10 +114,18 @@ describe('RFID Assign — writing a tag', () => {
     const assign = screen.getByRole('button', { name: 'Assign Tag' });
     expect(assign).toBeDisabled();
     typeTag('e200zz01');
+    expect(assign).toBeDisabled(); // no reason yet
+    expect(reasonBox()).not.toHaveAttribute('data-rfid'); // the RFID guard keeps scans out of it
+    giveReason(' ok ');
+    expect(assign).toBeDisabled(); // 2 characters
+    giveReason('  initial tagging  ');
     fireEvent.click(assign);
     expect(await screen.findByText('Tag assigned to "F-102"')).toBeInTheDocument();
-    expect(api.calls('POST', '/api/assets/identifiers')[0].json).toEqual({ assetId: 'f102', identifierType: 'RFID', identifierValue: 'E200ZZ01' });
+    expect(api.calls('POST', '/api/assets/identifiers')[0].json).toEqual({ assetId: 'f102', identifierType: 'RFID', identifierValue: 'E200ZZ01', reason: 'initial tagging' });
     expect(tagInput()).toHaveValue('');
+    // One remark per batch (operator 2026-12-01): the reason stays for the next tag.
+    expect(reasonBox()).toHaveValue('  initial tagging  ');
+    expect(screen.getByText(/Applies to every tag you scan/)).toBeInTheDocument();
     await waitFor(() => expect(api.calls('GET', '/api/assets/identifiers').length).toBeGreaterThan(1));
   });
 
@@ -123,6 +136,12 @@ describe('RFID Assign — writing a tag', () => {
     typeTag('E200A1E200A1');
     fireEvent.keyDown(tagInput(), { key: 'x' });
     expect(api.calls('POST', '/api/assets/identifiers')).toHaveLength(0);
+    // A scan with no reason is refused with a message, and NOT remembered as
+    // submitted: the same scan goes through once the reason is typed.
+    fireEvent.keyDown(tagInput(), { key: 'Enter' });
+    expect(screen.getByText('Enter a reason (at least 3 characters) before assigning the tag.')).toBeInTheDocument();
+    expect(api.calls('POST', '/api/assets/identifiers')).toHaveLength(0);
+    giveReason('initial tagging');
     fireEvent.keyDown(tagInput(), { key: 'Enter' });
     expect(await screen.findByText('Tag E200A1 is assigned to F-101')).toBeInTheDocument();
     expect(api.calls('POST', '/api/assets/identifiers')[0].json.identifierValue).toBe('E200A1');
@@ -136,6 +155,7 @@ describe('RFID Assign — writing a tag', () => {
     const { api } = await openAssign({ routes: [{ method: 'POST', path: '/api/assets/identifiers', status: 201, body: {} }] });
     fireEvent.click(screen.getByText('F-101', { selector: 'div.font-display' }));
     expect(screen.getByText('E200A1', { selector: 'div.font-mono' })).toBeInTheDocument();
+    giveReason('tag damaged');
     typeTag('e200a1');
     fireEvent.click(screen.getByRole('button', { name: 'Replace Tag' }));
     expect(screen.getByText('Tag E200A1 is already assigned to this filter.')).toBeInTheDocument();
@@ -164,7 +184,37 @@ describe('RFID Assign — writing a tag', () => {
     vi.setSystemTime(new Date(t0.getTime() + 6500));
     fireEvent.click(within(screen.getByTestId('rfid-replace-confirm')).getByRole('button', { name: 'Replace Tag' }));
     expect(await screen.findByText('Tag E200A1 replaced by E200NEW3 on "F-101"')).toBeInTheDocument();
-    expect(api.calls('POST', '/api/assets/identifiers')[0].json).toEqual({ assetId: 'f101', identifierType: 'RFID', identifierValue: 'E200NEW3', replaceExisting: true });
+    expect(api.calls('POST', '/api/assets/identifiers')[0].json).toEqual({ assetId: 'f101', identifierType: 'RFID', identifierValue: 'E200NEW3', reason: 'tag damaged', replaceExisting: true });
+  });
+
+  // Operator 2026-12-01: one remark per batch. Tagging many filters in a row means
+  // typing the reason ONCE; every tag's request (and audit row) carries it. It is
+  // cleared only when the operator leaves RFID Assign.
+  it('two consecutive scans on two filters with one reason: both carry it; leaving the view clears it', async () => {
+    const { api } = await openAssign({ routes: [{ method: 'POST', path: '/api/assets/identifiers', status: 201, body: {} }] });
+    fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
+    giveReason('  commissioning batch  ');
+    typeTag('E200BAT1');
+    fireEvent.keyDown(tagInput(), { key: 'Enter' });
+    expect(await screen.findByText('Tag assigned to "F-102"')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    fireEvent.click(await screen.findByText('F-301', { selector: 'div.font-display' }));
+    expect(reasonBox()).toHaveValue('  commissioning batch  ');
+    typeTag('E200BAT2');
+    fireEvent.keyDown(tagInput(), { key: 'Enter' });
+    expect(await screen.findByText('Tag assigned to "F-301"')).toBeInTheDocument();
+    const posts = api.calls('POST', '/api/assets/identifiers');
+    expect(posts.map((p) => [p.json.assetId, p.json.identifierValue, p.json.reason])).toEqual([
+      ['f102', 'E200BAT1', 'commissioning batch'],
+      ['f301', 'E200BAT2', 'commissioning batch'],
+    ]);
+    // Leaving RFID Assign clears it: the next visit asks again.
+    await waitFor(() => expect(back.handler).toBeTypeOf('function'));
+    await act(async () => { back.handler!(); });
+    expect(await screen.findByText('Scan stations')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /RFID Assign/ }));
+    fireEvent.click(await screen.findByText('F-102', { selector: 'div.font-display' }));
+    expect((reasonBox() as HTMLTextAreaElement).value, 'reason after leaving the view').toBe('');
   });
 
   it('removes a tag; a refused removal is shown', async () => {
@@ -175,9 +225,13 @@ describe('RFID Assign — writing a tag', () => {
     fireEvent.click(screen.getByText('F-201', { selector: 'div.font-display' }));
     const removes = screen.getAllByRole('button', { name: 'Remove' });
     expect(removes).toHaveLength(2);
+    for (const b of removes) expect(b).toBeDisabled(); // the removal reason is mandatory
+    giveReason('  tag lost  ');
     fireEvent.click(removes[0]);
     expect(await screen.findByText('Tag removed')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/assets/identifiers/i2')).toHaveLength(1);
+    expect(api.calls('DELETE', '/api/assets/identifiers/i2')[0].json).toEqual({ reason: 'tag lost' });
+    // the reason is kept, so the second removal needs no retyping
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[1]);
     expect(await screen.findByText('Not allowed to remove tags')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Change' }));
@@ -194,6 +248,7 @@ describe('RFID Assign — writing a tag', () => {
     });
     fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
     typeTag('E200SIG1');
+    giveReason('initial tagging');
     fireEvent.click(screen.getByRole('button', { name: 'Assign Tag' }));
     expect(await screen.findByText(/Assign RFID Tag/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Assigning...' })).toBeDisabled();
@@ -212,6 +267,8 @@ describe('RFID Assign — writing a tag', () => {
     expect(post.json._currentPassword).toBe('Secret@123');
     fireEvent.click(screen.getByRole('button', { name: 'Change' }));
     fireEvent.click(await screen.findByText('F-101', { selector: 'div.font-display' }));
+    expect(reasonBox()).toHaveValue('initial tagging'); // kept across filters (one remark per batch)
+    giveReason('tag lost');
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(await screen.findByText(/Remove RFID Tag/)).toBeInTheDocument();
     await cancelReauth(); // silent too, and Remove is usable again
@@ -222,12 +279,14 @@ describe('RFID Assign — writing a tag', () => {
     await passReauth();
     expect(await screen.findByText('Tag removed')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/assets/identifiers/i1')[0].headers['x-reauth-password']).toBe('Secret@123');
+    expect(api.calls('DELETE', '/api/assets/identifiers/i1')[0].json).toMatchObject({ reason: 'tag lost' });
   });
 
   it('the Android back button cancels an open password prompt first', async () => {
     await openAssign({ reauthActions: ['CREATE_ASSET_IDENTIFIER'] });
     fireEvent.click(screen.getByText('F-102', { selector: 'div.font-display' }));
     typeTag('E200BACK');
+    giveReason('initial tagging');
     fireEvent.click(screen.getByRole('button', { name: 'Assign Tag' }));
     await screen.findByPlaceholderText('Enter your password');
     await waitFor(() => expect(back.handler).toBeTypeOf('function'));
@@ -532,7 +591,11 @@ describe('Replacement tasks — performing one', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     fireEvent.click(cand('F-101'));
     fireEvent.click(cand('F-102'));
-    fireEvent.change(screen.getByPlaceholderText('Replaced via schedule task (AHU AHU-01)'), { target: { value: '  Media torn  ' } });
+    // 2026-12-01: the remarks are mandatory (>= 3) — no "Replaced via schedule task" fallback.
+    expect(screen.getByRole('button', { name: 'Replace 2 selected filters' })).toBeDisabled();
+    giveTaskRemarks(' ok ');
+    expect(screen.getByRole('button', { name: 'Replace 2 selected filters' })).toBeDisabled();
+    giveTaskRemarks('  Media torn  ');
     fireEvent.click(screen.getByRole('button', { name: 'Replace 2 selected filters' }));
     expect(await screen.findByText('2 filters replaced (AHU AHU-01) · tags carried over')).toBeInTheDocument();
     const calls = api.calls('POST', '/api/replacement-schedules/entries/rt1/execute');
@@ -549,6 +612,7 @@ describe('Replacement tasks — performing one', () => {
     const cand = (n: string) => screen.getByText(n, { selector: 'div.font-display' }).closest('button')! as HTMLElement;
     fireEvent.click(cand('F-101'));
     expect(cand('F-102')).toBeDisabled();
+    giveTaskRemarks();
     fireEvent.click(screen.getByRole('button', { name: 'Replace 1 selected filter' }));
     expect(await screen.findByText('Replaced 0, 1 failed — F-101: Already replaced')).toBeInTheDocument();
     expect(screen.getByText('1 of 3 filters still to replace')).toBeInTheDocument();
@@ -629,11 +693,12 @@ describe('Replacement tasks — performing one', () => {
     expect(listed()).toEqual(['F-105', 'F-101', 'F-102']);
     expect(api.calls('POST', '/api/replacement-schedules/entries/rt1/execute')).toHaveLength(0); // scans replace nothing
 
+    giveTaskRemarks('Scheduled swap');
     fireEvent.click(screen.getByRole('button', { name: 'Replace 1 selected filter' }));
     await passReauth();
     expect(await screen.findByText('1 filter replaced (AHU AHU-01) · tags carried over')).toBeInTheDocument();
     expect(api.calls('POST', '/api/replacement-schedules/entries/rt1/execute').map((c) => c.json)).toEqual([
-      { oldFilterId: 'f105', remarks: 'Replaced via schedule task (AHU AHU-01)', _currentPassword: 'Secret@123' },
+      { oldFilterId: 'f105', remarks: 'Scheduled swap', _currentPassword: 'Secret@123' },
     ]);
   });
 
@@ -643,6 +708,7 @@ describe('Replacement tasks — performing one', () => {
     ]));
     fireEvent.click(taskButton('AHU-01'));
     await scanTag('E200A1');
+    giveTaskRemarks();
     fireEvent.click(screen.getByRole('button', { name: 'Replace 1 selected filter' }));
     expect(await screen.findByText('Replaced 0, 1 failed — F-101: Filter is not under this AHU')).toBeInTheDocument();
     expect(screen.getByText('2 of 3 filters still to replace')).toBeInTheDocument();
@@ -687,6 +753,7 @@ describe('Replacement tasks — performing one', () => {
     const cand = (n: string) => screen.getByText(n, { selector: 'div.font-display' }).closest('button')! as HTMLElement;
     fireEvent.click(cand('F-101'));
     fireEvent.click(cand('F-102'));
+    giveTaskRemarks();
     fireEvent.click(screen.getByRole('button', { name: 'Replace 2 selected filters' }));
     expect(await screen.findByText('Replaced 1, 1 failed — F-102: Filter busy')).toBeInTheDocument();
     expect(await screen.findByText('1 of 3 filters still to replace')).toBeInTheDocument();
@@ -699,6 +766,7 @@ describe('Replacement tasks — performing one', () => {
     const { api } = await openTasks({ reauthActions: ['REPLACE_FILTER'] });
     fireEvent.click(taskButton('AHU-01'));
     fireEvent.click(await screen.findByText('F-102', { selector: 'div.font-display' }));
+    giveTaskRemarks();
     fireEvent.click(screen.getByRole('button', { name: 'Replace 1 selected filter' }));
     await cancelReauth();
     expect(await screen.findByRole('button', { name: 'Replace 1 selected filter' })).toBeEnabled();
@@ -713,6 +781,7 @@ describe('Replacement tasks — performing one', () => {
     ] });
     fireEvent.click(taskButton('AHU-01'));
     fireEvent.click(await screen.findByText('F-102', { selector: 'div.font-display' }));
+    giveTaskRemarks();
     fireEvent.click(screen.getByRole('button', { name: 'Replace 1 selected filter' }));
     await passReauth();
     expect(await screen.findByText('1 filter replaced (AHU AHU-01) · tags carried over')).toBeInTheDocument();

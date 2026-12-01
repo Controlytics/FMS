@@ -1,6 +1,7 @@
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
 import type { RequestContext } from '../../types/context.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { getLogger } from '../../lib/logger.js';
@@ -31,6 +32,10 @@ export const blockChangeService = {
     toBlockId: string; toBlockName: string;
     reason?: string;
   }) {
+    // Required in every mode (2026-12-01): >= 3 once trimmed, max 500. The route
+    // checks it before the signature; this covers any other caller. The TRIMMED
+    // text is stored and audited.
+    const reason = requireRemark(data.reason, { label: 'Reason', max: 500 });
     // QA-D004 (2026-10-19): the duplicate check and the insert were two separate
     // statements, so simultaneous submits could each pass the check and create
     // duplicate PENDING requests. One transaction now takes a row lock on the
@@ -59,7 +64,7 @@ export const blockChangeService = {
           fromBlockName: data.fromBlockName,
           toBlockId: data.toBlockId,
           toBlockName: data.toBlockName,
-          reason: data.reason,
+          reason,
           requestedBy: ctx.userSub,
           requestedByName: ctx.userId,
         },
@@ -69,6 +74,9 @@ export const blockChangeService = {
         userId: ctx.userId, userRole: ctx.userRole, action: 'BLOCK_CHANGE_REQUESTED',
         targetType: 'block_change_request', targetId: created.id,
         afterValue: { filterId: data.filterId, fromBlock: data.fromBlockName, toBlock: data.toBlockName },
+        // The requester's reason (2026-12-01): stored on the request but recorded
+        // nowhere on this row before.
+        reason,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
 
@@ -90,7 +98,7 @@ export const blockChangeService = {
       const baseMsg = {
         type: 'BLOCK_CHANGE_REQUESTED' as const,
         title: 'Block Change Approval Needed',
-        message: `${ctx.userId} requested approval to clean ${data.filterName} (from ${data.fromBlockName}) in ${data.toBlockName}.${data.reason ? ` Reason: ${data.reason}` : ''}`,
+        message: `${ctx.userId} requested approval to clean ${data.filterName} (from ${data.fromBlockName}) in ${data.toBlockName}. Reason: ${reason}`,
         metadata: {
           requestId: request.id,
           filterId: data.filterId,
@@ -139,7 +147,10 @@ export const blockChangeService = {
     return prisma.blockChangeRequest.count({ where });
   },
 
-  async process(ctx: RequestContext, id: string, action: 'approve' | 'reject', comment?: string) {
+  async process(ctx: RequestContext, id: string, action: 'approve' | 'reject', rawComment?: unknown) {
+    // Decision remarks are required (2026-12-01): >= 3 once trimmed, max 500.
+    // The routes check before the signature; this covers any other caller.
+    const comment = requireRemark(rawComment, { label: 'Remarks', max: 500 });
     const request = await prisma.blockChangeRequest.findUnique({ where: { id } });
     if (!request) throw new AppError(404, 'NOT_FOUND', 'Request not found');
     if (request.status !== 'PENDING') throw new AppError(409, 'ALREADY_PROCESSED', `Request already ${request.status.toLowerCase()}`);
@@ -157,7 +168,7 @@ export const blockChangeService = {
         status: newStatus,
         processedBy: ctx.userSub,
         processedByName: ctx.userId,
-        processedComment: comment ?? null,
+        processedComment: comment,
         processedAt: new Date(),
       },
     });
@@ -170,6 +181,8 @@ export const blockChangeService = {
       targetType: 'block_change_request', targetId: id,
       beforeValue: { status: 'PENDING' },
       afterValue: { status: newStatus, comment },
+      // The decision remarks in the row's own reason column (2026-12-01).
+      reason: comment,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
 

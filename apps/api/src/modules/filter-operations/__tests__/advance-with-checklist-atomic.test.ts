@@ -163,7 +163,7 @@ describe('POST /:id/advance-with-checklist — atomic advance + checklist', () =
   async function bareAdvance(filterId: string, targetState: string) {
     const res = await app.inject({
       method: 'POST', url: `/api/filters/${filterId}/advance`, headers: authHeaders,
-      payload: { targetState, tapeVersion: await freshTape(filterId), _currentPassword: AWC_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState, tapeVersion: await freshTape(filterId), _currentPassword: AWC_PASSWORD },
     });
     return res;
   }
@@ -312,6 +312,7 @@ describe('POST /:id/advance-with-checklist — atomic advance + checklist', () =
       const res = await app.inject({
         method: 'POST', url: `/api/filters/${filterId}/advance-with-checklist`, headers: authHeaders,
         payload: {
+          remarks: 'Test stage remark',
           targetState: 'S2',
           answers: { [questionId]: 'YES' },
           tapeVersion: await freshTape(filterId),
@@ -412,6 +413,7 @@ describe('POST /:id/advance-with-checklist — atomic advance + checklist', () =
       res = await app.inject({
         method: 'POST', url: `/api/filters/${filterId}/advance-with-checklist`, headers: authHeaders,
         payload: {
+          remarks: 'Test stage remark',
           targetState: 'S2',
           answers: { [questionId]: 'YES' },
           tapeVersion: await freshTape(filterId),
@@ -473,6 +475,7 @@ describe('POST /:id/advance-with-checklist — atomic advance + checklist', () =
       const res = await app.inject({
         method: 'POST', url: `/api/filters/${filterId}/advance-with-checklist`, headers: authHeaders,
         payload: {
+          remarks: 'Test stage remark',
           targetState: 'T2', answers: {},
           tapeVersion: await freshTape(filterId), _currentPassword: AWC_PASSWORD,
         },
@@ -510,6 +513,7 @@ describe('POST /:id/advance-with-checklist — atomic advance + checklist', () =
       const res = await app.inject({
         method: 'POST', url: `/api/filters/${filterId}/advance-with-checklist`, headers: authHeaders,
         payload: {
+          remarks: 'Test stage remark',
           targetState: 'WASH_OUT',
           answers: { [questionId]: 'YES' },
           tapeVersion: await freshTape(filterId),
@@ -540,6 +544,7 @@ describe('POST /:id/advance-with-checklist — atomic advance + checklist', () =
       const res = await app.inject({
         method: 'POST', url: `/api/filters/${filterId}/advance-with-checklist`, headers: authHeaders,
         payload: {
+          remarks: 'Test stage remark',
           targetState: 'WASH_OUT',
           answers: { [questionId]: 'YES' },
           tapeVersion: await freshTape(filterId),

@@ -78,12 +78,25 @@ describe('BlockChangeRequestDialog', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('CONFIRM mode (default): self-confirm, no reason box, Continue enabled', () => {
+  // 2026-12-01: the reason is mandatory in CONFIRM mode too (it rides on the start).
+  it('CONFIRM mode (default): self-confirm, a mandatory reason box, Continue enabled only with a reason', () => {
     const onSubmit = vi.fn();
-    render(<BlockChangeRequestDialog dialog={dialog} reason="" onReasonChange={vi.fn()} submitting={false} onSubmit={onSubmit} onCancel={vi.fn()} />);
+    const onReasonChange = vi.fn();
+    const { rerender } = render(<BlockChangeRequestDialog dialog={dialog} reason="" onReasonChange={onReasonChange} submitting={false} onSubmit={onSubmit} onCancel={vi.fn()} />);
     expect(screen.getByText('Cleaning in a different block')).toBeInTheDocument();
     expect(screen.getByText(/Continue with cleaning\?/)).toBeInTheDocument();
-    expect(screen.queryByRole('textbox')).toBeNull();
+    const box = screen.getByTestId('block-change-reason');
+    expect(box).toHaveAttribute('aria-required', 'true');
+    expect(box).toHaveAttribute('maxLength', '500');
+    const cont = screen.getByRole('button', { name: 'Continue with cleaning' });
+    expect(cont).toBeDisabled();
+    fireEvent.click(cont);
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: 'Home bay closed' } });
+    expect(onReasonChange).toHaveBeenCalledWith('Home bay closed');
+    rerender(<BlockChangeRequestDialog dialog={dialog} reason="ab" onReasonChange={onReasonChange} submitting={false} onSubmit={onSubmit} onCancel={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Continue with cleaning' })).toBeDisabled();
+    rerender(<BlockChangeRequestDialog dialog={dialog} reason="Home bay closed" onReasonChange={onReasonChange} submitting={false} onSubmit={onSubmit} onCancel={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Continue with cleaning' }));
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
@@ -114,7 +127,7 @@ describe('BlockChangeRequestDialog', () => {
   });
 
   it('CONFIRM mode while submitting disables Continue', () => {
-    render(<BlockChangeRequestDialog dialog={dialog} reason="" onReasonChange={vi.fn()} submitting onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    render(<BlockChangeRequestDialog dialog={dialog} reason="Home bay closed" onReasonChange={vi.fn()} submitting onSubmit={vi.fn()} onCancel={vi.fn()} />);
     expect(screen.getByRole('button', { name: 'Continue with cleaning' })).toBeDisabled();
   });
 });

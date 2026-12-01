@@ -99,8 +99,8 @@ describe('POST /api/filters/bulk-operate', () => {
       method: 'POST', url: '/api/filters/bulk-operate',
       headers: { authorization: `Bearer ${token}` },
       payload: { items: [
-        { clientOpId: 'a', filterId: uuid(1), kind: 'advance', payload: { targetState: 'WASH_OUT', tapeVersion: 1 } },
-        { clientOpId: 'b', filterId: uuid(2), kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'ROUTINE' }, advancePayload: { targetState: 'WASH_IN', tapeVersion: 1 } },
+        { clientOpId: 'a', filterId: uuid(1), kind: 'advance', payload: { targetState: 'WASH_OUT', tapeVersion: 1, remarks: 'bulk remark' } },
+        { clientOpId: 'b', filterId: uuid(2), kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'ROUTINE' }, advancePayload: { targetState: 'WASH_IN', tapeVersion: 1, remarks: 'bulk remark' } },
         { clientOpId: 'c', filterId: uuid(3), kind: 'submit-checklist', payload: { answers: {}, tapeVersion: 1 } },
       ] },
     });
@@ -121,8 +121,8 @@ describe('POST /api/filters/bulk-operate', () => {
       method: 'POST', url: '/api/filters/bulk-operate',
       headers: { authorization: `Bearer ${token}` },
       payload: { items: [
-        { clientOpId: 'a', filterId: uuid(1), kind: 'advance', payload: { targetState: 'WASH_OUT', tapeVersion: 1 } },
-        { clientOpId: 'b', filterId: uuid(2), kind: 'advance', payload: { targetState: 'WASH_OUT', tapeVersion: 1 } },
+        { clientOpId: 'a', filterId: uuid(1), kind: 'advance', payload: { targetState: 'WASH_OUT', tapeVersion: 1, remarks: 'bulk remark' } },
+        { clientOpId: 'b', filterId: uuid(2), kind: 'advance', payload: { targetState: 'WASH_OUT', tapeVersion: 1, remarks: 'bulk remark' } },
       ] },
     });
     const body = res.json();
@@ -131,7 +131,7 @@ describe('POST /api/filters/bulk-operate', () => {
   });
 
   it('accepts more than 200 items - no bulk cap (operator decision 2026-09-04)', async () => {
-    const items = Array.from({ length: 201 }, (_, i) => ({ clientOpId: `k${i}`, filterId: uuid(1), kind: 'advance', payload: { targetState: 'X', tapeVersion: 1 } }));
+    const items = Array.from({ length: 201 }, (_, i) => ({ clientOpId: `k${i}`, filterId: uuid(1), kind: 'advance', payload: { targetState: 'X', tapeVersion: 1, remarks: 'bulk remark' } }));
     const res = await app.inject({ method: 'POST', url: '/api/filters/bulk-operate', headers: { authorization: `Bearer ${token}` }, payload: { items } });
     expect(res.statusCode).toBe(200);
     expect(res.json().results).toHaveLength(201);

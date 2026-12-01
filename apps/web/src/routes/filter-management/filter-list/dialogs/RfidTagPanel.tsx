@@ -1,5 +1,6 @@
 import { useEffect, useId } from 'react';
 import { themeButton, themeGradientBr } from '@/lib/theme-styles';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import type { FilterRef } from '../types';
 
 type Props = {
@@ -9,6 +10,13 @@ type Props = {
   submitting: boolean;
   /** 2026-10-05: the new tag value waiting for "replace the held tag?" — null when nothing is pending. */
   replaceConfirm: string | null;
+  /**
+   * Why a tag is assigned, replaced or removed (2026-12-01, D2): mandatory, at
+   * least 3 characters, one box for every action on this panel. Recorded in the
+   * audit trail and shown on the RFID Track Record.
+   */
+  reason: string;
+  onReasonChange: (v: string) => void;
   onTagValueChange: (v: string) => void;
   onClose: () => void;
   onAssign: () => void;
@@ -18,13 +26,15 @@ type Props = {
 };
 
 export function RfidTagPanel({
-  filter, tags, tagValue, submitting, replaceConfirm,
+  filter, tags, tagValue, submitting, replaceConfirm, reason, onReasonChange,
   onTagValueChange, onClose, onAssign, onConfirmReplace, onCancelReplace, onUnassign,
 }: Props) {
   const rfidTags = tags.filter((t: any) => t.identifierType === 'RFID');
   const otherTags = tags.filter((t: any) => t.identifierType !== 'RFID');
   const heldRfid = rfidTags[0]?.identifierValue as string | undefined;
   const id = useId();
+  const reasonOk = isRemarkValid(reason, 'remark');
+  const needReason = !reasonOk ? 'Enter a reason of at least 3 characters first' : undefined;
   // Escape closes the panel, like the backdrop click and the X (D03-03, 2026-10-22).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -56,6 +66,17 @@ export function RfidTagPanel({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          {/* One reason for whatever is done here — assign, replace or remove. */}
+          <RemarksField
+            value={reason}
+            onChange={onReasonChange}
+            label="Reason"
+            placeholder="Why the tag is assigned, replaced or removed (at least 3 characters)"
+            hint="Required to assign, replace or remove a tag. Recorded in the audit trail and the RFID Track Record."
+            className="mt-0"
+            testId="rfid-reason"
+          />
+
           {/* Current Tags */}
           <div>
             <h4 className="text-xs font-bold text-slate-500 mb-3">Assigned Tags</h4>
@@ -76,7 +97,7 @@ export function RfidTagPanel({
                       <div className="text-[11px] text-theme-primary">RFID Tag</div>
                     </div>
                   </div>
-                  <button onClick={() => onUnassign(tag.id)} disabled={submitting}
+                  <button onClick={() => onUnassign(tag.id)} disabled={submitting || !reasonOk} title={needReason}
                     className="px-3 py-1.5 bg-white border border-red-200 text-red-600 text-[11px] font-semibold rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors">
                     Unassign
                   </button>
@@ -93,7 +114,7 @@ export function RfidTagPanel({
                       <div className="text-[11px] text-slate-400">{tag.identifierType}{tag.label ? ` — ${tag.label}` : ''}</div>
                     </div>
                   </div>
-                  <button onClick={() => onUnassign(tag.id)} disabled={submitting}
+                  <button onClick={() => onUnassign(tag.id)} disabled={submitting || !reasonOk} title={needReason}
                     className="px-3 py-1.5 bg-white border border-red-200 text-red-600 text-[11px] font-semibold rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors">
                     Remove
                   </button>
@@ -141,7 +162,7 @@ export function RfidTagPanel({
                       className="py-2 rounded-xl text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50">
                       Cancel
                     </button>
-                    <button onClick={onConfirmReplace} disabled={submitting}
+                    <button onClick={onConfirmReplace} disabled={submitting || !reasonOk} title={needReason}
                       className="py-2 rounded-xl text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50">
                       {submitting ? 'Replacing...' : 'Replace Tag'}
                     </button>
@@ -150,7 +171,8 @@ export function RfidTagPanel({
               ) : (
                 <button
                   onClick={onAssign}
-                  disabled={submitting || !tagValue.trim()}
+                  disabled={submitting || !tagValue.trim() || !reasonOk}
+                  title={needReason}
                   className="w-full py-2.5 text-white rounded-xl text-sm font-semibold disabled:opacity-50 shadow-lg hover:opacity-90 transition-all"
                   style={themeButton}
                 >

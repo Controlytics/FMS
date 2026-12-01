@@ -72,6 +72,9 @@ import { PmScheduleDetailPage } from '../detail';
 
 const WF_ON = { workflowEnabled: true, reviewRole: 'MANAGER', approvalRole: 'QA' };
 const WF_OFF = { workflowEnabled: false, reviewRole: '', approvalRole: '' };
+// 2026-12-01: an inline Edit / Resubmit / Modify says why; Save waits for 3+ characters (trimmed).
+const EDIT_REASON = 'date moved';
+const giveEditReason = () => fireEvent.change(screen.getByTestId('pm-edit-reason'), { target: { value: EDIT_REASON } });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -102,11 +105,13 @@ describe('OQ-08 / OQ-09 — messages follow the configured flow, never "QA appro
     st.entries = { data: { data: [entry({ approvalStatus: 'APPROVED' })] } };
     render(<PmScheduleListPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
     const [, msg] = toast.success.mock.calls[0];
     expect(msg).toBe('Change sent for review by MANAGER. The current date stays active until the change is approved.');
     expect(msg).not.toMatch(/QA approval/);
+    expect(put.mock.calls[0][1]).toMatchObject({ reason: EDIT_REASON });
   });
 
   it('D10: the reviewer\'s Modify on an edit under review starts from the PROPOSED date, not the approved one', async () => {
@@ -118,11 +123,13 @@ describe('OQ-08 / OQ-09 — messages follow the configured flow, never "QA appro
     })] } };
     render(<PmScheduleListPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Modify' }));
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(put).toHaveBeenCalled());
     const [url, body] = put.mock.calls[0];
     expect(url).toBe('/api/pm-schedules/entries/e1/review-edit');
-    expect(body).toEqual({ plannedDate: proposed.slice(0, 10), toleranceDays: 3 });
+    // 2026-12-01: the body carries the reason too.
+    expect(body).toEqual({ plannedDate: proposed.slice(0, 10), toleranceDays: 3, reason: EDIT_REASON });
   });
 
   it('D2: rejecting a date change says the visit stays approved', () => {
@@ -137,8 +144,10 @@ describe('OQ-08 / OQ-09 — messages follow the configured flow, never "QA appro
     st.entries = { data: { data: [entry({ approvalStatus: 'REJECTED', rejectedByName: 'qa2', rejectionStage: 'APPROVAL', approvalRemarks: 'wrong date' })] } };
     render(<PmScheduleListPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Resubmit' }));
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Re-submitted', 'Entry sent for approval.'));
+    expect(post.mock.calls[0][1]).toMatchObject({ reason: EDIT_REASON });
   });
 });
 

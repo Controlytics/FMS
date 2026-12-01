@@ -1,4 +1,5 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import useSWR from 'swr';
 
 // Filter creation workflow — the details popup (2026-09-24).
@@ -70,7 +71,6 @@ function dash(v: unknown): string {
 
 export function FilterApprovalDialog({ filter, mode, canReject, submitting, formatDateTime, onClose, onComplete, onReject }: Props) {
   const [remarks, setRemarks] = useState('');
-  const remarksId = useId();
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
 
@@ -131,7 +131,7 @@ export function FilterApprovalDialog({ filter, mode, canReject, submitting, form
   };
 
   const submitReject = () => {
-    if (!rejectReason.trim()) return;
+    if (!isRemarkValid(rejectReason)) return;
     onReject(rejectReason.trim());
   };
 
@@ -211,21 +211,30 @@ export function FilterApprovalDialog({ filter, mode, canReject, submitting, form
           </div>
 
           {isDecision && !rejecting && (
-            <div>
-              {/* Approval/decision flows require remarks (2026-10-22; were optional). */}
-              <label htmlFor={remarksId} className="block text-sm font-medium text-slate-700 mb-1">Remarks <span className="text-red-500">*</span></label>
-              <textarea id={remarksId} required value={remarks} onChange={e => setRemarks(e.target.value)} rows={2}
-                placeholder={mode === 'review' ? 'Anything the approver should know' : 'Approval remarks'}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:ring-3 focus:ring-[var(--theme-primary)] focus:border-[var(--theme-primary)]" />
-            </div>
+            // Approval/decision flows require remarks (2026-10-22; were optional).
+            // THE remarks rule (2026-12-01): at least 3 characters once trimmed —
+            // this box used to accept 1–2 characters the API then refused.
+            <RemarksField
+              value={remarks}
+              onChange={setRemarks}
+              placeholder={mode === 'review' ? 'Anything the approver should know' : 'Approval remarks'}
+              className="mt-0"
+              testId="filter-decision-remarks"
+            />
           )}
 
           {isDecision && rejecting && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-3">
-              <label className="block text-sm font-medium text-red-800 mb-1">Rejection reason <span className="text-red-500">*</span></label>
-              <textarea value={rejectReason} onChange={e => setRejectReason(e.target.value)} rows={2} autoFocus
+              <RemarksField
+                value={rejectReason}
+                onChange={setRejectReason}
+                label="Rejection reason"
+                danger
+                autoFocus
                 placeholder="Why this filter is being rejected. It stays in the list as Rejected so it can be corrected and resubmitted."
-                className="w-full px-3 py-2 border border-red-200 rounded-lg text-sm bg-white focus:ring-3 focus:ring-red-400 focus:border-red-400" />
+                className="mt-0"
+                testId="filter-reject-reason"
+              />
             </div>
           )}
         </div>
@@ -243,13 +252,13 @@ export function FilterApprovalDialog({ filter, mode, canReject, submitting, form
             </button>
           )}
           {isDecision && rejecting && (
-            <button onClick={submitReject} disabled={submitting || !rejectReason.trim()}
+            <button onClick={submitReject} disabled={submitting || !isRemarkValid(rejectReason)}
               className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-rose-700 hover:bg-rose-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
               {submitting ? 'Rejecting…' : 'Confirm Reject'}
             </button>
           )}
           {isDecision && !rejecting && (
-            <button onClick={() => onComplete(remarks.trim())} disabled={submitting || !remarks.trim()}
+            <button onClick={() => onComplete(remarks.trim())} disabled={submitting || !isRemarkValid(remarks)}
               className={`px-4 py-2 rounded-lg text-sm font-medium text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${mode === 'review' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-green-600 hover:bg-green-700'}`}>
               {submitting ? (mode === 'review' ? 'Completing…' : 'Approving…') : (mode === 'review' ? 'Complete Review' : 'Approve')}
             </button>

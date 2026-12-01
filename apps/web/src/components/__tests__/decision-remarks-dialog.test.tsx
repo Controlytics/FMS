@@ -37,4 +37,20 @@ describe('DecisionRemarksDialog (D03-13: a decision needs remarks)', () => {
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
   });
+
+  // 2026-12-01: the same dialog asks for the reason of a new action (Start PM, …).
+  it('takes a label, a description and the remarks kind; the box is capped at 2000 characters', () => {
+    const onConfirm = vi.fn();
+    render(<DecisionRemarksDialog title="Start PM" description="PM visit planned for 01/01/2027." label="Reason"
+      confirmLabel="Confirm & start" onConfirm={onConfirm} onCancel={vi.fn()} />);
+    expect(screen.getByText('PM visit planned for 01/01/2027.')).toBeInTheDocument();
+    const box = screen.getByRole('textbox', { name: /^Reason/ });
+    expect(box).toHaveAttribute('maxLength', '2000');
+    expect(screen.getByText('3 more characters required')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: '     ' } });
+    expect(screen.getByRole('button', { name: 'Confirm & start' })).toBeDisabled();
+    fireEvent.change(box, { target: { value: ' monthly PM ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & start' }));
+    expect(onConfirm).toHaveBeenCalledWith('monthly PM');
+  });
 });

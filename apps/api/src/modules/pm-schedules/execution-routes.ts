@@ -15,6 +15,7 @@ import { PmScheduleService } from './pm-schedule.service.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
+import { remarkSchemaProp } from '../../lib/remarks.js';
 
 export default async function pmExecutionRoutes(app: FastifyInstance) {
   const service = new PmScheduleService();
@@ -24,6 +25,7 @@ export default async function pmExecutionRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Executions'],
       summary: 'Start PM execution',
+      description: '`reason` is required (2026-12-01; 400 REMARKS_REQUIRED before the re-auth gate). It is stored on the execution (`notes`) and recorded as the PM_STARTED audit row\'s reason.',
       body: {
         type: 'object',
         required: ['scheduleEntryId', 'entityId'],
@@ -31,6 +33,7 @@ export default async function pmExecutionRoutes(app: FastifyInstance) {
           scheduleEntryId: { type: 'string', format: 'uuid' },
           entityId: { type: 'string', format: 'uuid' },
           filterSet: { type: 'string', enum: ['SET_A', 'SET_B'] },
+          reason: remarkSchemaProp('Why the PM task is started (at least 3 characters once trimmed).'),
         },
       },
       response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses },

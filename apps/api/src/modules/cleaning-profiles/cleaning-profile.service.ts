@@ -6,6 +6,15 @@ import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): each write carries the typed
+ * change reason (>= 5). The routes check it before the signature; the writes
+ * check it again and record it in the audit row's `reason`. (A cleaning profile
+ * version has no change-notes column, so the audit row is where it lives.)
+ */
+const changeReason = (reason: unknown): string => requireRemark(reason, { kind: 'changeReason' });
 
 export class CleaningProfileService {
   async list(_ctx: RequestContext, query: { page?: number; limit?: number; status?: string; search?: string }) {
@@ -144,7 +153,8 @@ export class CleaningProfileService {
     return existing;
   }
 
-  async create(ctx: RequestContext, data: any) {
+  async create(ctx: RequestContext, data: any, reason: string) {
+    const why = changeReason(reason);
     const { name, description, flowMode, alarmOnForwardSkip, alarmOnBackwardJump, alarmOnOutOfSequence, cleaningReasons, stages, connections } = data;
 
     // Validate pipeline graph (+ checklists enabled; re-checked in the transaction)
@@ -206,6 +216,7 @@ export class CleaningProfileService {
       userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
       targetType: 'cleaning_profile', targetId: created.id,
       afterValue: { name, flowMode },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     }, tx);
     return created;
@@ -214,7 +225,8 @@ export class CleaningProfileService {
     return this.getById(ctx, profile.id);
   }
 
-  async update(ctx: RequestContext, id: string, data: any) {
+  async update(ctx: RequestContext, id: string, data: any, reason: string) {
+    const why = changeReason(reason);
     const existing = await this.assertCanUpdate(ctx, id, data);
 
     // Wrap entire versioning in a transaction for consistency
@@ -324,13 +336,15 @@ export class CleaningProfileService {
       targetType: 'cleaning_profile', targetId: newProfile.id,
       beforeValue: { version: existing.version },
       afterValue: { version: newProfile.version },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return this.getById(ctx, newProfile.id);
   }
 
-  async toggleStatus(ctx: RequestContext, id: string) {
+  async toggleStatus(ctx: RequestContext, id: string, reason: string) {
+    const why = changeReason(reason);
     const { existing, newStatus } = await this.assertCanToggle(ctx, id);
 
     await prisma.filterCleaningProfile.update({
@@ -343,13 +357,15 @@ export class CleaningProfileService {
       targetType: 'cleaning_profile', targetId: id,
       beforeValue: { status: existing.status },
       afterValue: { status: newStatus },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return { success: true, status: newStatus === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE' };
   }
 
-  async archive(ctx: RequestContext, id: string) {
+  async archive(ctx: RequestContext, id: string, reason: string) {
+    const why = changeReason(reason);
     const existing = await this.assertCanArchive(ctx, id);
 
     await prisma.filterCleaningProfile.update({
@@ -362,6 +378,7 @@ export class CleaningProfileService {
       targetType: 'cleaning_profile', targetId: id,
       beforeValue: { status: existing.status },
       afterValue: { status: 'ARCHIVED' },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 

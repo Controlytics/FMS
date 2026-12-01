@@ -26,8 +26,10 @@ export const F = {
   },
   pf2: { id: 'f2', name: 'PF-002', filterSet: 'SET_B', currentLifecycleState: null, approvalStatus: 'APPROVED', status: 'Active', attributes: {} },
   pf3: { id: 'f3', name: 'PF-003', filterSet: 'SET_A', currentLifecycleState: null, approvalStatus: 'PENDING_REVIEW', status: 'Active', attributes: { filterType: 'HEPA' } },
-  pf4: { id: 'f4', name: 'PF-004', filterSet: 'SET_B', currentLifecycleState: null, approvalStatus: 'PENDING_APPROVAL', status: 'Active', attributes: {} },
-  pf5: { id: 'f5', name: 'PF-005', filterSet: 'SET_A', currentLifecycleState: null, approvalStatus: 'REJECTED', status: 'Active', attributes: { lastCleaningDate: 'NA' } },
+  pf4: { id: 'f4', name: 'PF-004', filterSet: 'SET_B', currentLifecycleState: null, approvalStatus: 'PENDING_APPROVAL', status: 'Active', attributes: {},
+    reviewedByName: 'mgr1', reviewRemarks: 'sizes checked' },
+  pf5: { id: 'f5', name: 'PF-005', filterSet: 'SET_A', currentLifecycleState: null, approvalStatus: 'REJECTED', status: 'Active', attributes: { lastCleaningDate: 'NA' },
+    rejectedByName: 'qa1', rejectionRemarks: 'wrong micron size' },
   pf6: { id: 'f6', name: 'PF-006', filterSet: 'SET_A', currentLifecycleState: 'RETIRED', approvalStatus: 'APPROVED', status: 'Active', attributes: {} },
   pf9: { id: 'f9', name: 'PF-009', filterSet: 'SET_A', currentLifecycleState: null, approvalStatus: 'APPROVED', status: 'Active', attributes: {}, isActive: false },
   hf7: { id: 'f7', name: 'HF-007', filterSet: null, currentLifecycleState: 'CUSTOM_STATE', status: 'Active', attributes: { filterType: 'HEPA' } },
@@ -143,6 +145,18 @@ export function field(label: string | RegExp, root: HTMLElement = document.body)
   const ctrl = lbl.parentElement!.querySelector('input, select, textarea');
   if (!ctrl) throw new Error(`no control for ${String(label)}`);
   return ctrl as HTMLElement;
+}
+
+/** A reason that meets the change-reason rule (≥ 5 once trimmed) and the remark rule (≥ 3). */
+export const REASON = 'test change reason';
+
+/**
+ * Type into the one mandatory reason box that is open (2026-12-01, D2): the
+ * RFID panel's "Reason", an edit's "Reason for this change", a delete's
+ * "Reason for deleting", a resubmit's "Reason for resubmitting".
+ */
+export function giveReason(value: string = REASON, root: HTMLElement = document.body) {
+  fireEvent.change(within(root).getByLabelText(/^Reason( for (this change|deleting|resubmitting))?\s*\*?$/), { target: { value } });
 }
 
 /** The fixed side panel / modal whose heading has this text. */

@@ -484,9 +484,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       tags: ['Super Admin'],
       summary: 'Unretire a filter - restore to Active status',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      // `_changeReason` was read (readChangeReason) but never declared, so the
+      // schema neither documented it nor bounded it like its siblings (2026-12-01).
       body: {
         type: 'object',
+        required: ['_changeReason'],
         properties: {
+          ...reasonSchemaProps,
           parentId: { type: 'string', format: 'uuid' },
         },
       },

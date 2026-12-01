@@ -35,7 +35,7 @@ vi.mock('@/lib/sync-engine', () => ({
 vi.mock('../components/drying-filters-panel', () => ({ DryingFiltersPanel: () => null }));
 
 import { usePageTestLifecycle, passReauth } from './fm-test-kit';
-import { setup, scanAndSubmit, cancelPrompt, settle, answerYes, F1, Q_YES } from './filter-operations-kit';
+import { setup, scanAndSubmit, cancelPrompt, settle, answerYes, F1, Q_YES, STAGE_REMARK } from './filter-operations-kit';
 
 configure({ asyncUtilTimeout: 4000 });
 vi.setConfig({ testTimeout: 30_000 });
@@ -101,7 +101,7 @@ describe('Filter Operations — the last stage with a checklist after it (A-01)'
     await answerAndSubmit();
     await waitFor(() => expect(posts(a, 'advance-with-checklist')).toHaveLength(1));
     expect(posts(a, 'advance-with-checklist')[0].json).toMatchObject({
-      targetState: 'STORAGE_OUT', answers: { q1: 'Yes' }, expectedProfileVersions: { cl1: 3 }, tapeVersion: 7, remarks: 'Storage Out - Batch - F-001',
+      targetState: 'STORAGE_OUT', answers: { q1: 'Yes' }, expectedProfileVersions: { cl1: 3 }, tapeVersion: 7, remarks: STAGE_REMARK,
     });
     expect(posts(a, 'advance')).toEqual([]);
     expect(posts(a, 'submit-checklist')).toEqual([]);

@@ -1,7 +1,7 @@
 import {
   fmtMinutes, cycleEndInfo, effectiveCycleStatus, performerLabel,
   STAGE_ORDER, maxReachedStageIndex, resolveStageCell, stageCellText,
-  transitionEndpoints, phaseSuffix,
+  transitionEndpoints, phaseSuffix, cycleTerminationText, cycleJustificationText,
 } from '../../lib/cleaning-cycle-report';
 import { STAGE_LABELS } from './cycle-detail-view';
 
@@ -81,9 +81,20 @@ export function appendCycleDetailToReport(
   // the page edge and be lost. The live reasons are 92 and 171 characters —
   // ~273mm of 9pt helvetica for the longer one, on a 210mm page. autoTable
   // wraps.
-  const terminationReason: string | null =
-    cycle.terminationReason && cycle.terminationReason !== 'RETIRED' && cycle.terminationReason !== 'REPLACED'
-      ? cycle.terminationReason : null;
+  //
+  // The justification a cleaning reason can require (2026-12-01): printed on no
+  // report before. A table for the same reason - it is free text.
+  const justification = cycleJustificationText(cycle);
+  if (justification) {
+    report.addTable({
+      head: ['Cleaning Justification'],
+      body: [[justification]],
+      headColor: [180, 83, 9],
+    });
+  }
+  // cycleTerminationText: the column, else the CYCLE_TERMINATED event's typed
+  // text (an operator terminate before 2026-12-01, a retire / replace).
+  const terminationReason: string | null = cycleTerminationText(cycle) || null;
   if (terminationReason) {
     report.addTable({
       head: ['Termination Reason'],

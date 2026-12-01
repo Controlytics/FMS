@@ -3,6 +3,7 @@
 // asset-template attributeSchema. The reverse-mirror trigger keeps a legacy
 // asset_instances row in sync for un-migrated readers.
 import { randomUUID } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import type { RequestContext } from '../../../types/context.js';
 import { prisma } from '../../../lib/prisma.js';
 import { auditLog } from '../../../lib/audit.js';
@@ -13,6 +14,7 @@ import { identifierService } from './identifier.service.js';
 import { getFilterWorkflowConfig, initialApprovalStatus, assertPmRole, filterReviewSkippedBySuperAdmin } from '../filter-workflow.js';
 import { superAdminExemptionFields } from '../../../lib/super-admin-own-work.js';
 import { mintFilterQnns, filterSubmissionNote } from '../filter-qnn.js';
+import { withSystemSentence } from '../master-data-reason.js';
 
 export interface CreateFilterTypedInput extends FilterFieldInput {
   name: string;
@@ -20,6 +22,17 @@ export interface CreateFilterTypedInput extends FilterFieldInput {
   filterSet?: 'A' | 'B';
   filterProfileId?: string;
   rfidTag?: string;
+}
+
+/** What filterService.prepareUpdate() read and would write (2026-12-01). */
+export interface PreparedFilterUpdate {
+  existing: { name: string; attributes: Prisma.JsonValue; isActive: boolean };
+  existingDetails: { filterSet: string | null } | null;
+  name: string | undefined;
+  merged: Record<string, unknown>;
+  filterSetEnum: 'SET_A' | 'SET_B' | undefined;
+  /** The fields that differ from the stored filter; empty = nothing to write. */
+  changedFields: string[];
 }
 
 export const filterService = {
@@ -174,12 +187,30 @@ export const filterService = {
     return { existing, name, attributes };
   },
 
-  async update(id: string, input: FilterFieldInput & { name?: string; filterSet?: 'A' | 'B' }, ctx: RequestContext, opts: { allowInactive?: boolean } = {}) {
+  /**
+   * `opts.reason` (2026-12-01, D2): the trimmed reason the caller already
+   * validated (PUT /api/hierarchy/filters/:id requires one of at least 5
+   * characters, hierarchyService.updateFilter re-checks it). Written to the
+   * ASSET_UPDATED row's `reason`. Optional here only because the Super Admin
+   * record console calls update() with its own `_changeReason` audit row.
+   */
+  async update(id: string, input: FilterFieldInput & { name?: string; filterSet?: 'A' | 'B' }, ctx: RequestContext, opts: { allowInactive?: boolean; reason?: string } = {}) {
+    const prepared = await filterService.prepareUpdate(id, input, opts);
+    // §1.1: the audit row joins the transaction that writes the filter.
+    return prisma.$transaction((tx) => filterService.applyUpdateTx(tx, id, prepared, ctx, { reason: opts.reason }));
+  },
+
+  /**
+   * Every read and refusal of update(), and what it would write, with no
+   * write. `changedFields` names what actually differs from the stored filter
+   * (a form that re-sends unchanged values changes nothing). 2026-12-01: the
+   * edit-and-resubmit of a rejected filter runs this BEFORE its signature and
+   * then applies it with applyUpdateTx inside the resubmit's own transaction —
+   * the same rule as PUT /api/hierarchy/filters/:id, never a copy.
+   */
+  async prepareUpdate(id: string, input: FilterFieldInput & { name?: string; filterSet?: 'A' | 'B' }, opts: { allowInactive?: boolean } = {}): Promise<PreparedFilterUpdate> {
     const { existing, name, attributes } = await filterService.assertCanUpdate(id, input, opts);
     const existingDetails = await prisma.filterDetails.findUnique({ where: { assetInstanceId: id }, select: { filterSet: true } });
-
-    const data: Record<string, unknown> = { updatedBy: ctx.userId };
-    if (name !== undefined) data.name = name;
 
     // PARTIAL-UPDATE CONTRACT: an ABSENT field means "don't touch"; a field sent
     // EMPTY ('' / null) means "clear it". validateAndBuildFilterAttributes only
@@ -197,33 +228,50 @@ export const filterService = {
       // Blank-is-clear mirrors the builder, which treats a blank field as absent.
       if (raw === null || raw === undefined || raw.toString().trim() === '') delete merged[field];
     }
-    data.attributes = merged;
 
     const filterSetEnum: 'SET_A' | 'SET_B' | undefined =
       input.filterSet === 'A' ? 'SET_A' : input.filterSet === 'B' ? 'SET_B' : undefined;
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const f = await tx.filter.update({ where: { id }, data: data as any });
-      if (filterSetEnum) {
-        await tx.filterDetails.upsert({
-          where: { assetInstanceId: id },
-          create: { assetInstanceId: id, filterSet: filterSetEnum },
-          update: { filterSet: filterSetEnum },
-        });
-      }
-      return f;
-    });
+    const before = (existing.attributes as Record<string, unknown> | null) ?? {};
+    const changedFields: string[] = [];
+    if (name !== undefined && name !== existing.name) changedFields.push('name');
+    if (filterSetEnum && filterSetEnum !== existingDetails?.filterSet) changedFields.push('filterSet');
+    for (const k of new Set([...Object.keys(before), ...Object.keys(merged)])) {
+      if (JSON.stringify(before[k]) !== JSON.stringify(merged[k])) changedFields.push(k);
+    }
+    return { existing, existingDetails, name, merged, filterSetEnum, changedFields };
+  },
+
+  /** update()'s writes and its ASSET_UPDATED row, inside the caller's transaction. */
+  async applyUpdateTx(
+    tx: Prisma.TransactionClient,
+    id: string,
+    p: PreparedFilterUpdate,
+    ctx: RequestContext,
+    opts: { reason?: string } = {},
+  ) {
+    const data: Record<string, unknown> = { updatedBy: ctx.userId, attributes: p.merged };
+    if (p.name !== undefined) data.name = p.name;
+    const f = await tx.filter.update({ where: { id }, data: data as any });
+    if (p.filterSetEnum) {
+      await tx.filterDetails.upsert({
+        where: { assetInstanceId: id },
+        create: { assetInstanceId: id, filterSet: p.filterSetEnum },
+        update: { filterSet: p.filterSetEnum },
+      });
+    }
 
     await auditLog({
       userId: ctx.userId, userRole: ctx.userRole,
       action: 'ASSET_UPDATED', targetType: 'asset_instance', targetId: id,
-      beforeValue: sanitizeAuditValue({ name: existing.name, filterSet: existingDetails?.filterSet, attributes: existing.attributes, templateKind: 'FILTER' }),
-      // `merged`, not `attributes` — the latter holds only the keys this call
-      // supplied, so it would under-report the record's post-update state.
-      afterValue: sanitizeAuditValue({ name: data.name ?? existing.name, filterSet: filterSetEnum ?? existingDetails?.filterSet, attributes: merged, templateKind: 'FILTER' }),
+      beforeValue: sanitizeAuditValue({ name: p.existing.name, filterSet: p.existingDetails?.filterSet, attributes: p.existing.attributes, templateKind: 'FILTER' }),
+      // `merged`, not the validated attributes — those hold only the keys this
+      // call supplied, so they would under-report the record's post-update state.
+      afterValue: sanitizeAuditValue({ name: data.name ?? p.existing.name, filterSet: p.filterSetEnum ?? p.existingDetails?.filterSet, attributes: p.merged, templateKind: 'FILTER' }),
+      ...(opts.reason ? { reason: opts.reason } : {}),
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
-    return updated;
+    }, tx);
+    return f;
   },
 
   // Typed-direct soft delete (A-01 T2.3). Sets filters.isActive=false; the
@@ -263,8 +311,15 @@ export const filterService = {
     return existing;
   },
 
-  async softDelete(id: string, ctx: RequestContext) {
+  /**
+   * `opts.reason` (2026-12-01, D2): the trimmed reason DELETE
+   * /api/hierarchy/filters/:id required (at least 5 characters; re-checked by
+   * hierarchyService.deleteFilter). It is the ASSET_DELETED row's `reason` and
+   * heads each cascaded identifier row's.
+   */
+  async softDelete(id: string, ctx: RequestContext, opts: { reason?: string } = {}) {
     const existing = await filterService.assertCanSoftDelete(id);
+    const cascadeReason = `Cascade: Filter "${existing.name}" deleted`;
 
     const updated = await prisma.$transaction(async (tx) => {
       const f = await tx.filter.update({ where: { id }, data: { isActive: false, updatedBy: ctx.userId } as any });
@@ -294,7 +349,7 @@ export const filterService = {
             filterName: existing.name,
           },
           afterValue: { deleted: true },
-          reason: `Cascade: Filter "${existing.name}" deleted`,
+          reason: opts.reason ? withSystemSentence(opts.reason, cascadeReason) : cascadeReason,
           signatureMeaning: `Identifier "${ident.identifierValue}" removed from "${existing.name}" by cascade delete`,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         }, tx);
@@ -306,6 +361,7 @@ export const filterService = {
       userId: ctx.userId, userRole: ctx.userRole,
       action: 'ASSET_DELETED', targetType: 'asset_instance', targetId: id,
       beforeValue: { name: existing.name }, afterValue: { isActive: false, templateKind: 'FILTER' },
+      ...(opts.reason ? { reason: opts.reason } : {}),
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
     return updated;

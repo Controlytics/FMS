@@ -19,6 +19,8 @@ import { validUserId } from '../../users/__tests__/support/cva-fixtures.js';
 
 const S = runSuffix();
 const PW = 'CvaRole@2026x';
+// 2026-12-01: role create / every edit / delete carry a reason (>= 5).
+const ROLE_REASON = 'Roles coverage reason';
 const SA = `cva_ro_sa_${S}`.toLowerCase();
 const MGR = `cva_ro_mg_${S}`.toLowerCase();
 const LOW = `cva_ro_lo_${S}`.toLowerCase();
@@ -170,23 +172,25 @@ describe('roles routes', () => {
   describe('create', () => {
     it('creates a role as SUPER_ADMIN and audits it', async () => {
       const res = await authPost(app, '/api/roles', saTok, {
+        reason: ROLE_REASON,
         name: R_NEW, displayName: 'Coverage new', hierarchyLevel: 2, permissions: ['USER_READ'], description: 'd',
       }, PW);
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ success: true, data: { name: R_NEW, isSystem: false, color: '#6366f1', createdBy: SA } });
       const row = await auditFor('ROLE_CREATED', R_NEW);
       expect(row?.afterValue).toMatchObject({ name: R_NEW, permissions: ['USER_READ'] });
+      expect(row?.reason).toBe(ROLE_REASON);
     });
 
     it('409s a duplicate name', async () => {
-      const res = await authPost(app, '/api/roles', saTok, { name: R_NEW, displayName: 'dup', hierarchyLevel: 2 }, PW);
+      const res = await authPost(app, '/api/roles', saTok, { reason: ROLE_REASON, name: R_NEW, displayName: 'dup', hierarchyLevel: 2 }, PW);
       expect(res.statusCode).toBe(409);
       expect(res.json().error).toBe('CONFLICT');
     });
 
     it('400s a name that is not UPPER_SNAKE or longer than 20', async () => {
       for (const name of ['lower_case', 'CVA_' + 'X'.repeat(30)]) {
-        const res = await authPost(app, '/api/roles', saTok, { name, displayName: 'bad', hierarchyLevel: 2 }, PW);
+        const res = await authPost(app, '/api/roles', saTok, { reason: ROLE_REASON, name, displayName: 'bad', hierarchyLevel: 2 }, PW);
         expect(res.statusCode).toBe(400);
         expect(res.json().error).toBe('VALIDATION_ERROR');
         expect(await prisma.role.findUnique({ where: { name } })).toBeNull();
@@ -195,43 +199,46 @@ describe('roles routes', () => {
     });
 
     it('stops a non-SA manager from creating at/above its own level or with permissions it lacks', async () => {
-      const atLevel = await authPost(app, '/api/roles', mgrTok, { name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 5 }, PW);
+      const atLevel = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 5 }, PW);
       expect(atLevel.statusCode).toBe(403);
       expect(atLevel.json().message).toMatch(/hierarchy level at or above your own/);
 
       const six = ['AUDIT_DELETE', 'BACKUP_RESTORE', 'USER_DELETE', 'USER_UNLOCK', 'USER_RESET_PASSWORD', 'CONFIG_UPDATE'];
-      const escal = await authPost(app, '/api/roles', mgrTok, { name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: six }, PW);
+      const escal = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: six }, PW);
       expect(escal.statusCode).toBe(403);
       expect(escal.json().message).toBe(`You cannot grant permissions your own role does not hold: ${six.slice(0, 5).join(', ')}, …`);
 
-      const one = await authPost(app, '/api/roles', mgrTok, { name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: ['AUDIT_DELETE'] }, PW);
+      const one = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: ['AUDIT_DELETE'] }, PW);
       expect(one.json().message).toBe('You cannot grant permissions your own role does not hold: AUDIT_DELETE');
       expect(await prisma.role.findUnique({ where: { name: R_NEW2 } })).toBeNull();
 
-      const allowed = await authPost(app, '/api/roles', mgrTok, { name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: ['USER_READ'] }, PW);
+      const allowed = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: ['USER_READ'] }, PW);
       expect(allowed.statusCode).toBe(200);
     });
   });
 
   describe('update', () => {
-    it('requires a reason when permissions or hierarchy level change', async () => {
+    it('requires a reason on every edit — permissions, hierarchy level and cosmetic alike (2026-12-01)', async () => {
       const res = await authPut(app, `/api/roles/${R_LOW}`, saTok, { permissions: ['USER_READ'] }, PW);
       expect(res.statusCode).toBe(400);
       expect(res.json().error).toBe('REASON_REQUIRED');
       const lvl = await authPut(app, `/api/roles/${R_LOW}`, saTok, { hierarchyLevel: 2, reason: 'abc' }, PW);
       expect(lvl.json().error).toBe('REASON_REQUIRED');
-      expect((await prisma.role.findUnique({ where: { name: R_LOW } }))?.hierarchyLevel).toBe(3);
+      const cosmetic = await authPut(app, `/api/roles/${R_LOW}`, saTok, { color: '#654321', reason: '    ' }, PW);
+      expect(cosmetic.json().error).toBe('REASON_REQUIRED');
+      expect(await prisma.role.findUnique({ where: { name: R_LOW } })).toMatchObject({ hierarchyLevel: 3 });
+      expect((await prisma.role.findUnique({ where: { name: R_LOW } }))?.color).not.toBe('#654321');
     });
 
-    it('a cosmetic edit needs no reason; schema-invalid values are a 400', async () => {
-      const ok = await authPut(app, `/api/roles/${R_LOW}`, saTok, { color: '#123456', displayName: 'Low role' }, PW);
+    it('a cosmetic edit records its reason; schema-invalid values are a 400', async () => {
+      const ok = await authPut(app, `/api/roles/${R_LOW}`, saTok, { reason: ROLE_REASON, color: '#123456', displayName: 'Low role' }, PW);
       expect(ok.statusCode).toBe(200);
       expect(ok.json().data).toMatchObject({ color: '#123456', displayName: 'Low role', updatedBy: SA });
       const row = await auditFor('ROLE_UPDATED', R_LOW);
-      expect(row?.reason).toBeNull();
+      expect(row?.reason).toBe(ROLE_REASON);
       expect(row?.beforeValue).toMatchObject({ displayName: R_LOW });
 
-      const bad = await authPut(app, `/api/roles/${R_LOW}`, saTok, { displayName: 'x' }, PW);
+      const bad = await authPut(app, `/api/roles/${R_LOW}`, saTok, { reason: ROLE_REASON, displayName: 'x' }, PW);
       expect(bad.statusCode).toBe(400);
       expect(bad.json().error).toBe('VALIDATION_ERROR');
     });
@@ -245,12 +252,13 @@ describe('roles routes', () => {
     });
 
     it('404s an unknown role', async () => {
-      const res = await authPut(app, `/api/roles/CVA_NONE_${S}`, saTok, { color: '#000' }, PW);
+      const res = await authPut(app, `/api/roles/CVA_NONE_${S}`, saTok, { reason: ROLE_REASON, color: '#000' }, PW);
       expect(res.statusCode).toBe(404);
     });
 
     it('a system role only takes permissions / color / displayName / description', async () => {
       const res = await authPut(app, `/api/roles/${R_SYS}`, saTok, {
+        reason: ROLE_REASON,
         // 5, not 9: a level above SUPER_ADMIN's own is refused before the
         // system-role rule is reached (D-AUTH-2); this test is about the latter.
         hierarchyLevel: 5, isActive: false, color: '#abcdef', description: 'sys desc', reason: 'coverage: system role edit',
@@ -261,11 +269,11 @@ describe('roles routes', () => {
     });
 
     it('stops a non-SA manager editing its own role, a role above it, or granting what it lacks', async () => {
-      const own = await authPut(app, `/api/roles/${R_MGR}`, mgrTok, { color: '#111111' }, PW);
+      const own = await authPut(app, `/api/roles/${R_MGR}`, mgrTok, { reason: ROLE_REASON, color: '#111111' }, PW);
       expect(own.statusCode).toBe(403);
       expect(own.json().message).toBe('You cannot modify your own role');
 
-      const high = await authPut(app, `/api/roles/${R_HIGH}`, mgrTok, { color: '#111111' }, PW);
+      const high = await authPut(app, `/api/roles/${R_HIGH}`, mgrTok, { reason: ROLE_REASON, color: '#111111' }, PW);
       expect(high.json().message).toMatch(/at or above your own hierarchy level/);
 
       const raise = await authPut(app, `/api/roles/${R_LOW}`, mgrTok, { hierarchyLevel: 6, reason: 'coverage raise' }, PW);
@@ -296,30 +304,30 @@ describe('roles routes', () => {
 
   describe('delete', () => {
     it('refuses a system role (409 SYSTEM_ROLE), even with no users', async () => {
-      const res = await authDelete(app, `/api/roles/${R_SYS}`, saTok, PW);
+      const res = await authDelete(app, `/api/roles/${R_SYS}`, saTok, PW, { reason: ROLE_REASON });
       expect(res.statusCode).toBe(409);
       expect(await prisma.role.findUnique({ where: { name: R_SYS } })).not.toBeNull();
     });
 
     it('refuses a role with users, reporting the count', async () => {
-      const res = await authDelete(app, `/api/roles/${R_LOW}`, saTok, PW);
+      const res = await authDelete(app, `/api/roles/${R_LOW}`, saTok, PW, { reason: ROLE_REASON });
       expect(res.statusCode).toBe(409);
       expect(res.json()).toEqual({ error: 'Cannot delete role with assigned users', usersCount: 1 });
     });
 
     it('404s an unknown role', async () => {
-      expect((await authDelete(app, `/api/roles/CVA_GONE_${S}`, saTok, PW)).statusCode).toBe(404);
+      expect((await authDelete(app, `/api/roles/CVA_GONE_${S}`, saTok, PW, { reason: ROLE_REASON })).statusCode).toBe(404);
     });
 
     it('stops a non-SA manager deleting a role above it', async () => {
-      const res = await authDelete(app, `/api/roles/${R_HIGH}`, mgrTok, PW);
+      const res = await authDelete(app, `/api/roles/${R_HIGH}`, mgrTok, PW, { reason: ROLE_REASON });
       expect(res.statusCode).toBe(403);
       expect(await prisma.role.findUnique({ where: { name: R_HIGH } })).not.toBeNull();
     });
 
     it('deletes an unused custom role with its role_configs row and audits it', async () => {
       await prisma.roleConfig.create({ data: { role: R_NEW, sidebarItems: ['users'] } });
-      const res = await authDelete(app, `/api/roles/${R_NEW}`, saTok, PW);
+      const res = await authDelete(app, `/api/roles/${R_NEW}`, saTok, PW, { reason: ROLE_REASON });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ success: true });
       expect(await prisma.role.findUnique({ where: { name: R_NEW } })).toBeNull();
@@ -327,6 +335,7 @@ describe('roles routes', () => {
       const row = await auditFor('ROLE_DELETED', R_NEW);
       expect(row?.beforeValue).toMatchObject({ name: R_NEW, hierarchyLevel: 2, permissions: ['USER_READ'] });
       expect(row?.signatureMeaning).toBe('Custom role "Coverage new" permanently deleted');
+      expect(row?.reason).toBe(ROLE_REASON);
     });
   });
 
@@ -340,7 +349,7 @@ describe('roles routes', () => {
     // above the caller's own level. SUPER_ADMIN's level is read from its role row.
     it('POST refuses a level above SUPER_ADMIN\'s own (400) and writes nothing', async () => {
       const saLevel = (await prisma.role.findUnique({ where: { name: 'SUPER_ADMIN' } }))!.hierarchyLevel;
-      const res = await authPost(app, '/api/roles', saTok, { name: R_TOP2, displayName: 'Above SA', hierarchyLevel: saLevel + 2 }, PW);
+      const res = await authPost(app, '/api/roles', saTok, { reason: ROLE_REASON, name: R_TOP2, displayName: 'Above SA', hierarchyLevel: saLevel + 2 }, PW);
       expect(res.statusCode).toBe(400);
       expect(res.json().error).toBe('VALIDATION_ERROR');
       expect(res.json().message).toBe(`Hierarchy level ${saLevel + 2} is above your own role's level (${saLevel}); no user could ever be given that role`);
@@ -360,7 +369,7 @@ describe('roles routes', () => {
 
     it('a role AT SUPER_ADMIN\'s level is still allowed (the bound is "not above")', async () => {
       const saLevel = (await prisma.role.findUnique({ where: { name: 'SUPER_ADMIN' } }))!.hierarchyLevel;
-      const res = await authPost(app, '/api/roles', saTok, { name: R_EQ, displayName: 'At SA level', hierarchyLevel: saLevel }, PW);
+      const res = await authPost(app, '/api/roles', saTok, { reason: ROLE_REASON, name: R_EQ, displayName: 'At SA level', hierarchyLevel: saLevel }, PW);
       expect(res.statusCode).toBe(200);
       expect((await prisma.role.findUnique({ where: { name: R_EQ } }))?.hierarchyLevel).toBe(saLevel);
     });
@@ -369,7 +378,7 @@ describe('roles routes', () => {
     it('can never be given to a user, not even by SUPER_ADMIN, and is never "creatable"', async () => {
       const saLevel = (await prisma.role.findUnique({ where: { name: 'SUPER_ADMIN' } }))!.hierarchyLevel;
       await makeRole(R_TOP, saLevel + 2, ['USER_READ']);
-      const res = await authPost(app, '/api/users', saTok, { username: await validUserId(), fullName: 'Top', role: R_TOP, password: PW, confirmPassword: PW });
+      const res = await authPost(app, '/api/users', saTok, { department: 'Coverage', username: await validUserId(), fullName: 'Top', role: R_TOP, password: PW, confirmPassword: PW });
       expect(res.statusCode).toBe(403);
       expect(res.json().message).toBe(`Cannot create users with role ${R_TOP}`);
       expect(await prisma.user.count({ where: { role: R_TOP } })).toBe(0);
@@ -383,18 +392,18 @@ describe('roles routes', () => {
   // has never heard of it.
   describe('re-auth gate on the manager role', () => {
     it('401s create / update / delete without a password and changes nothing', async () => {
-      const c = await authPost(app, '/api/roles', mgrTok, { name: `CVA_RZ_${S}`, displayName: 'Cov z', hierarchyLevel: 1 });
+      const c = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: `CVA_RZ_${S}`, displayName: 'Cov z', hierarchyLevel: 1 });
       expect(c.statusCode).toBe(401);
       expect(c.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'CREATE_ROLE' });
-      const u = await authPut(app, `/api/roles/${R_NEW2}`, mgrTok, { color: '#222222' });
+      const u = await authPut(app, `/api/roles/${R_NEW2}`, mgrTok, { reason: ROLE_REASON, color: '#222222' });
       expect(u.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'UPDATE_ROLE' });
-      const d = await authDelete(app, `/api/roles/${R_NEW2}`, mgrTok);
+      const d = await authDelete(app, `/api/roles/${R_NEW2}`, mgrTok, undefined, { reason: ROLE_REASON });
       expect(d.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'DELETE_ROLE' });
       expect(await prisma.role.findUnique({ where: { name: R_NEW2 } })).toMatchObject({ color: '#6366f1' });
     });
 
     it('a wrong password is REAUTH_FAILED and is audited', async () => {
-      const res = await authDelete(app, `/api/roles/${R_NEW2}`, mgrTok, 'Wrong@Pass1');
+      const res = await authDelete(app, `/api/roles/${R_NEW2}`, mgrTok, 'Wrong@Pass1', { reason: ROLE_REASON });
       expect(res.statusCode).toBe(401);
       expect(res.json().error).toBe('REAUTH_FAILED');
       const row = await prisma.auditTrail.findFirst({ where: { action: 'REAUTH_FAILED', userId: MGR }, orderBy: { chainPosition: 'desc' } });
@@ -404,7 +413,7 @@ describe('roles routes', () => {
     });
 
     it('signed with the password, the delete goes through', async () => {
-      const res = await authDelete(app, `/api/roles/${R_NEW2}`, mgrTok, PW);
+      const res = await authDelete(app, `/api/roles/${R_NEW2}`, mgrTok, PW, { reason: ROLE_REASON });
       expect(res.statusCode).toBe(200);
       expect(await prisma.role.findUnique({ where: { name: R_NEW2 } })).toBeNull();
     });

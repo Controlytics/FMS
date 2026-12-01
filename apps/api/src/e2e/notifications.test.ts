@@ -169,7 +169,8 @@ describe('Notifications endpoints', () => {
 
       // Pick the last notification to avoid conflicts with earlier tests
       const targetId = list.data[list.data.length - 1].id;
-      const res = await authDelete(app, `/api/notifications/${targetId}`, adminToken);
+      // 2026-12-01: a notification delete carries a reason (>= 5).
+      const res = await authDelete(app, `/api/notifications/${targetId}`, adminToken, undefined, { reason: 'E2E cleanup of old notices' });
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
       expect(body.success).toBe(true);
@@ -180,6 +181,8 @@ describe('Notifications endpoints', () => {
         app,
         '/api/notifications/00000000-0000-0000-0000-000000000000',
         adminToken,
+        undefined,
+        { reason: 'E2E cleanup of old notices' },
       );
       expect([404, 500]).toContain(res.statusCode);
     });
@@ -196,7 +199,7 @@ describe('Notifications endpoints', () => {
       }
 
       const ids = list.data.slice(0, 2).map((n) => n.id);
-      const res = await authPost(app, '/api/notifications/bulk-delete', adminToken, { ids });
+      const res = await authPost(app, '/api/notifications/bulk-delete', adminToken, { ids, reason: 'E2E cleanup of old notices' });
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
       expect(body.success).toBe(true);

@@ -18,7 +18,7 @@ import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
-import { checkPmEnabled, pmWindowPhase } from './pm-shared.js';
+import { checkPmEnabled, pmWindowPhase, requirePmReason } from './pm-shared.js';
 
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
 // refused request costs no password and leaves no REAUTH_* row); the write
@@ -37,12 +37,15 @@ export async function assertCanStartExecution(data: any) {
   // Re-checked under the row lock inside createExecution's transaction.
   const running = await prisma.pmExecution.findFirst({ where: { scheduleEntryId, status: 'IN_PROGRESS' }, select: { id: true } });
   if (running) throw new AppError(409, 'CONFLICT', 'An execution is already in progress for this entry');
-  return entry;
+  // Starting a PM task says why (2026-12-01, D2): stored on the execution
+  // (`notes`) and in the PM_STARTED audit row's `reason`.
+  const reason = requirePmReason(data?.reason);
+  return { entry, reason };
 }
 
 export async function createExecution(ctx: RequestContext, data: any) {
   const { scheduleEntryId, filterSet } = data;
-  const entry = await assertCanStartExecution(data);
+  const { entry, reason } = await assertCanStartExecution(data);
   const entityId = entry.schedule.entityId;
 
   // QA-D001 (2026-10-19): the duplicate check and the insert used to be two
@@ -74,6 +77,7 @@ export async function createExecution(ctx: RequestContext, data: any) {
         performedBy: ctx.userSub,
         isWithinWindow,
         filterSet: filterSet ?? null,
+        notes: reason,
       },
     });
 
@@ -81,6 +85,7 @@ export async function createExecution(ctx: RequestContext, data: any) {
       userId: ctx.userId, userRole: ctx.userRole, action: 'PM_STARTED',
       targetType: 'pm_execution', targetId: execution.id,
       afterValue: { entityId, isWithinWindow, filterSet },
+      reason,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     }, tx);
 

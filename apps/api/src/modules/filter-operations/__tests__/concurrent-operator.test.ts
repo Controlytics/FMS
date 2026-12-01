@@ -391,6 +391,7 @@ describe('Phase 8.7 — Concurrent-Operator Collision Codes', () => {
       await expect(
         service.advance(ctx, FILTER_ID, {
           targetState: NEXT_STATE,
+          remarks: 'Concurrent operator remark',
           clientOpId: 'op-A',
           tapeVersion: STALE_TAPE,
         }),
@@ -417,6 +418,7 @@ describe('Phase 8.7 — Concurrent-Operator Collision Codes', () => {
       await expect(
         service.advance(ctx, FILTER_ID, {
           targetState: NEXT_STATE,
+          remarks: 'Concurrent operator remark',
           clientOpId: 'op-A',
           tapeVersion: FRESH_TAPE,
         }),
@@ -443,6 +445,7 @@ describe('Phase 8.7 — Concurrent-Operator Collision Codes', () => {
       await expect(
         service.advance(ctx, FILTER_ID, {
           targetState: NEXT_STATE,
+          remarks: 'Concurrent operator remark',
           clientOpId: 'op-A',
           tapeVersion: FRESH_TAPE,
         }),
@@ -638,6 +641,7 @@ describe('Phase 8.7 — Concurrent-Operator Collision Codes', () => {
       await expect(
         service.advance(ctx, FILTER_ID, {
           targetState: NEXT_STATE,
+          remarks: 'Concurrent operator remark',
           clientOpId: 'op-fresh',
           tapeVersion: FRESH_TAPE,
         }),

@@ -296,21 +296,33 @@ describe('acknowledgeDeviation', () => {
   it('records ACKNOWLEDGED + passwordVerified + the operator identity', async () => {
     P.deviation.findUnique.mockResolvedValue({ id: 'dev-1', deviationNumber: 'DEV-1', ahuName: 'PC', status: 'OPEN', overdueDaysAtOpen: 5, assignedUserId: null });
     P.deviation.update.mockResolvedValue({ id: 'dev-1', status: 'ACKNOWLEDGED', passwordVerified: true });
-    await acknowledgeDeviation(ctx, 'dev-1');
+    await acknowledgeDeviation(ctx, 'dev-1', '  shutdown overran  ');
     const data = P.deviation.update.mock.calls[0][0].data;
     expect(data.status).toBe('ACKNOWLEDGED');
     expect(data.passwordVerified).toBe(true);
     expect(data.acknowledgedBy).toBe('u1');
     expect(data.acknowledgedByName).toBe('operator1');
+    // The typed reason (trimmed) leads the audit reason; the system sentence follows (2026-12-01).
+    const row = (auditLog as any).mock.calls.find((c: any) => c[0].action === 'ACKNOWLEDGE_PM_OVERDUE')[0];
+    expect(row.reason).toMatch(/^shutdown overran — Acknowledged overdue cleaning for PC \(overdue by 5 day\(s\)\)/);
+  });
+
+  it('refuses a missing or too-short reason before any write (2026-12-01)', async () => {
+    P.deviation.findUnique.mockResolvedValue({ id: 'dev-1', deviationNumber: 'DEV-1', ahuName: 'PC', status: 'OPEN', overdueDaysAtOpen: 5, assignedUserId: null });
+    P.deviation.update.mockClear();
+    for (const bad of [undefined, '', '   ', ' ok ']) {
+      await expect(acknowledgeDeviation(ctx, 'dev-1', bad)).rejects.toMatchObject({ statusCode: 400, code: 'REMARKS_REQUIRED' });
+    }
+    expect(P.deviation.update).not.toHaveBeenCalled();
   });
 
   it('rejects acknowledging an already-closed deviation', async () => {
     P.deviation.findUnique.mockResolvedValue({ id: 'dev-1', status: 'CLOSED', ahuName: 'PC' });
-    await expect(acknowledgeDeviation(ctx, 'dev-1')).rejects.toThrow(/closed/i);
+    await expect(acknowledgeDeviation(ctx, 'dev-1', 'shutdown overran')).rejects.toThrow(/closed/i);
   });
 
   it('404s on a missing deviation', async () => {
     P.deviation.findUnique.mockResolvedValue(null);
-    await expect(acknowledgeDeviation(ctx, 'nope')).rejects.toThrow(/not found/i);
+    await expect(acknowledgeDeviation(ctx, 'nope', 'shutdown overran')).rejects.toThrow(/not found/i);
   });
 });

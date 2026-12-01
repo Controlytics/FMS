@@ -66,7 +66,7 @@ export type {
 export { loginSchema, passwordChangeSchema } from './schemas/auth.js';
 export type { LoginInput, PasswordChangeInput } from './schemas/auth.js';
 
-export { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchema, bulkDeleteUsersSchema } from './schemas/users.js';
+export { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchema, bulkDeleteUsersSchema, departmentSchema, isDepartmentValid, DEPARTMENT_MAX } from './schemas/users.js';
 export type { CreateUserInput, UpdateUserInput, ResetPasswordInput, UserQueryInput, BulkDeleteUsersInput } from './schemas/users.js';
 
 export { brandingConfigSchema, passwordPolicySchema, loginSecuritySchema, sessionConfigSchema, datetimeConfigSchema, userIdConfigSchema, auditTemplatesSchema, paginationConfigSchema, offlineCacheConfigSchema, exportLimitConfigSchema, EXPORT_LIMIT_DEFAULT_MAX, EXPORT_LIMIT_DEFAULT_MESSAGE, backupFormatConfigSchema, BACKUP_FORMATS, BACKUP_FORMAT_DEFAULT } from './schemas/config.js';
@@ -101,3 +101,7 @@ export type {
 
 // Pipeline executor (Phase 8.4c scaffold; 8.5 fills in guard bodies).
 export * from './pipeline-executor/index.js';
+
+// The one remarks / reason rule (operator 2026-12-01): mandatory everywhere, trimmed.
+export { REMARK_MIN, CHANGE_REASON_MIN, JUSTIFICATION_MIN, REMARK_MAX, REMARK_MIN_BY_KIND, trimRemark, remarkShortfall, isRemarkValid, remarkRequiredMessage } from './remarks.js';
+export type { RemarkKind } from './remarks.js';

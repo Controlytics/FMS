@@ -1,12 +1,30 @@
 import { z } from 'zod';
 
+/**
+ * Department is MANDATORY (operator 2026-12-01), on creation and on every edit:
+ * trimmed, non-blank, at most 50 characters (users.department VarChar(50)). On
+ * an edit the field may be omitted (a role-only change), but it may never be
+ * blanked; the API also refuses an edit of a user with no department on record
+ * unless the edit supplies one (user.service assertCanUpdate). LDAP just-in-time
+ * provisioning is exempt: it writes the directory's value, which may be empty.
+ */
+export const DEPARTMENT_MAX = 50;
+export const departmentSchema = z.string({ required_error: 'Department is required' })
+  .trim()
+  .min(1, 'Department is required')
+  .max(DEPARTMENT_MAX, `Maximum ${DEPARTMENT_MAX} characters`);
+/** The same rule as `departmentSchema`, for a UI that checks a raw input value. */
+export function isDepartmentValid(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= DEPARTMENT_MAX;
+}
+
 export const createUserSchema = z.object({
   username: z.string().min(6, 'Minimum 6 characters').max(50, 'Maximum 50 characters'),
   fullName: z.string().min(1, 'Full name is required').max(100),
   // Email is optional (not mandatory at creation). Must be a valid email when
   // provided; '' / omitted are both accepted.
   email: z.union([z.literal(''), z.string().email('Invalid email address').max(100)]).optional(),
-  department: z.string().max(50).optional(),
+  department: departmentSchema,
   role: z.string().min(1, 'Role is required'),
   password: z.string().min(8, 'Minimum 8 characters'),
   confirmPassword: z.string(),
@@ -22,7 +40,8 @@ export const updateUserSchema = z.object({
   // non-empty value is given; '' and null (an emailless user's edit form) are
   // both accepted so a role-only change isn't blocked by the email field.
   email: z.union([z.literal(''), z.string().email('Invalid email address').max(100)]).nullish(),
-  department: z.string().max(50).optional(),
+  // May be omitted (e.g. a role-only change) but never blanked (2026-12-01).
+  department: departmentSchema.optional(),
   role: z.string().min(1).optional(),
   status: z.enum(["ENABLED", "DISABLED"]).optional(),
 });

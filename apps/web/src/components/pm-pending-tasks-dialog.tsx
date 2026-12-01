@@ -105,12 +105,21 @@ export function PmPendingTasksDialog({
                     window {formatDate(t.windowStart)} – {formatDate(t.windowEnd)}
                   </span>
                 </div>
+                {/* A visible label with the red asterisk (2026-12-01: every reason
+                    box says it is required). The accessible name stays the
+                    per-visit sentence, so two visits' boxes are told apart. */}
+                <label htmlFor={`${titleId}-${t.entryId}`} className="mb-1 block text-[11px] font-bold text-slate-500">
+                  Reason not performed <span className="text-red-500">*</span>
+                </label>
                 <textarea
+                  id={`${titleId}-${t.entryId}`}
                   value={value}
                   onChange={(e) => setReasons((p) => ({ ...p, [t.entryId]: e.target.value }))}
                   rows={2}
                   placeholder="Why was this scheduled cleaning not done?"
                   aria-label={`Reason the ${formatDate(t.plannedDate)} PM was not performed`}
+                  aria-required
+                  maxLength={2000}
                   className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-700 outline-none transition-all focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15"
                 />
                 <p className="mt-1 text-[11px] text-slate-400">

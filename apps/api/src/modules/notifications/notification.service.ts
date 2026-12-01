@@ -6,6 +6,7 @@ import type { RequestContext } from '../../types/context.js';
 import { z } from 'zod';
 import type { NotificationType } from '@prisma/client';
 import { parseRangeStart, parseRangeEnd } from '../../lib/date-range-guard.js';
+import { requireRemark } from '../../lib/remarks.js';
 
 // The visibility rule lives ONCE in ./visibility.ts (M30, 2026-10-19).
 import { GATED_TYPES, GATED_TYPE_KEYS, visibilityWhere, isVisible } from './visibility.js';
@@ -201,7 +202,9 @@ export const notificationService = {
    * `ctx` replaces the old (userRole, username) pair — buildContext sets
    * ctx.userId = req.user.username, so both are derivable from it.
    */
-  async bulkDelete(ids: string[], ctx: RequestContext) {
+  async bulkDelete(ids: string[], ctx: RequestContext, reasonIn: string) {
+    // 2026-12-01: a delete carries a typed reason (>= 5), recorded on its audit row.
+    const reason = requireRemark(reasonIn, { kind: 'changeReason' });
     const userRole = ctx.userRole;
     const username = ctx.userId;
     const visibleGated = await gatedTypesVisibleTo(userRole);
@@ -222,6 +225,7 @@ export const notificationService = {
               forUserId: n.forUserId, forRole: n.forRole, createdAt: n.createdAt,
             })),
           },
+          reason,
           signatureMeaning: `${doomed.length} notification(s) permanently deleted`,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         }, tx);
@@ -232,7 +236,9 @@ export const notificationService = {
     return { success: true, count: result.count };
   },
 
-  async delete(id: string, ctx: RequestContext) {
+  async delete(id: string, ctx: RequestContext, reasonIn: string) {
+    // 2026-12-01: a delete carries a typed reason (>= 5), recorded on its audit row.
+    const reason = requireRemark(reasonIn, { kind: 'changeReason' });
     const userRole = ctx.userRole;
     const username = ctx.userId;
     const notification = await notificationRepository.findById(id);
@@ -249,6 +255,7 @@ export const notificationService = {
           forUserId: notification.forUserId, forRole: notification.forRole,
           isRead: notification.isRead, createdAt: notification.createdAt,
         },
+        reason,
         signatureMeaning: `Notification "${notification.title}" permanently deleted`,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);

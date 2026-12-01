@@ -52,7 +52,7 @@ const state = async (id: string, h: Record<string, string>) => {
   return res.json();
 };
 const advance = async (id: string, body: Record<string, unknown>, h: Record<string, string>) =>
-  signed(`/api/filters/${id}/advance`, h, { tapeVersion: (await state(id, h)).tapeVersion, ...body });
+  signed(`/api/filters/${id}/advance`, h, { tapeVersion: (await state(id, h)).tapeVersion, remarks: 'Test stage remark', ...body });
 const start = async (id: string, h: Record<string, string>) => {
   const res = await signed(`/api/filters/${id}/start-cycle`, h, { cleaningReasonKey: 'ROUTINE' });
   expect(res.statusCode).toBe(201);
@@ -225,7 +225,7 @@ describe('what does NOT change', () => {
     const { f } = await atWashIn('REPLAY', saH);
     const res = await app.inject({
       method: 'POST', url: `/api/filters/${f}/advance`, headers: { ...saH, 'x-offline-replay-token': saGrant },
-      payload: { offlinePerformedAt: new Date().toISOString(), clientOpId: randomUUID(), tapeVersion: (await state(f, saH)).tapeVersion, targetState: 'WASH_OUT' },
+      payload: { remarks: 'Test stage remark', offlinePerformedAt: new Date().toISOString(), clientOpId: randomUUID(), tapeVersion: (await state(f, saH)).tapeVersion, targetState: 'WASH_OUT' },
     });
     expect(res.statusCode).toBe(200);
     const attrs = (await entryInto(f, 'WASH_OUT'))!.attributes as any;

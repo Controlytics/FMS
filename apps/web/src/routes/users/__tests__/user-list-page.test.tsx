@@ -52,6 +52,12 @@ const lastUsersQuery = (api: ReturnType<typeof mockApi>) => {
 
 const rowOf = (name: string) => screen.getByText(name).closest('tr') as HTMLElement;
 
+// Operator 2026-12-01: every user change carries a reason (>= 5 chars, trimmed).
+const REASON = 'Requested by the HR department';
+const giveReason = async (text = REASON) => {
+  fireEvent.change(await screen.findByLabelText(/^Reason/), { target: { value: text } });
+};
+
 // Page flows run several real round trips; under a loaded machine (other
 // agents run vitest in parallel) a few take longer than the 5 s default.
 vi.setConfig({ testTimeout: 20_000 });
@@ -224,9 +230,19 @@ describe('User list — single-user actions', () => {
     await screen.findByText('Jane Doe');
     fireEvent.click(within(rowOf('Jane Doe')).getByRole('button', { name: 'Disable' }));
     expect(await screen.findByText(/terminate all active sessions/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    // No reason, a blank one or a short one: Confirm stays disabled.
+    const confirm = screen.getByRole('button', { name: 'Confirm' });
+    expect(confirm).toBeDisabled();
+    await giveReason('    ');
+    expect(confirm).toBeDisabled();
+    await giveReason(' abcd ');
+    expect(confirm).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
+    await giveReason('  ' + REASON + '  ');
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
     await waitFor(() => expect(api.calls('POST', '/api/users/u-1/disable')).toHaveLength(1));
-    expect(api.calls('POST', '/api/users/u-1/disable')[0].json).toEqual({});
+    expect(api.calls('POST', '/api/users/u-1/disable')[0].json).toEqual({ reason: REASON });
     expect(await screen.findByText('User "jdoe" has been disabled successfully.')).toBeInTheDocument();
   });
 
@@ -242,8 +258,12 @@ describe('User list — single-user actions', () => {
     expect(api.calls('POST', '/api/users/u-2/enable')).toHaveLength(0);
 
     fireEvent.click(within(rowOf('Ravi Kumar')).getByRole('button', { name: 'Enable' }));
+    // reopening starts with an empty reason
+    expect(await screen.findByLabelText(/^Reason/)).toHaveValue('');
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
     expect(await screen.findByText('User "rkumar" has been enabled successfully.')).toBeInTheDocument();
+    expect(api.calls('POST', '/api/users/u-2/enable')[0].json).toEqual({ reason: REASON });
   });
 
   it('Delete: DELETE /api/users/:id after the permanent-delete warning; a refusal surfaces its message', async () => {
@@ -258,13 +278,17 @@ describe('User list — single-user actions', () => {
 
     fireEvent.click(within(rowOf('Jane Doe')).getByRole('button', { name: 'Delete' }));
     expect(await screen.findByText('Warning: This permanently deletes the account!')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete User' })).toBeDisabled();
+    await giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Delete User' }));
     await waitFor(() => expect(api.calls('DELETE', '/api/users/u-1')).toHaveLength(1));
+    expect(api.calls('DELETE', '/api/users/u-1')[0].json).toEqual({ reason: REASON });
     expect(await screen.findByText('User "jdoe" has been deleted successfully.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
     await waitFor(() => expect(screen.queryByText(/has been deleted/)).toBeNull());
 
     fireEvent.click(within(rowOf('Ravi Kumar')).getByRole('button', { name: 'Delete' }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete User' }));
     expect(await screen.findByText('User owns signed records')).toBeInTheDocument();
     expect(screen.getByText('Action failed')).toBeInTheDocument();
@@ -277,6 +301,7 @@ describe('User list — single-user actions', () => {
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
 
     fireEvent.click(within(rowOf('Jane Doe')).getByRole('button', { name: 'Delete' }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete User' }));
     expect(await screen.findByText('Confirm Your Identity')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/users/u-1')).toHaveLength(0);
@@ -285,7 +310,7 @@ describe('User list — single-user actions', () => {
     await waitFor(() => expect(api.calls('DELETE', '/api/users/u-1')).toHaveLength(1));
     const del = api.calls('DELETE', '/api/users/u-1')[0];
     expect(del.headers['x-reauth-password']).toBe('Pw@12345');
-    expect(del.json).toEqual({ _currentPassword: 'Pw@12345' });
+    expect(del.json).toEqual({ reason: REASON, _currentPassword: 'Pw@12345' });
     expect(await screen.findByText('User "jdoe" has been deleted successfully.')).toBeInTheDocument();
   });
 
@@ -306,6 +331,7 @@ describe('User list — single-user actions', () => {
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
 
     fireEvent.click(within(rowOf('Jane Doe')).getByRole('button', { name: 'Disable' }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
     fireEvent.change(await screen.findByPlaceholderText('Enter your password'), { target: { value: 'wrong' } });
     fireEvent.click(screen.getByRole('button', { name: /^(Confirm|Verify)/ }));
@@ -314,7 +340,7 @@ describe('User list — single-user actions', () => {
     fireEvent.click(screen.getByRole('button', { name: /^(Confirm|Verify)/ }));
     await waitFor(() => expect(n).toBe(1));
     const calls = api.calls('POST', '/api/users/u-1/disable');
-    expect(calls[calls.length - 1].json).toEqual({ _currentPassword: 'right' });
+    expect(calls[calls.length - 1].json).toEqual({ reason: REASON, _currentPassword: 'right' });
     expect(await screen.findByText('User "jdoe" has been disabled successfully.')).toBeInTheDocument();
   });
 
@@ -324,6 +350,7 @@ describe('User list — single-user actions', () => {
     renderPage(<UserListPage />, { user: SA, api });
     await screen.findByText('Ravi Kumar');
     fireEvent.click(within(rowOf('Ravi Kumar')).getByRole('button', { name: 'Enable' }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
     expect(await screen.findByText('Confirm Your Identity')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Enter your password'), { target: { value: 'pw' } });
@@ -339,6 +366,7 @@ describe('User list — single-user actions', () => {
     await screen.findByText('Ravi Kumar');
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(within(rowOf('Ravi Kumar')).getByRole('button', { name: 'Enable' }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
     const title = await screen.findByText('Confirm Your Identity');
     const dlg = title.closest('div[class*="fixed"]') ?? document.body;
@@ -364,6 +392,7 @@ describe('User list — single-user actions', () => {
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(within(rowOf('Jane Doe')).getByRole('checkbox'));
     fireEvent.click(await screen.findByRole('button', { name: /Delete Selected/ }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete 1 User' }));
     await cancelPrompt();
     expect(screen.queryByText('Bulk delete failed')).toBeNull();
@@ -378,6 +407,7 @@ describe('User list — single-user actions', () => {
     await screen.findByText('Lena Locke');
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(within(rowOf('Lena Locke')).getByRole('button', { name: 'Unlock' }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Unlock Account' }));
     await cancelPrompt();
     expect(screen.queryByText('Unlock failed')).toBeNull();
@@ -426,10 +456,12 @@ describe('User list — bulk delete', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete 2 Users' })).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: /Delete Selected/ }));
+    expect(await screen.findByRole('button', { name: 'Delete 2 Users' })).toBeDisabled();
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete 2 Users' }));
 
     await waitFor(() => expect(api.calls('POST', '/api/users/bulk-delete')).toHaveLength(1));
-    expect(api.calls('POST', '/api/users/bulk-delete')[0].json).toEqual({ userIds: ['u-1', 'u-2'] });
+    expect(api.calls('POST', '/api/users/bulk-delete')[0].json).toEqual({ userIds: ['u-1', 'u-2'], reason: REASON });
     expect(await screen.findByText('2 user(s) deleted successfully.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText(/users? selected/)).toBeNull());
   });
@@ -444,12 +476,13 @@ describe('User list — bulk delete', () => {
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(within(rowOf('Lena Locke')).getByRole('checkbox'));
     fireEvent.click(await screen.findByRole('button', { name: /Delete Selected/ }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete 1 User' }));
     fireEvent.change(await screen.findByPlaceholderText('Enter your password'), { target: { value: 'pw1' } });
     fireEvent.click(screen.getByRole('button', { name: /^(Confirm|Verify)/ }));
     await waitFor(() => expect(api.calls('POST', '/api/users/bulk-delete')).toHaveLength(1));
     const sent = api.calls('POST', '/api/users/bulk-delete')[0];
-    expect(sent.json).toEqual({ userIds: ['u-3'], _currentPassword: 'pw1' });
+    expect(sent.json).toEqual({ userIds: ['u-3'], reason: REASON, _currentPassword: 'pw1' });
     expect(sent.headers['x-reauth-password']).toBe('pw1');
     expect(await screen.findByText('Bulk delete failed')).toBeInTheDocument();
     expect(screen.getByText('DB down')).toBeInTheDocument();
@@ -498,9 +531,11 @@ describe('User list — unlock with a temporary password', () => {
     expect(screen.getByRole('button', { name: /Copy/ })).toBeInTheDocument();
     const second = pwInput.value;
 
+    expect(screen.getByRole('button', { name: 'Unlock Account' })).toBeDisabled();
+    await giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Unlock Account' }));
     await waitFor(() => expect(api.calls('POST', '/api/users/u-3/unlock')).toHaveLength(1));
-    expect(api.calls('POST', '/api/users/u-3/unlock')[0].json).toEqual({ newPassword: second });
+    expect(api.calls('POST', '/api/users/u-3/unlock')[0].json).toEqual({ newPassword: second, reason: REASON });
     expect(await screen.findByText('User "locked1" can now sign in with the temporary password.')).toBeInTheDocument();
   });
 
@@ -531,6 +566,7 @@ describe('User list — unlock with a temporary password', () => {
     renderPage(<UserListPage />, { user: SA, api });
     await screen.findByText('Lena Locke');
     fireEvent.click(within(rowOf('Lena Locke')).getByRole('button', { name: 'Unlock' }));
+    await giveReason();
     fireEvent.click(await screen.findByRole('button', { name: 'Unlock Account' }));
     expect(await screen.findByText('Unlock failed')).toBeInTheDocument();
     expect(screen.getByText('Not allowed to unlock')).toBeInTheDocument();
@@ -545,11 +581,12 @@ describe('User list — unlock with a temporary password', () => {
     fireEvent.click(within(rowOf('Lena Locke')).getByRole('button', { name: 'Unlock' }));
     await screen.findByText(/with a temporary password/);
     const pw = (document.querySelector('input[readonly]') as HTMLInputElement).value;
+    await giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Unlock Account' }));
     fireEvent.change(await screen.findByPlaceholderText('Enter your password'), { target: { value: 'adminpw' } });
     fireEvent.click(screen.getByRole('button', { name: /^(Confirm|Verify)/ }));
     await waitFor(() => expect(api.calls('POST', '/api/users/u-3/unlock')).toHaveLength(1));
-    expect(api.calls('POST', '/api/users/u-3/unlock')[0].json).toEqual({ newPassword: pw, _currentPassword: 'adminpw' });
+    expect(api.calls('POST', '/api/users/u-3/unlock')[0].json).toEqual({ newPassword: pw, reason: REASON, _currentPassword: 'adminpw' });
   });
 });
 

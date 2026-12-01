@@ -6,6 +6,8 @@ import { apiClient } from '../../lib/api-client';
 import { CLEANING_STAGES_EDITOR } from '../../lib/filter-constants';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
+import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 /* ── Constants ─────────────────────────────────────────────── */
 const NODE_W = 160, NODE_H = 64, PORT_R = 6;
@@ -59,6 +61,13 @@ export function CleaningProfileEditorPage() {
   const [selectedNode, setSelectedNode] = useState<number | null>(null);
   const [selectedConn, setSelectedConn] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  // Operator 2026-12-01: creating a profile and saving a new version each carry a
+  // reason (>= 5 characters after trimming), recorded on the audit row. Save
+  // checks the pipeline first, then asks for the reason; the signed save runs
+  // from the reason dialog, whose confirm waits for a valid reason.
+  const [reasonOpen, setReasonOpen] = useState(false);
+  const [saveReason, setSaveReason] = useState('');
+  const saveReasonOk = isRemarkValid(saveReason, 'changeReason');
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Dragging state
@@ -226,6 +235,15 @@ export function CleaningProfileEditorPage() {
     if (endConns.length === 0) { setToast({ type: 'error', message: 'END node must have at least one incoming connection' }); return; }
     const disconnected = nodes.filter((n, i) => n.nodeType !== 'START' && n.nodeType !== 'END' && !connections.some(c => c.fromIndex === i || c.toIndex === i));
     if (disconnected.length > 0) { setToast({ type: 'error', message: `${disconnected.length} disconnected node(s) found. Connect all nodes.` }); return; }
+    if (saving) return;
+    // The pipeline is valid: ask why it is being saved.
+    setReasonOpen(true);
+  };
+
+  const commitSave = () => {
+    // Read BEFORE execute: the callback runs again after a password prompt.
+    const reason = saveReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
 
     // M87: the guard must hold for the WHOLE save - while the request is in
     // flight AND while the password dialog is open. `reauth.execute` returns as
@@ -239,6 +257,7 @@ export function CleaningProfileEditorPage() {
     const action = isNew ? 'CREATE_CLEANING_PROFILE' : 'UPDATE_CLEANING_PROFILE';
     reauth.execute(action, async (password?: string) => {
       const body = {
+        reason,
         name, flowMode,
         alarmOnForwardSkip: alarmFlags.forwardSkip, alarmOnBackwardJump: alarmFlags.backwardJump, alarmOnOutOfSequence: alarmFlags.outOfSequence,
         stages: nodes.map((n, i) => ({ ...n, sortOrder: i })),
@@ -261,6 +280,8 @@ export function CleaningProfileEditorPage() {
       onSuccess: () => {
         setToast({ type: 'success', message: 'Cleaning profile saved successfully' });
         setSaving(false);
+        setReasonOpen(false);
+        setSaveReason('');
       },
       onError: (e: any) => {
         setToast({ type: 'error', message: e?.message || 'Failed to save profile' });
@@ -622,6 +643,32 @@ export function CleaningProfileEditorPage() {
           );
         })()}
       </div>
+      {/* Reason for this save (create or new version). A refusal or a dismissed
+          password prompt keeps it open with the reason, for another try. */}
+      <Dialog open={reasonOpen} onClose={() => { if (!saving) setReasonOpen(false); }} className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{isNew ? 'Create cleaning profile' : 'Save a new version'}</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-slate-600">
+          {isNew
+            ? `"${name.trim()}" will be created.`
+            : `"${name.trim()}" will be saved as version ${(profile?.version ?? 0) + 1}.`}
+        </p>
+        <RemarksField value={saveReason} onChange={setSaveReason} label="Reason for this change" kind="changeReason"
+          placeholder={isNew ? 'Why is this cleaning profile being created?' : 'Why is this cleaning profile changing?'}
+          testId="cp-save-reason" />
+        <DialogFooter>
+          <button type="button" onClick={() => setReasonOpen(false)} disabled={saving}
+            className="px-4 py-1.5 rounded-lg text-sm font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 disabled:opacity-50">
+            Cancel
+          </button>
+          <button type="button" onClick={commitSave} disabled={saving || !saveReasonOk}
+            className="px-4 py-1.5 rounded-lg text-sm font-medium text-white bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50">
+            {saving ? 'Saving profile…' : 'Confirm save'}
+          </button>
+        </DialogFooter>
+      </Dialog>
+
       <ReauthDialog open={reauth.isOpen} password={reauth.password} error={reauth.error} isVerifying={reauth.isVerifying}
         onPasswordChange={reauth.setPassword} onConfirm={reauth.confirm} onCancel={reauth.cancel} />
     </div>

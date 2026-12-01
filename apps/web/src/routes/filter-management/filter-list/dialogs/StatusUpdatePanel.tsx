@@ -4,6 +4,7 @@ import { STATUS_LABELS, LIFECYCLE_STATE_OPTIONS } from '../constants';
 import type { StatusPanelFilter } from '../types';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 type Props = {
   filter: StatusPanelFilter;
@@ -67,9 +68,11 @@ export function StatusUpdatePanel({
   const reasons = stageOpts?.cleaningReasons ?? [];
   const chosenReason = reasons.find((r) => r.key === reasonKey) ?? null;
   const needsJustification = !!chosenReason?.requiresJustification;
-  const reasonIncomplete = startsCycle && (!reasonKey || (needsJustification && justification.trim().length < 10));
+  const reasonIncomplete = startsCycle && (!reasonKey || (needsJustification && !isRemarkValid(justification, 'justification')));
 
-  const submitDisabled = !remarks.trim() || sameAsCurrent || submitting || isSkip || reasonIncomplete;
+  // THE remarks rule (2026-12-01): remarks at least 3 characters once trimmed —
+  // the API refuses less (a lone space used to pass).
+  const submitDisabled = !isRemarkValid(remarks) || sameAsCurrent || submitting || isSkip || reasonIncomplete;
 
   return (
     <>
@@ -159,34 +162,28 @@ export function StatusUpdatePanel({
                 </Select>
               </div>
               {needsJustification && (
-                <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-1">
-                    Justification <span className="text-red-500">*</span>
-                  </label>
-                  <textarea
-                    value={justification}
-                    onChange={e => setJustification(e.target.value)}
-                    placeholder="Min 10 characters…"
-                    rows={3}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-700 resize-none focus:ring-3 focus:ring-brand-600/15 focus:border-brand-600"
-                  />
-                </div>
+                <RemarksField
+                  value={justification}
+                  onChange={setJustification}
+                  label="Justification"
+                  kind="justification"
+                  placeholder="Min 10 characters…"
+                  rows={3}
+                  className="mt-0"
+                  testId="status-justification"
+                />
               )}
             </>
           )}
 
-          <div>
-            <label className="block text-sm font-medium text-slate-600 mb-1">
-              Remarks <span className="text-red-500">*</span>
-            </label>
-            <textarea
-              value={remarks}
-              onChange={e => onRemarksChange(e.target.value)}
-              placeholder="Enter reason for status change..."
-              rows={4}
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-700 resize-none focus:ring-3 focus:ring-brand-600/15 focus:border-brand-600"
-            />
-          </div>
+          <RemarksField
+            value={remarks}
+            onChange={onRemarksChange}
+            placeholder="Enter reason for status change..."
+            rows={4}
+            className="mt-0"
+            testId="status-remarks"
+          />
 
           <div className="rounded-lg p-3 text-xs bg-blue-50 text-blue-700 border border-blue-200">
             Moving filter manually. Continuing will require your password confirmation.

@@ -490,6 +490,18 @@ describe('Filter Cleaning Record — detail', () => {
     expect(screen.queryByText('Termination reason:')).toBeNull();
   });
 
+  // 2026-12-01: an operator terminate never set the cycle's column before, so the
+  // box read nothing. It now falls back to the CYCLE_TERMINATED event's
+  // justification (cycleTerminationText, one rule with the web report).
+  it('a terminated cycle with no termination column shows the CYCLE_TERMINATED justification', async () => {
+    const ev = { id: 'e9', eventType: 'CYCLE_TERMINATED', performedAt: '2026-10-20T10:00:00.000Z', attributes: { justification: 'Filter frame cracked during wash' }, remarks: null };
+    const term = { ...DETAIL, id: 'c5', cycleCode: 'CC-0005', status: 'TERMINATED', terminationReason: null, terminatedAt: '2026-10-20T10:00:00.000Z', completedByUsername: 'qa7', cleaningJustification: null, events: [ev] };
+    await openCycles({ routes: [{ path: '/api/filters/cycles/c5', body: term }] });
+    fireEvent.click(await screen.findByText('CC-0005', { selector: 'div.font-mono-tab' }));
+    expect(await screen.findByText('Termination reason:')).toBeInTheDocument();
+    expect(screen.getAllByText('Filter frame cracked during wash').length).toBeGreaterThan(0);
+  });
+
   it('an in-progress cycle shows its running duration; offline the detail is built from the cached list', async () => {
     await seedCache({ 'cleaning-cycles-recent': [CYCLES[1]] });
     await openCycles({ online: false });

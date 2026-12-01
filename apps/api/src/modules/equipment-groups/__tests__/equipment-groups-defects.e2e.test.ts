@@ -59,7 +59,7 @@ afterAll(async () => {
 describe('D5 — an equipment group belongs to a live Block', () => {
   it('refuses an AHU, another kind of entity and a deactivated block with 404 Block not found, and writes nothing', async () => {
     for (const id of [ahuId, otherId, deadBlockId]) {
-      const res = await sa.call('POST', '/api/equipment-groups', { body: { name: own.n(`EG-${id.slice(0, 4)}`), blockId: id, instruments: instruments() } });
+      const res = await sa.call('POST', '/api/equipment-groups', { body: { reason: 'Equipment group test reason', name: own.n(`EG-${id.slice(0, 4)}`), blockId: id, instruments: instruments() } });
       expect(res.status, id).toBe(404);
       expect(res.body).toEqual({ error: 'NOT_FOUND', message: 'Block not found' });
     }
@@ -67,7 +67,7 @@ describe('D5 — an equipment group belongs to a live Block', () => {
   });
 
   it('a live block is still accepted', async () => {
-    const res = await sa.call('POST', '/api/equipment-groups', { body: { name: own.n('EG-OK'), blockId, instruments: instruments() } });
+    const res = await sa.call('POST', '/api/equipment-groups', { body: { reason: 'Equipment group test reason', name: own.n('EG-OK'), blockId, instruments: instruments() } });
     expect(res.status).toBe(201);
     expect(res.body.blockId).toBe(blockId);
   });

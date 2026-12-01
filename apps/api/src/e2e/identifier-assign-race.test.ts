@@ -80,7 +80,7 @@ describe('D-DB-2: concurrent identifier assigns keep one identifier per filter',
   const assign = (assetId: string, identifierValue: string, replaceExisting?: boolean) => app.inject({
     method: 'POST', url: '/api/assets/identifiers',
     headers: { authorization: `Bearer ${token}`, 'x-reauth-password': TEST_PASSWORD },
-    payload: { assetId, identifierType: 'RFID', identifierValue, ...(replaceExisting ? { replaceExisting: true } : {}) },
+    payload: { assetId, identifierType: 'RFID', identifierValue, reason: 'race test', ...(replaceExisting ? { replaceExisting: true } : {}) },
   });
 
   const tagsOn = (assetId: string) => prisma.assetIdentifier.findMany({ where: { assetId } });

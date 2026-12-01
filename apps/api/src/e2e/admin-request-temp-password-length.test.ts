@@ -32,7 +32,7 @@ async function approveCreate(username: string) {
     requestType: 'CREATE_USER',
     requesterName: 'Temp Password Test',
     requesterEmployeeId: username,
-    requestData: { username, fullName: 'Temp Password Test', requestedRole: 'OPERATOR' },
+    requestData: { username, fullName: 'Temp Password Test', department: 'QA', requestedRole: 'OPERATOR' },
     remarks: 'temp password length e2e',
   });
   const id = (req as { id?: string; requestId?: string }).id ?? (req as { requestId: string }).requestId;

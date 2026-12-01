@@ -43,6 +43,7 @@ vi.mock('../components/drying-filters-panel', () => ({ DryingFiltersPanel: () =>
 import { FilterOperationsPage } from '../filter-operations';
 import {
   OPERATOR, F1, Q_YES, NEW_FILTER_STATE, AWAITING_CHECKLIST, REAUTH_FAILED, setup, openWashOut, cancelPrompt, settle, pickReasonAndStart, answerYes,
+  STAGE_REMARK,
 } from './filter-operations-kit';
 
 // Whole-page renders (SWR + IndexedDB + many reads): under a loaded run the
@@ -204,6 +205,8 @@ describe('Filter Operations — a lockout stops a signed batch', () => {
       fireEvent.click(screen.getByRole('button', { name: /Add to Queue/ }));
       await screen.findByText(name);
     }
+    // The stage remark is mandatory (2026-12-01).
+    fireEvent.change(screen.getByTestId('stage-remarks'), { target: { value: STAGE_REMARK } });
     fireEvent.click(await screen.findByRole('button', { name: /Submit Selected \(2\)/ }));
   }
   const both = (o: Parameters<typeof setup>[0]) => {
@@ -288,6 +291,8 @@ describe('Filter Operations — a single-filter checklist under re-auth (opened 
     await waitFor(() => expect(api.calls('GET', '/api/hierarchy/filters').length).toBeGreaterThan(0));
     fireEvent.change(await screen.findByPlaceholderText('Scan tag or type filter name'), { target: { value: 'F-001' } });
     fireEvent.click(screen.getByRole('button', { name: /Add to Queue/ }));
+    // The stage remark is mandatory (2026-12-01).
+    fireEvent.change(screen.getByTestId('stage-remarks'), { target: { value: STAGE_REMARK } });
     const submit = await screen.findByRole('button', { name: /Submit Selected \(1\)/ });
     // The network drops: the state read falls back to the cache, the advance is queued.
     const serverFetch = globalThis.fetch;

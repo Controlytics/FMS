@@ -25,11 +25,11 @@ const graph = {
 beforeAll(async () => {
   app = await buildSliceApp();
   sa = await own.user(app, 'sa', 'SUPER_ADMIN');
-  const created = await sa.call('POST', '/api/filter-cleaning-profiles', { body: { name: own.n('CP'), ...graph } });
+  const created = await sa.call('POST', '/api/filter-cleaning-profiles', { body: { reason: 'Cleaning profile test reason', name: own.n('CP'), ...graph } });
   v1 = created.body.id;
   lineageId = created.body.lineageId;
   own.cleaningLineages.add(lineageId);
-  v2 = (await sa.call('PUT', `/api/filter-cleaning-profiles/${v1}`, { body: { description: 'v2' } })).body.id;
+  v2 = (await sa.call('PUT', `/api/filter-cleaning-profiles/${v1}`, { body: { reason: 'Cleaning profile test reason', description: 'v2' } })).body.id;
 }, 60_000);
 
 afterAll(async () => {
@@ -44,7 +44,7 @@ const activeVersions = async () => (await prisma.filterCleaningProfile.findMany(
 describe('D6 — only the latest version of a cleaning profile can be toggled or edited', () => {
   it('toggling a superseded version is 409 and leaves exactly one ACTIVE version', async () => {
     internalErrors.length = 0;
-    const res = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v1}/toggle-status`, { body: {} });
+    const res = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v1}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(res.status).toBe(409);
     expect(res.body).toEqual({
       error: 'CONFLICT',
@@ -55,19 +55,19 @@ describe('D6 — only the latest version of a cleaning profile can be toggled or
   });
 
   it('editing a superseded version is refused with the same explicit 409, before anything is written', async () => {
-    const res = await sa.call('PUT', `/api/filter-cleaning-profiles/${v1}`, { body: { description: 'stale' } });
+    const res = await sa.call('PUT', `/api/filter-cleaning-profiles/${v1}`, { body: { reason: 'Cleaning profile test reason', description: 'stale' } });
     expect(res.status).toBe(409);
     expect(res.body.message).toBe(`Version 1 of "${own.n('CP')}" has been superseded by version 2. Open the latest version to change it.`);
     expect(await prisma.filterCleaningProfile.count({ where: { lineageId } })).toBe(2);
   });
 
   it('the latest version still toggles off and on', async () => {
-    const off = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v2}/toggle-status`, { body: {} });
+    const off = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v2}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(off.body).toEqual({ success: true, status: 'INACTIVE' });
     // With the whole lineage archived, the old version is still not the one to revive.
-    const old = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v1}/toggle-status`, { body: {} });
+    const old = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v1}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(old.status).toBe(409);
-    const on = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v2}/toggle-status`, { body: {} });
+    const on = await sa.call('PATCH', `/api/filter-cleaning-profiles/${v2}/toggle-status`, { body: { reason: 'Cleaning profile test reason',} });
     expect(on.body).toEqual({ success: true, status: 'ACTIVE' });
     expect(await activeVersions()).toEqual([2]);
   });

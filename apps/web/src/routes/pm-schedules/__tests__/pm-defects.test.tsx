@@ -26,7 +26,7 @@ import { baseRoutes, usePageTestLifecycle, role, passReauth } from '../../filter
 import { DT_UTC } from '../../cleaning-cycles/__tests__/cycles-fixtures';
 import { PmScheduleListPage, pmImportedLabel } from '../index';
 import { PmScheduleDetailPage } from '../detail';
-import { pmApi, entry, day, shown, okDialog, rowWith, Y, MM, VIEWER, REVIEWER, APPROVER, EDITOR, SA, WF_ON, WF_OFF, type PmRouteOpts } from './pm-kit';
+import { pmApi, entry, day, shown, okDialog, rowWith, giveReason, Y, MM, VIEWER, REVIEWER, APPROVER, EDITOR, SA, WF_ON, WF_OFF, type PmRouteOpts } from './pm-kit';
 import { unnamedControls } from './a11y-kit';
 
 usePageTestLifecycle();
@@ -56,6 +56,15 @@ const cancelPrompt = async () => {
 };
 /** No acknowledgement modal (success or error) is on screen. */
 const noMessageDialog = () => expect(screen.queryByRole('button', { name: 'OK' })).toBeNull();
+// 2026-12-01: every reason is mandatory (>= 3 characters after trimming); the action waits for it.
+const UPLOAD_REASON = 'annual plan';
+/** The detail page's Start PM asks WHY in a dialog first (2026-12-01); "Confirm & start" sends it. */
+const startDialog = () => screen.getByRole('dialog', { name: 'Start PM' });
+const startWithReason = async (reason = 'monthly PM due') => {
+  fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+  fireEvent.change(within(startDialog()).getByLabelText(/^Reason/), { target: { value: reason } });
+  fireEvent.click(within(startDialog()).getByRole('button', { name: 'Confirm & start' }));
+};
 
 // ─── D-OPS-1 ────────────────────────────────────────────────────────────────
 describe('D-OPS-1 — Start PM follows the server gate (PM_EXECUTE)', () => {
@@ -193,6 +202,7 @@ describe('D-OPS-8 — cancelling the password prompt is silent', () => {
     const api = openList(EDITOR, { entries: [entry('e1')], reauthActions: ['EDIT_PM_SCHEDULE'] });
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    giveReason('pm-edit-reason', 'date moved');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await cancelPrompt();
     noMessageDialog();
@@ -203,6 +213,7 @@ describe('D-OPS-8 — cancelling the password prompt is silent', () => {
     const api = openList(EDITOR, { entries: [entry('e1')], reauthActions: ['UPLOAD_PM_SCHEDULES'] });
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Upload Schedule' }));
+    giveReason('pm-upload-reason', UPLOAD_REASON);
     fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(['x'], 'pm.xlsx')] } });
     await cancelPrompt();
     expect(screen.queryByText(/Cancelled/)).toBeNull();
@@ -216,6 +227,7 @@ describe('D-OPS-8 — cancelling the password prompt is silent', () => {
     });
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete schedule for AHU-01' }));
+    giveReason('pm-delete-reason', 'duplicate schedule');
     fireEvent.click(screen.getByRole('button', { name: 'Delete schedule' }));
     await cancelPrompt();
     noMessageDialog();
@@ -225,6 +237,7 @@ describe('D-OPS-8 — cancelling the password prompt is silent', () => {
     const dlg = screen.getByRole('heading', { name: 'New PM Schedule' }).closest('.max-w-md') as HTMLElement;
     fireEvent.change(within(dlg).getByLabelText('AHU'), { target: { value: 'ahu-2' } });
     fireEvent.change(within(dlg).getByLabelText('Date'), { target: { value: `${Y}-${MM}-25` } });
+    giveReason('pm-create-reason', 'monthly PM due');
     fireEvent.click(within(dlg).getByRole('button', { name: 'Add visit' }));
     await cancelPrompt();
     noMessageDialog();
@@ -249,11 +262,15 @@ describe('D-OPS-8 — cancelling the password prompt is silent', () => {
     ]);
     renderPage(<PmScheduleDetailPage />, { user: role('OPERATOR', ['PM_READ', 'PM_EXECUTE']), api, route: '/pm-schedules/ahu-1', path: '/pm-schedules/:entityId' });
     await reauthReady(api);
-    fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+    await startWithReason();
     await cancelPrompt();
     expect(screen.queryByText(/Cancelled/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Dismiss error' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Start PM' })).toBeEnabled();
+    // 2026-12-01: a dismissed prompt returns to the Start PM dialog, the reason kept, ready to confirm again.
+    expect(within(startDialog()).getByLabelText(/^Reason/)).toHaveValue('monthly PM due');
+    expect(within(startDialog()).getByRole('button', { name: 'Confirm & start' })).toBeEnabled();
+    expect(api.calls('POST', '/api/pm-executions')).toHaveLength(0);
   });
 });
 
@@ -326,6 +343,7 @@ describe('3d — every control on the PM pages has an accessible name', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' }).at(-1)!);
     fireEvent.click(screen.getByRole('button', { name: 'Upload Schedule' }));
     expect(unnamedControls()).toEqual([]);
+    giveReason('pm-upload-reason', UPLOAD_REASON); // 2026-12-01: no file is taken before a reason
     const f = new File(['ahu_name,scheduled_date\nAHU-01,2020-01-05\n'], 'old.csv');
     if (typeof (f as any).text !== 'function') (f as any).text = async () => 'ahu_name,scheduled_date\nAHU-01,2020-01-05\n';
     fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [f] } });
@@ -340,6 +358,10 @@ describe('3d — every control on the PM pages has an accessible name', () => {
       { method: 'POST', path: '/api/pm-executions', status: 409, body: { error: 'X', message: 'busy' } }, DT_UTC, ...baseRoutes()]);
     renderPage(<PmScheduleDetailPage />, { user: SA, api, route: '/pm-schedules/ahu-1', path: '/pm-schedules/:entityId' });
     fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+    // 2026-12-01: Start PM opens a reason dialog first; its controls are named too.
+    expect(unnamedControls()).toEqual([]);
+    fireEvent.change(within(startDialog()).getByLabelText(/^Reason/), { target: { value: 'monthly PM due' } });
+    fireEvent.click(within(startDialog()).getByRole('button', { name: 'Confirm & start' }));
     await screen.findByText('busy');
     expect(unnamedControls()).toEqual([]);
   });
@@ -354,6 +376,7 @@ describe('Upload drop zone — reachable from the keyboard; one upload at a time
   const openUpload = async (o: PmRouteOpts = {}) => {
     const api = openList(EDITOR, { entries: [entry('e1')], extra: [OK_UPLOAD], ...o });
     fireEvent.click(await screen.findByRole('button', { name: 'Upload Schedule' }));
+    giveReason('pm-upload-reason', UPLOAD_REASON); // 2026-12-01: the zone stays disabled until a reason is given
     return api;
   };
   const uploads = (api: ReturnType<typeof mockApi>) => api.calls('POST', '/api/pm-schedules/upload');
@@ -453,6 +476,7 @@ describe('D03-04 — the upload result names the next step the configured workfl
   const upload = async (user: any, wf: any) => {
     openList(user, { wf, entries: [entry('e1')], extra: [OK_UPLOAD] });
     fireEvent.click(await screen.findByRole('button', { name: 'Upload Schedule' }));
+    giveReason('pm-upload-reason', UPLOAD_REASON);
     fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(['x'], 'pm.xlsx')] } });
   };
 

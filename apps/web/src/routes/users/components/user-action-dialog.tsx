@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface ActionDialogData {
   type: string;
@@ -11,10 +13,16 @@ interface ActionDialogData {
 interface UserActionDialogProps {
   actionDialog: ActionDialogData | null;
   onClose: () => void;
-  onConfirm: () => void;
+  /** Receives the TRIMMED reason (operator 2026-12-01: every user change says why). */
+  onConfirm: (reason: string) => void;
 }
 
 export function UserActionDialog({ actionDialog, onClose, onConfirm }: UserActionDialogProps) {
+  // The reason belongs to ONE action on ONE user: a fresh box every time the
+  // dialog opens for another user or action.
+  const [reason, setReason] = useState('');
+  useEffect(() => { setReason(''); }, [actionDialog?.userId, actionDialog?.type]);
+  const reasonOk = isRemarkValid(reason, 'changeReason');
   return (
     <Dialog open={!!actionDialog} onClose={onClose}>
       <DialogHeader>
@@ -74,12 +82,23 @@ export function UserActionDialog({ actionDialog, onClose, onConfirm }: UserActio
             </div>
           </div>
         )}
+        <RemarksField
+          value={reason}
+          onChange={setReason}
+          label="Reason"
+          kind="changeReason"
+          danger={actionDialog?.type === 'delete' || actionDialog?.type === 'disable'}
+          placeholder={`Why is this user being ${actionDialog?.type === 'enable' ? 'enabled' : actionDialog?.type === 'delete' ? 'deleted' : 'disabled'}?`}
+          testId="user-action-reason"
+          className="mt-4"
+        />
       </div>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
         <Button
           variant={(actionDialog?.type === 'disable' || actionDialog?.type === 'delete') ? 'destructive' : 'default'}
-          onClick={onConfirm}
+          onClick={() => onConfirm(reason.trim())}
+          disabled={!reasonOk}
           className={(actionDialog?.type === 'disable' || actionDialog?.type === 'delete')
             ? ''
             : 'bg-emerald-700 hover:bg-emerald-800'

@@ -28,7 +28,7 @@ vi.mock('../../../lib/reauth-check.js', () => ({
 import backupRoutes from '../routes.js';
 import { PgToolError } from '../pg-tools.js';
 import { BackupTooLargeError } from '../backup.repository.js';
-import { multipart as body } from './cov-backup-helpers.js';
+import { multipart as body, RESTORE_TEST_REASON } from './cov-backup-helpers.js';
 
 let app: FastifyInstance;
 const PGDMP = Buffer.concat([Buffer.from('PGDMP'), Buffer.alloc(16)]);
@@ -109,7 +109,7 @@ describe('POST /restore', () => {
     svc.restoreDump.mockResolvedValue({ success: true, message: 'ok', backupTimestamp: '2026-01-01T00:00:00.000Z', backupVersion: 'pg_dump' });
     const res = await post('/api/backup/restore', PGDMP);
     expect(res.statusCode).toBe(200);
-    expect(svc.restoreDump).toHaveBeenCalledWith(PGDMP, expect.objectContaining({ userId: 'cov' }));
+    expect(svc.restoreDump).toHaveBeenCalledWith(PGDMP, expect.objectContaining({ userId: 'cov' }), { reason: RESTORE_TEST_REASON });
     expect(svc.restore).not.toHaveBeenCalled();
   });
 
@@ -133,22 +133,44 @@ describe('POST /restore', () => {
   it('force reaches the service only when sent as "true" — before or after the file, or as a JSON true', async () => {
     svc.restore.mockResolvedValue({ success: true, message: 'ok', backupTimestamp: '2026-01-01T00:00:00.000Z', backupVersion: '1.0.0' });
     await post('/api/backup/restore', '{}', { force: 'true' });
-    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: true });
+    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: true, reason: RESTORE_TEST_REASON });
     await post('/api/backup/restore', '{}', { force: 'yes' });
-    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: false });
+    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: false, reason: RESTORE_TEST_REASON });
     await post('/api/backup/restore', '{}');
-    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: false });
+    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: false, reason: RESTORE_TEST_REASON });
     const after = body('{}', 'f.json', {}, { force: 'true' });
     await app.inject({ method: 'POST', url: '/api/backup/restore', headers: after.headers, payload: after.payload });
-    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: true });
+    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: true, reason: RESTORE_TEST_REASON });
     // a JSON-typed field arrives parsed as the boolean true
     const boundary = 'covjsonforce';
     const payload = Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="force"\r\nContent-Type: application/json\r\n\r\ntrue\r\n`
+      `--${boundary}\r\nContent-Disposition: form-data; name="reason"\r\n\r\nJSON force reason\r\n`
+      + `--${boundary}\r\nContent-Disposition: form-data; name="force"\r\nContent-Type: application/json\r\n\r\ntrue\r\n`
       + `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="f.json"\r\nContent-Type: application/octet-stream\r\n\r\n{}\r\n--${boundary}--\r\n`,
     );
     await app.inject({ method: 'POST', url: '/api/backup/restore', headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, payload });
-    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: true });
+    expect(svc.restore.mock.calls.at(-1)![2]).toEqual({ force: true, reason: 'JSON force reason' });
+  });
+
+  // 2026-12-01 (THE remarks rule): a restore needs a typed reason (>= 5 after
+  // trimming), checked before the signature; the trimmed text reaches the service.
+  it.each([[''], ['     '], ['abcd']])('reason %j is 400 REMARKS_REQUIRED and nothing is restored', async (reason) => {
+    const res = await post('/api/backup/restore', '{}', { reason });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('REMARKS_REQUIRED');
+    expect(svc.restore).not.toHaveBeenCalled();
+    expect(svc.restoreDump).not.toHaveBeenCalled();
+  });
+
+  it('a missing reason field is 400 REMARKS_REQUIRED; the trimmed reason reaches restoreDump', async () => {
+    const boundary = 'covnoreason';
+    const payload = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="f.json"\r\nContent-Type: application/octet-stream\r\n\r\n{}\r\n--${boundary}--\r\n`);
+    const res = await app.inject({ method: 'POST', url: '/api/backup/restore', headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, payload });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('REMARKS_REQUIRED');
+    svc.restoreDump.mockResolvedValue({ success: true, message: 'ok', backupTimestamp: '2026-01-01T00:00:00.000Z', backupVersion: 'pg_dump' });
+    await post('/api/backup/restore', PGDMP, { reason: '  Roll back to Monday  ' });
+    expect(svc.restoreDump.mock.calls.at(-1)![2]).toEqual({ reason: 'Roll back to Monday' });
   });
 
   it('a chain refusal carries its report (or null when the error has none)', async () => {

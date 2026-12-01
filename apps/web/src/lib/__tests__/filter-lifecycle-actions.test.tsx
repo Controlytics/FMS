@@ -88,7 +88,7 @@ describe('retireOrReplaceFilter', () => {
     const { result } = await setupReauth([]);
     const onSuccess = vi.fn();
     const onError = vi.fn();
-    await act(async () => { await retireOrReplaceFilter(result.current, 'retire', 'f-1', 'x', { onSuccess, onError }); });
+    await act(async () => { await retireOrReplaceFilter(result.current, 'retire', 'f-1', 'torn media', { onSuccess, onError }); });
     expect(onSuccess).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Filter has an active cleaning cycle' }));
   });
@@ -100,7 +100,7 @@ describe('retireOrReplaceFilter', () => {
     ]);
     const { result } = await setupReauth(['RETIRE_FILTER']);
     const onSuccess = vi.fn(); const onError = vi.fn(); const onCancel = vi.fn();
-    await act(async () => { await retireOrReplaceFilter(result.current, 'retire', 'f-1', 'x', { onSuccess, onError, onCancel }); });
+    await act(async () => { await retireOrReplaceFilter(result.current, 'retire', 'f-1', 'torn media', { onSuccess, onError, onCancel }); });
     expect(result.current.isOpen).toBe(true);
     act(() => { result.current.cancel(); });
     expect(onCancel).toHaveBeenCalledTimes(1);
@@ -113,8 +113,22 @@ describe('retireOrReplaceFilter', () => {
     api = mockApi([{ path: '/api/config/action-reauth/my-actions', body: { actions: ['REPLACE_FILTER'] } }]);
     const { result } = await setupReauth(['REPLACE_FILTER']);
     const onError = vi.fn();
-    await act(async () => { await retireOrReplaceFilter(result.current, 'replace', 'f-1', 'x', { onSuccess: vi.fn(), onError }); });
+    await act(async () => { await retireOrReplaceFilter(result.current, 'replace', 'f-1', 'torn media', { onSuccess: vi.fn(), onError }); });
     act(() => { result.current.cancel(); });
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ error: 'REAUTH_CANCELLED' }));
+  });
+  // THE remarks rule (2026-12-01): fewer than 3 characters once trimmed never reach
+  // the server or the password prompt (the API would refuse them).
+  it('blank, spaces or 2-character remarks reach onError at once: no prompt, no request', async () => {
+    api = mockApi([{ path: '/api/config/action-reauth/my-actions', body: { actions: ['RETIRE_FILTER'] } }]);
+    const { result } = await setupReauth(['RETIRE_FILTER']);
+    for (const remarks of ['', '     ', ' ok ']) {
+      const onSuccess = vi.fn(); const onError = vi.fn();
+      await act(async () => { await retireOrReplaceFilter(result.current, 'retire', 'f-1', remarks, { onSuccess, onError }); });
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Remarks are required (at least 3 characters).' }));
+      expect(onSuccess).not.toHaveBeenCalled();
+      expect(result.current.isOpen).toBe(false);
+    }
+    expect(api.calls('POST', '/api/filters/f-1/retire')).toEqual([]);
   });
 });

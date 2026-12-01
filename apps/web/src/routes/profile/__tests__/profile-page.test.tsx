@@ -122,6 +122,38 @@ describe('Profile — editing', () => {
     await waitFor(() => expect(screen.queryByText('Profile Updated')).toBeNull());
   });
 
+  // Operator 2026-12-01: department is mandatory on every edit, My Profile included.
+  it('an account with NO department on record: hint shown, Save disabled until one is entered; the PUT carries it', async () => {
+    const api = page({ user: { department: null }, routes: [{ method: 'PUT', path: '/api/auth/profile', body: (r: MockRequest) => ({ ...ME, ...r.json }) }] });
+    await screen.findByRole('heading', { name: 'Jane Doe' });
+    expect(screen.getByTestId('profile-department-missing')).toHaveTextContent('no department on record');
+    expect(input('department')).toHaveAttribute('aria-required', 'true');
+    expect(input('department')).toHaveAttribute('maxLength', '50');
+    fireEvent.change(input('fullName'), { target: { value: 'Jane Q. Doe' } });
+    const saveBtn = screen.getByRole('button', { name: 'Save Changes' });
+    expect(saveBtn).toBeDisabled();
+    fireEvent.change(input('department'), { target: { value: '    ' } });
+    expect(saveBtn).toBeDisabled();
+    fireEvent.change(input('department'), { target: { value: 'Microbiology' } });
+    expect(saveBtn).toBeEnabled();
+    expect(screen.queryByTestId('profile-department-missing')).toBeNull();
+    save();
+    await findDialog('Profile Updated');
+    expect(api.calls('PUT', '/api/auth/profile')[0].json).toEqual({ fullName: 'Jane Q. Doe', department: 'Microbiology' });
+  });
+
+  it('blanking a department on record disables Save and says it is required', async () => {
+    const api = page();
+    await screen.findByRole('heading', { name: 'Jane Doe' });
+    const saveBtn = screen.getByRole('button', { name: 'Save Changes' });
+    expect(saveBtn).toBeEnabled();
+    fireEvent.change(input('department'), { target: { value: '' } });
+    expect(saveBtn).toBeDisabled();
+    expect(screen.getByText('Department is required.')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-department-missing')).toBeNull();
+    expect(api.calls('PUT', '/api/auth/profile')).toHaveLength(0);
+  });
+
   it('Cancel goes back in history and saves nothing (P1)', async () => {
     const api = page({ routes: [{ method: 'PUT', path: '/api/auth/profile', body: { ok: true } }] });
     await screen.findByRole('heading', { name: 'Jane Doe' });
@@ -362,7 +394,7 @@ describe('Profile — accessibility + console', () => {
     expect(screen.getByLabelText('User ID')).toHaveValue('jdoe01');
     expect(screen.getByLabelText('Full Name *')).toBe(input('fullName'));
     expect(screen.getByLabelText('Email *')).toBe(input('email'));
-    expect(screen.getByLabelText('Department')).toBe(input('department'));
+    expect(screen.getByLabelText('Department *')).toBe(input('department'));
     expectAllControlsNamed();
     expect(unlabeledControls()).toEqual({ none: [], placeholderOnly: [] });
     save();

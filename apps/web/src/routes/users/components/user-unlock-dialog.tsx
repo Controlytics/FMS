@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import type { PasswordPolicyConfig } from '@digilog/shared';
 
 interface UnlockDialogData {
@@ -16,7 +18,8 @@ interface UserUnlockDialogProps {
   onToggleShowPassword: () => void;
   onCopy: () => void;
   onRegenerate: () => void;
-  onConfirm: () => void;
+  /** Receives the TRIMMED reason for the unlock. */
+  onConfirm: (reason: string) => void;
   policy: PasswordPolicyConfig;
 }
 
@@ -31,6 +34,9 @@ export function UserUnlockDialog({
   onRegenerate,
   onConfirm,
 }: UserUnlockDialogProps) {
+  const [reason, setReason] = useState('');
+  useEffect(() => { setReason(''); }, [unlockDialog?.userId]);
+  const reasonOk = isRemarkValid(reason, 'changeReason');
   return (
     <Dialog open={!!unlockDialog} onClose={onClose}>
       <DialogHeader>
@@ -121,12 +127,23 @@ export function UserUnlockDialog({
             Please copy and share this temporary password with the user securely. They will be required to set a new password upon login.
           </p>
         </div>
+
+        <RemarksField
+          value={reason}
+          onChange={setReason}
+          label="Reason"
+          kind="changeReason"
+          placeholder="Why is this account being unlocked?"
+          testId="user-unlock-reason"
+          className="mt-0"
+        />
       </div>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
         <Button
           className="bg-emerald-700 hover:bg-emerald-800"
-          onClick={onConfirm}
+          onClick={() => onConfirm(reason.trim())}
+          disabled={!reasonOk}
         >
           <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />

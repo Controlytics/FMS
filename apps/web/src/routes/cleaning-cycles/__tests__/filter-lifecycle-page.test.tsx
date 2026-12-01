@@ -267,7 +267,7 @@ describe('Filter Lifecycle Report — export', () => {
     expect(screen.queryByRole('button', { name: /Export/ })).toBeNull();
   });
 
-  it('Excel (broad scope): one row per cycle and per manual update across the scope, logged first', async () => {
+  it('Excel (broad scope): one row per cycle, per manual update and per retire / replace event across the scope, logged first', async () => {
     const api = open(role('QA', ['REPORT_GENERATE']));
     vi.mocked(exportToExcel).mockImplementation(async () => { expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(1); });
     await pick(0, 'b1');
@@ -275,16 +275,19 @@ describe('Filter Lifecycle Report — export', () => {
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg).toMatchObject({ filename: 'lifecycle-Block-Block-A', sheetName: 'Cleaning Cycles' });
-    expect(arg.head).toEqual(['Filter', 'S.No', 'Cycle', 'Start Time', 'End Time', 'By', 'Status', 'Reason']);
+    expect(arg.head).toEqual(['Filter', 'S.No', 'Cycle', 'Start Time', 'End Time', 'By', 'Status', 'Reason', 'Remarks']);
     expect(arg.rows).toEqual([
-      ['FLT-001', '1', '-', '2026-10-01 08:00'.replace('10-01', '09-15'), '2026-09-15 11:00', 'abcdef12', 'Completed', 'Preventive'],
-      ['FLT-001', '', 'Manual: To Be Cleaned → Cleaning Cycle Completed', '2026-09-16 08:00', '', '99999999', 'Manual Update', '-'],
-      ['FLT-NEW', '1', '-', '2026-10-01 08:00', '-', '-', 'In Progress', 'PM'],
-      ['FLT-OLD', '1', 'CC-OLD-1', '2026-09-01 08:00', '2026-09-01 12:00', 'opr1', 'Completed', '-'],
-      ['FLT-OLD', '2', 'CC-OLD-2', '2026-09-10 08:00', '2026-09-20 09:00', 'qa2', 'Replaced', '-'],
-      ['FLT-OLD', '', 'Manual: Wash In → Dry In', '2026-09-05 08:00', '', 'admin', 'Manual Update', 'forced'],
+      ['FLT-001', '1', '-', '2026-10-01 08:00'.replace('10-01', '09-15'), '2026-09-15 11:00', 'abcdef12', 'Completed', 'Preventive', '-'],
+      ['FLT-001', '', 'Manual: To Be Cleaned → Cleaning Cycle Completed', '2026-09-16 08:00', '', '99999999', 'Manual Update', '-', '-'],
+      ['FLT-NEW', '1', '-', '2026-10-01 08:00', '-', '-', 'In Progress', 'PM', '-'],
+      // 2026-12-01: the retire / replace events and their remarks (the sheet omitted them).
+      ['FLT-NEW', '', 'Created as replacement of FLT-OLD', '2026-09-20 09:00', '', 'qa2', 'Created', '-', 'worn'],
+      ['FLT-OLD', '1', 'CC-OLD-1', '2026-09-01 08:00', '2026-09-01 12:00', 'opr1', 'Completed', '-', '-'],
+      ['FLT-OLD', '2', 'CC-OLD-2', '2026-09-10 08:00', '2026-09-20 09:00', 'qa2', 'Replaced', '-', '-'],
+      ['FLT-OLD', '', 'Manual: Wash In → Dry In', '2026-09-05 08:00', '', 'admin', 'Manual Update', '-', 'forced'],
+      ['FLT-OLD', '', 'Replaced by FLT-NEW', '2026-09-20 09:00', '', 'qa2', 'Replaced', '-', 'worn'],
     ]);
-    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Cleaning Lifecycle', format: 'Excel', recordCount: 6, filters: { Block: 'Block A' } });
+    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Cleaning Lifecycle', format: 'Excel', recordCount: 8, filters: { Block: 'Block A' } });
   });
 
   it('Excel: nothing in scope, over the limit, and a failing read each explain themselves without a file', async () => {
@@ -292,7 +295,7 @@ describe('Filter Lifecycle Report — export', () => {
     const api = open(SA, [cyclesRoute({}), manualRoute({})], { exportLimit: { maxRecords: 1 } });
     await pick(3, 'f2');
     await exportVia('Excel');
-    expect(await screen.findByText('No cleaning cycles or manual updates found for this selection and period.')).toBeInTheDocument();
+    expect(await screen.findByText('No cleaning cycles, manual updates or lifecycle events found for this selection and period.')).toBeInTheDocument();
     api.add(cyclesRoute({ f1: CYCLES.f1 }), manualRoute({ f1: MANUAL.f1 }));
     await pick(3, 'f1');
     await exportVia('Excel');

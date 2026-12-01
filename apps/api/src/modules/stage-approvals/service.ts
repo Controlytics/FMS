@@ -29,6 +29,7 @@ import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { parseRangeStart } from '../../lib/date-range-guard.js';
 import { requireDecisionRemarks } from '../../lib/decision-remarks.js';
+import { requireRemark } from '../../lib/remarks.js';
 import * as executor from '@digilog/shared';
 import { computeChecksum, activeChecklistIdsAfterStage } from '../filter-operations/helpers.js';
 import { lockAndVerifyFilterState } from '../filter-operations/cycle-write/locking.js';
@@ -463,6 +464,9 @@ export const stageApprovalService = {
           targetId: row.id,
           // Audit 2026-09-24: the approver's remarks are on the row (decisionRemarks) but were not in the signature record.
           afterValue: { stageKey: row.stageKey, filterName: (row.detailsSnapshot as any)?.filterName ?? null, remarks: cleanRemarks },
+          // The typed remarks are the audit row's `reason` too (2026-12-01): the
+          // detail view shows that column to every role.
+          reason: cleanRemarks,
           signatureMeaning: `${prettyStage(row.stageKey)} approved for filter "${(row.detailsSnapshot as any)?.filterName ?? row.filterId}"`,
           ipAddress: ctx.ipAddress,
           userAgent: ctx.userAgent,
@@ -498,8 +502,8 @@ export const stageApprovalService = {
 
   /** REJECT — move the filter back and require a re-clean. Remarks mandatory. */
   async reject(ctx: RequestContext, id: string, remarks?: string) {
-    const clean = typeof remarks === 'string' ? remarks.trim() : '';
-    if (clean.length < 3) throw new AppError(400, 'REMARKS_REQUIRED', 'Remarks are required when rejecting (min 3 chars).');
+    // THE remarks rule (trimmed, >= 3, <= REMARK_MAX); the route checks it first.
+    const clean = requireRemark(remarks);
 
     const row = await prisma.cleaningStageApproval.findUnique({ where: { id } });
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Stage approval not found.');
@@ -609,6 +613,7 @@ export const stageApprovalService = {
           targetType: 'cleaning_stage_approval',
           targetId: row.id,
           afterValue: { stageKey: row.stageKey, rejectToStateKey: row.rejectToStateKey, filterName: (row.detailsSnapshot as any)?.filterName ?? null, remarks: clean },
+          reason: clean,
           signatureMeaning: `${prettyStage(row.stageKey)} rejected for filter "${(row.detailsSnapshot as any)?.filterName ?? row.filterId}" — restart from ${prettyStage(row.rejectToStateKey)}`,
           ipAddress: ctx.ipAddress,
           userAgent: ctx.userAgent,
@@ -667,7 +672,9 @@ async function notifyOperator(
     await createNotification({
       type,
       title,
-      message,
+      // notifications.message is varchar(1000): a rejection quotes the remarks
+      // (up to 2000 characters since 2026-12-01), which would fail the insert.
+      message: message.length > 1000 ? `${message.slice(0, 999)}…` : message,
       forUserId: row.requestedByName, // *Name fields hold the User ID (username)
       metadata: { stageApprovalId: row.id, filterId: row.filterId, stageKey: row.stageKey },
       createdBy: ctx.userId,

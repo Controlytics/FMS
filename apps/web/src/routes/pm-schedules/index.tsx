@@ -27,6 +27,7 @@ import { yearSpan } from '@/lib/report-range';
 import { PageHeader } from '@/components/ui/page-header';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface UploadResult {
   imported: number;
@@ -48,6 +49,27 @@ interface ScheduleEntry {
   reviewedByName?: string | null; reviewedAt?: string | null; reviewRemarks?: string | null;
   rejectedByName?: string | null; rejectedAt?: string | null; rejectionStage?: string | null;
   pendingPlannedDate: string | null; pendingToleranceDays: number | null;
+  /** Written off as "Not Performed" at a cleaning start (missed-PM gate). */
+  skippedAt?: string | null; skippedByName?: string | null; skipReason?: string | null;
+}
+
+/**
+ * The remarks of one entry, split the way they were given (2026-12-01): ONE
+ * "Remarks" cell showed the approval remarks and hid the review remarks. A
+ * rejection's reason is stored in approvalRemarks at either step, so it is shown
+ * as a rejection, never as an approval. Shared by the table and the PDF; the
+ * server Excel splits them the same way (pm-export.ts pmRemarkColumns).
+ */
+export function pmRemarkCells(e: Pick<ScheduleEntry, 'approvalStatus' | 'reviewRemarks' | 'approvalRemarks' | 'rejectionStage' | 'skipReason' | 'skippedByName'>) {
+  const rejected = e.approvalStatus === 'REJECTED';
+  const stage = e.rejectionStage ? (REJECTION_STAGE[e.rejectionStage] ?? e.rejectionStage.toLowerCase()) : null;
+  return {
+    review: e.reviewRemarks?.trim() || '',
+    approval: rejected ? '' : (e.approvalRemarks?.trim() || ''),
+    rejection: rejected ? (e.approvalRemarks?.trim() || '') : '',
+    rejectionLabel: rejected ? `Rejected${stage ? ` at ${stage}` : ''}` : '',
+    notPerformed: e.skipReason?.trim() ? `${e.skipReason.trim()}${e.skippedByName ? ` (${e.skippedByName})` : ''}` : '',
+  };
 }
 
 interface PastDateEntry { ahuName: string; scheduledDate: string }
@@ -198,6 +220,11 @@ export function PmScheduleListPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pastDateWarning, setPastDateWarning] = useState<PastDateEntry[] | null>(null);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  // The upload says why (2026-12-01): asked BEFORE a file is chosen, because
+  // choosing / dropping a file uploads it at once. Sent as the multipart field
+  // `reason`, ahead of the file part (the server reads the fields before it).
+  const [uploadReason, setUploadReason] = useState('');
+  const uploadReasonOk = isRemarkValid(uploadReason);
 
   // Permission flags
   // Phase 5C: simple per-action gates resolve from the PERMISSION_TREE via useCan(<node>)
@@ -254,6 +281,7 @@ export function PmScheduleListPage() {
   const [processing, setProcessing] = useState(false);
   const [deleteScheduleConfirm, setDeleteScheduleConfirm] = useState<{ scheduleId: string; ahuName: string } | null>(null);
   const [deletingSchedule, setDeletingSchedule] = useState(false);
+  const [deleteReason, setDeleteReason] = useState(''); // required since 2026-12-01
   // New Schedule = ADD ONE VISIT (D-OPS-10, operator decision 2026-10-22). The
   // operator picks an AHU, a date and a tolerance; POST /visits adds that visit
   // (creating the year's schedule when the AHU has none) and never touches an
@@ -265,6 +293,7 @@ export function PmScheduleListPage() {
     ahuId: '',
     plannedDate: '',
     toleranceDays: 7,
+    reason: '', // why the visit is added (required since 2026-12-01)
   });
   const [creatingSchedule, setCreatingSchedule] = useState(false);
 
@@ -287,6 +316,12 @@ export function PmScheduleListPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editTolerance, setEditTolerance] = useState('');
+  // A resubmit / edit / reviewer change says why (2026-12-01): one box under the
+  // row's Save, cleared whenever an edit is opened.
+  const [editReason, setEditReason] = useState('');
+  const openEdit = (id: string, date: string, tolerance: number) => {
+    setEditingId(id); setEditDate(date.slice(0, 10)); setEditTolerance(String(tolerance)); setEditReason('');
+  };
 
   // Data fetching — filter by date range. The endpoint is per year; which years
   // to fetch and the bounds to filter to are one rule in lib/report-range.ts
@@ -397,16 +432,24 @@ export function PmScheduleListPage() {
       orientation: 'landscape',
       formatDateTime,
     });
+    // Review and approval remarks in their own columns (2026-12-01: one
+    // "Remarks" column showed the approval remarks and hid the review remarks),
+    // a rejection named as one, and the reason a visit was written off.
     report.addTable({
-      head: ['S.No', 'AHU', 'Month', 'Planned', 'Tol', 'Status', 'Uploaded By', 'Reviewed By', 'Approved By', 'Remarks'],
-      body: all.map((e, i) => [
-        String(i + 1), e.ahuName ?? '-', MONTH_ABBR[(e.month ?? 1) - 1] ?? String(e.month),
-        e.plannedDate ? formatDate(e.plannedDate) : '-', String(e.toleranceDays ?? '-'),
-        STATUS_CFG[e.approvalStatus]?.label ?? e.approvalStatus,
-        e.submittedByName ?? '-', e.reviewedByName ?? '-', e.approvedByName ?? '-',
-        e.approvalRemarks ?? e.reviewRemarks ?? '-',
-      ]),
-      columnStyles: { 0: { halign: 'center', cellWidth: 14 }, 9: { cellWidth: 45 } },
+      head: ['S.No', 'AHU', 'Month', 'Planned', 'Tol', 'Status', 'Uploaded By', 'Reviewed By', 'Approved By', 'Review Remarks', 'Approval / Rejection Remarks', 'Not Performed - Reason'],
+      body: all.map((e, i) => {
+        const r = pmRemarkCells(e);
+        return [
+          String(i + 1), e.ahuName ?? '-', MONTH_ABBR[(e.month ?? 1) - 1] ?? String(e.month),
+          e.plannedDate ? formatDate(e.plannedDate) : '-', String(e.toleranceDays ?? '-'),
+          STATUS_CFG[e.approvalStatus]?.label ?? e.approvalStatus,
+          e.submittedByName ?? '-', e.reviewedByName ?? '-', e.approvedByName ?? '-',
+          r.review || '-',
+          r.rejection ? `${r.rejectionLabel}: ${r.rejection}` : (r.approval || '-'),
+          r.notPerformed || '-',
+        ];
+      }),
+      columnStyles: { 0: { halign: 'center', cellWidth: 12 }, 9: { cellWidth: 38 }, 10: { cellWidth: 38 }, 11: { cellWidth: 32 } },
     });
     return { report, count: all.length };
   };
@@ -460,11 +503,15 @@ export function PmScheduleListPage() {
   // (pm-import.ts:133). Reauth gate matches the BE-side enforceReauth
   // added on the same commit.
   const uploadFile = (file: File) => {
+    // Read once, here: the execute callback can run twice (password retry).
+    const reason = uploadReason.trim();
+    if (!isRemarkValid(reason)) return; // the drop zone is disabled until it is
     setUploading(true); setUploadError(''); setResult(null);
     reauth.execute(
       'UPLOAD_PM_SCHEDULES',
       async (password?: string) => {
-        const form = new FormData(); form.append('file', file);
+        // The reason BEFORE the file: the server reads only the fields that precede it.
+        const form = new FormData(); form.append('reason', reason); form.append('file', file);
         const token = sessionStorage.getItem('access_token') ?? '';
         const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
         if (password) headers['x-reauth-password'] = password;
@@ -522,7 +569,7 @@ export function PmScheduleListPage() {
   // password prompt was open replaced it, so the operator signed for one file
   // and another was uploaded. preventDefault still runs, or the browser would
   // open the dropped file in place of the app.
-  const onDrop = (e: React.DragEvent) => { e.preventDefault(); setDragActive(false); if (uploading) return; const f = e.dataTransfer.files?.[0]; if (f) handleFile(f); };
+  const onDrop = (e: React.DragEvent) => { e.preventDefault(); setDragActive(false); if (uploading || !uploadReasonOk) return; const f = e.dataTransfer.files?.[0]; if (f) handleFile(f); };
 
   // ─── Approval actions ───
 
@@ -573,7 +620,7 @@ export function PmScheduleListPage() {
   };
 
   const submitReject = () => {
-    if (!rejectDialog || rejectRemarks.trim().length < 3) return;
+    if (!rejectDialog || !isRemarkValid(rejectRemarks)) return;
     const ids = rejectDialog;
     const stage = rejectStage;
     setProcessing(true);
@@ -595,7 +642,7 @@ export function PmScheduleListPage() {
   const resetCreate = () => {
     setCreateDialog(false);
     setCreatingSchedule(false);
-    setCreateForm({ ahuId: '', plannedDate: '', toleranceDays: 7 });
+    setCreateForm({ ahuId: '', plannedDate: '', toleranceDays: 7, reason: '' });
   };
 
   // Where the server put the new visit, in the words of the workflow it entered.
@@ -612,8 +659,8 @@ export function PmScheduleListPage() {
   // (409 PM_VISIT_EXISTS) or one whose window overlaps another visit
   // (409 PM_VISIT_OVERLAP) is refused by the server and reported as is.
   const submitCreateSchedule = () => {
-    if (!createForm.ahuId || !createForm.plannedDate) return;
-    const body = { entityId: createForm.ahuId, plannedDate: createForm.plannedDate, toleranceDays: createForm.toleranceDays };
+    if (!createForm.ahuId || !createForm.plannedDate || !isRemarkValid(createForm.reason)) return;
+    const body = { entityId: createForm.ahuId, plannedDate: createForm.plannedDate, toleranceDays: createForm.toleranceDays, reason: createForm.reason.trim() };
     const ahuName = ahuInstances.find((a: any) => a.id === createForm.ahuId)?.name ?? 'the AHU';
     type AddedVisit = { entry?: { approvalStatus?: string } };
     let added: AddedVisit | undefined;
@@ -652,19 +699,21 @@ export function PmScheduleListPage() {
   // (pm-schedule-crud.ts:138, deliberate soft-lock); operators see a
   // clean toast in that case.
   const submitDeleteSchedule = () => {
-    if (!deleteScheduleConfirm) return;
+    if (!deleteScheduleConfirm || !isRemarkValid(deleteReason, 'changeReason')) return;
     const { scheduleId, ahuName } = deleteScheduleConfirm;
+    // A deletion says why (2026-12-01): the audit row's reason.
+    const body = { reason: deleteReason.trim() };
     setDeletingSchedule(true);
     reauth.execute(
       'DELETE_PM_SCHEDULE',
       async (password?: string) => {
-        if (password) await apiClient.deleteWithReauth(`/api/pm-schedules/${scheduleId}`, password);
-        else await apiClient.delete(`/api/pm-schedules/${scheduleId}`);
+        if (password) await apiClient.deleteWithReauth(`/api/pm-schedules/${scheduleId}`, password, body);
+        else await apiClient.delete(`/api/pm-schedules/${scheduleId}`, body);
       },
       {
         onSuccess: () => {
           toast.success('Deleted', `Schedule for "${ahuName}" deleted`);
-          setDeleteScheduleConfirm(null); setDeletingSchedule(false); refreshAll();
+          setDeleteScheduleConfirm(null); setDeleteReason(''); setDeletingSchedule(false); refreshAll();
         },
         onError: (e: any) => {
           const msg = e?.code === 'IN_PROGRESS' || /in progress/i.test(e?.message ?? '')
@@ -681,13 +730,18 @@ export function PmScheduleListPage() {
   // Audit 2026-05-09 fix: resubmit flips REJECTED → PENDING. Approve and
   // reject already reauth — gate this for parity so all three lifecycle
   // transitions on a PM entry are challengeable.
+  // The body of a resubmit / edit / reviewer change, with its reason (required
+  // since 2026-12-01). Built once per click: the execute callback can run twice.
+  const editBody = () => ({
+    plannedDate: editDate,
+    ...(editTolerance ? { toleranceDays: Number(editTolerance) } : {}),
+    reason: editReason.trim(),
+  });
+
   const handleResubmit = (id: string) => {
-    if (!editDate) return;
+    if (!editDate || !isRemarkValid(editReason)) return;
     setProcessing(true);
-    const body = {
-      plannedDate: editDate,
-      ...(editTolerance ? { toleranceDays: Number(editTolerance) } : {}),
-    };
+    const body = editBody();
     reauth.execute(
       'RESUBMIT_PM_ENTRY',
       async (password?: string) => {
@@ -706,10 +760,10 @@ export function PmScheduleListPage() {
   };
 
   const handleEdit = async (id: string) => {
-    if (!editDate) return;
+    if (!editDate || !isRemarkValid(editReason)) return;
     setProcessing(true);
+    const body = editBody();
     reauth.execute('EDIT_PM_SCHEDULE', async (password?: string) => {
-      const body = { plannedDate: editDate, ...(editTolerance ? { toleranceDays: Number(editTolerance) } : {}) };
       if (password) await apiClient.putWithReauth(`/api/pm-schedules/entries/${id}/edit`, body, password);
       else await apiClient.put(`/api/pm-schedules/entries/${id}/edit`, body);
     }, {
@@ -726,10 +780,10 @@ export function PmScheduleListPage() {
 
   // Reviewer modifies a PENDING_REVIEW entry in place (stays in review).
   const handleReviewEdit = async (id: string) => {
-    if (!editDate) return;
+    if (!editDate || !isRemarkValid(editReason)) return;
     setProcessing(true);
+    const body = editBody();
     reauth.execute('REVIEW_PM_SCHEDULE', async (password?: string) => {
-      const body = { plannedDate: editDate, ...(editTolerance ? { toleranceDays: Number(editTolerance) } : {}) };
       if (password) await apiClient.putWithReauth(`/api/pm-schedules/entries/${id}/review-edit`, body, password);
       else await apiClient.put(`/api/pm-schedules/entries/${id}/review-edit`, body);
     }, {
@@ -816,7 +870,7 @@ export function PmScheduleListPage() {
   const approvedCount = statusCount('APPROVED');
   const pendingInView = statusCount('PENDING') + statusCount('PENDING_REVIEW') + statusCount('PENDING_APPROVAL');
   const rejectedInView = statusCount('REJECTED');
-  const colCount = (showSelectColumn ? 1 : 0) + 8;
+  const colCount = (showSelectColumn ? 1 : 0) + 10;
 
   return (
     <div className="p-6 space-y-6">
@@ -844,7 +898,7 @@ export function PmScheduleListPage() {
             </button>
           )}
           {canUpload && (
-            <button onClick={() => { setUploadOpen(true); setResult(null); setUploadError(''); }} className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-xs transition-colors">
+            <button onClick={() => { setUploadOpen(true); setResult(null); setUploadError(''); setUploadReason(''); }} className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-xs transition-colors">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.9A5.001 5.001 0 0115.9 6a5 5 0 01.1 10H7zM9 15l3-3m0 0l3 3m-3-3v6" /></svg>
               Upload Schedule
             </button>
@@ -996,6 +1050,9 @@ export function PmScheduleListPage() {
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Window</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Status</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Approved By</th>
+                  {/* Separate columns (2026-12-01): the review remarks were never shown. */}
+                  <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Review remarks</th>
+                  <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Approval remarks</th>
                   <th className="text-right h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
@@ -1045,6 +1102,7 @@ export function PmScheduleListPage() {
                                   onClick={e => {
                                     e.stopPropagation();
                                     setDeleteScheduleConfirm({ scheduleId: entry.scheduleId, ahuName: group.ahuName });
+                                    setDeleteReason('');
                                   }}
                                   aria-label={`Delete schedule for ${group.ahuName}`}
                                   title="Delete this AHU's schedule"
@@ -1106,6 +1164,13 @@ export function PmScheduleListPage() {
                             {/* OQ-10: the rejection reason used to appear only in the
                                 PDF export. Whoever must fix and re-submit needs it here. */}
                             {entry.approvalStatus === 'REJECTED' && <RejectionDetails entry={entry} formatDateTime={formatDateTime} />}
+                            {/* A visit written off at a cleaning start: why, and by whom. */}
+                            {entry.skippedAt && (
+                              <div className="mt-1.5 max-w-[18rem] text-[11px] leading-snug text-amber-700 break-words">
+                                <span className="font-semibold">Not performed:</span> {entry.skipReason?.trim() || 'no reason recorded'}
+                                {entry.skippedByName ? ` (${entry.skippedByName}${entry.skippedAt ? `, ${formatDateTime(entry.skippedAt)}` : ''})` : ''}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-2.5">
                             {entry.approvedByName ? (
@@ -1121,20 +1186,39 @@ export function PmScheduleListPage() {
                               <span className="text-xs text-slate-300">--</span>
                             )}
                           </td>
+                          {(() => {
+                            const r = pmRemarkCells(entry);
+                            return (
+                              <>
+                                <td className="px-4 py-2.5 text-xs text-slate-600 max-w-[16rem] break-words" data-testid="pm-review-remarks">
+                                  {r.review || <span className="text-slate-300">--</span>}
+                                </td>
+                                {/* A rejection's reason is under the Status chip (RejectionDetails), never shown as an approval. */}
+                                <td className="px-4 py-2.5 text-xs text-slate-600 max-w-[16rem] break-words" data-testid="pm-approval-remarks">
+                                  {r.approval || <span className="text-slate-300">--</span>}
+                                </td>
+                              </>
+                            );
+                          })()}
                           <td className="px-4 py-2.5">
                             <div className="flex items-center justify-end gap-1.5">
                               {isEditing ? (
-                                <>
-                                  <button onClick={() => entry.approvalStatus === 'REJECTED' ? handleResubmit(entry.id) : entry.approvalStatus === 'PENDING_REVIEW' ? handleReviewEdit(entry.id) : handleEdit(entry.id)}
-                                    disabled={processing || !editDate}
-                                    className="px-3.5 py-1.5 text-white text-[11px] font-semibold rounded-lg disabled:opacity-50 transition-colors shadow-sm"
-                                    style={{ backgroundColor: 'var(--theme-primary)' }}>
-                                    Save
-                                  </button>
-                                  <button onClick={() => setEditingId(null)} className="px-3.5 py-1.5 bg-slate-100 text-slate-600 text-[11px] font-semibold rounded-lg hover:bg-slate-200 transition-colors">
-                                    Cancel
-                                  </button>
-                                </>
+                                <div className="flex flex-col items-stretch gap-1.5 min-w-[15rem]">
+                                  {/* A resubmit / edit / reviewer change says why (2026-12-01). */}
+                                  <RemarksField value={editReason} onChange={setEditReason} label="Reason" singleLine
+                                    placeholder="Why the date changes (required)" className="text-left" testId="pm-edit-reason" />
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button onClick={() => entry.approvalStatus === 'REJECTED' ? handleResubmit(entry.id) : entry.approvalStatus === 'PENDING_REVIEW' ? handleReviewEdit(entry.id) : handleEdit(entry.id)}
+                                      disabled={processing || !editDate || !isRemarkValid(editReason)}
+                                      className="px-3.5 py-1.5 text-white text-[11px] font-semibold rounded-lg disabled:opacity-50 transition-colors shadow-sm"
+                                      style={{ backgroundColor: 'var(--theme-primary)' }}>
+                                      Save
+                                    </button>
+                                    <button onClick={() => setEditingId(null)} className="px-3.5 py-1.5 bg-slate-100 text-slate-600 text-[11px] font-semibold rounded-lg hover:bg-slate-200 transition-colors">
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
                               ) : (
                                 <>
                                   {awaitsReview(entry) && !isReviewable(entry) && (
@@ -1153,7 +1237,7 @@ export function PmScheduleListPage() {
                                         Reject
                                       </button>
                                       {/* An edit of an approved visit is reviewed as its PROPOSAL (pending*); the server modifies that, not the approved date. */}
-                                      <button onClick={() => { setEditingId(entry.id); setEditDate((entry.pendingPlannedDate ?? entry.plannedDate).slice(0, 10)); setEditTolerance(String(entry.pendingToleranceDays ?? entry.toleranceDays)); }}
+                                      <button onClick={() => openEdit(entry.id, entry.pendingPlannedDate ?? entry.plannedDate, entry.pendingToleranceDays ?? entry.toleranceDays)}
                                         className="whitespace-nowrap px-3 py-1.5 bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold rounded-lg hover:bg-slate-50 hover:border-slate-300 transition-all">
                                         Modify
                                       </button>
@@ -1177,13 +1261,13 @@ export function PmScheduleListPage() {
                                     </>
                                   )}
                                   {canEditEntry && entry.approvalStatus === 'APPROVED' && !hasPendingEdit && (
-                                    <button onClick={() => { setEditingId(entry.id); setEditDate(entry.plannedDate.slice(0, 10)); setEditTolerance(String(entry.toleranceDays)); }}
+                                    <button onClick={() => openEdit(entry.id, entry.plannedDate, entry.toleranceDays)}
                                       className="whitespace-nowrap px-3 py-1.5 bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold rounded-lg hover:bg-slate-50 hover:border-slate-300 transition-all">
                                       Edit
                                     </button>
                                   )}
                                   {canResubmit && entry.approvalStatus === 'REJECTED' && (
-                                    <button onClick={() => { setEditingId(entry.id); setEditDate(entry.plannedDate.slice(0, 10)); setEditTolerance(String(entry.toleranceDays)); }}
+                                    <button onClick={() => openEdit(entry.id, entry.plannedDate, entry.toleranceDays)}
                                       className="whitespace-nowrap px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-700 text-[11px] font-semibold rounded-lg hover:bg-amber-100 transition-all">
                                       Resubmit
                                     </button>
@@ -1234,13 +1318,11 @@ export function PmScheduleListPage() {
             <div className="p-6">
               <h3 className="text-lg font-bold text-slate-800 mb-1">Reject {rejectDialog.length} Entry(s)</h3>
               <p className="text-xs text-slate-400 mb-4">Provide a reason for rejection. The uploader will see this.</p>
-              <label htmlFor="pm-reject-remarks" className="text-xs font-semibold text-slate-500 mb-1.5 block">Remarks <span className="text-red-500">*</span></label>
-              <textarea id="pm-reject-remarks" value={rejectRemarks} onChange={e => setRejectRemarks(e.target.value)}
-                placeholder="Why are these entries being rejected? (required)"
-                rows={3} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm text-slate-800 focus:border-red-400 focus:ring-3 focus:ring-red-100 outline-none" />
+              <RemarksField value={rejectRemarks} onChange={setRejectRemarks} label="Remarks" rows={3} autoFocus danger
+                placeholder="Why are these entries being rejected? (required)" testId="pm-reject-remarks" className="" />
               <div className="flex gap-3 mt-4">
                 <button onClick={() => setRejectDialog(null)} className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-sm font-medium">Cancel</button>
-                <button onClick={submitReject} disabled={processing || rejectRemarks.trim().length < 3}
+                <button onClick={submitReject} disabled={processing || !isRemarkValid(rejectRemarks)}
                   className="flex-1 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold disabled:opacity-50">
                   {processing ? 'Rejecting...' : 'Reject'}
                 </button>
@@ -1268,6 +1350,9 @@ export function PmScheduleListPage() {
               </div>
               {!result && (
                 <>
+                  {/* The upload says why (2026-12-01). Asked FIRST: choosing a file uploads it at once. */}
+                  <RemarksField value={uploadReason} onChange={setUploadReason} label="Reason for this upload" disabled={uploading}
+                    placeholder="e.g. Annual PM plan 2027 (required, recorded in the audit trail)" testId="pm-upload-reason" className="mb-3" />
                   {/* A real button (2026-10-22): the zone was a clickable div and the
                       input is display:none, so the keyboard had no way to the file
                       chooser. Enter / Space and the global :focus-visible ring come
@@ -1276,17 +1361,17 @@ export function PmScheduleListPage() {
                       then open a dropped file in place of the app. */}
                   <button type="button"
                     onDragOver={e => { e.preventDefault(); setDragActive(true); }} onDragLeave={() => setDragActive(false)} onDrop={onDrop}
-                    onClick={() => { if (!uploading) fileInputRef.current?.click(); }}
-                    aria-disabled={uploading || undefined}
+                    onClick={() => { if (!uploading && uploadReasonOk) fileInputRef.current?.click(); }}
+                    aria-disabled={uploading || !uploadReasonOk || undefined}
                     className={`block w-full border-2 border-dashed rounded-2xl p-10 text-center cursor-pointer transition-all ${dragActive ? 'border-slate-300 bg-slate-50' : 'border-slate-300 bg-slate-50'}`}
                     style={dragActive ? { borderColor: 'var(--theme-primary)', backgroundColor: 'var(--theme-primary-light)' } : undefined}>
                     {uploading ? (
                       <><span className="block w-6 h-6 border-2 border-t-transparent rounded-full animate-spin mx-auto mb-2" style={{ borderColor: 'var(--theme-primary)', borderTopColor: 'transparent' }} /><span className="block text-sm font-semibold text-slate-700">Uploading...</span></>
                     ) : (
-                      <><span className="block text-sm font-semibold text-slate-700">{dragActive ? 'Drop the file here' : 'Drag and drop or click to choose'}</span><span className="block text-xs text-slate-400 mt-1">Accepts .csv, .xlsx</span></>
+                      <><span className="block text-sm font-semibold text-slate-700">{!uploadReasonOk ? 'Give a reason first' : dragActive ? 'Drop the file here' : 'Drag and drop or click to choose'}</span><span className="block text-xs text-slate-400 mt-1">Accepts .csv, .xlsx</span></>
                     )}
                   </button>
-                  <input ref={fileInputRef} type="file" accept=".csv,.xlsx" aria-label="Schedule file (.csv or .xlsx)" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); }} />
+                  <input ref={fileInputRef} type="file" accept=".csv,.xlsx" aria-label="Schedule file (.csv or .xlsx)" className="hidden" disabled={!uploadReasonOk} onChange={e => { const f = e.target.files?.[0]; if (f && uploadReasonOk) handleFile(f); }} />
                 </>
               )}
               {uploadError && <div className="mt-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-3 text-sm">{uploadError}</div>}
@@ -1298,7 +1383,7 @@ export function PmScheduleListPage() {
                     errors={result.details.skipped.map(s => ({ row: s.row, reason: s.reason }))}
                   />
                   <div className="flex gap-3 pt-2">
-                    <button onClick={() => { setResult(null); setUploadError(''); }} className="flex-1 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-xl text-sm font-semibold hover:bg-slate-50">Upload Another</button>
+                    <button onClick={() => { setResult(null); setUploadError(''); setUploadReason(''); /* each file states its own reason */ }} className="flex-1 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-xl text-sm font-semibold hover:bg-slate-50">Upload Another</button>
                     <button onClick={() => { setUploadOpen(false); setResult(null); setUploadError(''); }} className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-xs">Done</button>
                   </div>
                 </div>
@@ -1382,6 +1467,8 @@ export function PmScheduleListPage() {
                        onChange={e => setCreateForm(f => ({ ...f, toleranceDays: Number(e.target.value) }))} />
                 <p className="text-xs text-slate-400 mt-1">Window: planned date ± tolerance days.</p>
               </div>
+              <RemarksField value={createForm.reason} onChange={v => setCreateForm(f => ({ ...f, reason: v }))} label="Reason"
+                placeholder="Why is this visit added? (required)" testId="pm-create-reason" className="" />
             </div>
             <div className="px-6 py-4 border-t border-slate-100 flex gap-3">
               <button type="button" onClick={() => setCreateDialog(false)} disabled={creatingSchedule}
@@ -1389,7 +1476,7 @@ export function PmScheduleListPage() {
                 Cancel
               </button>
               <button type="button" onClick={submitCreateSchedule}
-                      disabled={creatingSchedule || !createForm.ahuId || !createForm.plannedDate}
+                      disabled={creatingSchedule || !createForm.ahuId || !createForm.plannedDate || !isRemarkValid(createForm.reason)}
                       className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-xs disabled:opacity-50">
                 {creatingSchedule ? 'Adding…' : 'Add visit'}
               </button>
@@ -1418,13 +1505,15 @@ export function PmScheduleListPage() {
                   </p>
                 </div>
               </div>
+              <RemarksField value={deleteReason} onChange={setDeleteReason} label="Reason" kind="changeReason" danger disabled={deletingSchedule}
+                placeholder="Why is this schedule deleted? (required)" testId="pm-delete-reason" className="" />
             </div>
             <div className="px-6 py-4 border-t border-slate-100 flex gap-3">
               <button type="button" onClick={() => setDeleteScheduleConfirm(null)} disabled={deletingSchedule}
                       className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-sm font-medium hover:bg-slate-200 transition-colors disabled:opacity-50">
                 Cancel
               </button>
-              <button type="button" onClick={submitDeleteSchedule} disabled={deletingSchedule}
+              <button type="button" onClick={submitDeleteSchedule} disabled={deletingSchedule || !isRemarkValid(deleteReason, 'changeReason')}
                       className="flex-1 py-2.5 bg-gradient-to-r from-red-500 to-rose-500 text-white rounded-xl text-sm font-semibold hover:from-red-400 hover:to-rose-400 shadow-lg disabled:opacity-50">
                 {deletingSchedule ? 'Deleting...' : 'Delete schedule'}
               </button>

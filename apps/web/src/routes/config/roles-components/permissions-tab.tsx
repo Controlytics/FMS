@@ -9,7 +9,10 @@ import { useToast } from '@/hooks/use-toast';
 import { FEATURE_PRIVILEGES } from '@digilog/shared';
 import type { RoleData } from '@digilog/shared';
 import { groupFeaturePrivilegesByTree } from './permission-tree-grouping';
-import { ReasonBox, reasonOk } from '@/components/ui/reason-box';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
+/** The role-change reason cap (API `lib/change-reason.ts` MAX_CHANGE_REASON). */
+const ROLE_REASON_MAX = 500;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -19,7 +22,8 @@ export interface PermissionsTabHandle {
 
 interface PermissionsTabProps {
   selectableRoles: RoleData[];
-  onStateChange: (state: { dirty: boolean; saving: boolean }) => void;
+  /** reasonOk: the change reason meets the rule, so Save may be enabled. */
+  onStateChange: (state: { dirty: boolean; saving: boolean; reasonOk: boolean }) => void;
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -48,6 +52,9 @@ export const PermissionsTab = forwardRef<PermissionsTabHandle, PermissionsTabPro
     // P4-10 (2026-10-21): a permission change is a §11 decision - the API refuses
     // it (400 REASON_REQUIRED) without a reason, which lands on the audit row.
     const [changeReason, setChangeReason] = useState('');
+    // Operator 2026-12-01: the header Save is DISABLED until the reason meets the
+    // rule (>= 5 characters after trimming, <= 500) - no toast-only check.
+    const reasonValid = isRemarkValid(changeReason, 'changeReason', ROLE_REASON_MAX);
 
     // Load role config — contract: SWR /api/config/roles/${role} → data.permissions
     const { mutate } = useSWRConfig();
@@ -62,10 +69,9 @@ export const PermissionsTab = forwardRef<PermissionsTabHandle, PermissionsTabPro
     // Save — contract: PUT /api/config/roles/${role} with { permissions: Record<featureId, boolean> }
     const handlePermSave = useCallback(async () => {
       if (!draft || draft.role !== permSelectedRole) return;
-      if (!reasonOk(changeReason)) {
-        toast.warning('Reason required', 'Enter why these permissions are changing (at least 5 characters).');
-        return;
-      }
+      // The Save button is disabled without a valid reason; this only refuses a
+      // programmatic save that slipped past it.
+      if (!isRemarkValid(changeReason, 'changeReason', ROLE_REASON_MAX)) return;
       const role = draft.role;
       const body = { permissions: draft.perms, reason: changeReason.trim() };
       setPermSaving(true);
@@ -91,8 +97,8 @@ export const PermissionsTab = forwardRef<PermissionsTabHandle, PermissionsTabPro
     }, [draft, permSelectedRole, toast, changeReason, mutate, reauth]);
 
     useEffect(() => {
-      onStateChange({ dirty: permDirty, saving: permSaving });
-    }, [permDirty, permSaving, onStateChange]);
+      onStateChange({ dirty: permDirty, saving: permSaving, reasonOk: reasonValid });
+    }, [permDirty, permSaving, reasonValid, onStateChange]);
 
     useImperativeHandle(ref, () => ({ save: handlePermSave }), [handlePermSave]);
 
@@ -200,7 +206,8 @@ export const PermissionsTab = forwardRef<PermissionsTabHandle, PermissionsTabPro
               </div>
             </div>
             {permDirty && (
-              <ReasonBox value={changeReason} onChange={setChangeReason}
+              <RemarksField value={changeReason} onChange={setChangeReason}
+                label="Reason for this change" kind="changeReason" max={ROLE_REASON_MAX} className="mt-4"
                 placeholder="Why are this role's permissions changing?"
                 hint="Required to save. Recorded on the audit trail with the before/after permissions." />
             )}

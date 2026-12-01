@@ -218,6 +218,9 @@ export async function bypassImpl(
         ...(replayExemptGates.length ? { offlineReplay: true, replayExemptGates } : {}),
         ...superAdminExemptionFields(superAdminExemptGates),
       },
+      // The typed justification in the row's own reason column (2026-12-01),
+      // which every role's audit view shows; afterValue keeps its copy.
+      ...(typeof justification === 'string' && justification ? { reason: justification } : {}),
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     }, tx);
 

@@ -146,7 +146,7 @@ describe('backup.service', () => {
       mockComputeChecksum.mockReturnValue('abc123');
       mockRestoreFromBackup.mockResolvedValue(undefined);
 
-      const result = await restore(buf, ctx);
+      const result = await restore(buf, ctx, { reason: 'Unit test restore reason' });
       expect(result.success).toBe(true);
       expect(result.backupVersion).toBe('1.0');
       expect(mockRestoreFromBackup).toHaveBeenCalled();
@@ -160,7 +160,7 @@ describe('backup.service', () => {
       const buf = Buffer.from(JSON.stringify(backup));
       mockComputeChecksum.mockReturnValue('wrong');
 
-      await expect(restore(buf, ctx)).rejects.toThrow();
+      await expect(restore(buf, ctx, { reason: 'Unit test restore reason' })).rejects.toThrow();
     });
 
     // Audit 2026-09-24 (api #1): a non-SUPER_ADMIN may restore only a file this
@@ -172,7 +172,7 @@ describe('backup.service', () => {
       const buf = Buffer.from(JSON.stringify(backup));
       mockComputeChecksum.mockReturnValue('abc123');
 
-      await expect(restore(buf, adminCtx)).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
+      await expect(restore(buf, adminCtx, { reason: 'Unit test restore reason' })).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
       expect(mockRestoreFromBackup).not.toHaveBeenCalled();
     });
   });
@@ -200,7 +200,7 @@ describe('backup.service', () => {
         'COMMIT;',
       ].join('\n');
 
-      await restore(Buffer.from(sql), ctx);
+      await restore(Buffer.from(sql), ctx, { reason: 'Unit test restore reason' });
 
       const passed = mockRestoreFromBackup.mock.calls[0][0];
       const rows = passed.data.audit_trail as Array<Record<string, any>>;
@@ -225,7 +225,7 @@ describe('backup.service', () => {
         `INSERT INTO "roles" ("name") VALUES ('BROKEN`,
       ].join('\n');
 
-      await restore(Buffer.from(sql), ctx);
+      await restore(Buffer.from(sql), ctx, { reason: 'Unit test restore reason' });
 
       const passed = mockRestoreFromBackup.mock.calls[0][0];
       expect(passed.data.roles).toEqual([{ name: 'ADMIN' }]);

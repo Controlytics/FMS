@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { resetEnv, signReauth, cancelReauth, ackMessage, reauthRequired } from './config-test-helpers';
 import { renderFdm, modal, field, setField, typeReason, click, row, waitForCalls, openTab } from './fdm-helpers';
+import { getDefaultTemplates } from '@digilog/shared';
 
 afterEach(resetEnv);
 
@@ -225,8 +226,10 @@ describe('Audit Trail tab', () => {
   const A1 = { id: 'a1', timestamp: '2026-07-05T06:00:00.000Z', action: 'USER_CREATED', userId: 'admin', userName: 'Admin User', userRole: 'ADMIN', targetType: 'USER', targetId: 'abcdef1234567890', signatureMeaning: 'Created' };
   const A2 = { id: 'a2', timestamp: '2026-07-05T07:00:00.000Z', action: 'LOGIN_FAILED', userId: null, targetType: null };
   const A3 = { id: 'a3', timestamp: '2026-07-05T08:00:00.000Z', action: 'CONFIG_UPDATED', userId: 'sa', targetType: 'CONFIG' };
+  // The tab reads the audit text templates for its Description column (2026-12-01).
   const routes = (rows: unknown[] = [A1, A2, A3], total?: number) =>
-    [{ path: AUDIT, body: { data: rows, ...(total !== undefined ? { total } : {}) } }];
+    [{ path: AUDIT, body: { data: rows, ...(total !== undefined ? { total } : {}) } },
+      { path: '/api/config/audit-templates/current', body: getDefaultTemplates() }];
 
   it('lists audit rows like /audit with Success/Fail from the shared rule', async () => {
     const api = renderFdm(routes(undefined, 3));

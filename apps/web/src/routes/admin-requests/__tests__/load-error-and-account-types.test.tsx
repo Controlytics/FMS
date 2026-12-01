@@ -104,7 +104,7 @@ describe('OQ-19 — Enable / Disable Account requests', () => {
     post.mockResolvedValue({ username: '101020', actionTaken: true, message: 'Account "101020" disabled (was ENABLED).' });
     render(<AdminRequestsPage />);
     fireEvent.click(screen.getByRole('button', { name: /Disable Account request/i }));
-    fireEvent.change(screen.getByPlaceholderText(/Enter notes/i), { target: { value: 'ok' } });
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/i), { target: { value: 'ok, done' } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     await vi.waitFor(() => expect(toast.success).toHaveBeenCalled());
     const text = toast.success.mock.calls[0].join(' ');
@@ -119,7 +119,7 @@ describe('OQ-19 — Enable / Disable Account requests', () => {
     post.mockResolvedValue({ username: '101020', actionTaken: false, message: 'No action taken — account "101020" is already enabled.' });
     render(<AdminRequestsPage />);
     fireEvent.click(screen.getByRole('button', { name: /Enable Account request/i }));
-    fireEvent.change(screen.getByPlaceholderText(/Enter notes/i), { target: { value: 'ok' } });
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/i), { target: { value: 'ok, done' } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     await vi.waitFor(() => expect(toast.warning).toHaveBeenCalled());
     expect(toast.warning.mock.calls[0][1]).toMatch(/already enabled/);

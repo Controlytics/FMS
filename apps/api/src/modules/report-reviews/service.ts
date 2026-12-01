@@ -8,6 +8,8 @@ import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog, type AuditTx } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
+import { REMARK_MIN } from '@digilog/shared';
+import { requireRemark } from '../../lib/remarks.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { getLogger } from '../../lib/logger.js';
 
@@ -18,11 +20,21 @@ const reportReviewLog = getLogger('report-reviews', 'application');
  * much as a reject does (2026-10-22; approve remarks used to be optional). ONE
  * rule — the routes check it before the re-auth gate (400 VALIDATION, so no
  * signature is spent on a decision that will be refused) and the service checks
- * it again for any other caller.
+ * it again for any other caller. The minimum is THE remarks rule's (REMARK_MIN).
  */
-export const DECISION_REMARKS_MESSAGE = 'Remarks are required to approve or reject a report (at least 3 characters).';
+export const DECISION_REMARKS_MESSAGE = `Remarks are required to approve or reject a report (at least ${REMARK_MIN} characters).`;
 export function hasDecisionRemarks(remarks: unknown): remarks is string {
-  return typeof remarks === 'string' && remarks.trim().length >= 3;
+  return typeof remarks === 'string' && remarks.trim().length >= REMARK_MIN;
+}
+
+/**
+ * "Send for review" says why (2026-12-01, D2): THE remarks rule, kind `remark`.
+ * The route checks it before the SUBMIT_REPORT_REVIEW gate; submit() checks it
+ * again. ReportReview has no column for it: it is the REPORT_REVIEW_SUBMITTED
+ * audit row's `reason` and is quoted in the assignee's notification.
+ */
+export function requireSubmitReason(value: unknown): string {
+  return requireRemark(value, { label: 'A reason' });
 }
 
 type NotifyType = 'REPORT_REVIEW_REQUESTED' | 'REPORT_REVIEW_APPROVED' | 'REPORT_REVIEW_REJECTED';
@@ -32,7 +44,9 @@ type NotifyType = 'REPORT_REVIEW_REQUESTED' | 'REPORT_REVIEW_APPROVED' | 'REPORT
 // notification never breaks the workflow.
 async function notifyAssignee(row: { id: string; reportType: string; assigneeUserId: string | null; assigneeRole: string | null }, type: NotifyType, title: string, message: string, createdBy: string) {
   try {
-    const base = { type, title, message, metadata: { reportReviewId: row.id, reportType: row.reportType }, createdBy };
+    // notifications.message is varchar(1000); a 500-character title plus a
+    // 2000-character reason would fail the insert and lose the notification.
+    const base = { type, title: title.slice(0, 200), message: message.length > 1000 ? `${message.slice(0, 999)}…` : message, metadata: { reportReviewId: row.id, reportType: row.reportType }, createdBy };
     if (row.assigneeUserId) {
       const u = await prisma.user.findUnique({ where: { id: row.assigneeUserId }, select: { username: true } });
       if (u) await createNotification({ ...base, forUserId: u.username });
@@ -55,6 +69,8 @@ export interface SubmitInput {
   dataSnapshot: unknown;
   assigneeUserId?: string;
   assigneeRole?: string;
+  /** Why it is sent for review (2026-12-01): required. */
+  reason?: string;
 }
 
 function requireOneAssignee(userId?: string, role?: string) {
@@ -114,11 +130,22 @@ export function canViewReportReview(
 }
 
 export const reportReviewService = {
-  async submit(ctx: RequestContext, input: SubmitInput) {
+  /**
+   * Every refusal of a submission (input, assignee, reason — the reason last),
+   * run by the route BEFORE the SUBMIT_REPORT_REVIEW signature (D03-09,
+   * 2026-12-01: the input and assignee checks used to run after it) and again
+   * by submit().
+   */
+  assertCanSubmit(input: SubmitInput) {
     if (!input.reportType || !input.title || input.dataSnapshot == null) {
       throw new AppError(400, 'INVALID_INPUT', 'reportType, title and dataSnapshot are required.');
     }
     const assignee = requireOneAssignee(input.assigneeUserId, input.assigneeRole);
+    return { assignee, reason: requireSubmitReason(input.reason) };
+  },
+
+  async submit(ctx: RequestContext, input: SubmitInput) {
+    const { assignee, reason } = this.assertCanSubmit(input);
     // The row and its signature audit row commit together (2026-10-21): when the
     // audit write failed, the report used to stay behind - PENDING_REVIEW, in
     // every queue, with no record of who submitted it - while the caller saw 400.
@@ -139,12 +166,13 @@ export const reportReviewService = {
         userId: ctx.userId, userRole: ctx.userRole, action: 'REPORT_REVIEW_SUBMITTED',
         targetType: 'report_review', targetId: created.id,
         afterValue: { reportType: created.reportType, title: created.title, assignee },
+        reason,
         signatureMeaning: signatureFor(created.title, 'submitted for review'),
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
       return created;
     });
-    await notifyAssignee(row, 'REPORT_REVIEW_REQUESTED', 'Report awaiting your review', `"${row.title}" was sent to you for review by ${ctx.userId}.`, ctx.userId);
+    await notifyAssignee(row, 'REPORT_REVIEW_REQUESTED', 'Report awaiting your review', `"${row.title}" was sent to you for review by ${ctx.userId}. Reason: ${reason}`, ctx.userId);
     return row;
   },
 
@@ -223,10 +251,12 @@ export const reportReviewService = {
   async decideAndSign(
     ctx: RequestContext, id: string, expected: 'PENDING_REVIEW' | 'PENDING_APPROVAL',
     data: Record<string, unknown>, action: string, meaning: string,
+    /** The decider's typed remarks: the audit row's `reason` (2026-12-01). */
+    reason: string,
   ) {
     return prisma.$transaction(async (tx) => {
       const updated = await this.decideIfStill(id, expected, data, tx);
-      await this.audit(ctx, updated, action, meaning, tx);
+      await this.audit(ctx, updated, action, meaning, tx, reason);
       return updated;
     });
   },
@@ -247,7 +277,7 @@ export const reportReviewService = {
       const updated = await this.decideAndSign(ctx, id, 'PENDING_REVIEW', {
         status: 'REJECTED', rejectionStage: 'REVIEW', rejectedBy: ctx.userSub, rejectedByName: ctx.userId, rejectedAt: new Date(),
         reviewRemarks: remarks.trim(), assigneeUserId: null, assigneeRole: null,
-      }, 'REPORT_REVIEW_REJECTED', signatureFor(row.title, 'rejected at review'));
+      }, 'REPORT_REVIEW_REJECTED', signatureFor(row.title, 'rejected at review'), remarks.trim());
       await notifySubmitter(updated, 'REPORT_REVIEW_REJECTED', 'Report rejected at review', `"${row.title}" was rejected at review by ${ctx.userId}.`, ctx.userId);
       return updated;
     }
@@ -256,7 +286,7 @@ export const reportReviewService = {
     const updated = await this.decideAndSign(ctx, id, 'PENDING_REVIEW', {
       status: 'PENDING_APPROVAL', reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(),
       reviewRemarks: remarks.trim(), ...assignee,
-    }, 'REPORT_REVIEW_REVIEWED', signatureFor(row.title, 'reviewed (sent for approval)'));
+    }, 'REPORT_REVIEW_REVIEWED', signatureFor(row.title, 'reviewed (sent for approval)'), remarks.trim());
     await notifyAssignee(updated, 'REPORT_REVIEW_REQUESTED', 'Report awaiting your approval', `"${row.title}" was reviewed by ${ctx.userId} and needs your approval.`, ctx.userId);
     return updated;
   },
@@ -277,24 +307,25 @@ export const reportReviewService = {
       const updated = await this.decideAndSign(ctx, id, 'PENDING_APPROVAL', {
         status: 'REJECTED', rejectionStage: 'APPROVAL', rejectedBy: ctx.userSub, rejectedByName: ctx.userId, rejectedAt: new Date(),
         approvalRemarks: remarks.trim(), assigneeUserId: null, assigneeRole: null,
-      }, 'REPORT_REVIEW_REJECTED', signatureFor(row.title, 'rejected at approval'));
+      }, 'REPORT_REVIEW_REJECTED', signatureFor(row.title, 'rejected at approval'), remarks.trim());
       await notifySubmitter(updated, 'REPORT_REVIEW_REJECTED', 'Report rejected at approval', `"${row.title}" was rejected at approval by ${ctx.userId}.`, ctx.userId);
       return updated;
     }
     const updated = await this.decideAndSign(ctx, id, 'PENDING_APPROVAL', {
       status: 'APPROVED', approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(),
       approvalRemarks: remarks.trim(), assigneeUserId: null, assigneeRole: null,
-    }, 'REPORT_REVIEW_APPROVED', signatureFor(row.title, 'approved'));
+    }, 'REPORT_REVIEW_APPROVED', signatureFor(row.title, 'approved'), remarks.trim());
     await notifySubmitter(updated, 'REPORT_REVIEW_APPROVED', 'Report approved', `"${row.title}" was approved by ${ctx.userId}.`, ctx.userId);
     return updated;
   },
 
-  async audit(ctx: RequestContext, row: { id: string; status: string; title?: string; reviewRemarks?: string | null; approvalRemarks?: string | null }, action: string, meaning: string, tx?: AuditTx) {
+  async audit(ctx: RequestContext, row: { id: string; status: string; title?: string; reviewRemarks?: string | null; approvalRemarks?: string | null }, action: string, meaning: string, tx?: AuditTx, reason?: string) {
     await auditLog({
       userId: ctx.userId, userRole: ctx.userRole, action,
       targetType: 'report_review', targetId: row.id,
       // Audit 2026-09-24: the decider's remarks were persisted on the row but absent from the signature record.
       afterValue: { status: row.status, title: row.title ?? null, reviewRemarks: row.reviewRemarks ?? null, approvalRemarks: row.approvalRemarks ?? null },
+      reason,
       signatureMeaning: meaning, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     }, tx);
   },

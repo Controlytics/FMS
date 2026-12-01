@@ -89,7 +89,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
         isActive: true,
       });
 
-      const result = await service.create(ctx, { name: 'Wash-In Checklist', description: 'Operator pre-checks' });
+      const result = await service.create(ctx, { name: 'Wash-In Checklist', description: 'Operator pre-checks' }, 'Test change reason');
 
       expect(result.version).toBe(1);
       // The Phase A.1 service comment (lines 159-160) is explicit: first version
@@ -145,7 +145,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
           version: 4,
         });
 
-      const result = await service.update(ctx, PROFILE_ID, { name: 'New Name' });
+      const result = await service.update(ctx, PROFILE_ID, { name: 'New Name' }, 'Test change reason');
 
       // 1) Sidecar archived the OUTGOING (version=3) snapshot, not v4.
       expect(mockPrisma.checklistProfileVersion.create).toHaveBeenCalledTimes(1);
@@ -197,7 +197,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
         id: 'q-new', profileId: PROFILE_ID, question: 'New Q?', sortOrder: 0,
       });
 
-      const result = await service.addQuestion(ctx, PROFILE_ID, { question: 'New Q?' });
+      const result = await service.addQuestion(ctx, PROFILE_ID, { question: 'New Q?' }, 'Test change reason');
 
       // Snapshot of v7 archived BEFORE bumping or inserting the question.
       expect(mockPrisma.checklistProfileVersion.create).toHaveBeenCalledTimes(1);
@@ -242,7 +242,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
         .mockResolvedValueOnce({ id: PROFILE_ID, version: 4 })
         .mockResolvedValueOnce({ id: PROFILE_ID, name: 'New Name', description: 'Old desc', isActive: true, version: 4 });
 
-      await service.update(ctx, PROFILE_ID, { name: 'New Name' });
+      await service.update(ctx, PROFILE_ID, { name: 'New Name' }, 'Test change reason');
 
       expect(mockAuditLog).toHaveBeenCalledTimes(1);
       expect(auditCall()).toMatchObject({
@@ -265,7 +265,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
       mockPrisma.checklistProfileVersion.count.mockResolvedValue(4);
       mockPrisma.checklistProfile.delete.mockResolvedValue({});
 
-      await service.delete(ctx, PROFILE_ID);
+      await service.delete(ctx, PROFILE_ID, 'Test change reason');
 
       expect(auditCall()).toMatchObject({
         action: 'DELETED',
@@ -286,7 +286,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
       });
       mockPrisma.filterPipelineStage.count.mockResolvedValue(2);
 
-      await expect(service.delete(ctx, PROFILE_ID)).rejects.toThrow(/referenced by/);
+      await expect(service.delete(ctx, PROFILE_ID, 'Test change reason')).rejects.toThrow(/referenced by/);
 
       expect(mockPrisma.checklistProfile.delete).not.toHaveBeenCalled();
       expect(mockAuditLog).not.toHaveBeenCalled();
@@ -305,7 +305,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
         required: false, section: null, sortOrder: 0,
       });
 
-      await service.addQuestion(ctx, PROFILE_ID, { question: 'New Q?' });
+      await service.addQuestion(ctx, PROFILE_ID, { question: 'New Q?' }, 'Test change reason');
 
       expect(auditCall()).toMatchObject({
         action: 'CHECKLIST_QUESTION_ADDED',
@@ -333,7 +333,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
         required: true, section: null, sortOrder: 0,
       });
 
-      await service.updateQuestion(ctx, PROFILE_ID, 'q1', { question: 'New Q?', required: true });
+      await service.updateQuestion(ctx, PROFILE_ID, 'q1', { question: 'New Q?', required: true }, 'Test change reason');
 
       expect(auditCall()).toMatchObject({
         action: 'CHECKLIST_QUESTION_UPDATED',
@@ -356,7 +356,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
       mockPrisma.checklistProfile.update.mockResolvedValue({ id: PROFILE_ID, version: 3 });
       mockPrisma.checklistQuestion.delete.mockResolvedValue({});
 
-      await service.deleteQuestion(ctx, PROFILE_ID, 'q1');
+      await service.deleteQuestion(ctx, PROFILE_ID, 'q1', 'Test change reason');
 
       expect(auditCall()).toMatchObject({
         action: 'CHECKLIST_QUESTION_DELETED',
@@ -394,7 +394,7 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
       });
       mockPrisma.checklistProfileVersion.create.mockRejectedValue(new Error('tx boom'));
 
-      await expect(service.update(ctx, PROFILE_ID, { name: 'X' })).rejects.toThrow('tx boom');
+      await expect(service.update(ctx, PROFILE_ID, { name: 'X' }, 'Test change reason')).rejects.toThrow('tx boom');
       expect(mockAuditLog).not.toHaveBeenCalled();
     });
   });

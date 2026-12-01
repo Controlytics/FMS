@@ -5,6 +5,7 @@
 // owns only the reauth orchestration + the POST, which is the drift-prone part.
 import { api } from './api-client';
 import type { useReauth } from '@/hooks/use-reauth';
+import { isRemarkValid, remarkRequiredMessage } from '@digilog/shared';
 
 export type RetireReplaceAction = 'retire' | 'replace';
 
@@ -41,6 +42,14 @@ export async function retireOrReplaceFilter(
     onCancel?: () => void;
   },
 ): Promise<void> {
+  // THE remarks rule (2026-12-01): ≥ 3 characters once trimmed — the API
+  // refuses less. Both callers disable their button below it; this keeps any
+  // other path from spending a password prompt on a request that will be refused.
+  if (!isRemarkValid(remarks)) {
+    callbacks.onError(new Error(remarkRequiredMessage('remark')));
+    return;
+  }
+  const trimmed = remarks.trim();
   const endpoint =
     action === 'retire' ? `/api/filters/${filterId}/retire` : `/api/filters/${filterId}/replace`;
   const reauthAction = action === 'retire' ? 'RETIRE_FILTER' : 'REPLACE_FILTER';
@@ -48,7 +57,7 @@ export async function retireOrReplaceFilter(
   await reauth.execute(
     reauthAction,
     async (password?: string) => {
-      const body = { remarks: remarks.trim() };
+      const body = { remarks: trimmed };
       if (password) result = await api.postWithReauth<ReplaceFilterResult>(endpoint, body, password);
       else result = await api.post<ReplaceFilterResult>(endpoint, body);
     },

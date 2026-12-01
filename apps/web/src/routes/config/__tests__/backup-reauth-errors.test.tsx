@@ -87,6 +87,8 @@ describe('M74 — backup restore', () => {
       fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
     });
     fireEvent.click(await screen.findByRole('button', { name: /Restore Database from This Backup/ }));
+    // Operator 2026-12-01: the restore reason is typed before the password prompt opens.
+    fireEvent.change(screen.getByTestId('restore-reason'), { target: { value: 'Recover lost data' } });
     fireEvent.click(screen.getByRole('button', { name: 'Restore Database' }));
   }
 

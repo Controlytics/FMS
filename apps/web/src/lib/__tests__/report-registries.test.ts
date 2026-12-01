@@ -148,3 +148,35 @@ describe('ALL_ROWS', () => {
     expect(Number.isSafeInteger(ALL_ROWS)).toBe(true);
   });
 });
+
+/**
+ * 2026-12-01 (remarks everywhere): the column lists the report pages key into
+ * report-labels. A key without an entry renders a BLANK header and cannot be
+ * renamed on Config -> Report Labels, so every key must be registered.
+ */
+describe('report-labels covers every column key a report page uses', () => {
+  it.each([
+    ['audit-trail', async () => (await import('@/routes/audit/audit-helpers')).AUDIT_EXPORT_COLS],
+    ['retirement-list', async () => (await import('@/routes/filter-management/retirement-list')).RETIREMENT_REPORT_COLS],
+    ['replacement-list', async () => (await import('@/routes/filter-management/replacement-list')).REPLACEMENT_REPORT_COLS],
+    ['cleaning-cycles', async () => [...(await import('../cleaning-cycle-report')).CC_COL_KEYS, ...(await import('../cleaning-cycle-report')).CC_REMARK_KEYS]],
+    ['manual-status-updates', async () => (await import('../cleaning-cycle-report')).MSU_COL_KEYS],
+  ] as const)('%s', async (report, keysOf) => {
+    const keys = await keysOf();
+    const labelled = new Set(REPORT_DEFS.find((d) => d.key === report)!.columns.map((c) => c.key));
+    expect([...keys].filter((k) => !labelled.has(k))).toEqual([]);
+  });
+
+  it('the 2026-12-01 additions carry their default headers', () => {
+    const col = (report: string, key: string) => resolveReportLabels(report, undefined).columns[key];
+    expect(col('audit-trail', 'reason')).toBe('Reason');
+    expect(col('retirement-list', 'ahu')).toBe('AHU / Block');
+    expect(col('retirement-list', 'status')).toBe('Status');
+    expect(col('replacement-list', 'ahu')).toBe('AHU / Block');
+    expect(col('cleaning-cycles', 'justification')).toBe('Justification');
+    expect(col('cleaning-cycles', 'terminationReason')).toBe('Termination Reason');
+    expect(col('cleaning-cycles', 'stageRemarks')).toBe('Stage Remarks');
+    expect(col('filter-traceability', 'justification')).toBe('Justification');
+    expect(col('filter-traceability', 'termination')).toBe('Termination Reason');
+  });
+});

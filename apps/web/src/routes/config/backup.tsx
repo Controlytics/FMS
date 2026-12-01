@@ -10,6 +10,7 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { useBackupFormat } from '@/hooks/use-backup-format';
 import { apiUrl } from '@/lib/url-utils';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 /**
  * Audit-chain integrity of the backup's audit_trail rows, as reported by
@@ -148,6 +149,13 @@ export function BackupRestorePage() {
   // integrity check is bypassed — the backend records it as forced=true.
   const [chainBlock, setChainBlock] = useState<{ message: string; report: ChainReport | null } | null>(null);
   const [ackForce, setAckForce] = useState(false);
+  // Operator 2026-12-01: a restore carries a reason (>= 5 characters after
+  // trimming), recorded on the BACKUP_RESTORED audit row. RESTORE_BACKUP asks the
+  // password UP FRONT (PROMPT_UP_FRONT, hooks/use-reauth.ts), so the reason is
+  // typed in the confirm dialog BEFORE the prompt opens, and "Restore Database"
+  // stays disabled until it meets the rule.
+  const [restoreReason, setRestoreReason] = useState('');
+  const restoreReasonOk = isRemarkValid(restoreReason, 'changeReason');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // M74: `reauth.execute` returns as soon as the password dialog opens (it does
@@ -218,6 +226,7 @@ export function BackupRestorePage() {
     // restoring a different one.
     setChainBlock(null);
     setAckForce(false);
+    setRestoreReason('');
 
     setValidating(true);
     try {
@@ -251,18 +260,25 @@ export function BackupRestorePage() {
 
   const handleRestore = (force = false) => {
     if (!restoreFile) return;
+    // Read BEFORE execute: the callback must not depend on dialog state.
+    const reason = restoreReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     setRestoring(true);
     setError('');
     setConfirmRestore(false);
     const done = () => setRestoring(false);
     reauth.execute('RESTORE_BACKUP', async (password?) => {
       const formData = new FormData();
-      formData.append('file', restoreFile);
+      // The text fields go BEFORE the file part: the server reads them from
+      // `file.fields`, which holds only the fields that precede the file in the
+      // stream (@fastify/multipart req.file()).
+      formData.append('reason', reason);
       // The backend has always read this field (backup/routes.ts), but nothing
       // ever sent it — so the documented override was unreachable and an
       // operator hit an unexplained hard failure with no way forward. Only ever
       // sent after an explicit acknowledgment; audited as forced=true.
       if (force) formData.append('force', 'true');
+      formData.append('file', restoreFile);
 
       const token = sessionStorage.getItem('access_token');
       const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
@@ -296,6 +312,7 @@ export function BackupRestorePage() {
         setValidation(null);
         setChainBlock(null);
         setAckForce(false);
+        setRestoreReason('');
         if (fileInputRef.current) fileInputRef.current.value = '';
       }
     }, {
@@ -742,19 +759,33 @@ export function BackupRestorePage() {
               </label>
             </div>
           )}
+
+          <RemarksField
+            value={restoreReason}
+            onChange={setRestoreReason}
+            label="Reason for this restore"
+            kind="changeReason"
+            danger
+            placeholder="Why is the database being restored from this backup?"
+            hint="Recorded on the restore's audit trail entry."
+            testId="restore-reason"
+            className="mt-4"
+          />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setConfirmRestore(false)}>Cancel</Button>
           <Button
             variant="destructive"
             onClick={() => handleRestore(chainAnomalies > 0)}
-            disabled={restoring || !canRestore || (chainAnomalies > 0 && !ackForce)}
+            disabled={restoring || !canRestore || (chainAnomalies > 0 && !ackForce) || !restoreReasonOk}
             title={
               !canRestore
                 ? 'BACKUP_RESTORE permission required'
                 : chainAnomalies > 0 && !ackForce
                   ? 'Acknowledge the audit-integrity warning to continue'
-                  : undefined
+                  : !restoreReasonOk
+                    ? 'Enter the reason for this restore to continue'
+                    : undefined
             }
             className="bg-gradient-to-r from-red-500 to-rose-500 hover:from-red-600 hover:to-rose-600 disabled:opacity-40 disabled:cursor-not-allowed"
           >

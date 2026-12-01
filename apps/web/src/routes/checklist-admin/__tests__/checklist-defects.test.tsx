@@ -51,6 +51,14 @@ const noErrorShown = () => {
   expect(screen.queryByText('Re-authentication required')).toBeNull();
   expect(screen.queryByRole('button', { name: 'OK' })).toBeNull();
 };
+// Operator 2026-12-01: checklist writes carry a reason (>= 5 characters, trimmed).
+const REASON = 'Aligned with SOP-12 rev 4';
+/** The confirm a switch / bin opens: type the reason and press its button. */
+const confirmWithReason = (title: string, button: string) => {
+  const dlg = screen.getByRole('dialog', { name: title });
+  fireEvent.change(within(dlg).getByTestId('checklist-reason'), { target: { value: REASON } });
+  fireEvent.click(within(dlg).getByRole('button', { name: button }));
+};
 const cancelPrompt = async () => {
   await screen.findByPlaceholderText('Enter your password');
   const box = screen.getByText('Confirm Your Identity').closest('.relative') as HTMLElement;
@@ -154,7 +162,6 @@ describe('D-OPS-6 — a failed load is an error with Retry, never the empty stat
 // ─── D-OPS-7 ────────────────────────────────────────────────────────────────
 describe('D-OPS-7 — a stale re-auth config opens the prompt with no error beside it', () => {
   it('list: create / toggle / delete', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = openList([
       reauthOnce('POST', LIST), { method: 'POST', path: LIST, status: 201, body: { id: 'n1' } },
       reauthOnce('PUT', `${LIST}/cl1`), { method: 'PUT', path: `${LIST}/cl1`, body: { ok: true } },
@@ -163,13 +170,17 @@ describe('D-OPS-7 — a stale re-auth config opens the prompt with no error besi
     ]);
     await screen.findByRole('heading', { name: 'Pre-wash checks' });
     fireEvent.click(screen.getByRole('button', { name: 'Deactivate Pre-wash checks' }));
+    confirmWithReason('Deactivate checklist', 'Deactivate');
     expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
     noErrorShown();
     await passReauth();
     await waitFor(() => expect(api.calls('PUT', `${LIST}/cl1`)).toHaveLength(2));
     expectSigned(api.calls('PUT', `${LIST}/cl1`)[1]);
+    // The reason was read before the signed call, so the retry still carries it.
+    expect(api.calls('PUT', `${LIST}/cl1`)[1].json).toMatchObject({ isActive: false, reason: REASON });
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete Pre-wash checks' }));
+    confirmWithReason('Delete checklist', 'Delete');
     expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
     noErrorShown();
     await passReauth();
@@ -177,6 +188,7 @@ describe('D-OPS-7 — a stale re-auth config opens the prompt with no error besi
 
     fireEvent.click(screen.getByRole('button', { name: 'Create Checklist' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Post-dry checks' } });
+    fireEvent.change(screen.getByTestId('checklist-create-reason'), { target: { value: REASON } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Create Checklist' }).at(-1)!);
     expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
     noErrorShown();
@@ -185,24 +197,24 @@ describe('D-OPS-7 — a stale re-auth config opens the prompt with no error besi
   });
 
   it('list: a real refusal is still reported; a cancel is silent', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     openList([
       { method: 'PUT', path: `${LIST}/cl1`, status: 409, body: { error: 'CHECKLIST_IN_USE', message: 'Used by DRY STORAGE' } },
       { path: LIST, body: { data: [{ id: 'cl1', name: 'Pre-wash checks', isActive: true, questionCount: 3 }] } },
     ], ['DELETE_CHECKLIST_PROFILE']);
     await screen.findByRole('heading', { name: 'Pre-wash checks' });
     fireEvent.click(screen.getByRole('button', { name: 'Deactivate Pre-wash checks' }));
+    confirmWithReason('Deactivate checklist', 'Deactivate');
     const dlg = (await screen.findByRole('heading', { name: 'Used by DRY STORAGE' })).closest('[role="dialog"]') as HTMLElement;
     fireEvent.click(within(dlg).getByRole('button', { name: 'OK' }));
     // Cancelling the delete prompt shows nothing.
     await waitFor(() => {});
     fireEvent.click(screen.getByRole('button', { name: 'Delete Pre-wash checks' }));
+    confirmWithReason('Delete checklist', 'Delete');
     await cancelPrompt();
     noErrorShown();
   });
 
   it('detail: add question and delete question', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = openDetail([
       reauthOnce('POST', `${KEY}/questions`), { method: 'POST', path: `${KEY}/questions`, status: 201, body: { id: 'q9' } },
       reauthOnce('DELETE', `${KEY}/questions/q1`), { method: 'DELETE', path: `${KEY}/questions/q1`, status: 204 },
@@ -210,6 +222,7 @@ describe('D-OPS-7 — a stale re-auth config opens the prompt with no error besi
     ]);
     fireEvent.click(await screen.findByRole('button', { name: 'Add Question' }));
     fireEvent.change(within(modal()).getByLabelText(/^Question/), { target: { value: 'New one?' } });
+    fireEvent.change(within(modal()).getByTestId('checklist-question-reason'), { target: { value: REASON } });
     fireEvent.click(within(modal()).getByRole('button', { name: 'Add Question' }));
     expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
     noErrorShown();
@@ -218,6 +231,7 @@ describe('D-OPS-7 — a stale re-auth config opens the prompt with no error besi
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Add Question' })).toBeNull());
 
     fireEvent.click(within(qCard('Frame intact?')).getByRole('button', { name: 'Delete' }));
+    confirmWithReason('Delete question', 'Delete question');
     expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
     noErrorShown();
     await passReauth();
@@ -229,6 +243,7 @@ describe('D-OPS-7 — a stale re-auth config opens the prompt with no error besi
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Add Question' }));
     fireEvent.change(within(modal()).getByLabelText(/^Question/), { target: { value: 'New one?' } });
+    fireEvent.change(within(modal()).getByTestId('checklist-question-reason'), { target: { value: REASON } });
     fireEvent.click(within(modal()).getByRole('button', { name: 'Add Question' }));
     await cancelPrompt();
     noErrorShown();
@@ -238,23 +253,27 @@ describe('D-OPS-7 — a stale re-auth config opens the prompt with no error besi
 
 // ─── D-OPS-12 ───────────────────────────────────────────────────────────────
 describe('D-OPS-12 — deleting a question asks first', () => {
-  it('a declined confirmation deletes nothing; an accepted one deletes', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  it('a cancelled confirmation deletes nothing; a confirmed one (with its reason) deletes', async () => {
     const api = openDetail([{ method: 'DELETE', path: `${KEY}/questions/q2`, status: 204 }, { path: KEY, body: PROFILE }]);
     await screen.findByText('Water temperature');
     fireEvent.click(within(qCard('Water temperature')).getByRole('button', { name: 'Delete' }));
-    expect(confirm).toHaveBeenCalledWith('Delete question "Water temperature"? This cannot be undone.');
+    const dlg = screen.getByRole('dialog', { name: 'Delete question' });
+    expect(dlg).toHaveTextContent('Delete question "Water temperature"? This cannot be undone.');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Delete question' })).toBeNull();
     expect(api.calls('DELETE', `${KEY}/questions/q2`)).toHaveLength(0);
     fireEvent.click(within(qCard('Water temperature')).getByRole('button', { name: 'Delete' }));
+    confirmWithReason('Delete question', 'Delete question');
     await waitFor(() => expect(api.calls('DELETE', `${KEY}/questions/q2`)).toHaveLength(1));
+    expect(api.calls('DELETE', `${KEY}/questions/q2`)[0].json).toEqual({ reason: REASON });
   });
 
-  it('with re-auth on, the confirmation comes first; declining never opens the password prompt', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
+  it('with re-auth on, the confirmation comes first; cancelling it never opens the password prompt', async () => {
     const api = openDetail([{ path: KEY, body: PROFILE }], ['DELETE_CHECKLIST_PROFILE']);
     await reauthReady(api);
     await screen.findByText('Water temperature');
     fireEvent.click(within(qCard('Water temperature')).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete question' })).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => {});
     expect(screen.queryByPlaceholderText('Enter your password')).toBeNull();
     expect(api.calls('DELETE', /questions/)).toHaveLength(0);

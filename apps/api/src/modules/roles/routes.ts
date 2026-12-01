@@ -4,7 +4,7 @@ import { buildContext } from '../../lib/build-context.js';
 import { AppError } from '../../lib/errors.js';
 import { verifyToken } from '../../lib/jwt.js';
 import { roleService } from './role.service.js';
-import { requireChangeReason, changeReasonSchemaProp } from '../../lib/change-reason.js';
+import { requireChangeReason, changeReasonSchemaProp, reasonFromRequest } from '../../lib/change-reason.js';
 
 /**
  * Best-effort caller role for the PUBLIC /active endpoint (auth hook skips it,
@@ -207,6 +207,7 @@ export default async function roleRoutes(app: FastifyInstance) {
           hierarchyLevel: { type: 'integer', minimum: 1, maximum: 10, description: 'Hierarchy level (1=lowest, 10=highest)' },
           permissions: { type: 'array', items: { type: 'string' }, description: 'Permission keys assigned to this role' },
           color: { type: 'string', description: 'Display color (hex code)' },
+          ...changeReasonSchemaProp,
         },
       },
       response: {
@@ -237,12 +238,14 @@ export default async function roleRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     const ctx = buildContext(req);
+    // 2026-12-01: creating a role needs a reason (>= 5), checked first.
+    const reason = requireChangeReason(req.body);
     // D03-09 / F-42: every refusal before the signature (no password spent).
     await roleService.assertCanCreate(req.body, ctx);
     const { ok } = await enforceReauthAlways('CREATE_ROLE', req, reply);
     if (!ok) return;
 
-    return roleService.create(req.body, ctx);
+    return roleService.create(req.body, ctx, reason);
   });
 
   // PUT /api/roles/:name — Update role (SUPER_ADMIN only)
@@ -297,10 +300,10 @@ export default async function roleRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
-    // P4-10 (2026-10-21): changing what the role may do (permissions or its
-    // hierarchy level) needs a reason; checked before the signature.
-    const body = req.body as { permissions?: unknown; hierarchyLevel?: unknown };
-    const reason = body.permissions !== undefined || body.hierarchyLevel !== undefined ? requireChangeReason(req.body) : undefined;
+    // P4-10 (2026-10-21) asked a reason when the permissions or the hierarchy
+    // level changed; since 2026-12-01 every save needs one (a display name,
+    // colour or activation change included). Checked before the signature.
+    const reason = requireChangeReason(req.body);
     const { name } = req.params as { name: string };
     const ctx = buildContext(req);
     await roleService.assertCanUpdate(name, req.body, ctx); // D03-09 / F-42: before the signature
@@ -316,7 +319,7 @@ export default async function roleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Roles'],
       summary: 'Delete a role',
-      description: 'Permanently delete a custom role. System roles cannot be deleted. Roles with assigned users cannot be deleted. Requires ROLE_MANAGE permission.',
+      description: 'Permanently delete a custom role. System roles cannot be deleted. Roles with assigned users cannot be deleted. Requires ROLE_MANAGE permission and a reason (>= 5 characters) in the body or as `?reason=`.',
       params: {
         type: 'object',
         required: ['name'],
@@ -324,11 +327,20 @@ export default async function roleRoutes(app: FastifyInstance) {
           name: { type: 'string', description: 'Role name to delete' },
         },
       },
+      querystring: { type: 'object', properties: { ...changeReasonSchemaProp } },
       response: {
         200: {
           type: 'object',
           properties: {
             success: { type: 'boolean' },
+          },
+        },
+        // 2026-12-01: a refused reason (REASON_REQUIRED) keeps its message.
+        400: {
+          type: 'object',
+          properties: {
+            error: { type: 'string' },
+            message: { type: 'string' },
           },
         },
         403: {
@@ -355,6 +367,8 @@ export default async function roleRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const { name } = req.params as { name: string };
     const ctx = buildContext(req);
+    // 2026-12-01: deleting a role needs a reason (>= 5), body or ?reason=.
+    const reason = requireChangeReason({ reason: reasonFromRequest(req) });
 
     try {
       // D03-09 / F-42: every refusal (unknown, system role, has users, above the
@@ -362,7 +376,7 @@ export default async function roleRoutes(app: FastifyInstance) {
       await roleService.assertCanDelete(name, ctx);
       const { ok } = await enforceReauthAlways('DELETE_ROLE', req, reply);
       if (!ok) return;
-      return await roleService.delete(name, ctx);
+      return await roleService.delete(name, ctx, reason);
     } catch (err) {
       if (err instanceof AppError && (err as any).usersCount !== undefined) {
         return reply.code(err.statusCode as 409).send({

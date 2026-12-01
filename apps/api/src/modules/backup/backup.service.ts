@@ -51,6 +51,7 @@ import {
 } from './backup.helpers.js';
 import { getAuditChainKey } from '../../lib/hash-chain.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
 import { getModuleLogger } from '../../lib/logger.js';
 
 const backupLog = getModuleLogger('backup');
@@ -798,7 +799,11 @@ function restoreFailureReason(err: unknown): string {
 export async function restoreDump(
   fileBuffer: Buffer,
   ctx: RequestContext,
+  opts: { reason?: string } = {},
 ): Promise<{ success: boolean; message: string; backupTimestamp: string; backupVersion: string }> {
+  // 2026-12-01: a restore carries a typed reason (>= 5), checked before anything
+  // destructive and recorded on the BACKUP_RESTORED row.
+  const reason = requireRemark(opts.reason, { kind: 'changeReason' });
   // Audit 2026-09-24 (api #1): a pg_dump archive carries no server signature and
   // executes whatever it contains — SUPER_ADMIN only.
   if (ctx.userRole !== 'SUPER_ADMIN') {
@@ -935,6 +940,7 @@ export async function restoreDump(
         format: 'dump', timestamp, bytes: fileBuffer.length, auditRowsPreserved,
         ...(earlierParks.length > 0 ? { auditRowsFromEarlierFailedRestore, auditRowsSkippedAsDeleted } : {}),
       },
+      reason,
       signatureMeaning: 'Database restored from pg_dump archive by administrator (full schema + data)',
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,
@@ -1213,13 +1219,16 @@ function assertRestoreAllowedForCaller(ctx: RequestContext, backup: BackupData):
 export async function restore(
   fileBuffer: Buffer,
   ctx: RequestContext,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; reason?: string } = {},
 ): Promise<{
   success: boolean;
   message: string;
   backupTimestamp: string;
   backupVersion: string;
 }> {
+  // 2026-12-01: a restore carries a typed reason (>= 5), checked before the file
+  // is even parsed and recorded on the BACKUP_RESTORED row.
+  const reason = requireRemark(opts.reason, { kind: 'changeReason' });
   const backup = await parseBackupFile(fileBuffer);
 
   if (!backup.metadata.version) {
@@ -1268,6 +1277,7 @@ export async function restore(
       // F5 (2026-09-25): live audit rows the backup lacked, kept through the restore.
       auditRowsPreserved,
     },
+    reason,
     signatureMeaning: opts.force
       ? 'Database restored from backup by administrator (audit-chain verification BYPASSED)'
       : 'Database restored from backup by administrator',

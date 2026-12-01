@@ -418,7 +418,9 @@ describe('useFilterOperationsCore — Day 3 extended handlers', () => {
     expect(sentPayload).not.toHaveProperty('instrumentReadings');
     expect(sentPayload).not.toHaveProperty('dryerAction');
     expect(sentPayload).toHaveProperty('targetState', 'WASH_IN');
-    expect(sentPayload).toHaveProperty('remarks');
+    // No generated remark any more (2026-12-01: stage remarks are mandatory and
+    // the operator's own; the server refuses a stage write without one).
+    expect(sentPayload).not.toHaveProperty('remarks');
   });
 
   it('advance() forwards reauth password', async () => {

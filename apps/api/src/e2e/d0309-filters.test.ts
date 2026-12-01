@@ -105,7 +105,7 @@ describe('D03-09: filter routes refuse BEFORE the signature', () => {
       ['/api/assets/instances/review', { filterIds: [NONE()], remarks: 'D03-09 review' }],
       ['/api/assets/instances/approve', { filterIds: [NONE()], remarks: 'D03-09 approve' }],
       ['/api/assets/instances/reject', { filterIds: [NONE()], remarks: 'D03-09 reject' }],
-      [`/api/assets/instances/${NONE()}/resubmit`, undefined],
+      [`/api/assets/instances/${NONE()}/resubmit`, { reason: 'D03-09 resubmit' }],
     ] as const) {
       const since = new Date();
       const res = await send(mgrToken, MGR_PW, 'POST', url, body as Record<string, unknown> | undefined);
@@ -115,7 +115,7 @@ describe('D03-09: filter routes refuse BEFORE the signature', () => {
 
   it('PATCH /instances/:id/status on an unknown entity is 404 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(mgrToken, MGR_PW, 'PATCH', `/api/assets/instances/${NONE()}/status`, { status: 'Active', remarks: 'x' });
+    const res = await send(mgrToken, MGR_PW, 'PATCH', `/api/assets/instances/${NONE()}/status`, { status: 'Active', remarks: 'D03-09 status' });
     await refusedUnsigned(res, MGR, since, 404);
   });
 
@@ -133,13 +133,13 @@ describe('D03-09: filter routes refuse BEFORE the signature', () => {
 
   it('PUT /api/hierarchy/filters/:id on an unknown filter is 404 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(mgrToken, MGR_PW, 'PUT', `/api/hierarchy/filters/${NONE()}`, { name: 'x' });
+    const res = await send(mgrToken, MGR_PW, 'PUT', `/api/hierarchy/filters/${NONE()}`, { name: 'x', reason: 'D03-09 edit' });
     await refusedUnsigned(res, MGR, since, 404);
   });
 
   it('DELETE /api/hierarchy/filters/:id (always-on) on an unknown filter is 404 and signs nothing', async () => {
     const since = new Date();
-    const res = await send(saToken, SA_PW, 'DELETE', `/api/hierarchy/filters/${NONE()}`);
+    const res = await send(saToken, SA_PW, 'DELETE', `/api/hierarchy/filters/${NONE()}`, { reason: 'D03-09 delete' });
     await refusedUnsigned(res, SA, since, 404);
   });
 
@@ -155,7 +155,7 @@ describe('D03-09: filter routes refuse BEFORE the signature', () => {
     const id = await createFilter(h!.ahuId, `D0309F-OK-${SUF}`);
     filterIds.push(id);
     const since = new Date();
-    const res = await send(mgrToken, MGR_PW, 'PUT', `/api/hierarchy/filters/${id}`, { name: `D0309F-OK2-${SUF}` });
+    const res = await send(mgrToken, MGR_PW, 'PUT', `/api/hierarchy/filters/${id}`, { name: `D0309F-OK2-${SUF}`, reason: 'D03-09 rename' });
     expect(res.statusCode, res.body).toBe(200);
     expect(await prisma.auditTrail.count({ where: { userId: MGR, timestamp: { gte: since }, action: 'REAUTH_SUCCESS' } })).toBe(1);
   });

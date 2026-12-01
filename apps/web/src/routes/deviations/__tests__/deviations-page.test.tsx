@@ -168,7 +168,7 @@ describe('Deviations — the list', () => {
     expect(within(skipped).getByText('4 days overdue')).toBeInTheDocument();
   });
 
-  it('the export puts how it closed in the empty Completed By / Completed cells', async () => {
+  it('the export says how it closed in the Completed cell and gives the reason its own column', async () => {
     open(undefined, [], {}, deviationsRoute([
       dev('51', { status: 'CLOSED', overdueDaysAtOpen: 16, closureKind: 'RESCHEDULED', closureReason: 'Moved from 2026-10-08 to 2026-10-21 by superadmin' }),
     ], undefined, 0));
@@ -176,7 +176,8 @@ describe('Deviations — the list', () => {
     await exportAs('PDF');
     await waitFor(() => expect(report.save).toHaveBeenCalled());
     const row = report.tables()[0].body[0];
-    expect(row.slice(4)).toEqual(['16 days overdue', 'Closed', '-', 'Date moved', 'Moved from 2026-10-08 to 2026-10-21 by superadmin', '-']);
+    // 2026-12-01: the reason has its own column (it used to sit in the Completed cell).
+    expect(row.slice(4)).toEqual(['16 days overdue', 'Closed', '-', 'Date moved', '-', 'Moved from 2026-10-08 to 2026-10-21 by superadmin']);
   });
 
   it('no deviations says so and offers no pager', async () => {
@@ -187,7 +188,7 @@ describe('Deviations — the list', () => {
 });
 
 describe('Deviations — export', () => {
-  it('PDF reads every page, logs the export, then saves a portrait 10-column table', async () => {
+  it('PDF reads every page, logs the export, then saves a portrait 10-column table with a Reason column', async () => {
     const api = open(undefined, [], {}, deviationsRoute(ROWS, 2));
     await screen.findByText('DEV-0001');
     await exportAs('PDF');
@@ -199,10 +200,13 @@ describe('Deviations — export', () => {
       subtitle: 'Status: All  |  Period: All Time  |  Total: 4 deviation(s)',
     });
     const [table] = report.tables();
-    expect(table.head).toEqual(['Deviation #', 'AHU', 'Filters', 'Scheduled', 'Overdue', 'Status', 'Acknowledged By', 'Completed By', 'Completed', 'Delay']);
+    // 2026-12-01: who completed it and when share ONE cell (two lines), making
+    // room in A4 portrait for a dedicated Reason column; widths still sum to 181.
+    expect(table.head).toEqual(['Deviation #', 'AHU', 'Filters', 'Scheduled', 'Overdue', 'Status', 'Acknowledged By', 'Completed', 'Delay', 'Reason']);
     expect(table.fontSize).toBe(7.5);
+    expect(Object.values(table.columnStyles as Record<string, { cellWidth: number }>).reduce((n, c) => n + c.cellWidth, 0)).toBe(181);
     expect(table.body[0]).toEqual(['DEV-0001', 'AHU-01', '4', '2026-06-20\n±3d\n06-17-06-23', '3 days', 'Open', '-', '-', '-', '-']);
-    expect(table.body[2]).toEqual(['DEV-0003', 'AHU-01', '4', '2026-08-01\n±2d\n07-30-08-03', '40 days delay', 'Closed', '-', 'opr2', '2026-08-30 10:30', '40 days']);
+    expect(table.body[2]).toEqual(['DEV-0003', 'AHU-01', '4', '2026-08-01\n±2d\n07-30-08-03', '40 days delay', 'Closed', '-', 'opr2\n2026-08-30 10:30', '40 days', '-']);
     expect(table.body[3][3]).toBe('2026-09-10\n\n');
     expect(table.body[3][4]).toBe('1 day delay');
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ reportType: 'Deviations', format: 'PDF', recordCount: 4 });
@@ -249,6 +253,9 @@ describe('Deviations — export', () => {
     expect(arg.sheetName).toBe('Deviations');
     expect(arg.filename).toMatch(/^deviations-\d{4}-\d{2}-\d{2}$/);
     expect(arg.rows).toHaveLength(4);
+    // The sheet has room: Completed By and Completed stay apart, then Delay and the Reason column (2026-12-01).
+    expect(arg.head).toEqual(['Deviation #', 'AHU', 'Filters', 'Scheduled', 'Overdue', 'Status', 'Acknowledged By', 'Completed By', 'Completed', 'Delay', 'Reason']);
+    expect(arg.rows[2].slice(7)).toEqual(['opr2', '2026-08-30 10:30', '40 days', '-']);
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ format: 'Excel', recordCount: 4 });
   });
 

@@ -235,7 +235,7 @@ describe('identifierService', () => {
       mockIdentRepo.findById.mockResolvedValue({ id: 'i1', assetId: 'a1', identifierType: 'RFID', identifierValue: 'RFID-001' });
       mockInstanceRepo.findByIdSimple.mockResolvedValue({ id: 'a1', name: 'Filter-42' });
 
-      await identifierService.delete('i1', ctx);
+      await identifierService.delete('i1', ctx, 'tag damaged');
       // D-DB-2: deleted through the transaction, under the filter + tag locks,
       // with the audit row in the same transaction.
       expect(mockPrisma.assetIdentifier.delete).toHaveBeenCalledWith({ where: { id: 'i1' } });
@@ -252,14 +252,14 @@ describe('identifierService', () => {
         .mockResolvedValueOnce(null);
       mockInstanceRepo.findByIdSimple.mockResolvedValue({ id: 'a1', name: 'Filter-42' });
 
-      await expect(identifierService.delete('i1', ctx)).rejects.toThrow('not found');
+      await expect(identifierService.delete('i1', ctx, 'tag damaged')).rejects.toThrow('not found');
       expect(mockPrisma.assetIdentifier.delete).not.toHaveBeenCalled();
       expect(mockAuditLog).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundError', async () => {
       mockIdentRepo.findById.mockResolvedValue(null);
-      await expect(identifierService.delete('bad', ctx)).rejects.toThrow('not found');
+      await expect(identifierService.delete('bad', ctx, 'tag damaged')).rejects.toThrow('not found');
     });
   });
 });

@@ -621,7 +621,7 @@ describe('retirements and replacements lists (with Block / AHU scope)', () => {
   });
 
   it('replace of an unknown filter is 404', async () => {
-    const r = await inject('POST', `/api/filters/${randomUUID()}/replace`, saH, { remarks: 'x', _currentPassword: fx.password });
+    const r = await inject('POST', `/api/filters/${randomUUID()}/replace`, saH, { remarks: 'xyz', _currentPassword: fx.password });
     expect(r.statusCode).toBe(404);
   });
 });

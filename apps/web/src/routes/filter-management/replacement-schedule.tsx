@@ -19,6 +19,7 @@ import { apiUrl } from '@/lib/url-utils';
 import { downloadName } from '@/lib/download-name';
 import { PageHeader } from '@/components/ui/page-header';
 import { usePageSize } from '@/hooks/use-pagination-config';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 // Show "NA" when a value wasn't entered (null/empty/whitespace) or was a stray
 // "[object Object]" from a non-text spreadsheet cell.
@@ -124,6 +125,29 @@ function buildMergeGroups(list: any[]) {
   });
 }
 
+/**
+ * The remarks of one schedule row, split the way they were given (2026-12-01):
+ * the reviewer's, the approver's, and a rejection's (stored in approvalRemarks at
+ * either step, so never shown as an approval), plus each replacement carried out
+ * against the row with its remarks (ReplacementExecution.remarks, shown nowhere
+ * before). The server Excel splits them the same way (replacement-schedule/export.ts).
+ */
+export function replacementRemarkCells(e: any, formatDate: (d: string) => string) {
+  const rejected = e.approvalStatus === 'REJECTED';
+  const stage = e.rejectionStage === 'REVIEW' ? 'review' : e.rejectionStage === 'APPROVAL' ? 'approval' : null;
+  const executions: Array<{ oldFilterName?: string | null; performedByName?: string | null; performedAt?: string; remarks?: string | null }> = Array.isArray(e.executions) ? e.executions : [];
+  return {
+    review: (e.reviewRemarks ?? '').trim(),
+    approval: rejected ? '' : (e.approvalRemarks ?? '').trim(),
+    rejection: rejected ? (e.approvalRemarks ?? '').trim() : '',
+    rejectionLabel: rejected ? `Rejected${stage ? ` at ${stage}` : ''}` : '',
+    executions: executions.map((x) => {
+      const who = [x.performedByName, x.performedAt ? formatDate(x.performedAt) : null].filter(Boolean).join(', ');
+      return `${x.oldFilterName ?? 'Filter'}${who ? ` (${who})` : ''}: ${(x.remarks ?? '').trim() || '-'}`;
+    }),
+  };
+}
+
 // Status chip colours (execution lifecycle)
 const STATUS_CHIP: Record<string, string> = {
   PENDING: 'bg-slate-100 text-slate-500 border-slate-200',
@@ -160,6 +184,12 @@ export function ReplacementSchedulePage() {
   // Bulk selection (2026-10-08) — entry ids, across pages.
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rejectRemarks, setRejectRemarks] = useState('');
+  // Resubmit a REJECTED entry (2026-12-01: the API had it, the page did not).
+  const [resubmitFor, setResubmitFor] = useState<any | null>(null);
+  const [rsDate, setRsDate] = useState('');
+  const [rsTolerance, setRsTolerance] = useState('');
+  const [rsQty, setRsQty] = useState('');
+  const [rsReason, setRsReason] = useState('');
   const [exporting, setExporting] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageSize();
@@ -228,7 +258,7 @@ export function ReplacementSchedulePage() {
     }, { onSuccess: () => { setDecideFor(null); done('Approved', `${plural(processed)} approved`); }, onError: onActionError, onCancel: onActionCancel });
   };
   const submitReject = () => {
-    if (!rejectFor || rejectRemarks.trim().length < 3) return;
+    if (!rejectFor || !isRemarkValid(rejectRemarks)) return;
     const { ids, stage } = rejectFor;
     setBusy(true);
     let processed = ids.length;
@@ -239,6 +269,44 @@ export function ReplacementSchedulePage() {
       const res: any = pw ? await apiClient.postWithReauth(url, body, pw) : await apiClient.post(url, body);
       if (typeof res?.processed === 'number') processed = res.processed;
     }, { onSuccess: () => { setRejectFor(null); done('Rejected', `${plural(processed)} rejected`); }, onError: onActionError, onCancel: onActionCancel });
+  };
+
+  // ─── Resubmit a rejected entry (POST /entries/:id/resubmit) ───
+  // Pre-filled from the row. The date is sent as yyyy-mm-dd: the server reads
+  // `${scheduleDate}T00:00:00Z`, and the column is a DATE stored at UTC midnight,
+  // so slice(0, 10) of the stored value is the row's own day. Qty is the UPLOADED
+  // qty, never currentQty (the live "Qty follows the AHU" count): the server writes
+  // the uploaded column, and today's count would quietly replace the approved one.
+  const openResubmit = (e: any) => {
+    setResubmitFor(e);
+    setRsDate(String(e.scheduleDate ?? '').slice(0, 10));
+    setRsTolerance(String(e.toleranceDays ?? 0));
+    setRsQty(String(e.qty ?? 1));
+    setRsReason('');
+  };
+  const wholeNumberIn = (v: string, min: number, max: number) => /^\d+$/.test(v.trim()) && Number(v) >= min && Number(v) <= max;
+  const rsDateOk = /^\d{4}-\d{2}-\d{2}$/.test(rsDate);
+  // Same bounds as the route's body schema (toleranceDays 0..365, qty >= 1);
+  // qty is also capped at the column's Int range, which the schema does not check.
+  const rsToleranceOk = wholeNumberIn(rsTolerance, 0, 365);
+  const rsQtyOk = wholeNumberIn(rsQty, 1, 2_147_483_647);
+  const resubmitReady = !!resubmitFor && rsDateOk && rsToleranceOk && rsQtyOk && isRemarkValid(rsReason);
+  const submitResubmit = () => {
+    if (!resubmitFor || !resubmitReady) return;
+    const url = `/api/replacement-schedules/entries/${resubmitFor.id}/resubmit`;
+    // Captured before execute: the callback can run twice (prompt, then retry).
+    const body = { scheduleDate: rsDate, toleranceDays: Number(rsTolerance), qty: Number(rsQty), reason: rsReason.trim() };
+    setBusy(true);
+    let status: string | undefined;
+    // The route signs this with REVIEW_REPLACEMENT_SCHEDULE (replacement-schedule/routes.ts).
+    reauth.execute('REVIEW_REPLACEMENT_SCHEDULE', async (pw?: string) => {
+      const res: any = pw ? await apiClient.postWithReauth(url, body, pw) : await apiClient.post(url, body);
+      status = res?.approvalStatus;
+    }, {
+      // A Super Admin's own resubmit, or one with the workflow off, comes back APPROVED.
+      onSuccess: () => { setResubmitFor(null); done('Re-submitted', status === 'APPROVED' ? 'Entry approved' : 'Entry sent for review'); },
+      onError: onActionError, onCancel: onActionCancel,
+    });
   };
 
   const exportExcel = async () => {
@@ -263,10 +331,16 @@ export function ReplacementSchedulePage() {
     if (all.length === 0) { toast.error('Nothing to export', 'No replacement entries'); return null; }
     if (all.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(all.length)); return null; }
     const report = await createReport({ reportKey: 'replacement-schedule', title: 'Replacement Schedule', subtitle: `Total: ${all.length} entr${all.length === 1 ? 'y' : 'ies'}`, orientation: 'landscape', formatDateTime: (d: string) => formatDate(d) });
+    // Remarks columns (2026-12-01: the PDF carried none): review, approval or
+    // rejection, and the remarks of each replacement done against the row.
     report.addTable({
-      head: ['S.No', 'AHU', 'Micron', 'Filter Dimensions', 'Qty', 'Date', 'Status', 'Uploaded By', 'Reviewed By', 'Approved By'],
-      body: all.map((e: any, i: number) => [String(e.slNo ?? i + 1), e.ahuName ?? '-', naText(e.filterMicron), naText(e.filterSize), String(e.currentQty ?? e.qty), e.scheduleDate ? formatDate(e.scheduleDate) : '-', (APPROVAL_CHIP[e.approvalStatus]?.label ?? e.approvalStatus ?? '-'), e.submittedByName ?? '-', e.reviewedByName ?? '-', e.approvedByName ?? '-']),
-      columnStyles: { 0: { halign: 'center', cellWidth: 14 } },
+      head: ['S.No', 'AHU', 'Micron', 'Filter Dimensions', 'Qty', 'Date', 'Status', 'Uploaded By', 'Reviewed By', 'Approved By', 'Review Remarks', 'Approval / Rejection Remarks', 'Execution Remarks'],
+      body: all.map((e: any, i: number) => {
+        const r = replacementRemarkCells(e, formatDate);
+        return [String(e.slNo ?? i + 1), e.ahuName ?? '-', naText(e.filterMicron), naText(e.filterSize), String(e.currentQty ?? e.qty), e.scheduleDate ? formatDate(e.scheduleDate) : '-', (APPROVAL_CHIP[e.approvalStatus]?.label ?? e.approvalStatus ?? '-'), e.submittedByName ?? '-', e.reviewedByName ?? '-', e.approvedByName ?? '-',
+          r.review || '-', r.rejection ? `${r.rejectionLabel}: ${r.rejection}` : (r.approval || '-'), r.executions.join('\n') || '-'];
+      }),
+      columnStyles: { 0: { halign: 'center', cellWidth: 12 }, 10: { cellWidth: 30 }, 11: { cellWidth: 30 }, 12: { cellWidth: 40 } },
     });
     return report;
   };
@@ -292,6 +366,8 @@ export function ReplacementSchedulePage() {
   const [error, setError] = useState('');
   const [created, setCreated] = useState(0);
   const [failed, setFailed] = useState(0);
+  // The upload says why (2026-12-01): sent as the multipart field `reason`.
+  const [uploadReason, setUploadReason] = useState('');
 
   // Per-role "show AHU filters" feature (SUPER_ADMIN configurable).
   const filtersEnabled = useReplacementFiltersEnabled();
@@ -311,7 +387,7 @@ export function ReplacementSchedulePage() {
   }, [identsData]);
 
   const resetDialog = () => {
-    setStep('select'); setFile(null); setRows([]); setResults([]); setError(''); setCreated(0); setFailed(0);
+    setStep('select'); setFile(null); setRows([]); setResults([]); setError(''); setCreated(0); setFailed(0); setUploadReason('');
   };
   const openDialog = () => { resetDialog(); setOpen(true); };
   const closeDialog = () => setOpen(false);
@@ -352,10 +428,12 @@ export function ReplacementSchedulePage() {
   // cannot carry _currentPassword), and a REAUTH_* refusal is re-thrown with its
   // code so the hook can re-prompt.
   const submit = () => {
-    if (!file) return;
+    if (!file || !isRemarkValid(uploadReason)) return;
+    // Read once, here: the execute callback can run twice (password retry).
+    const reason = uploadReason.trim();
     setStep('uploading');
     reauth.execute('UPLOAD_REPLACEMENT_SCHEDULE', async (password?: string) => {
-      const fd = new FormData(); fd.append('file', file);
+      const fd = new FormData(); fd.append('reason', reason); fd.append('file', file);
       const headers: Record<string, string> = { Authorization: `Bearer ${token()}` };
       if (password) headers['x-reauth-password'] = password;
       const res = await fetch(apiUrl('/api/replacement-schedules'), { method: 'POST', headers, body: fd });
@@ -456,6 +534,8 @@ export function ReplacementSchedulePage() {
                   <th className="text-center">Tolerance Days</th>
                   <th>Status</th>
                   <th>Approval</th>
+                  {/* Review / approval / rejection and execution remarks (2026-12-01). */}
+                  <th>Remarks</th>
                   <th className="text-right">Actions</th>
                 </tr>
               </thead>
@@ -498,6 +578,19 @@ export function ReplacementSchedulePage() {
                     <td className="text-center text-slate-600">{e.toleranceDays}</td>
                     <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${STATUS_CHIP[e.computedStatus] ?? STATUS_CHIP.PENDING}`}>{(e.computedStatus ?? 'PENDING').replace(/_/g, ' ')}</span></td>
                     <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).cls}`}>{(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).label}</span></td>
+                    {(() => {
+                      const r = replacementRemarkCells(e, formatDate);
+                      const empty = !r.review && !r.approval && !r.rejection && r.executions.length === 0;
+                      return (
+                        <td className="!whitespace-normal min-w-[12rem] max-w-[22rem] text-[11px] leading-snug text-slate-600" data-testid="replacement-remarks">
+                          {empty && <span className="text-slate-300">--</span>}
+                          {r.review && <div><span className="font-semibold text-slate-500">Review:</span> {r.review}</div>}
+                          {r.approval && <div><span className="font-semibold text-slate-500">Approval:</span> {r.approval}</div>}
+                          {r.rejection && <div className="text-rose-600"><span className="font-semibold">{r.rejectionLabel}:</span> {r.rejection}</div>}
+                          {r.executions.map((x, i) => <div key={i}><span className="font-semibold text-slate-500">Replaced:</span> {x}</div>)}
+                        </td>
+                      );
+                    })()}
                     <td className="text-right">
                       <div className="inline-flex items-center gap-1.5 justify-end">
                         {canReview && e.approvalStatus === 'PENDING_REVIEW' && (
@@ -512,15 +605,16 @@ export function ReplacementSchedulePage() {
                             <button onClick={() => { setRejectFor({ ids: [e.id], stage: 'approval' }); setRejectRemarks(''); }} disabled={busy} className="px-2.5 py-1 bg-red-500 text-white text-[11px] font-semibold rounded-md hover:bg-red-600 disabled:opacity-50">Reject</button>
                           </>
                         )}
-                        {e.approvalStatus === 'REJECTED' && e.approvalRemarks && (
-                          <span className="text-[11px] text-rose-600 italic max-w-[160px] truncate" title={e.approvalRemarks}>{e.approvalRemarks}</span>
+                        {/* Same permission the route requires (replacement_schedule.upload). */}
+                        {canUpload && e.approvalStatus === 'REJECTED' && (
+                          <button onClick={() => openResubmit(e)} disabled={busy} className="px-2.5 py-1 bg-brand-600 text-white text-[11px] font-semibold rounded-md hover:bg-brand-700 disabled:opacity-50">Resubmit</button>
                         )}
                       </div>
                     </td>
                   </tr>
                   {filtersEnabled && lastOfAhu && expanded.has(e.ahuId) && e.ahuId && (
                     <tr>
-                      <td colSpan={showSelectColumn ? 11 : 10} className="p-0">
+                      <td colSpan={showSelectColumn ? 12 : 11} className="p-0">
                         <AhuFiltersRow ahuId={e.ahuId} identMap={identMap} entries={allEntries.filter((x: any) => x.ahuId === e.ahuId)} />
                       </td>
                     </tr>
@@ -588,6 +682,10 @@ export function ReplacementSchedulePage() {
                       {errorRows.map((er: any, i: number) => <div key={i}>Row {er.row}{er.column ? ` · ${er.column}` : ''}: {er.error}</div>)}
                     </div>
                   )}
+                  {/* Shown whether or not rows are in error: Upload waits for BOTH rules,
+                      each on its own (2026-12-01). */}
+                  <RemarksField value={uploadReason} onChange={setUploadReason} label="Reason for this upload"
+                    placeholder="e.g. Annual filter replacement plan (required, recorded in the audit trail)" testId="replacement-upload-reason" />
                 </div>
               )}
 
@@ -604,7 +702,7 @@ export function ReplacementSchedulePage() {
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3">
               <button onClick={closeDialog} className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100">{step === 'results' ? 'Close' : 'Cancel'}</button>
               {step === 'preview' && (
-                <button onClick={submit} disabled={errorRows.length > 0}
+                <button onClick={submit} disabled={errorRows.length > 0 || !isRemarkValid(uploadReason)}
                   className="flex-1 px-4 py-2 rounded-lg text-sm font-medium text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed">
                   Upload {rows.length} row(s)
                 </button>
@@ -629,17 +727,65 @@ export function ReplacementSchedulePage() {
         <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[56] p-4">
           <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-5 shadow-2xl">
             <h3 className="text-lg font-bold text-slate-800 mb-1">Reject {rejectFor.ids.length === 1 ? 'Entry' : `${rejectFor.ids.length} Entries`}</h3>
-            <p className="text-sm text-slate-500 mb-3">Remarks are required (min 3 characters).</p>
-            <textarea value={rejectRemarks} onChange={(e) => setRejectRemarks(e.target.value)} rows={3}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-3 focus:ring-brand-600/15" placeholder="Reason for rejection…" />
+            <RemarksField value={rejectRemarks} onChange={setRejectRemarks} label="Remarks" rows={3} autoFocus danger
+              placeholder="Reason for rejection…" testId="replacement-reject-remarks" className="" />
             <div className="flex gap-2 mt-3">
               <button onClick={() => setRejectFor(null)} className="flex-1 py-2 bg-slate-100 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-200">Cancel</button>
-              <button onClick={submitReject} disabled={busy || rejectRemarks.trim().length < 3}
+              <button onClick={submitReject} disabled={busy || !isRemarkValid(rejectRemarks)}
                 className="flex-1 py-2 bg-red-500 text-white rounded-lg text-sm font-semibold hover:bg-red-600 disabled:opacity-50">Reject</button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Resubmit a rejected entry: corrected date / tolerance / qty + a reason. A
+          dialog, not the PM page's inline row edit: this table merges the AHU and
+          micron cells across rows. */}
+      {resubmitFor && (() => {
+        const r = replacementRemarkCells(resubmitFor, formatDate);
+        const field = (ok: boolean) => `w-full px-3 py-2 border rounded-lg text-[13px] focus:ring-3 focus:outline-none ${ok ? 'border-slate-200 focus:ring-brand-600/15 focus:border-brand-600' : 'border-red-200 focus:ring-red-500/30 focus:border-red-400'}`;
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[56] p-4">
+            <div role="dialog" aria-modal="true" aria-labelledby="replacement-resubmit-title" className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-5 shadow-2xl">
+              <h3 id="replacement-resubmit-title" className="text-lg font-bold text-slate-800 mb-1">Resubmit Entry</h3>
+              <p className="text-xs text-slate-500 mb-3">{resubmitFor.ahuName ?? '-'} · Micron {naText(resubmitFor.filterMicron)} · {naText(resubmitFor.filterSize)}</p>
+              {r.rejection && (
+                <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700 mb-3" data-testid="replacement-resubmit-rejection">
+                  <span className="font-semibold">{r.rejectionLabel}:</span> {r.rejection}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label className="block">
+                  <span className="block text-xs font-bold text-slate-500 mb-1.5">Schedule date <span className="text-red-500">*</span></span>
+                  <input type="date" value={rsDate} onChange={ev => setRsDate(ev.target.value)} aria-invalid={!rsDateOk} className={field(rsDateOk)} />
+                </label>
+                <label className="block">
+                  <span className="block text-xs font-bold text-slate-500 mb-1.5">Tolerance days <span className="text-red-500">*</span></span>
+                  <input type="number" min={0} max={365} step={1} value={rsTolerance} onChange={ev => setRsTolerance(ev.target.value)} aria-invalid={!rsToleranceOk} className={field(rsToleranceOk)} />
+                </label>
+                <label className="block">
+                  <span className="block text-xs font-bold text-slate-500 mb-1.5">Qty <span className="text-red-500">*</span></span>
+                  <input type="number" min={1} step={1} value={rsQty} onChange={ev => setRsQty(ev.target.value)} aria-invalid={!rsQtyOk} className={field(rsQtyOk)} />
+                </label>
+              </div>
+              {(!rsDateOk || !rsToleranceOk || !rsQtyOk) && (
+                <div className="mt-1.5 text-[11px] text-red-500 space-y-0.5" data-testid="replacement-resubmit-field-errors">
+                  {!rsDateOk && <p>Pick a schedule date.</p>}
+                  {!rsToleranceOk && <p>Tolerance must be a whole number from 0 to 365.</p>}
+                  {!rsQtyOk && <p>Qty must be a whole number, 1 or more.</p>}
+                </div>
+              )}
+              <RemarksField value={rsReason} onChange={setRsReason} label="Reason" rows={2}
+                placeholder="What was corrected (required, recorded in the audit trail)" testId="replacement-resubmit-reason" />
+              <div className="flex gap-2 mt-3">
+                <button onClick={() => setResubmitFor(null)} className="flex-1 py-2 bg-slate-100 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-200">Cancel</button>
+                <button onClick={submitResubmit} disabled={busy || !resubmitReady}
+                  className="flex-1 py-2 bg-brand-600 text-white rounded-lg text-sm font-semibold hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed">Save &amp; resubmit</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <ReauthDialog open={reauth.isOpen} password={reauth.password} error={reauth.error} isVerifying={reauth.isVerifying}
         onPasswordChange={reauth.setPassword}

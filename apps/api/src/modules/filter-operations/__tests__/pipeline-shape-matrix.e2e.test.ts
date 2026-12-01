@@ -130,14 +130,22 @@ const results: Array<{ shape: string; variant: string; outcome: string }> = [];
 const call = (method: 'GET' | 'POST', url: string, h: Record<string, string>, payload?: Record<string, unknown>) =>
   app.inject({ method, url, headers: h, ...(payload ? { payload: { _currentPassword: fx.password, ...payload } } : {}) });
 
-/** A cycle write: online, or as the sync engine replays it (grant + offlinePerformedAt + clientOpId). */
+/** The operator's stage remark — mandatory online since 2026-12-01 (stage-remarks.ts). */
+const STAGE_REMARK = 'Matrix stage remark';
+
+/**
+ * A cycle write: online, or as the sync engine replays it (grant + offlinePerformedAt + clientOpId).
+ * Online writes carry the stage remark; REPLAYS deliberately carry none — an
+ * older tablet's queue has no remark and must still be applied (REMARKS is
+ * recorded in replayExemptGates), so every offline drive below exercises that.
+ */
 const write = (offline: boolean, url: string, payload: Record<string, unknown>) =>
   offline
     ? app.inject({
         method: 'POST', url, headers: { ...opH, 'x-offline-replay-token': grant },
         payload: { offlinePerformedAt: new Date().toISOString(), clientOpId: randomUUID(), ...payload },
       })
-    : call('POST', url, opH, payload);
+    : call('POST', url, opH, { remarks: STAGE_REMARK, ...payload });
 
 /** START → tokens → END, chained; a FilterProfile on top. Returns ids + node ids per token. */
 async function buildPipeline(name: string, tokens: string[], flowMode: 'STRICT' | 'BYPASS_ENABLED' = 'STRICT') {
@@ -500,7 +508,7 @@ describe('pipeline shapes — bypass into the last stage', () => {
     const f = await fx.filter('BF', ahu, filterProfileId);
     expect((await call('POST', `/api/filters/${f}/start-cycle`, opH, { cleaningReasonKey: 'ROUTINE', cleaningAreaId: block })).statusCode).toBe(201);
     let s = (await call('GET', `/api/filters/${f}/current-state`, opH)).json();
-    expect((await call('POST', `/api/filters/${f}/advance`, opH, { targetState: 'WASH_IN', tapeVersion: s.tapeVersion })).statusCode).toBe(200);
+    expect((await call('POST', `/api/filters/${f}/advance`, opH, { targetState: 'WASH_IN', tapeVersion: s.tapeVersion, remarks: STAGE_REMARK })).statusCode).toBe(200);
     s = (await call('GET', `/api/filters/${f}/current-state`, opH)).json();
     const res = await call('POST', `/api/filters/${f}/bypass`, opH, { targetState: 'STORAGE_IN', justification: 'line down - deviation recorded', tapeVersion: s.tapeVersion });
     expect([res.statusCode, res.json().error]).toEqual([409, 'CHECKLIST_REQUIRED']);
@@ -526,7 +534,7 @@ describe('E: the checklist before the first stage, through the combined start-an
     const { filterProfileId, checklistNodes } = await buildPipeline('E start-and-advance', ['CL', 'WASH_IN', 'WASH_OUT']);
     const f = await fx.filter('EF', ahu, filterProfileId);
     const op1 = randomUUID();
-    const item = { clientOpId: op1, filterId: f, kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'ROUTINE', cleaningAreaId: block }, advancePayload: { targetState: 'WASH_IN' } };
+    const item = { clientOpId: op1, filterId: f, kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'ROUTINE', cleaningAreaId: block }, advancePayload: { targetState: 'WASH_IN', remarks: STAGE_REMARK } };
 
     const first = await bulk([item]);
     expect(first.statusCode).toBe(200);
@@ -563,7 +571,8 @@ describe('E: the checklist before the first stage, through the combined start-an
     const f = await fx.filter('EOF', ahu, filterProfileId);
     expect((await write(true, `/api/filters/${f}/start-cycle`, { cleaningReasonKey: 'ROUTINE', cleaningAreaId: block })).statusCode).toBe(201);
     const s = (await call('GET', `/api/filters/${f}/current-state`, opH)).json();
-    const res = await write(true, `/api/filters/${f}/advance`, { targetState: 'WASH_IN', tapeVersion: s.tapeVersion });
+    // A tablet of that age always sent a remark (its generated fallback text).
+    const res = await write(true, `/api/filters/${f}/advance`, { targetState: 'WASH_IN', tapeVersion: s.tapeVersion, remarks: STAGE_REMARK });
     expect(res.statusCode).toBe(200);
     const ev = await prisma.filterEvent.findFirst({ where: { filterId: f, toState: 'WASH_IN' } });
     expect((ev!.attributes as any).replayExemptGates).toEqual(['REAUTH', 'START_CHECKLIST']);
@@ -580,8 +589,10 @@ describe('E: the checklist before the first stage, through the combined start-an
 // it stored; a STALE_TAPE on that retry fails it for good (and skips the filter's later ops that drain).
 describe('old APKs in the field (built before 2026-10-22): their offline queue at a final Dry In, replayed', () => {
   const state = async (f: string) => (await call('GET', `/api/filters/${f}/current-state`, opH)).json();
+  // An old APK's queued stage writes always carried a remark (its generated
+  // fallback text), so these replays do too — the gates under test stay alone.
   const replay = async (f: string, path: string, body: Record<string, unknown>) =>
-    write(true, `/api/filters/${f}/${path}`, { tapeVersion: (await state(f)).tapeVersion, ...body });
+    write(true, `/api/filters/${f}/${path}`, { tapeVersion: (await state(f)).tapeVersion, remarks: STAGE_REMARK, ...body });
   const answersFor = () => Object.fromEntries((questionsByProfile.get(ENABLED_CL) ?? []).map((q) => [q, 'YES']));
   const event = async (f: string, where: Record<string, unknown>) =>
     prisma.filterEvent.findFirst({ where: { filterId: f, ...where }, orderBy: { performedAt: 'desc' } });

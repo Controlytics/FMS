@@ -153,7 +153,7 @@ describe('dialog-first: the target stage has a mandatory checklist (2026-07-16)'
     });
     await scanTag('E1'); await inQueue('F-001');
     await scanTag('E2'); await inQueue('F-002');
-    fireEvent.change(screen.getByPlaceholderText('Remarks (optional)'), { target: { value: 'ok' } });
+    fireEvent.change(screen.getByTestId('tablet-stage-remarks'), { target: { value: 'ok then' } });
     fireEvent.click(submitButton());
     expect(await screen.findByText('2 filter(s)', { selector: 'p' })).toBeInTheDocument();
     expect(api.calls('POST', '/api/filters/bulk-operate')).toHaveLength(0);
@@ -161,8 +161,8 @@ describe('dialog-first: the target stage has a mandatory checklist (2026-07-16)'
     submitCl();
     expect(await message('Checklist submitted for 2 filter(s)')).toBeInTheDocument();
     expect(bulkItems(api).map((i: any) => [i.filterId, i.kind, i.payload])).toEqual([
-      ['f1', 'advance-with-checklist', { targetState: 'WASH_OUT', remarks: 'ok', answers: { q1: 'Yes' }, expectedProfileVersions: { cl1: 3 }, tapeVersion: 7 }],
-      ['f2', 'advance-with-checklist', { targetState: 'WASH_OUT', remarks: 'ok', answers: { q1: 'Yes' }, expectedProfileVersions: { cl1: 3 }, tapeVersion: 7 }],
+      ['f1', 'advance-with-checklist', { targetState: 'WASH_OUT', remarks: 'ok then', answers: { q1: 'Yes' }, expectedProfileVersions: { cl1: 3 }, tapeVersion: 7 }],
+      ['f2', 'advance-with-checklist', { targetState: 'WASH_OUT', remarks: 'ok then', answers: { q1: 'Yes' }, expectedProfileVersions: { cl1: 3 }, tapeVersion: 7 }],
     ]);
     await dismissAll();
     expect(queueCount()).toBeUndefined();

@@ -91,12 +91,13 @@ describe('every cycle write demands the signature when the role\'s policy says s
 
   it('advance, advance-with-checklist, submit-checklist, bypass, terminate and bulk-operate each refuse without it', async () => {
     const tapeVersion = (await state(f)).tapeVersion;
-    expectRefused(await call('POST', `/api/filters/${f}/advance`, gateH, { targetState: 'WASH_IN', tapeVersion }), 'ADVANCE_FILTER_STAGE');
-    expectRefused(await call('POST', `/api/filters/${f}/advance-with-checklist`, gateH, { targetState: 'WASH_IN', answers: {}, tapeVersion }), 'ADVANCE_FILTER_STAGE');
+    // Stage writes carry the (mandatory, 2026-12-01) remark, so the signature is what refuses them.
+    expectRefused(await call('POST', `/api/filters/${f}/advance`, gateH, { targetState: 'WASH_IN', tapeVersion, remarks: 'Gate probe remark' }), 'ADVANCE_FILTER_STAGE');
+    expectRefused(await call('POST', `/api/filters/${f}/advance-with-checklist`, gateH, { targetState: 'WASH_IN', answers: {}, tapeVersion, remarks: 'Gate probe remark' }), 'ADVANCE_FILTER_STAGE');
     expectRefused(await call('POST', `/api/filters/${f}/submit-checklist`, gateH, { answers: {}, tapeVersion }), 'SUBMIT_CHECKLIST_WITH_SIGNATURE');
     expectRefused(await call('POST', `/api/filters/${f}/bypass`, gateH, { targetState: 'WASH_OUT', justification: 'signature probe text', tapeVersion }), 'BYPASS_FILTER_STAGE');
     expectRefused(await call('POST', `/api/filters/${f}/terminate-cycle`, gateH, { justification: 'signature probe text', tapeVersion }), 'TERMINATE_CLEANING_CYCLE');
-    const bulk = await call('POST', '/api/filters/bulk-operate', gateH, { items: [{ clientOpId: 'x', filterId: f, kind: 'advance', payload: { targetState: 'WASH_IN', tapeVersion } }] });
+    const bulk = await call('POST', '/api/filters/bulk-operate', gateH, { items: [{ clientOpId: 'x', filterId: f, kind: 'advance', payload: { targetState: 'WASH_IN', tapeVersion, remarks: 'Gate probe remark' } }] });
     expect(bulk.statusCode).toBe(401);
     // Nothing moved.
     expect(await prisma.filterEvent.count({ where: { filterId: f, eventType: { not: 'CYCLE_STARTED' } } })).toBe(0);
@@ -124,7 +125,7 @@ describe('unknown filters and filters with nothing to act on', () => {
   it('every cycle write on an unknown filter is 404', async () => {
     const id = randomUUID();
     for (const [op, body] of [
-      ['advance', { targetState: 'WASH_IN', tapeVersion: 0 }],
+      ['advance', { targetState: 'WASH_IN', tapeVersion: 0, remarks: 'Gate probe remark' }],
       ['bypass', { targetState: 'WASH_IN', justification: 'unknown filter probe', tapeVersion: 0 }],
       ['terminate-cycle', { justification: 'unknown filter probe', tapeVersion: 0 }],
       ['submit-checklist', { answers: {}, tapeVersion: 0 }],
@@ -175,7 +176,7 @@ describe('bulk-operate: the start half of start-and-advance', () => {
     const f = await fx.filter('BNP', AHU1, FP);
     const res = await call('POST', '/api/filters/bulk-operate', saH, {
       _currentPassword: fx.password,
-      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'start-and-advance', advancePayload: { targetState: 'WASH_IN' } }],
+      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'start-and-advance', advancePayload: { targetState: 'WASH_IN', remarks: 'Gate probe remark' } }],
     });
     expect(res.json().results[0]).toMatchObject({ status: 'failed', error: { code: 'REASON_REQUIRED' } });
     expect(await prisma.cleaningCycle.count({ where: { filterId: f } })).toBe(0);
@@ -186,7 +187,7 @@ describe('bulk-operate: the start half of start-and-advance', () => {
     const startOp = randomUUID();
     const res = await call('POST', '/api/filters/bulk-operate', saH, {
       _currentPassword: fx.password,
-      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'ROUTINE', clientOpId: startOp }, advancePayload: { targetState: 'WASH_IN' } }],
+      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'ROUTINE', clientOpId: startOp }, advancePayload: { targetState: 'WASH_IN', remarks: 'Gate probe remark' } }],
     });
     expect(res.json().results[0].status).toBe('ok');
     const started = await prisma.filterEvent.findFirst({ where: { filterId: f, eventType: 'CYCLE_STARTED' } });
@@ -197,7 +198,7 @@ describe('bulk-operate: the start half of start-and-advance', () => {
     const f = await fx.filter('BTV', AHU1, FP_CL);
     const res = await call('POST', '/api/filters/bulk-operate', saH, {
       _currentPassword: fx.password,
-      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'advance-with-checklist', payload: { targetState: 'WASH_IN', answers: { [CLQ]: 'YES' } } }],
+      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'advance-with-checklist', payload: { targetState: 'WASH_IN', answers: { [CLQ]: 'YES' }, remarks: 'Gate probe remark' } }],
     });
     expect(res.json().results[0]).toMatchObject({ status: 'failed', error: { code: 'TAPE_VERSION_REQUIRED' } });
   });

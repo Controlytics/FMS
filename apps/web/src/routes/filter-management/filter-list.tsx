@@ -41,6 +41,7 @@ import { DeleteFilterDialog } from './filter-list/dialogs/DeleteFilterDialog';
 import { BulkUploadDialog } from './filter-list/dialogs/BulkUploadDialog';
 import { FilterApprovalDialog, type ApprovalDialogMode } from './filter-list/dialogs/FilterApprovalDialog';
 import { FilterBulkApprovalDialog, type BulkMode } from './filter-list/dialogs/FilterBulkApprovalDialog';
+import { isRemarkValid } from '@/components/ui/remarks-field';
 import { workflowRowActions } from './filter-list/lib/workflow-row-actions';
 import { pendingWorkflowSteps } from './filter-list/lib/pending-workflow-steps';
 import { findMissingRequiredAttributes } from './filter-list/lib/validate-template-attributes';
@@ -134,6 +135,19 @@ export function FilterListPage() {
   const [rfidSubmitting, setRfidSubmitting] = useState(false);
   // 2026-10-05: new tag value awaiting "replace the tag this filter holds?"
   const [rfidReplaceConfirm, setRfidReplaceConfirm] = useState<string | null>(null);
+  // Why a tag is assigned / replaced / removed (2026-12-01, D2): one box on the
+  // panel, mandatory (≥ 3), recorded in the audit trail and the Track Record.
+  const [rfidReason, setRfidReason] = useState('');
+  // Reasons for master-data edits / deletes (2026-12-01, D2: ≥ 5) and filter
+  // resubmission (≥ 3). One dialog of each kind is open at a time, so the edit
+  // dialogs share `hierarchyEditReason` / `editFilterReason` and the three
+  // delete confirmations share `deleteReason`.
+  const [hierarchyEditReason, setHierarchyEditReason] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  // Edit-and-resubmit (operator 2026-12-01): the Edit Filter dialog opened on a
+  // REJECTED filter in resubmit mode — its rejection, a remark-kind reason and
+  // "Save & resubmit". null = the dialog (if open) is an ordinary edit.
+  const [editFilterResubmit, setEditFilterResubmit] = useState<{ rejectionRemarks: string | null; rejectedByName: string | null } | null>(null);
 
   // Multi-select
   const [selectedFilterIds, setSelectedFilterIds] = useState<Set<string>>(new Set());
@@ -422,15 +436,19 @@ export function FilterListPage() {
 
   const handleDeleteBlock = async () => {
     if (!deleteBlockDialog || deletingBlock) return;
+    // Captured once: an always-on delete runs this callback twice (OD-01).
+    const reason = deleteReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     setDeletingBlock(true);
     try {
       await reauth.execute('DELETE_ASSET', async (password?) => {
-        if (password) await api.deleteWithReauth(`/api/assets/instances/${deleteBlockDialog.id}`, password);
-        else await api.delete(`/api/assets/instances/${deleteBlockDialog.id}`);
+        if (password) await api.deleteWithReauth(`/api/assets/instances/${deleteBlockDialog.id}`, password, { reason });
+        else await api.delete(`/api/assets/instances/${deleteBlockDialog.id}`, { reason });
       }, {
         onSuccess: () => {
           toast.success('Deleted', `Block "${deleteBlockDialog.name}" deleted`);
           setDeleteBlockDialog(null);
+          setDeleteReason('');
           if (selectedBlock === deleteBlockDialog.id) setSelectedBlock(null);
           mutate('/api/hierarchy/tree');
           setDeletingBlock(false);
@@ -502,6 +520,14 @@ export function FilterListPage() {
         // from an older cached response reads as usable rather than showing a
         // spurious "pending" badge.
         approvalStatus: (f.approvalStatus as string) ?? 'APPROVED',
+        // Who decided each workflow step and why (2026-12-01): the export prints
+        // them and the resubmit dialog shows the rejection reason.
+        reviewedByName: (f.reviewedByName as string | null) ?? null,
+        reviewRemarks: (f.reviewRemarks as string | null) ?? null,
+        approvedByName: (f.approvedByName as string | null) ?? null,
+        approvalRemarks: (f.approvalRemarks as string | null) ?? null,
+        rejectedByName: (f.rejectedByName as string | null) ?? null,
+        rejectionRemarks: (f.rejectionRemarks as string | null) ?? null,
         _rawAttributes: f.attributes ?? {},
       };
     });
@@ -581,8 +607,10 @@ export function FilterListPage() {
   };
 
   const handleStatusSubmit = (extra?: { cleaningReasonKey?: string; cleaningJustification?: string }) => {
-    if (!statusPanelFilter || !statusPanelRemarks.trim() || !statusPanelState) return;
+    // THE remarks rule (2026-12-01): ≥ 3 characters once trimmed, like the API.
+    if (!statusPanelFilter || !isRemarkValid(statusPanelRemarks) || !statusPanelState) return;
     if (statusPanelState === (statusPanelFilter.currentState ?? '')) return;
+    const remarks = statusPanelRemarks.trim();
     setStatusPanelSubmitting(true);
 
     // M2 (audit 2026-05-04): UPDATE_FILTER_LIFECYCLE replaces generic
@@ -595,7 +623,7 @@ export function FilterListPage() {
         // cleaning reason (+ justification); the server requires it.
         const body = {
           lifecycleState: statusPanelState,
-          remarks: statusPanelRemarks.trim(),
+          remarks,
           ...(extra?.cleaningReasonKey ? { cleaningReasonKey: extra.cleaningReasonKey } : {}),
           ...(extra?.cleaningJustification ? { cleaningJustification: extra.cleaningJustification } : {}),
         };
@@ -646,8 +674,9 @@ export function FilterListPage() {
     closePanel(); closeStatusPanel();
     setRfidPanel(filter);
     setRfidTagValue('');
+    setRfidReason('');
   };
-  const closeRfidPanel = () => { setRfidPanel(null); setRfidTagValue(''); setRfidSubmitting(false); setRfidReplaceConfirm(null); };
+  const closeRfidPanel = () => { setRfidPanel(null); setRfidTagValue(''); setRfidSubmitting(false); setRfidReplaceConfirm(null); setRfidReason(''); };
 
   const handleAssignRfid = async (opts: { replace?: boolean } = {}) => {
     // C-07: the same normaliser every scan/lookup path uses (lib/rfid-scan.ts).
@@ -668,18 +697,22 @@ export function FilterListPage() {
       setRfidReplaceConfirm(tagValue);
       return;
     }
+    // 2026-12-01 (D2): the reason is mandatory (≥ 3); the buttons are disabled
+    // without it, this is the same rule for any other path in (Enter, a test).
+    if (!isRemarkValid(rfidReason)) return;
+    const reason = rfidReason.trim();
     setRfidReplaceConfirm(null);
     setRfidSubmitting(true);
     const replacedValue = opts.replace ? heldRfid[0]?.identifierValue : undefined;
     reauth.execute('CREATE_ASSET_IDENTIFIER', async (password?: string) => {
-      const body = { assetId: rfidPanel.id, identifierType: 'RFID', identifierValue: tagValue, isPrimary: true, ...(opts.replace ? { replaceExisting: true } : {}) };
+      const body = { assetId: rfidPanel.id, identifierType: 'RFID', identifierValue: tagValue, isPrimary: true, reason, ...(opts.replace ? { replaceExisting: true } : {}) };
       if (password) await api.postWithReauth('/api/assets/identifiers', body, password);
       else await api.post('/api/assets/identifiers', body);
     }, {
       onSuccess: () => {
         if (replacedValue) toast.success('RFID Replaced', `Tag "${replacedValue}" replaced by "${tagValue}" on ${rfidPanel!.name}`);
         else toast.success('RFID Assigned', `Tag "${tagValue}" assigned to ${rfidPanel!.name}`);
-        setRfidTagValue(''); setRfidSubmitting(false);
+        setRfidTagValue(''); setRfidReason(''); setRfidSubmitting(false);
         mutate('/api/assets/identifiers');
       },
       onError: (e: any) => { toast.error('Error', e?.message ?? 'Failed to assign tag'); setRfidSubmitting(false); },
@@ -689,13 +722,18 @@ export function FilterListPage() {
   };
 
   const handleUnassignRfid = async (identifierId: string) => {
+    // 2026-12-01 (D2): the removal reason is mandatory (≥ 3; was optional and
+    // never asked for here). Captured before the call (the callback can re-run).
+    if (!isRemarkValid(rfidReason)) return;
+    const reason = rfidReason.trim();
     setRfidSubmitting(true);
     reauth.execute('DELETE_ASSET_IDENTIFIER', async (password?: string) => {
-      if (password) await api.deleteWithReauth(`/api/assets/identifiers/${identifierId}`, password);
-      else await api.delete(`/api/assets/identifiers/${identifierId}`);
+      if (password) await api.deleteWithReauth(`/api/assets/identifiers/${identifierId}`, password, { reason });
+      else await api.delete(`/api/assets/identifiers/${identifierId}`, { reason });
     }, {
       onSuccess: () => {
         toast.success('RFID Removed', 'Tag unassigned from filter');
+        setRfidReason('');
         setRfidSubmitting(false);
         mutate('/api/assets/identifiers');
       },
@@ -706,7 +744,8 @@ export function FilterListPage() {
   };
 
   const handlePanelSubmit = async () => {
-    if (!panelFilter || !panelRemarks.trim()) return;
+    // THE remarks rule (2026-12-01): ≥ 3 characters once trimmed, like the API.
+    if (!panelFilter || !isRemarkValid(panelRemarks)) return;
     setPanelSubmitting(true);
     const action = panelAction;
     await retireOrReplaceFilter(reauth, action, panelFilter.id, panelRemarks, {
@@ -879,25 +918,58 @@ export function FilterListPage() {
   };
 
   // REJECTED → PENDING_REVIEW. Corrected values go through the normal Edit
-  // dialog first; this only moves the state (no reauth on the endpoint).
+  // dialog first; this only moves the state. 2026-12-01 (D2): the row button
+  // opens a dialog that asks why (≥ 3 characters), recorded on the audit row.
   const handleResubmitFilter = (f: any) => {
+    openEditFilter(editRefOf(f), { rejectionRemarks: f.rejectionRemarks ?? null, rejectedByName: f.rejectedByName ?? null });
+  };
+
+  // One request: the corrected fields (the FILTER_EDIT dialog's set, same body as
+  // PUT /api/hierarchy/filters/:id) + the reason. The API validates them before
+  // the signature and writes the edit and the REJECTED → PENDING_REVIEW flip in
+  // one transaction; values left as they were are not a change.
+  const submitResubmitFilter = () => {
+    if (!editFilterDialog || editFilterSubmitting) return;
+    if (!editFilterName.trim()) { setEditFilterError('Filter name is required.'); return; }
+    if (!isRemarkValid(editFilterReason)) { setEditFilterError('A reason of at least 3 characters is required.'); return; }
+    const f = editFilterDialog;
+    const body: Record<string, unknown> = {
+      reason: editFilterReason.trim(),
+      name: editFilterName.trim(),
+      ...(editFilterSet && { filterSet: editFilterSet }),
+      ahuType: editFilterAhuType || '',
+      filterType: editFilterFilterType || '',
+      micronSize: editFilterMicronSize || '',
+      filterSize: editFilterFilterSize || '',
+      lastCleaningDate: encodeLastCleaningDate(editFilterLastCleaning) ?? '',
+    };
+    setEditFilterSubmitting(true);
+    setEditFilterError('');
     // RESUBMIT_FILTER is a configurable re-auth row (2026-09-24).
     // The API answers with the status the filter now has: a Super Admin's own
     // resubmission is approved at once (2026-10-24), everyone else's goes back to review.
     let status: string | undefined;
+    let savedName: string = String(body.name);
     reauth.execute('RESUBMIT_FILTER', async (password?: string) => {
       const res: any = password
-        ? await api.postWithReauth(`/api/assets/instances/${f.id}/resubmit`, {}, password)
-        : await api.post(`/api/assets/instances/${f.id}/resubmit`, {});
+        ? await api.postWithReauth(`/api/assets/instances/${f.id}/resubmit`, body, password)
+        : await api.post(`/api/assets/instances/${f.id}/resubmit`, body);
       status = res?.approvalStatus;
+      if (typeof res?.resubmitted === 'string') savedName = res.resubmitted;
     }, {
       onSuccess: () => {
-        toast.success(`${f.name} resubmitted`, status === 'APPROVED' ? 'It is approved: a resubmission by the Super Admin needs no review.' : 'It is back in Pending Review.');
+        toast.success(`${savedName} resubmitted`, status === 'APPROVED' ? 'It is approved: a resubmission by the Super Admin needs no review.' : 'It is back in Pending Review.');
+        setEditFilterSubmitting(false);
+        setEditFilterDialog(null);
+        setEditFilterResubmit(null);
+        setEditFilterReason('');
         mutate('/api/hierarchy/tree');
         mutate(`/api/assets/instances/${f.id}`);
       },
-      onError: (e: any) => toast.error('Resubmit failed', e?.message ?? 'Unknown error'),
-      onCancel: () => {},
+      // A refusal stays in the dialog, with the reason and the corrections kept.
+      onError: (e: any) => { setEditFilterSubmitting(false); toast.error('Resubmit failed', e?.message ?? 'Unknown error'); },
+      // A dismissed password prompt is not a failure: the dialog stays open, unlocked.
+      onCancel: () => setEditFilterSubmitting(false),
     });
   };
 
@@ -926,7 +998,8 @@ export function FilterListPage() {
   };
 
   const handleBulkStatusSubmit = (extra?: { cleaningReasonKey?: string; cleaningJustification?: string }) => {
-    if (!statusPanelState || !statusPanelRemarks.trim() || visibleSelectedFilters.length === 0) return;
+    if (!statusPanelState || !isRemarkValid(statusPanelRemarks) || visibleSelectedFilters.length === 0) return;
+    const remarks = statusPanelRemarks.trim();
     setStatusPanelSubmitting(true);
     // Only the filters currently visible — never ones hidden by the search box.
     const ids = visibleSelectedFilters.map(f => f.id);
@@ -952,7 +1025,7 @@ export function FilterListPage() {
             // starts a cycle and ignores it for the rest.
             const body = {
               lifecycleState: statusPanelState,
-              remarks: statusPanelRemarks.trim(),
+              remarks,
               ...(extra?.cleaningReasonKey ? { cleaningReasonKey: extra.cleaningReasonKey } : {}),
               ...(extra?.cleaningJustification ? { cleaningJustification: extra.cleaningJustification } : {}),
             };
@@ -1008,7 +1081,8 @@ export function FilterListPage() {
   };
 
   const handleBulkRetireSubmit = async () => {
-    if (!panelRemarks.trim() || visibleSelectedFilters.length === 0) return;
+    if (!isRemarkValid(panelRemarks) || visibleSelectedFilters.length === 0) return;
+    const remarks = panelRemarks.trim();
     setPanelSubmitting(true);
     // Retire/replace is irreversible, so it may only touch filters the operator
     // can actually see — the same list the confirm panel showed them.
@@ -1030,7 +1104,7 @@ export function FilterListPage() {
         completed = 0; failed = 0; firstError = null;
         for (const id of ids) {
           try {
-            const body = { remarks: panelRemarks.trim() };
+            const body = { remarks };
             if (password) {
               await api.postWithReauth(`/api/filters/${id}/${action}`, body, password);
             } else {
@@ -1145,6 +1219,7 @@ export function FilterListPage() {
   const openHierarchyEdit = (node: { id: string; name: string; entityType: string }) => {
     setHierarchyEditDialog(node);
     setHierarchyEditName(node.name);
+    setHierarchyEditReason('');
     setHierarchyEditError('');
   };
 
@@ -1153,11 +1228,17 @@ export function FilterListPage() {
       setHierarchyEditError('Name is required.');
       return;
     }
+    // 2026-12-01 (D2): an edit to master data carries a reason (≥ 5).
+    if (!isRemarkValid(hierarchyEditReason, 'changeReason')) {
+      setHierarchyEditError('A reason of at least 5 characters is required.');
+      return;
+    }
+    const reason = hierarchyEditReason.trim();
     setHierarchyEditSubmitting(true);
     setHierarchyEditError('');
     const id = hierarchyEditDialog.id;
     await reauth.execute('EDIT_HIERARCHY_NODE', async (password?: string) => {
-      const body = { name: hierarchyEditName.trim() };
+      const body = { name: hierarchyEditName.trim(), reason };
       if (password) await api.putWithReauth(`/api/assets/instances/${id}`, body, password);
       else await api.put(`/api/assets/instances/${id}`, body);
     }, {
@@ -1178,15 +1259,20 @@ export function FilterListPage() {
 
   const submitHierarchyDelete = async () => {
     if (!hierarchyDeleteDialog) return;
+    // 2026-12-01 (D2): a delete carries a reason (≥ 5). Captured once — the
+    // always-on delete runs this callback twice (OD-01).
+    if (!isRemarkValid(deleteReason, 'changeReason')) return;
+    const reason = deleteReason.trim();
     setHierarchyDeleteSubmitting(true);
     const { id, name, entityType } = hierarchyDeleteDialog;
     await reauth.execute('DELETE_HIERARCHY_NODE', async (password?: string) => {
-      if (password) await api.deleteWithReauth(`/api/assets/instances/${id}`, password);
-      else await api.delete(`/api/assets/instances/${id}`);
+      if (password) await api.deleteWithReauth(`/api/assets/instances/${id}`, password, { reason });
+      else await api.delete(`/api/assets/instances/${id}`, { reason });
     }, {
       onSuccess: () => {
         toast.success('Deleted', `${entityType} "${name}" removed`);
         setHierarchyDeleteDialog(null);
+        setDeleteReason('');
         mutate('/api/hierarchy/tree');
         setHierarchyDeleteSubmitting(false);
       },
@@ -1200,7 +1286,16 @@ export function FilterListPage() {
   };
 
   // ── Edit filter helpers ──
-  const openEditFilter = (f: EditFilterRef) => {
+  // The row → dialog shape, ONE place (the row's Edit, Correct and Resubmit).
+  const editRefOf = (f: any): EditFilterRef => ({
+    id: f.id, name: f.name, filterSet: f.filterSet, ahuType: f.ahuType, filterType: f.filterType, micronSize: f.micronSize,
+    filterSize: f.filterSize, lastCleaningDate: f.lastCleaningDate, blockId: f.blockId, areaId: f.areaId, ahuId: f.ahuId,
+    currentState: f.currentState, status: f.status,
+    rfid: (identifiersByAsset.get(f.id) ?? []).find((i: any) => i.identifierType === 'RFID')?.identifierValue ?? '',
+  });
+
+  const openEditFilter = (f: EditFilterRef, resubmit: { rejectionRemarks: string | null; rejectedByName: string | null } | null = null) => {
+    setEditFilterResubmit(resubmit);
     setEditFilterDialog(f);
     setEditFilterName(f.name);
     setEditFilterArea(f.areaId ?? '');
@@ -1223,6 +1318,7 @@ export function FilterListPage() {
   };
 
   const submitEditFilter = async () => {
+    if (editFilterResubmit) { submitResubmitFilter(); return; }
     if (!editFilterDialog || !editFilterName.trim()) {
       setEditFilterError('Filter name is required.');
       return;
@@ -1269,6 +1365,13 @@ export function FilterListPage() {
       });
       return;
     }
+    // 2026-12-01 (D2): a filter edit carries a reason (≥ 5), recorded on the audit row.
+    if (!isRemarkValid(editFilterReason, 'changeReason')) {
+      setEditFilterError('A reason of at least 5 characters is required.');
+      setEditFilterSubmitting(false);
+      return;
+    }
+    const reason = editFilterReason.trim();
     await reauth.execute('EDIT_FILTER', async (password?: string) => {
       // Typed-direct update (A-01 T2.3) — concrete fields only. No templateId /
       // generic attributes. filter.service.ts overlays onto the stored
@@ -1287,6 +1390,7 @@ export function FilterListPage() {
         filterSize: editFilterFilterSize || '',
         // encode returns undefined for "no date and not NA" — i.e. cleared.
         lastCleaningDate: encodeLastCleaningDate(editFilterLastCleaning) ?? '',
+        reason,
       };
       if (password) await api.putWithReauth(`/api/hierarchy/filters/${id}`, body, password);
       else await api.put(`/api/hierarchy/filters/${id}`, body);
@@ -1294,6 +1398,7 @@ export function FilterListPage() {
       onSuccess: () => {
         toast.success('Filter Updated', `"${editFilterName.trim()}" saved`);
         setEditFilterDialog(null);
+        setEditFilterReason('');
         mutate('/api/hierarchy/tree');
         setEditFilterSubmitting(false);
       },
@@ -1310,15 +1415,20 @@ export function FilterListPage() {
   // ── Delete filter helpers ──
   const submitDeleteFilter = async () => {
     if (!deleteFilterDialog) return;
+    // 2026-12-01 (D2): a delete carries a reason (≥ 5). Captured once — the
+    // always-on delete runs this callback twice (OD-01).
+    if (!isRemarkValid(deleteReason, 'changeReason')) return;
+    const reason = deleteReason.trim();
     setDeleteFilterSubmitting(true);
     const { id, name } = deleteFilterDialog;
     await reauth.execute('DELETE_FILTER', async (password?: string) => {
-      if (password) await api.deleteWithReauth(`/api/hierarchy/filters/${id}`, password);
-      else await api.delete(`/api/hierarchy/filters/${id}`);
+      if (password) await api.deleteWithReauth(`/api/hierarchy/filters/${id}`, password, { reason });
+      else await api.delete(`/api/hierarchy/filters/${id}`, { reason });
     }, {
       onSuccess: () => {
         toast.success('Filter Deleted', `"${name}" removed`);
         setDeleteFilterDialog(null);
+        setDeleteReason('');
         setSelectedFilterIds(prev => { const n = new Set(prev); n.delete(id); return n; });
         mutate('/api/hierarchy/tree');
         setDeleteFilterSubmitting(false);
@@ -1581,7 +1691,15 @@ export function FilterListPage() {
   // for the block, not just the visible page) — shared by the PDF + Excel export.
   const buildFiltersExport = () => {
     const dash = (v: string | null | undefined) => (v && v !== '-' ? v : '');
-    const headers = ['S.No', 'Area', 'AHU', 'AHU Type', 'Filter', 'Filter Type', 'Micron Size', 'Filter Dimensions', 'Set', 'Last Cleaned', 'Status', 'RFID'];
+    // 2026-12-01: the creation-workflow decisions ride along — each column is
+    // "remark (by user)", blank when the step was never taken.
+    const decided = (remarks: string | null | undefined, by: string | null | undefined) =>
+      remarks ? `${remarks}${by ? ` (${by})` : ''}` : '';
+    const approvalLabel: Record<string, string> = {
+      APPROVED: 'Approved', PENDING_REVIEW: 'Pending Review', PENDING_APPROVAL: 'Pending Approval', REJECTED: 'Rejected',
+    };
+    const headers = ['S.No', 'Area', 'AHU', 'AHU Type', 'Filter', 'Filter Type', 'Micron Size', 'Filter Dimensions', 'Set', 'Last Cleaned', 'Status', 'RFID',
+      'Approval Status', 'Review Remarks', 'Approval Remarks', 'Rejection Remarks'];
     const body = blockFilters.map((f, idx) => {
       const stateLabel = STATUS_LABELS[f.currentState ?? '']?.label ?? (f.currentState?.replace(/_/g, ' ') ?? 'To Be Cleaned');
       const rfid = (identifiersByAsset.get(f.id) ?? [])
@@ -1594,6 +1712,10 @@ export function FilterListPage() {
         idx + 1, f.areaId ? dash(f.areaName) : '', dash(f.ahuName), dash(f.ahuType),
         f.name, dash(f.filterType), dash(f.micronSize), dash(f.filterSize),
         setLabel, lastClean, stateLabel, rfid,
+        approvalLabel[f.approvalStatus] ?? f.approvalStatus ?? '',
+        decided(f.reviewRemarks, f.reviewedByName),
+        decided(f.approvalRemarks, f.approvedByName),
+        decided(f.rejectionRemarks, f.rejectedByName),
       ] as (string | number)[];
     });
     const safeName = (selectedBlockName || 'filters').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '') || 'filters';
@@ -1662,7 +1784,7 @@ export function FilterListPage() {
     onNavigate: navigateFromDiagram,
     onAddChild: setCreateDialog,
     onEditNode: openHierarchyEdit,
-    onDeleteNode: setHierarchyDeleteDialog,
+    onDeleteNode: (node: HierarchyNode) => { setDeleteReason(''); setHierarchyDeleteDialog(node); },
   };
 
   // Summary stats for header
@@ -1807,7 +1929,7 @@ export function FilterListPage() {
                       )}
                       {can('filters.hierarchy_delete') && (
                         <button
-                          onClick={(e) => { e.stopPropagation(); setDeleteBlockDialog({ id: block.id, name: block.name }); }}
+                          onClick={(e) => { e.stopPropagation(); setDeleteReason(''); setDeleteBlockDialog({ id: block.id, name: block.name }); }}
                           className="w-7 h-7 rounded-lg bg-red-50 text-red-400 hover:bg-red-100 hover:text-red-600 flex items-center justify-center"
                           title="Delete block"
                         >
@@ -2191,7 +2313,7 @@ export function FilterListPage() {
                                       Review / Approve / Resubmit step is rendered next
                                       to the status badge in the Filter column. */}
                                   {wf.showEdit && (
-                                    <button onClick={() => openEditFilter({ id: f.id, name: f.name, filterSet: f.filterSet, ahuType: f.ahuType, filterType: f.filterType, micronSize: f.micronSize, filterSize: f.filterSize, lastCleaningDate: f.lastCleaningDate, blockId: f.blockId, areaId: f.areaId, ahuId: f.ahuId, currentState: f.currentState, status: f.status, rfid: (identifiersByAsset.get(f.id) ?? []).find((i: any) => i.identifierType === 'RFID')?.identifierValue ?? '' })}
+                                    <button onClick={() => openEditFilter(editRefOf(f))}
                                       className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="Correct this rejected filter">
                                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -2199,7 +2321,7 @@ export function FilterListPage() {
                                     </button>
                                   )}
                                   {wf.showDelete && (
-                                    <button onClick={() => setDeleteFilterDialog({ id: f.id, name: f.name })}
+                                    <button onClick={() => { setDeleteReason(''); setDeleteFilterDialog({ id: f.id, name: f.name }); }}
                                       className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors" title="Delete Filter">
                                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -2209,7 +2331,7 @@ export function FilterListPage() {
                                 </>
                               )}
                               {wf.operable && isRetired && isSuperAdmin && (
-                                <button onClick={() => openEditFilter({ id: f.id, name: f.name, filterSet: f.filterSet, ahuType: f.ahuType, filterType: f.filterType, micronSize: f.micronSize, filterSize: f.filterSize, lastCleaningDate: f.lastCleaningDate, blockId: f.blockId, areaId: f.areaId, ahuId: f.ahuId, currentState: f.currentState, status: f.status, rfid: (identifiersByAsset.get(f.id) ?? []).find((i: any) => i.identifierType === 'RFID')?.identifierValue ?? '' })}
+                                <button onClick={() => openEditFilter(editRefOf(f))}
                                   className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="Edit Filter (Super Admin)">
                                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -2219,7 +2341,7 @@ export function FilterListPage() {
                               {wf.operable && !isRetired && (
                                 <>
                                   {canEditFilter && (
-                                    <button onClick={() => openEditFilter({ id: f.id, name: f.name, filterSet: f.filterSet, ahuType: f.ahuType, filterType: f.filterType, micronSize: f.micronSize, filterSize: f.filterSize, lastCleaningDate: f.lastCleaningDate, blockId: f.blockId, areaId: f.areaId, ahuId: f.ahuId, currentState: f.currentState, status: f.status, rfid: (identifiersByAsset.get(f.id) ?? []).find((i: any) => i.identifierType === 'RFID')?.identifierValue ?? '' })}
+                                    <button onClick={() => openEditFilter(editRefOf(f))}
                                       className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors" title={isSuperAdmin ? 'Edit Filter (Super Admin)' : 'Edit Filter'}>
                                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -2227,7 +2349,7 @@ export function FilterListPage() {
                                     </button>
                                   )}
                                   {canDeleteFilter && (
-                                    <button onClick={() => setDeleteFilterDialog({ id: f.id, name: f.name })}
+                                    <button onClick={() => { setDeleteReason(''); setDeleteFilterDialog({ id: f.id, name: f.name }); }}
                                       className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors" title="Delete Filter">
                                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -2308,7 +2430,9 @@ export function FilterListPage() {
         <DeleteBlockDialog
           name={deleteBlockDialog.name}
           deleting={deletingBlock}
-          onCancel={() => setDeleteBlockDialog(null)}
+          reason={deleteReason}
+          onReasonChange={setDeleteReason}
+          onCancel={() => { setDeleteBlockDialog(null); setDeleteReason(''); }}
           onConfirm={handleDeleteBlock}
         />
       )}
@@ -2396,6 +2520,8 @@ export function FilterListPage() {
           tagValue={rfidTagValue}
           submitting={rfidSubmitting}
           replaceConfirm={rfidReplaceConfirm}
+          reason={rfidReason}
+          onReasonChange={setRfidReason}
           onTagValueChange={(v) => { setRfidTagValue(v); if (rfidReplaceConfirm) setRfidReplaceConfirm(null); }}
           onClose={closeRfidPanel}
           onAssign={() => handleAssignRfid()}
@@ -2475,7 +2601,9 @@ export function FilterListPage() {
           name={hierarchyEditName}
           error={hierarchyEditError}
           submitting={hierarchyEditSubmitting}
+          reason={hierarchyEditReason}
           onNameChange={setHierarchyEditName}
+          onReasonChange={setHierarchyEditReason}
           onClose={() => setHierarchyEditDialog(null)}
           onSubmit={submitHierarchyEdit}
         />
@@ -2486,7 +2614,9 @@ export function FilterListPage() {
         <HierarchyDeleteDialog
           node={hierarchyDeleteDialog}
           submitting={hierarchyDeleteSubmitting}
-          onClose={() => setHierarchyDeleteDialog(null)}
+          reason={deleteReason}
+          onReasonChange={setDeleteReason}
+          onClose={() => { setHierarchyDeleteDialog(null); setDeleteReason(''); }}
           onSubmit={submitHierarchyDelete}
         />
       )}
@@ -2511,9 +2641,12 @@ export function FilterListPage() {
           onMicronSizeChange={setEditFilterMicronSize}
           onFilterSizeChange={setEditFilterFilterSize}
           onLastCleaningChange={setEditFilterLastCleaning}
-          onClose={() => setEditFilterDialog(null)}
+          onClose={() => { if (!(editFilterResubmit && editFilterSubmitting)) { setEditFilterDialog(null); setEditFilterResubmit(null); } }}
           onSubmit={submitEditFilter}
-          superAdmin={isSuperAdmin ? (() => {
+          reason={editFilterReason}
+          onReasonChange={setEditFilterReason}
+          resubmit={editFilterResubmit ?? undefined}
+          superAdmin={isSuperAdmin && !editFilterResubmit ? (() => {
             // Areas of the filter's block; AHUs of the chosen area, or every
             // AHU in the block (direct + in any area) when no area is chosen.
             const blockId = editFilterDialog.blockId ?? null;
@@ -2556,7 +2689,9 @@ export function FilterListPage() {
         <DeleteFilterDialog
           name={deleteFilterDialog.name}
           submitting={deleteFilterSubmitting}
-          onClose={() => setDeleteFilterDialog(null)}
+          reason={deleteReason}
+          onReasonChange={setDeleteReason}
+          onClose={() => { setDeleteFilterDialog(null); setDeleteReason(''); }}
           onSubmit={submitDeleteFilter}
         />
       )}

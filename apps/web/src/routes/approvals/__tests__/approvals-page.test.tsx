@@ -68,24 +68,25 @@ describe('Approvals page — approver', () => {
     expect(approve).toBeDisabled();
     expect(reject).toBeDisabled();
 
-    // focus paints the theme border, blur clears it
-    const box = screen.getByPlaceholderText('Comment (required) *');
-    fireEvent.focus(box);
-    expect(box.style.borderColor).toBe('var(--theme-primary-light)');
-    fireEvent.blur(box);
-    expect(box.style.borderColor).toBe('');
-
-    fireEvent.change(screen.getByPlaceholderText('Comment (required) *'), { target: { value: '   ' } });
+    // THE remarks rule (2026-12-01): >= 3 characters once trimmed, shown as it is typed.
+    const box = screen.getByPlaceholderText('Comment (required)');
+    expect(box).toHaveAttribute('aria-required', 'true');
+    fireEvent.change(box, { target: { value: '   ' } });
     expect(approve).toBeDisabled();
-    fireEvent.change(screen.getByPlaceholderText('Comment (required) *'), { target: { value: 'Looks right' } });
+    fireEvent.change(box, { target: { value: ' ok ' } });
+    expect(approve).toBeDisabled();
+    expect(reject).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: 'Looks right' } });
     expect(approve).toBeEnabled();
+    expect(reject).toBeEnabled();
 
     fireEvent.click(approve);
     await waitFor(() => expect(api.calls('POST', '/api/block-change-requests/bcr-1/approve')).toHaveLength(1));
     expect(api.calls('POST', '/api/block-change-requests/bcr-1/approve')[0].json).toEqual({ comment: 'Looks right' });
     expect(await screen.findByText('Request approved')).toBeInTheDocument();
     // comment box cleared on success
-    await waitFor(() => expect(screen.getByPlaceholderText('Comment (required) *')).toHaveValue(''));
+    await waitFor(() => expect(screen.getByPlaceholderText('Comment (required)')).toHaveValue(''));
     expect(api.unmatched).toEqual([]);
   });
 
@@ -95,10 +96,10 @@ describe('Approvals page — approver', () => {
       ...baseRoutes({ data: [REQ()], total: 1 }, 1),
     ]);
     renderPage(<ApprovalsPage />, { user: APPROVER, api });
-    fireEvent.change(await screen.findByPlaceholderText('Comment (required) *'), { target: { value: 'No' } });
+    fireEvent.change(await screen.findByPlaceholderText('Comment (required)'), { target: { value: 'No, wrong bay' } });
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
     expect(await screen.findByText('Request was already processed')).toBeInTheDocument();
-    expect(api.calls('POST', '/api/block-change-requests/bcr-1/reject')[0].json).toEqual({ comment: 'No' });
+    expect(api.calls('POST', '/api/block-change-requests/bcr-1/reject')[0].json).toEqual({ comment: 'No, wrong bay' });
   });
 
   it('when APPROVE_BLOCK_CHANGE needs a password: prompt, then retry with the password', async () => {
@@ -109,7 +110,7 @@ describe('Approvals page — approver', () => {
     renderPage(<ApprovalsPage />, { user: APPROVER, api });
     // wait for the my-actions feed so the gate is known before clicking
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    fireEvent.change(await screen.findByPlaceholderText('Comment (required) *'), { target: { value: 'ok' } });
+    fireEvent.change(await screen.findByPlaceholderText('Comment (required)'), { target: { value: 'ok to go' } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
 
     expect(await screen.findByText('Confirm Your Identity')).toBeInTheDocument();
@@ -120,7 +121,7 @@ describe('Approvals page — approver', () => {
     await waitFor(() => expect(api.calls('POST', '/api/block-change-requests/bcr-1/approve')).toHaveLength(1));
     const sent = api.calls('POST', '/api/block-change-requests/bcr-1/approve')[0];
     expect(sent.headers['x-reauth-password']).toBe('Secret@1');
-    expect(sent.json).toEqual({ comment: 'ok', _currentPassword: 'Secret@1' });
+    expect(sent.json).toEqual({ comment: 'ok to go', _currentPassword: 'Secret@1' });
     expect(await screen.findByText('Request approved')).toBeInTheDocument();
   });
 
@@ -128,14 +129,14 @@ describe('Approvals page — approver', () => {
     const api = mockApi(baseRoutes({ data: [REQ()], total: 1 }, 1, ['REJECT_BLOCK_CHANGE']));
     renderPage(<ApprovalsPage />, { user: APPROVER, api });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    fireEvent.change(await screen.findByPlaceholderText('Comment (required) *'), { target: { value: 'nope' } });
+    fireEvent.change(await screen.findByPlaceholderText('Comment (required)'), { target: { value: 'nope' } });
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
     const dlg = await screen.findByText('Confirm Your Identity');
     fireEvent.click(within(dlg.closest('[role="dialog"]') as HTMLElement ?? document.body).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByText('Confirm Your Identity')).toBeNull());
     expect(api.calls('POST', '/api/block-change-requests/bcr-1/reject')).toHaveLength(0);
     // processingId reset -> the comment box no longer shows the typed text
-    expect(screen.getByPlaceholderText('Comment (required) *')).toHaveValue('');
+    expect(screen.getByPlaceholderText('Comment (required)')).toHaveValue('');
     // AP-1: a dismissed prompt is not an error — no "Error" dialog (D-OPS-8 pattern)
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByText(/Cancelled — password confirmation/)).toBeNull();
@@ -202,7 +203,7 @@ describe('Approvals page — accessibility + console', () => {
     const api = mockApi(baseRoutes({ data: [REQ()], total: 1 }, 1));
     renderPage(<ApprovalsPage />, { user: APPROVER, api });
     await screen.findByRole('button', { name: 'Approve' });
-    expect(screen.getByRole('textbox', { name: 'Comment on the block change for FLT-0001 (required)' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /^Comment for FLT-0001/ })).toBeInTheDocument();
     expectAllControlsNamed();
     expect(unlabeledControls()).toEqual({ none: [], placeholderOnly: [] });
     expect(con.errors).toEqual([]);

@@ -46,7 +46,13 @@ describe('Retirement List page', () => {
     expect(screen.getByText('Set B')).toBeInTheDocument();
     expect(screen.getByText('OTHER')).toBeInTheDocument();
     expect(screen.getByRole('table')).toHaveTextContent('Block A');
-    expect(screen.getByTitle('Torn media — by opr1')).toBeInTheDocument();
+    // 2026-12-01: who retired it is its own column (it was a hover title), and
+    // the remarks are shown in full; Status reads Retired / Replaced from the row.
+    const r1 = screen.getByText('FLT-001').closest('tr')!;
+    expect(within(r1).getByTestId('retired-by')).toHaveTextContent('opr1');
+    expect(within(r1).getByText('Torn media')).toHaveClass('whitespace-pre-wrap');
+    expect(within(r1).getByText('Retired')).toBeInTheDocument();
+    expect(within(screen.getByText('FLT-002').closest('tr')!).getByTestId('retired-by')).toHaveTextContent('-');
     // r1 is today; r2 is old; r3 has no date.
     const total = screen.getByText('Total Retired').closest('div')!.parentElement!;
     expect(total).toHaveTextContent('3');
@@ -106,10 +112,12 @@ describe('Retirement List page', () => {
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Retirement List', format: 'Excel', recordCount: 3, filters: {} });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.filename).toBe('retirement-list');
-    expect(arg.rows[0]).toEqual(['1', 'FLT-001', 'Set A', expect.any(String), 'opr1', 'Torn media']);
-    expect(arg.rows[1].slice(0, 3)).toEqual(['2', 'FLT-002', 'Set B']);
-    expect(arg.rows[1].slice(4)).toEqual(['-', '-']);
-    expect(arg.rows[2]).toEqual(['3', '-', 'OTHER', '-', '-', '-']);
+    // 2026-12-01: AHU / Block and Status columns; remarks in full.
+    expect(arg.head).toEqual(['S.No', 'AHU / Block', 'Filter', 'Set', 'Retired On', 'Retired By', 'Status', 'Remarks']);
+    expect(arg.rows[0]).toEqual(['1', 'AHU-1 / Block A', 'FLT-001', 'Set A', expect.any(String), 'opr1', 'Retired', 'Torn media']);
+    expect(arg.rows[1].slice(0, 4)).toEqual(['2', 'AHU-2', 'FLT-002', 'Set B']);
+    expect(arg.rows[1].slice(5)).toEqual(['-', 'Retired', '-']);
+    expect(arg.rows[2]).toEqual(['3', '-', '-', 'OTHER', '-', '-', 'Retired', '-']);
   });
 
   it('PDF export: table body + subtitle reflect the search, logged then saved', async () => {

@@ -3,7 +3,8 @@ import ExcelJS from 'exceljs';
 import { prisma } from '../../lib/prisma.js';
 import { neutralizeRow } from '../../lib/spreadsheet-safe.js';
 import { getDatetimeConfig, formatDateWith, formatDateTimeWith } from '../../lib/format-datetime.js';
-import { evaluateEntries } from './service.js';
+import { evaluateEntries, EXECUTION_SELECT, withExecutionFilterNames } from './service.js';
+import { pmRemarkColumns } from '../pm-schedules/pm-export.js';
 
 const STATUS_LABEL: Record<string, string> = {
   PENDING: 'Pending', PENDING_REVIEW: 'To Review', PENDING_APPROVAL: 'To Approve',
@@ -17,9 +18,20 @@ export async function exportEntriesXlsx(): Promise<Buffer> {
   const fmt = (d: Date | null | undefined) => formatDateWith(dtCfg, d);
   const fmtDT = (d: Date | null | undefined) => formatDateTimeWith(dtCfg, d);
   const entries = await prisma.replacementScheduleEntry.findMany({
-    include: { schedule: true },
+    include: { schedule: true, executions: { orderBy: { performedAt: 'asc' }, select: EXECUTION_SELECT } },
     orderBy: [{ scheduleDate: 'asc' }, { slNo: 'asc' }],
   });
+  // Execution remarks (2026-12-01): each replacement done against the row, named
+  // by the filter it replaced — "AHU-1/F03 (operator1, 02/12/2026): reason".
+  const named = await withExecutionFilterNames(entries.flatMap((e) => e.executions));
+  const namedById = new Map(named.map((x) => [x.id, x]));
+  const executionRemarks = (e: (typeof entries)[number]) => e.executions
+    .map((x) => {
+      const n = namedById.get(x.id);
+      const who = [x.performedByName, fmtDT(x.performedAt)].filter(Boolean).join(', ');
+      return `${n?.oldFilterName ?? 'Filter'}${who ? ` (${who})` : ''}: ${x.remarks?.trim() || '-'}`;
+    })
+    .join('\n');
   // Qty / Replaced are the row's values today (the task rule, evaluateEntries):
   // the page shows the same. The uploaded Qty stays beside it as the record.
   const progress = await evaluateEntries(entries);
@@ -47,7 +59,12 @@ export async function exportEntriesXlsx(): Promise<Buffer> {
     { header: 'Approved At', key: 'approvedAt', width: 18 },
     { header: 'Rejected By', key: 'rejectedBy', width: 20 },
     { header: 'Reject Stage', key: 'rejStage', width: 12 },
-    { header: 'Remarks', key: 'remarks', width: 40 },
+    // Separate columns (2026-12-01): one "Remarks" column hid the review remarks
+    // behind the approval remarks, and the execution remarks were not exported.
+    { header: 'Review Remarks', key: 'reviewRemarks', width: 40 },
+    { header: 'Approval Remarks', key: 'approvalRemarks', width: 40 },
+    { header: 'Rejection Remarks', key: 'rejectionRemarks', width: 40 },
+    { header: 'Execution Remarks', key: 'executionRemarks', width: 60 },
   ];
   ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
@@ -74,9 +91,12 @@ export async function exportEntriesXlsx(): Promise<Buffer> {
       approvedAt: fmtDT(e.approvedAt),
       rejectedBy: e.rejectedByName ?? '',
       rejStage: e.rejectionStage ?? '',
-      remarks: e.approvalRemarks ?? e.reviewRemarks ?? '',
+      ...pmRemarkColumns(e),
+      executionRemarks: executionRemarks(e),
     }));
   });
+  // The execution remarks are one line per replacement.
+  ws.getColumn('executionRemarks').alignment = { wrapText: true, vertical: 'top' };
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

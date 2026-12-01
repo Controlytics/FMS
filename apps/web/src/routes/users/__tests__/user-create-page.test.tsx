@@ -40,7 +40,7 @@ async function fillValid() {
   fill(/Enter employee id/, 'emp1001');
   fill('Enter full name', 'Asha Rao');
   fill('user@example.com (optional)', 'asha@example.com');
-  fill('Enter department (optional)', 'QC');
+  fill('Enter department', 'QC');
   fireEvent.change(screen.getByDisplayValue('Select a role'), { target: { value: 'QA' } });
 }
 
@@ -53,6 +53,29 @@ vi.setConfig({ testTimeout: 20_000 });
 let con: ConsoleCapture;
 beforeEach(() => { con = captureConsole(); });
 afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); con.restore(); vi.unstubAllGlobals(); });
+
+describe('Create User — department is mandatory (operator 2026-12-01)', () => {
+  it('Create stays disabled until the department holds 1-50 characters after trimming; the POST carries it trimmed', async () => {
+    const api = mockApi(routes({ extra: [{ method: 'POST', path: '/api/users', status: 201, body: { id: 'new' } }] }));
+    renderPage(<Page />, { route: '/users/create', user: SA, api });
+    await fillValid();
+    const create = screen.getByRole('button', { name: 'Create User' });
+    const dept = screen.getByPlaceholderText('Enter department');
+    expect(dept).toHaveAttribute('aria-required', 'true');
+    expect(dept).toHaveAttribute('maxLength', '50');
+    expect(screen.getByText('Department', { exact: false, selector: 'label' }).querySelector('.text-red-500')).not.toBeNull();
+    for (const value of ['', '     ']) {
+      fill('Enter department', value);
+      expect(create).toBeDisabled();
+    }
+    fill('Enter department', '  Quality Control  ');
+    expect(create).toBeEnabled();
+    await waitFor(() => expect(tempPassword().length).toBe(14));
+    fireEvent.click(create);
+    await waitFor(() => expect(api.calls('POST', '/api/users')).toHaveLength(1));
+    expect(api.calls('POST', '/api/users')[0].json).toMatchObject({ department: 'Quality Control' });
+  });
+});
 
 describe('Create User — form', () => {
   it('loads the roles this user may create and the configured field label', async () => {
@@ -79,6 +102,9 @@ describe('Create User — form', () => {
     renderPage(<Page />, { route: '/users/create', user: SA, api });
     await screen.findByRole('option', { name: 'Operator' });
     fill(/Enter employee id/, 'abc');
+    // Department is mandatory (2026-12-01) and gates the button; the other
+    // fields are then refused by the schema on submit.
+    fill('Enter department', 'QC');
     fireEvent.click(screen.getByRole('button', { name: 'Create User' }));
     expect(await screen.findByText('Minimum 6 characters')).toBeInTheDocument();
     expect(screen.getByText('Full name is required')).toBeInTheDocument();

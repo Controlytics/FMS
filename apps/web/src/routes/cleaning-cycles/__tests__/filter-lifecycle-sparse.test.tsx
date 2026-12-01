@@ -126,9 +126,11 @@ describe('Filter Lifecycle Report — sparse records', () => {
     await exportVia('Excel');
     await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
     const rows = vi.mocked(exportToExcel).mock.calls[0][0].rows;
-    expect(rows).toContainEqual(['G-TWO', '1', '-', '2026-09-01 08:00', '-', '-', 'ON_HOLD', 'ODD']);
-    expect(rows).toContainEqual(['G-TWO', '2', '-', '-', '-', '-', 'Completed', '-']);
-    expect(rows).toContainEqual(['G-RET2', '', 'Manual: A B → C D', '-', '', '-', 'Manual Update', '-']);
+    expect(rows).toContainEqual(['G-TWO', '1', '-', '2026-09-01 08:00', '-', '-', 'ON_HOLD', 'ODD', '-']);
+    expect(rows).toContainEqual(['G-TWO', '2', '-', '-', '-', '-', 'Completed', '-', '-']);
+    expect(rows).toContainEqual(['G-RET2', '', 'Manual: A B → C D', '-', '', '-', 'Manual Update', '-', '-']);
+    // the performer-less retirement is in the sheet too (2026-12-01)
+    expect(rows).toContainEqual(['G-RET2', '', 'Retired', '2026-09-02 08:00', '', '-', 'Retired', '-', '-']);
   });
 
   it('cycle and manual reads page until the total, or an empty page, is reached', async () => {

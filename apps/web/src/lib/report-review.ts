@@ -35,16 +35,30 @@ export function canDownloadReview(
   return false;
 }
 
-/** Send a generated report (its snapshot) for review, to a user OR a role. */
-export async function submitForReview(snapshot: ReportSnapshot, assignee: { userId?: string; role?: string }) {
-  return apiClient.post<{ id: string; status: string }>('/api/report-reviews', {
+/** The POST /api/report-reviews body for a snapshot, an assignee and the reason it is sent. */
+export function reviewSubmission(snapshot: ReportSnapshot, assignee: { userId?: string; role?: string }, reason: string) {
+  return {
     reportType: snapshot.reportType ?? '',
     title: snapshot.title,
     subtitle: snapshot.subtitle,
     dataSnapshot: snapshot,
     ...(assignee.userId ? { assigneeUserId: assignee.userId } : {}),
     ...(assignee.role && !assignee.userId ? { assigneeRole: assignee.role } : {}),
-  });
+    // Why it is sent (required since 2026-12-01): the audit row's reason.
+    reason: reason.trim(),
+  };
+}
+
+/**
+ * Send a generated report (its snapshot) for review, to a user OR a role, with
+ * the reason (required since 2026-12-01). `password` signs the request when the
+ * SUBMIT_REPORT_REVIEW re-auth row is on (the caller goes through useReauth).
+ */
+export async function submitForReview(snapshot: ReportSnapshot, assignee: { userId?: string; role?: string }, reason: string, password?: string) {
+  const body = reviewSubmission(snapshot, assignee, reason);
+  return password
+    ? apiClient.postWithReauth<{ id: string; status: string }>('/api/report-reviews', body, password)
+    : apiClient.post<{ id: string; status: string }>('/api/report-reviews', body);
 }
 
 export async function fetchReview(id: string): Promise<ReviewFull> {

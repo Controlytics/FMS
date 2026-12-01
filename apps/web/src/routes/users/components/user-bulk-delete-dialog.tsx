@@ -1,12 +1,15 @@
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface UserBulkDeleteDialogProps {
   open: boolean;
   selectedIds: Set<string>;
   displayedUsers: any[];
   onClose: () => void;
-  onConfirm: () => void;
+  /** Receives the TRIMMED reason, recorded on every deleted user's audit row. */
+  onConfirm: (reason: string) => void;
 }
 
 export function UserBulkDeleteDialog({
@@ -16,6 +19,9 @@ export function UserBulkDeleteDialog({
   onClose,
   onConfirm,
 }: UserBulkDeleteDialogProps) {
+  const [reason, setReason] = useState('');
+  useEffect(() => { if (!open) setReason(''); }, [open]);
+  const reasonOk = isRemarkValid(reason, 'changeReason');
   return (
     <Dialog open={open} onClose={onClose}>
       <DialogHeader>
@@ -59,13 +65,23 @@ export function UserBulkDeleteDialog({
             <p className="mt-1">Only the audit trail entries survive, recording each User ID, full name, role and status at the time of deletion.</p>
           </div>
         </div>
+        <RemarksField
+          value={reason}
+          onChange={setReason}
+          label="Reason"
+          kind="changeReason"
+          danger
+          placeholder="Why are these users being deleted?"
+          testId="user-bulk-delete-reason"
+          className="mt-4"
+        />
       </div>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
         {/* No in-flight state here: this dialog closes as the delete starts (the
             password prompt and the result follow on the page). A `bulkDeleting`
             prop used to render "Deleting..." but nothing ever set it (2026-10-22). */}
-        <Button variant="destructive" onClick={onConfirm}>
+        <Button variant="destructive" onClick={() => onConfirm(reason.trim())} disabled={!reasonOk}>
           {`Delete ${selectedIds.size} User${selectedIds.size !== 1 ? 's' : ''}`}
         </Button>
       </DialogFooter>

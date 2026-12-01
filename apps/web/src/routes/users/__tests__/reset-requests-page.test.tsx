@@ -141,6 +141,10 @@ describe('Reset requests — approve', () => {
     expect(approveBtn).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/^Remarks/), { target: { value: '   ' } });
     expect(approveBtn).toBeDisabled();
+    // THE remarks rule (2026-12-01): at least 3 characters after trimming, like the API.
+    fireEvent.change(screen.getByLabelText(/^Remarks/), { target: { value: ' ab  ' } });
+    expect(approveBtn).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/^Remarks/), { target: { value: '  Identity verified by phone ' } });
     expect(approveBtn).toBeEnabled();
     fireEvent.click(approveBtn);
@@ -159,7 +163,7 @@ describe('Reset requests — approve', () => {
     renderPage(<ResetRequestsPage />, { user: SA, api });
     await screen.findByText('Asha Rao');
     fireEvent.click(within(card('Asha Rao')).getByRole('button', { name: /Approve & Reset/ }));
-    fireEvent.change(await screen.findByLabelText(/^Remarks/), { target: { value: 'ok' } });
+    fireEvent.change(await screen.findByLabelText(/^Remarks/), { target: { value: 'ok, verified' } });
     fireEvent.click(screen.getByRole('button', { name: /Approve & Reset Password/ }));
     expect(await screen.findByText('Request already processed')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Approve & Reset Password/ })).toBeEnabled();

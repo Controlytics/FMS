@@ -275,7 +275,9 @@ export default async function recordEditRoutes(app: FastifyInstance) {
     // 2. Name / field values / set - the typed filter service (validates the
     //    configured option lists, keeps the asset_instances mirror in step).
     if (Object.keys(fieldInput).length > 0) {
-      await filterService.update(id, fieldInput as any, ctx, { allowInactive: true });
+      // The validated `_changeReason` rides along so the ASSET_UPDATED row carries
+      // the Super Admin's reason in its reason column (2026-12-01).
+      await filterService.update(id, fieldInput as any, ctx, { allowInactive: true, reason });
       applied.push(...Object.keys(fieldInput));
     }
     if (body.filterSet === '' && before.filterSet !== null) {
@@ -315,7 +317,7 @@ export default async function recordEditRoutes(app: FastifyInstance) {
       if (rfidNext === '' || !already) {
         for (const t of current) await identifierService.delete(t.id, ctx, reason);
         if (rfidNext !== '') {
-          await identifierService.create({ assetId: id, identifierType: 'RFID', identifierValue: rfidNext, isPrimary: true }, ctx);
+          await identifierService.create({ assetId: id, identifierType: 'RFID', identifierValue: rfidNext, isPrimary: true }, ctx, { reason });
         }
         applied.push('rfid');
       }

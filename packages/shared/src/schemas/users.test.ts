@@ -5,6 +5,7 @@ import {
   resetPasswordSchema,
   userQuerySchema,
   bulkDeleteUsersSchema,
+  isDepartmentValid,
 } from './users.js';
 
 describe('createUserSchema', () => {
@@ -12,6 +13,7 @@ describe('createUserSchema', () => {
     username: 'testuser',
     fullName: 'Test User',
     email: 'test@example.com',
+    department: 'Engineering',
     role: 'OPERATOR',
     password: 'StrongP@ss1',
     confirmPassword: 'StrongP@ss1',
@@ -22,10 +24,17 @@ describe('createUserSchema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('accepts with optional department', () => {
-    const result = createUserSchema.safeParse({ ...validUser, department: 'Engineering' });
-    expect(result.success).toBe(true);
-    if (result.success) expect(result.data.department).toBe('Engineering');
+  // Operator 2026-12-01: department is mandatory on creation.
+  it('requires a department: missing, blank and spaces-only are refused; it is stored trimmed', () => {
+    const { department: _d, ...noDept } = validUser;
+    for (const body of [noDept, { ...validUser, department: '' }, { ...validUser, department: '    ' }]) {
+      const r = createUserSchema.safeParse(body);
+      expect(r.success).toBe(false);
+      if (!r.success) expect(r.error.flatten().fieldErrors.department?.[0]).toBe('Department is required');
+    }
+    expect(createUserSchema.safeParse({ ...validUser, department: 'x'.repeat(51) }).success).toBe(false);
+    const ok = createUserSchema.safeParse({ ...validUser, department: '  QA Lab  ' });
+    expect(ok.success && ok.data.department).toBe('QA Lab');
   });
 
   it('defaults status to ENABLED', () => {
@@ -103,6 +112,29 @@ describe('updateUserSchema', () => {
 
   it('rejects invalid status value', () => {
     expect(updateUserSchema.safeParse({ status: 'LOCKED' }).success).toBe(false);
+  });
+
+  // Operator 2026-12-01: a department may be omitted on an edit, never blanked.
+  it('lets a department be omitted but never blanked; trims it', () => {
+    expect(updateUserSchema.safeParse({ role: 'ADMIN' }).success).toBe(true);
+    for (const department of ['', '   ']) {
+      expect(updateUserSchema.safeParse({ department }).success).toBe(false);
+    }
+    expect(updateUserSchema.safeParse({ department: 'x'.repeat(51) }).success).toBe(false);
+    const ok = updateUserSchema.safeParse({ department: ' Stores ' });
+    expect(ok.success && ok.data.department).toBe('Stores');
+  });
+});
+
+describe('isDepartmentValid (the UI copy of the department rule)', () => {
+  it('matches departmentSchema', () => {
+    expect(isDepartmentValid('QA')).toBe(true);
+    expect(isDepartmentValid('  QA  ')).toBe(true);
+    expect(isDepartmentValid('')).toBe(false);
+    expect(isDepartmentValid('    ')).toBe(false);
+    expect(isDepartmentValid(undefined)).toBe(false);
+    expect(isDepartmentValid('x'.repeat(50))).toBe(true);
+    expect(isDepartmentValid('x'.repeat(51))).toBe(false);
   });
 });
 

@@ -21,6 +21,8 @@ const S = runSuffix();
 const lc = (s: string) => s.toLowerCase();
 const PW = 'CvaUser@2026x';
 const NEW_PW = 'CvaTemp#2027y';
+// 2026-12-01: every account change carries a reason (>= 5) — THE remarks rule.
+const R = 'Coverage test reason';
 
 const SA = lc(`cva_us_sa_${S}`);
 const ADM = lc(`cva_us_ad_${S}`);       // system ADMIN role (read only)
@@ -65,6 +67,9 @@ describe('users routes', () => {
     ids.LOW3 = await createUser(LOW3, R_LOW, PW);
     ids.HIGH = await createUser(HIGH, R_HIGH, PW);
     ids.SA2 = await createUser(SA2, 'SUPER_ADMIN', PW);
+    // Department is mandatory on every edit since 2026-12-01; the fixture users
+    // carry one so the edits below test their own rules.
+    await prisma.user.updateMany({ where: { id: { in: Object.values(ids) } }, data: { department: 'Coverage' } });
     reauthAdded = await addReauth([
       'CREATE_USER', 'UPDATE_USER', 'ENABLE_USER', 'DISABLE_USER', 'UNLOCK_USER', 'RESET_PASSWORD', 'PROCESS_RESET_REQUEST',
     ].map((a) => [a, R_RAU] as [string, string]));
@@ -204,15 +209,15 @@ describe('users routes', () => {
 
     it('400s mismatched confirmation, an invalid User ID and a policy-weak password', async () => {
       const username = await validUserId();
-      const mismatch = await authPost(app, '/api/users', saTok, { username, fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW + 'z' });
+      const mismatch = await authPost(app, '/api/users', saTok, { department: 'Coverage', username, fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW + 'z' });
       expect(mismatch.statusCode).toBe(400);
       expect(mismatch.json().error).toBe('VALIDATION_ERROR');
 
-      const badId = await authPost(app, '/api/users', saTok, { username: 'cva-not-valid-id!', fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW });
+      const badId = await authPost(app, '/api/users', saTok, { department: 'Coverage', username: 'cva-not-valid-id!', fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW });
       expect(badId.statusCode).toBe(400);
       expect(badId.json().error).toBe('VALIDATION_ERROR');
 
-      const weak = await authPost(app, '/api/users', saTok, { username, fullName: 'X', role: R_LOW, password: 'alllowercase', confirmPassword: 'alllowercase' });
+      const weak = await authPost(app, '/api/users', saTok, { department: 'Coverage', username, fullName: 'X', role: R_LOW, password: 'alllowercase', confirmPassword: 'alllowercase' });
       expect(weak.statusCode).toBe(400);
       expect(await prisma.user.findUnique({ where: { username } })).toBeNull();
       expect(internalErrors).toHaveLength(0);
@@ -220,24 +225,24 @@ describe('users routes', () => {
 
     it('400s an inactive or unknown role, 403s a role above the creator', async () => {
       const username = await validUserId();
-      const off = await authPost(app, '/api/users', saTok, { username, fullName: 'X', role: R_OFF, password: PW, confirmPassword: PW });
+      const off = await authPost(app, '/api/users', saTok, { department: 'Coverage', username, fullName: 'X', role: R_OFF, password: PW, confirmPassword: PW });
       expect(off.statusCode).toBe(400);
       expect(off.json().message).toBe(`Role ${R_OFF} does not exist or is inactive`);
-      const above = await authPost(app, '/api/users', mgrTok, { username, fullName: 'X', role: R_HIGH, password: PW, confirmPassword: PW });
+      const above = await authPost(app, '/api/users', mgrTok, { department: 'Coverage', username, fullName: 'X', role: R_HIGH, password: PW, confirmPassword: PW });
       expect(above.statusCode).toBe(403);
       expect(above.json().message).toBe(`Cannot create users with role ${R_HIGH}`);
     });
 
     it('409s a duplicate User ID and a duplicate email, naming which', async () => {
       const taken = createdUsernames[0];
-      const dupId = await authPost(app, '/api/users', saTok, { username: taken, fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW });
+      const dupId = await authPost(app, '/api/users', saTok, { department: 'Coverage', username: taken, fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW });
       expect(dupId.statusCode).toBe(409);
       expect(dupId.json().message).toBe(`User ID "${taken}" already exists`);
 
       const email = `cva.${S.toLowerCase()}@example.com`;
       await prisma.user.update({ where: { id: ids.LOW1 }, data: { email } });
       const fresh = await validUserId();
-      const dupEmail = await authPost(app, '/api/users', saTok, { username: fresh, fullName: 'X', email, role: R_LOW, password: PW, confirmPassword: PW });
+      const dupEmail = await authPost(app, '/api/users', saTok, { department: 'Coverage', username: fresh, fullName: 'X', email, role: R_LOW, password: PW, confirmPassword: PW });
       expect(dupEmail.statusCode).toBe(409);
       expect(dupEmail.json().message).toBe('Email already exists');
     });
@@ -245,26 +250,26 @@ describe('users routes', () => {
 
   describe('update', () => {
     it('404s an unknown user', async () => {
-      const res = await authPut(app, '/api/users/00000000-0000-4000-8000-0000000000ce', saTok, { fullName: 'X' }, PW);
+      const res = await authPut(app, '/api/users/00000000-0000-4000-8000-0000000000ce', saTok, { reason: R, fullName: 'X' }, PW);
       expect(res.statusCode).toBe(404);
     });
 
     it('400s an invalid email (zod)', async () => {
-      const res = await authPut(app, `/api/users/${ids.LOW2}`, saTok, { email: 'not-an-email' }, PW);
+      const res = await authPut(app, `/api/users/${ids.LOW2}`, saTok, { reason: R, email: 'not-an-email' }, PW);
       expect(res.statusCode).toBe(400);
       expect(res.json().error).toBe('VALIDATION_ERROR');
     });
 
     it('a manager cannot touch a user above it, change its own role, or assign a role above it', async () => {
-      const high = await authPut(app, `/api/users/${ids.HIGH}`, mgrTok, { fullName: 'Nope' }, PW);
+      const high = await authPut(app, `/api/users/${ids.HIGH}`, mgrTok, { reason: R, fullName: 'Nope' }, PW);
       expect(high.statusCode).toBe(403);
       expect(high.json().message).toBe('You cannot manage a user whose role is higher than yours');
 
-      const self = await authPut(app, `/api/users/${ids.MGR}`, mgrTok, { role: R_LOW }, PW);
+      const self = await authPut(app, `/api/users/${ids.MGR}`, mgrTok, { reason: R, role: R_LOW }, PW);
       expect(self.statusCode).toBe(403);
       expect(self.json().message).toBe('Cannot change your own role');
 
-      const raise = await authPut(app, `/api/users/${ids.LOW2}`, mgrTok, { role: R_HIGH }, PW);
+      const raise = await authPut(app, `/api/users/${ids.LOW2}`, mgrTok, { reason: R, role: R_HIGH }, PW);
       expect(raise.statusCode).toBe(403);
       expect(raise.json().message).toBe(`Cannot assign role ${R_HIGH}`);
       expect((await prisma.user.findUnique({ where: { id: ids.LOW2 } }))?.role).toBe(R_LOW);
@@ -272,18 +277,18 @@ describe('users routes', () => {
 
     it('normalises a blank email to NULL and 409s an email another user holds', async () => {
       await prisma.user.update({ where: { id: ids.LOW2 }, data: { email: `cva.l2.${S.toLowerCase()}@example.com` } });
-      const blank = await authPut(app, `/api/users/${ids.LOW2}`, saTok, { email: '' }, PW);
+      const blank = await authPut(app, `/api/users/${ids.LOW2}`, saTok, { reason: R, email: '' }, PW);
       expect(blank.statusCode).toBe(200);
       expect((await prisma.user.findUnique({ where: { id: ids.LOW2 } }))?.email).toBeNull();
 
       const taken = (await prisma.user.findUnique({ where: { id: ids.LOW1 } }))!.email!;
-      const dup = await authPut(app, `/api/users/${ids.LOW2}`, saTok, { email: taken }, PW);
+      const dup = await authPut(app, `/api/users/${ids.LOW2}`, saTok, { reason: R, email: taken }, PW);
       expect(dup.statusCode).toBe(409);
     });
 
     it('a role change ends the target\'s sessions and is audited without any password', async () => {
       const tok = await login(app, LOW3, PW);
-      const res = await authPut(app, `/api/users/${ids.LOW3}`, saTok, { role: R_MGR, fullName: 'Cov Promoted' }, PW);
+      const res = await authPut(app, `/api/users/${ids.LOW3}`, saTok, { reason: R, role: R_MGR, fullName: 'Cov Promoted' }, PW);
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ role: R_MGR, fullName: 'Cov Promoted' });
       const sessions = await prisma.session.findMany({ where: { userId: ids.LOW3 } });
@@ -299,7 +304,7 @@ describe('users routes', () => {
 
     it('disabling through update ends sessions with reason account_disabled', async () => {
       await login(app, LOW3, PW);
-      const res = await authPut(app, `/api/users/${ids.LOW3}`, saTok, { status: 'DISABLED' }, PW);
+      const res = await authPut(app, `/api/users/${ids.LOW3}`, saTok, { reason: R, status: 'DISABLED' }, PW);
       expect(res.statusCode).toBe(200);
       const s = await prisma.session.findFirst({ where: { userId: ids.LOW3 }, orderBy: { createdAt: 'desc' } });
       expect(s).toMatchObject({ isActive: false, terminationReason: 'account_disabled' });
@@ -310,14 +315,14 @@ describe('users routes', () => {
   describe('enable / disable / unlock / reset-password', () => {
     it('disable ends sessions, notifies admins and the user; enable restores', async () => {
       await login(app, LOW2, PW);
-      const dis = await authPost(app, `/api/users/${ids.LOW2}/disable`, mgrTok);
+      const dis = await authPost(app, `/api/users/${ids.LOW2}/disable`, mgrTok, { reason: R });
       expect(dis.statusCode).toBe(200);
       expect((await prisma.user.findUnique({ where: { id: ids.LOW2 } }))?.status).toBe('DISABLED');
       expect(await prisma.session.count({ where: { userId: ids.LOW2, isActive: true } })).toBe(0);
       expect(await auditFor('USER_DISABLED', ids.LOW2)).toMatchObject({ userId: MGR, afterValue: { status: 'DISABLED' } });
       expect(await prisma.notification.count({ where: { type: 'ACCOUNT_DISABLED', targetUserId: LOW2 } })).toBe(2);
 
-      const en = await authPost(app, `/api/users/${ids.LOW2}/enable`, mgrTok);
+      const en = await authPost(app, `/api/users/${ids.LOW2}/enable`, mgrTok, { reason: R });
       expect(en.statusCode).toBe(200);
       expect((await prisma.user.findUnique({ where: { id: ids.LOW2 } }))?.status).toBe('ENABLED');
       expect(await auditFor('USER_ENABLED', ids.LOW2)).toMatchObject({ beforeValue: { status: 'DISABLED' } });
@@ -326,7 +331,7 @@ describe('users routes', () => {
 
     it('404s and 403s on every account action', async () => {
       const missing = '00000000-0000-4000-8000-0000000000cf';
-      for (const [path, body] of [['enable', undefined], ['disable', undefined], ['unlock', { newPassword: NEW_PW }], ['reset-password', { newPassword: NEW_PW }]] as const) {
+      for (const [path, body] of [['enable', { reason: R }], ['disable', { reason: R }], ['unlock', { newPassword: NEW_PW, reason: R }], ['reset-password', { newPassword: NEW_PW, reason: R }]] as const) {
         expect((await authPost(app, `/api/users/${missing}/${path}`, saTok, body)).statusCode).toBe(404);
         const forbidden = await authPost(app, `/api/users/${ids.HIGH}/${path}`, mgrTok, body);
         expect(forbidden.statusCode).toBe(403);
@@ -336,9 +341,9 @@ describe('users routes', () => {
 
     it('unlock sets a temporary password, clears the lock and ends sessions', async () => {
       await prisma.user.update({ where: { id: ids.LOW1 }, data: { status: 'LOCKED', failedLoginAttempts: 5, lockedAt: new Date() } });
-      const weak = await authPost(app, `/api/users/${ids.LOW1}/unlock`, mgrTok, { newPassword: 'weakpassword' });
+      const weak = await authPost(app, `/api/users/${ids.LOW1}/unlock`, mgrTok, { reason: R, newPassword: 'weakpassword' });
       expect(weak.statusCode).toBe(400);
-      const res = await authPost(app, `/api/users/${ids.LOW1}/unlock`, mgrTok, { newPassword: NEW_PW });
+      const res = await authPost(app, `/api/users/${ids.LOW1}/unlock`, mgrTok, { reason: R, newPassword: NEW_PW });
       expect(res.statusCode).toBe(200);
       const u = await prisma.user.findUnique({ where: { id: ids.LOW1 } });
       expect(u).toMatchObject({ status: 'ENABLED', failedLoginAttempts: 0, lockedAt: null, forcePasswordChange: true, isTemporaryPassword: true });
@@ -348,14 +353,14 @@ describe('users routes', () => {
 
     it('reset-password sets a temporary password and ends sessions with reason password_reset', async () => {
       await login(app, LOW2, PW);
-      const res = await authPost(app, `/api/users/${ids.LOW2}/reset-password`, saTok, { newPassword: NEW_PW });
+      const res = await authPost(app, `/api/users/${ids.LOW2}/reset-password`, saTok, { reason: R, newPassword: NEW_PW });
       expect(res.statusCode).toBe(200);
       const u = await prisma.user.findUnique({ where: { id: ids.LOW2 } });
       expect(u).toMatchObject({ forcePasswordChange: true, isTemporaryPassword: true, status: 'ENABLED' });
       const s = await prisma.session.findFirst({ where: { userId: ids.LOW2 }, orderBy: { createdAt: 'desc' } });
       expect(s).toMatchObject({ isActive: false, terminationReason: 'password_reset' });
       expect(await auditFor('PASSWORD_RESET', ids.LOW2)).toMatchObject({ signatureMeaning: 'Administrator reset user password' });
-      const weak = await authPost(app, `/api/users/${ids.LOW2}/reset-password`, saTok, { newPassword: 'nouppercase1!' });
+      const weak = await authPost(app, `/api/users/${ids.LOW2}/reset-password`, saTok, { reason: R, newPassword: 'nouppercase1!' });
       expect(weak.statusCode).toBe(400);
     });
   });
@@ -401,11 +406,11 @@ describe('users routes', () => {
     });
 
     it('approves: sets the temporary password, closes the request, audits and notifies', async () => {
-      const res = await authPost(app, `/api/users/reset-requests/${reqA}/process`, mgrTok, { action: 'approve', newPassword: NEW_PW + 'a', notes: 'ok' });
+      const res = await authPost(app, `/api/users/reset-requests/${reqA}/process`, mgrTok, { action: 'approve', newPassword: NEW_PW + 'a', notes: 'ok, verified' });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ success: true, message: 'Password reset approved and new password set.' });
       const r = await prisma.passwordResetRequest.findUnique({ where: { id: reqA } });
-      expect(r).toMatchObject({ status: 'APPROVED', processedBy: MGR, notes: 'ok' });
+      expect(r).toMatchObject({ status: 'APPROVED', processedBy: MGR, notes: 'ok, verified' });
       const u = await prisma.user.findUnique({ where: { id: ids.LOW1 } });
       expect(await verifyPassword(NEW_PW + 'a', u!.passwordHash)).toBe(true);
       expect(await auditFor('PASSWORD_RESET_REQUEST_APPROVED', ids.LOW1)).toMatchObject({ afterValue: { requestId: reqA, username: LOW1 } });
@@ -418,11 +423,11 @@ describe('users routes', () => {
 
     it('rejects: closes the request without touching the password', async () => {
       const before = (await prisma.user.findUnique({ where: { id: ids.LOW2 } }))!.passwordHash;
-      const res = await authPost(app, `/api/users/reset-requests/${reqB}/process`, saTok, { action: 'reject', notes: 'no' });
+      const res = await authPost(app, `/api/users/reset-requests/${reqB}/process`, saTok, { action: 'reject', notes: 'not approved' });
       expect(res.json()).toEqual({ success: true, message: 'Password reset request rejected.' });
       expect((await prisma.passwordResetRequest.findUnique({ where: { id: reqB } }))?.status).toBe('REJECTED');
       expect((await prisma.user.findUnique({ where: { id: ids.LOW2 } }))!.passwordHash).toBe(before);
-      expect(await auditFor('PASSWORD_RESET_REQUEST_REJECTED', reqB)).toMatchObject({ afterValue: { username: LOW2, notes: 'no' } });
+      expect(await auditFor('PASSWORD_RESET_REQUEST_REJECTED', reqB)).toMatchObject({ afterValue: { username: LOW2, notes: 'not approved' }, reason: 'not approved' });
       expect(await prisma.notification.count({ where: { type: 'PASSWORD_RESET_REJECTED', forUserId: LOW2 } })).toBe(1);
     });
   });
@@ -431,12 +436,12 @@ describe('users routes', () => {
     it('401s REAUTH_REQUIRED on each gated write and changes nothing', async () => {
       const username = await validUserId();
       const calls: Array<[string, () => Promise<any>]> = [
-        ['CREATE_USER', () => authPost(app, '/api/users', rauTok, { username, fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW })],
-        ['UPDATE_USER', () => authPut(app, `/api/users/${ids.LOW3}`, rauTok, { fullName: 'Nope' })],
-        ['ENABLE_USER', () => authPost(app, `/api/users/${ids.LOW3}/enable`, rauTok)],
-        ['DISABLE_USER', () => authPost(app, `/api/users/${ids.LOW3}/disable`, rauTok)],
-        ['UNLOCK_USER', () => authPost(app, `/api/users/${ids.LOW3}/unlock`, rauTok, { newPassword: NEW_PW })],
-        ['RESET_PASSWORD', () => authPost(app, `/api/users/${ids.LOW3}/reset-password`, rauTok, { newPassword: NEW_PW })],
+        ['CREATE_USER', () => authPost(app, '/api/users', rauTok, { department: 'Coverage', username, fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW })],
+        ['UPDATE_USER', () => authPut(app, `/api/users/${ids.LOW3}`, rauTok, { reason: R, fullName: 'Nope' })],
+        ['ENABLE_USER', () => authPost(app, `/api/users/${ids.LOW3}/enable`, rauTok, { reason: R })],
+        ['DISABLE_USER', () => authPost(app, `/api/users/${ids.LOW3}/disable`, rauTok, { reason: R })],
+        ['UNLOCK_USER', () => authPost(app, `/api/users/${ids.LOW3}/unlock`, rauTok, { reason: R, newPassword: NEW_PW })],
+        ['RESET_PASSWORD', () => authPost(app, `/api/users/${ids.LOW3}/reset-password`, rauTok, { reason: R, newPassword: NEW_PW })],
         ['PROCESS_RESET_REQUEST', () => authPost(app, `/api/users/reset-requests/${resetRequestIds[2]}/process`, rauTok, { action: 'reject', notes: 'signed' })],
       ];
       for (const [action, call] of calls) {
@@ -449,7 +454,7 @@ describe('users routes', () => {
     });
 
     it('with the password the same update goes through', async () => {
-      const res = await authPut(app, `/api/users/${ids.LOW3}`, rauTok, { fullName: 'Signed Name' }, PW);
+      const res = await authPut(app, `/api/users/${ids.LOW3}`, rauTok, { reason: R, fullName: 'Signed Name' }, PW);
       expect(res.statusCode).toBe(200);
       expect(res.json().fullName).toBe('Signed Name');
     });
@@ -458,15 +463,15 @@ describe('users routes', () => {
   describe('delete / bulk delete (SUPER_ADMIN only)', () => {
     it('403s a non-SA caller', async () => {
       expect((await authDelete(app, `/api/users/${ids.LOW3}`, mgrTok)).statusCode).toBe(403);
-      expect((await authPost(app, '/api/users/bulk-delete', admTok, { userIds: [ids.LOW3] })).statusCode).toBe(403);
+      expect((await authPost(app, '/api/users/bulk-delete', admTok, { userIds: [ids.LOW3], reason: R })).statusCode).toBe(403);
     });
 
     it('refuses self-delete, an unknown id, and a SUPER_ADMIN target', async () => {
-      const self = await authDelete(app, `/api/users/${ids.SA}`, saTok, PW);
+      const self = await authDelete(app, `/api/users/${ids.SA}`, saTok, PW, { reason: R });
       expect(self.statusCode).toBe(400);
       expect(self.json().message).toBe('Cannot delete your own account');
-      expect((await authDelete(app, '/api/users/00000000-0000-4000-8000-0000000000d2', saTok, PW)).statusCode).toBe(404);
-      const sa2 = await authDelete(app, `/api/users/${ids.SA2}`, saTok, PW);
+      expect((await authDelete(app, '/api/users/00000000-0000-4000-8000-0000000000d2', saTok, PW, { reason: R })).statusCode).toBe(404);
+      const sa2 = await authDelete(app, `/api/users/${ids.SA2}`, saTok, PW, { reason: R });
       expect(sa2.statusCode).toBe(403);
       expect(sa2.json().message).toBe('Cannot delete SUPER_ADMIN users');
     });
@@ -476,7 +481,7 @@ describe('users routes', () => {
       createdUsernames.push(username);
       const id = await createUser(username, R_LOW, PW);
       await prisma.userConfig.create({ data: { userId: id, sidebarItems: ['users'] } });
-      const res = await authDelete(app, `/api/users/${id}`, saTok, PW);
+      const res = await authDelete(app, `/api/users/${id}`, saTok, PW, { reason: R });
       expect(res.statusCode).toBe(200);
       expect(await prisma.user.findUnique({ where: { id } })).toBeNull();
       expect(await prisma.userConfig.count({ where: { userId: id } })).toBe(0);
@@ -486,15 +491,15 @@ describe('users routes', () => {
     });
 
     it('bulk delete refuses self, nothing-found and SUPER_ADMIN; 400s more than 50 ids', async () => {
-      const self = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: [ids.SA, ids.LOW3] }, PW);
+      const self = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: [ids.SA, ids.LOW3], reason: R }, PW);
       expect(self.statusCode).toBe(400);
-      const none = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: ['00000000-0000-4000-8000-0000000000d3'] }, PW);
+      const none = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: ['00000000-0000-4000-8000-0000000000d3'], reason: R }, PW);
       expect(none.statusCode).toBe(404);
-      const sa = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: [ids.SA2, ids.LOW3] }, PW);
+      const sa = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: [ids.SA2, ids.LOW3], reason: R }, PW);
       expect(sa.statusCode).toBe(403);
       expect(sa.json().message).toBe(`Cannot delete SUPER_ADMIN users: ${SA2}`);
       const tooMany = Array.from({ length: 51 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
-      const big = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: tooMany }, PW);
+      const big = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: tooMany, reason: R }, PW);
       expect(big.statusCode).toBe(400);
       expect(big.json().error).toBe('VALIDATION_ERROR');
       expect(await prisma.user.findUnique({ where: { id: ids.LOW3 } })).not.toBeNull();
@@ -506,7 +511,7 @@ describe('users routes', () => {
       createdUsernames.push(u1, u2);
       const id1 = await createUser(u1, R_LOW, PW);
       const id2 = await createUser(u2, R_LOW, PW);
-      const res = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: [id1, id2] }, PW);
+      const res = await authPost(app, '/api/users/bulk-delete', saTok, { userIds: [id1, id2], reason: R }, PW);
       expect(res.statusCode).toBe(200);
       expect(res.json().deletedCount).toBe(2);
       expect(res.json().deletedUsers.map((u: any) => u.username).sort()).toEqual([u1, u2].sort());
@@ -519,7 +524,7 @@ describe('users routes', () => {
     it('a target whose role has no roles row cannot be managed by a non-SA (403)', async () => {
       const ghost = lc(`cva_us_gh_${S}`);
       ids.GHOST = await createUser(ghost, `CVA_GONE_${S}`, PW);
-      const res = await authPost(app, `/api/users/${ids.GHOST}/disable`, mgrTok);
+      const res = await authPost(app, `/api/users/${ids.GHOST}/disable`, mgrTok, { reason: R });
       expect(res.statusCode).toBe(403);
       expect(res.json().message).toBe('Target user role is not recognized');
       expect((await prisma.user.findUnique({ where: { id: ids.GHOST } }))?.status).toBe('ENABLED');
@@ -535,8 +540,8 @@ describe('users routes', () => {
       expect((await authGet(app, '/api/users/stats', tok)).statusCode).toBe(200);
       // …then remove the role row directly (no cache invalidation), as a restore would.
       await prisma.role.delete({ where: { name: R_TMP } });
-      const upd = await authPut(app, `/api/users/${ids.LOW3}`, tok, { fullName: 'Should Not Apply' }, PW);
-      const crt = await authPost(app, '/api/users', tok, { username: await validUserId(), fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW });
+      const upd = await authPut(app, `/api/users/${ids.LOW3}`, tok, { reason: R, fullName: 'Should Not Apply' }, PW);
+      const crt = await authPost(app, '/api/users', tok, { department: 'Coverage', username: await validUserId(), fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW });
       // The rbac cache lives 5 s; inside it the service's own role lookup is the guard.
       for (const res of [upd, crt]) {
         expect(res.statusCode).toBe(403);
@@ -548,11 +553,11 @@ describe('users routes', () => {
     it('creating without any email field stores NULL; updating email to null keeps it NULL', async () => {
       const username = await validUserId();
       createdUsernames.push(username);
-      const res = await authPost(app, '/api/users', saTok, { username, fullName: 'No Email', role: R_LOW, password: PW, confirmPassword: PW });
+      const res = await authPost(app, '/api/users', saTok, { department: 'Coverage', username, fullName: 'No Email', role: R_LOW, password: PW, confirmPassword: PW });
       expect(res.statusCode).toBe(201);
       const row = await prisma.user.findUnique({ where: { username } });
       expect(row?.email).toBeNull();
-      const upd = await authPut(app, `/api/users/${row!.id}`, saTok, { email: null, department: 'Lab' }, PW);
+      const upd = await authPut(app, `/api/users/${row!.id}`, saTok, { reason: R, email: null, department: 'Lab' }, PW);
       expect(upd.statusCode).toBe(200);
       expect(await prisma.user.findUnique({ where: { username } })).toMatchObject({ email: null, department: 'Lab' });
     });

@@ -23,6 +23,16 @@ function setup(extra: MockRoute[] = [], base: BaseRouteOpts = {}, body: any = pa
 }
 const lastList = (api: ReturnType<typeof setup>) => api.calls('GET', '/api/filter-cleaning-profiles').at(-1)!;
 const card = (name: string) => screen.getByRole('heading', { name }).closest('.rounded-2xl') as HTMLElement;
+// Operator 2026-12-01: delete and activate / deactivate carry a reason (>= 5, trimmed).
+const REASON = 'Replaced by the 2027 SOP';
+const giveReason = (testId: 'cp-delete-reason' | 'cp-toggle-reason', text = REASON) =>
+  fireEvent.change(screen.getByTestId(testId), { target: { value: text } });
+/** Opens the switch's confirm, types the reason and confirms. */
+const toggleWithReason = (name: string, label: 'Deactivate' | 'Activate') => {
+  fireEvent.click(within(card(name)).getByRole('button', { name: `${label} profile` }));
+  giveReason('cp-toggle-reason');
+  fireEvent.click(screen.getByRole('button', { name: label }));
+};
 
 describe('Cleaning Profiles list', () => {
   it('cards show version, flow mode, stage/connection counts and status; stats sum the page', async () => {
@@ -113,13 +123,23 @@ describe('Cleaning Profiles list', () => {
     expect(await screen.findByText('No profiles match your search')).toBeInTheDocument();
   });
 
-  it('toggle sends PATCH {toggle:true} without opening the editor', async () => {
+  it('toggle asks for a reason, then sends PATCH {toggle:true, reason} without opening the editor', async () => {
     const api = setup([{ method: 'PATCH', path: '/api/filter-cleaning-profiles/p1/toggle-status', body: { status: 'INACTIVE' } }]);
     renderPage(ui(), { user: SA, route: '/filter-cleaning-profiles', api });
     await screen.findByRole('heading', { name: 'WET CLEAN' });
     fireEvent.click(within(card('WET CLEAN')).getByRole('button', { name: 'Deactivate profile' }));
+    // The switch opens a confirm; nothing is sent until a valid reason is given.
+    expect(screen.getByRole('heading', { name: 'Deactivate cleaning profile' })).toBeInTheDocument();
+    const confirm = screen.getByRole('button', { name: 'Deactivate' });
+    expect(confirm).toBeDisabled();
+    giveReason('cp-toggle-reason', ' abcd ');
+    expect(confirm).toBeDisabled();
+    expect(api.calls('PATCH', '/api/filter-cleaning-profiles/p1/toggle-status')).toHaveLength(0);
+    giveReason('cp-toggle-reason', '  ' + REASON + ' ');
+    fireEvent.click(confirm);
     await waitFor(() => expect(api.calls('PATCH', '/api/filter-cleaning-profiles/p1/toggle-status')).toHaveLength(1));
-    expect(api.calls('PATCH', '/api/filter-cleaning-profiles/p1/toggle-status')[0].json).toEqual({ toggle: true });
+    expect(api.calls('PATCH', '/api/filter-cleaning-profiles/p1/toggle-status')[0].json).toEqual({ toggle: true, reason: REASON });
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Deactivate cleaning profile' })).toBeNull());
     // the toggle does not open the editor (stopPropagation)
     expect(screen.getByTestId('where')).toHaveTextContent(/^\/filter-cleaning-profiles$/);
     // (the list refresh uses swr's global mutate, which the harness's per-render cache cannot observe)
@@ -129,7 +149,7 @@ describe('Cleaning Profiles list', () => {
     const api = setup([{ method: 'PATCH', path: '/api/filter-cleaning-profiles/p3/toggle-status', status: 409, body: { error: 'CHECKLIST_DISABLED', message: 'Profile points at a disabled checklist' } }]);
     renderPage(ui(), { user: SA, api });
     await screen.findByRole('heading', { name: 'LEGACY' });
-    fireEvent.click(within(card('LEGACY')).getByRole('button', { name: 'Activate profile' }));
+    toggleWithReason('LEGACY', 'Activate');
     expect(await screen.findByText('Profile points at a disabled checklist')).toBeInTheDocument();
   });
 
@@ -138,10 +158,11 @@ describe('Cleaning Profiles list', () => {
     renderPage(ui(), { user: SA, api });
     await screen.findByRole('heading', { name: 'WET CLEAN' });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    fireEvent.click(within(card('WET CLEAN')).getByRole('button', { name: 'Deactivate profile' }));
+    toggleWithReason('WET CLEAN', 'Deactivate');
     await passReauth();
     await waitFor(() => expect(api.calls('PATCH', '/api/filter-cleaning-profiles/p1/toggle-status')).toHaveLength(1));
     expectSigned(api.calls('PATCH', '/api/filter-cleaning-profiles/p1/toggle-status')[0]);
+    expect(api.calls('PATCH', '/api/filter-cleaning-profiles/p1/toggle-status')[0].json).toMatchObject({ toggle: true, reason: REASON });
   });
 
   it('delete: confirm dialog names the profile; Cancel and backdrop close it; Delete sends DELETE and toasts', async () => {
@@ -160,9 +181,15 @@ describe('Cleaning Profiles list', () => {
     fireEvent.click(screen.getByText(/"LINEAR ONE" will be deleted/).closest('.fixed')!);
     expect(screen.queryByText(/"LINEAR ONE" will be deleted/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Delete LINEAR ONE' }));
+    // Delete waits for a reason of 5+ characters (trimmed).
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+    giveReason('cp-delete-reason', 'abc');
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+    giveReason('cp-delete-reason');
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(await screen.findByText('Cleaning profile "LINEAR ONE" deleted')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/filter-cleaning-profiles/p4')).toHaveLength(1);
+    expect(api.calls('DELETE', '/api/filter-cleaning-profiles/p4')[0].json).toEqual({ reason: REASON });
     expect(screen.queryByText(/"LINEAR ONE" will be deleted/)).toBeNull();
   });
 
@@ -175,6 +202,7 @@ describe('Cleaning Profiles list', () => {
     renderPage(ui(), { user: SA, api });
     await screen.findByRole('heading', { name: 'WET CLEAN' });
     fireEvent.click(screen.getByRole('button', { name: 'Delete WET CLEAN' }));
+    giveReason('cp-delete-reason');
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(await screen.findByText('Cannot delete — "WET CLEAN" is still in use by one or more filters or cycles.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
@@ -192,6 +220,7 @@ describe('Cleaning Profiles list', () => {
     await screen.findByRole('heading', { name: 'WET CLEAN' });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('button', { name: 'Delete WET CLEAN' }));
+    giveReason('cp-delete-reason');
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     const pw = await screen.findByPlaceholderText('Enter your password');
     expect(screen.getByRole('button', { name: 'Deleting...' })).toBeDisabled();
@@ -229,7 +258,7 @@ describe('Cleaning Profiles list — toggle under re-auth (D7)', () => {
     ]);
     renderPage(ui(), { user: SA, api });
     await screen.findByRole('heading', { name: 'WET CLEAN' });
-    fireEvent.click(within(card('WET CLEAN')).getByRole('button', { name: 'Deactivate profile' }));
+    toggleWithReason('WET CLEAN', 'Deactivate');
     expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
     expect(screen.queryByText('Re-authentication required')).toBeNull();
     await passReauth('wrong');
@@ -248,7 +277,7 @@ describe('Cleaning Profiles list — toggle under re-auth (D7)', () => {
     renderPage(ui(), { user: SA, api });
     await screen.findByRole('heading', { name: 'WET CLEAN' });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    fireEvent.click(within(card('WET CLEAN')).getByRole('button', { name: 'Deactivate profile' }));
+    toggleWithReason('WET CLEAN', 'Deactivate');
     const pw = await screen.findByPlaceholderText('Enter your password');
     fireEvent.click(within(pw.closest('.max-w-lg') as HTMLElement).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByPlaceholderText('Enter your password')).toBeNull());

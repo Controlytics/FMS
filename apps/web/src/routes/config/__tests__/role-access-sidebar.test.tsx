@@ -55,6 +55,10 @@ const orderRow = (label: string) => [...orderPanel().querySelectorAll('span.flex
 const arrows = (label: string) => within(orderRow(label)).getAllByRole('button');
 const headerSave = () => screen.queryByRole('button', { name: /Save Changes|Saving\.\.\./ });
 const reasonBox = () => screen.queryByPlaceholderText("Why is this role's menu changing?");
+// Operator 2026-12-01: a per-user override save AND its reset carry a reason too.
+const userReasonBox = () => screen.queryByPlaceholderText("Why is this user's menu changing?");
+const USER_REASON = 'Night shift needs reports';
+const giveUserReason = (text = USER_REASON) => fireEvent.change(userReasonBox()!, { target: { value: text } });
 
 describe('Role & Access — Sidebar tab, by role', { timeout: 30000 }, () => {
   it('loads ADMIN by default and shows enabled items, group counts and the display order', async () => {
@@ -87,11 +91,16 @@ describe('Role & Access — Sidebar tab, by role', { timeout: 30000 }, () => {
     expect(countLine()).toContain(`${ADMIN_ITEMS.length} / ${TOTAL}`);
     expect(reasonBox()).not.toBeNull();
 
+    // Save is disabled until the reason meets the rule (no toast-only check).
+    expect(headerSave()).toBeDisabled();
+    fireEvent.change(reasonBox()!, { target: { value: 'abc' } });
+    expect(headerSave()).toBeDisabled();
     await act(async () => { fireEvent.click(headerSave()!); });
-    expect(await screen.findByText('Reason required')).toBeInTheDocument();
     expect(api.calls('PUT', ROLE_PUT)).toHaveLength(0);
+    expect(screen.queryByText('Reason required')).toBeNull();
 
     fireEvent.change(reasonBox()!, { target: { value: '  Menu tidy-up per SOP ' } });
+    expect(headerSave()).toBeEnabled();
     fireEvent.click(headerSave()!);
     expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
     await waitFor(() => expect(api.calls('PUT', ROLE_PUT)).toHaveLength(1));
@@ -262,7 +271,7 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
     expect(await screen.findByText('(Using role defaults)')).toBeInTheDocument();
   });
 
-  it('a user override saves without a reason and Reset sends an empty list', async () => {
+  it('a user override save and its Reset each need a reason; Reset sends an empty list', async () => {
     const api = setup({ extra: [{ method: 'PUT', path: USER_PUT, body: { ok: true } }] });
     await openUsers();
     fireEvent.click(userRow('Jane Doe'));
@@ -271,17 +280,29 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
     fireEvent.click(within(groupBox('Reports')).getByRole('button', { name: 'Enable All' }));
     expect(screen.queryByText('(Using role defaults)')).toBeNull();
     expect(screen.getByText('Display Order')).toBeInTheDocument();
-    expect(reasonBox()).toBeNull(); // user overrides grant nothing -> no reason
+    expect(reasonBox()).toBeNull(); // the role box is not shown for a user
+    // Operator 2026-12-01: every save of PUT /api/config/users/:userId needs a reason.
+    expect(headerSave()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reset to Role Default' })).toBeDisabled();
+    giveUserReason('abcd');
+    expect(headerSave()).toBeDisabled();
+    giveUserReason('  ' + USER_REASON + '  ');
+    expect(headerSave()).toBeEnabled();
     await act(async () => { fireEvent.click(headerSave()!); });
     await waitFor(() => expect(api.calls('PUT', USER_PUT)).toHaveLength(1));
     expect(api.calls('PUT', USER_PUT)[0].json).toEqual({
       sidebarItems: ['dashboard', 'rfid-track-record', 'cleaning-cycles', 'filter-lifecycle-report', 'deviations', 'quality-notifications'],
+      reason: USER_REASON,
     });
     await waitFor(() => expect(headerSave()).toBeNull());
+    // A saved change clears the box: the reset asks for its own reason.
+    expect(userReasonBox()).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Reset to Role Default' })).toBeDisabled();
 
+    giveUserReason('Back to the role menu');
     fireEvent.click(screen.getByRole('button', { name: 'Reset to Role Default' }));
     await waitFor(() => expect(api.calls('PUT', USER_PUT)).toHaveLength(2));
-    expect(api.calls('PUT', USER_PUT)[1].json).toEqual({ sidebarItems: [] });
+    expect(api.calls('PUT', USER_PUT)[1].json).toEqual({ sidebarItems: [], reason: 'Back to the role menu' });
     expect(await screen.findByText('(Using role defaults)')).toBeInTheDocument();
   });
 
@@ -312,6 +333,7 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
     fireEvent.click(userRow('Jane Doe'));
     await screen.findByText('(Using role defaults)');
     fireEvent.click(userCard('Dashboard'));
+    giveUserReason();
     await act(async () => { fireEvent.click(headerSave()!); });
     expect(await ackMessage('Save Failed')).toContain('User config write failed');
 
@@ -322,7 +344,7 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
     expect(await screen.findByText(/Performing "Update User Config" requires identity verification/)).toBeInTheDocument();
     await signReauth('pw-user');
     await waitFor(() => expect(api.calls('PUT', USER_PUT)).toHaveLength(4));
-    expect(api.calls('PUT', USER_PUT)[3].json).toEqual({ sidebarItems: [], _currentPassword: 'pw-user' });
+    expect(api.calls('PUT', USER_PUT)[3].json).toEqual({ sidebarItems: [], reason: USER_REASON, _currentPassword: 'pw-user' });
   });
 
   it('a signed user-override save carries the password; messageless refusals get generic text', async () => {
@@ -338,13 +360,15 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
     fireEvent.click(userRow('Jane Doe'));
     await screen.findByText('(Using role defaults)');
     fireEvent.click(userCard('Dashboard'));
+    giveUserReason();
     await act(async () => { fireEvent.click(headerSave()!); });
     await signReauth('pw-u2');
     await waitFor(() => expect(api.calls('PUT', USER_PUT)).toHaveLength(2));
-    expect(api.calls('PUT', USER_PUT)[1].json).toEqual({ sidebarItems: ['dashboard'], _currentPassword: 'pw-u2' });
+    expect(api.calls('PUT', USER_PUT)[1].json).toEqual({ sidebarItems: ['dashboard'], reason: USER_REASON, _currentPassword: 'pw-u2' });
     await waitFor(() => expect(headerSave()).toBeNull());
 
     fireEvent.click(userCard('Users'));
+    giveUserReason();
     await act(async () => { fireEvent.click(headerSave()!); });
     expect(await ackMessage('Save Failed')).toContain('Failed to save user sidebar configuration');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reset to Role Default' })); });
@@ -357,6 +381,7 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
     fireEvent.click(userRow('Jane Doe'));
     await screen.findByText('(Using role defaults)');
     fireEvent.click(userCard('Dashboard'));
+    giveUserReason();
     await act(async () => { fireEvent.click(headerSave()!); });
     await cancelReauth();
     await waitFor(() => expect(screen.queryByPlaceholderText('Enter your password')).toBeNull());

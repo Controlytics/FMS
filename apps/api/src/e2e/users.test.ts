@@ -193,6 +193,7 @@ describe('Users endpoints', () => {
     describe('POST /api/users', () => {
       it('creates a new user', async () => {
         const res = await authPost(app, '/api/users', adminToken, {
+          department: 'E2E Dept',
           username: TEST_USERNAME,
           fullName: 'Test User E2E',
           email: TEST_EMAIL,
@@ -214,6 +215,7 @@ describe('Users endpoints', () => {
 
       it('rejects duplicate username', async () => {
         const res = await authPost(app, '/api/users', adminToken, {
+          department: 'E2E Dept',
           username: TEST_USERNAME,
           fullName: 'Duplicate User',
           email: `dup-${SUFFIX.toLowerCase()}@example.com`,
@@ -255,6 +257,7 @@ describe('Users endpoints', () => {
       it('updates user fullName', async () => {
         expect(createdUserId).toBeTruthy();
         const res = await authPut(app, `/api/users/${createdUserId}`, adminToken, {
+          reason: 'E2E test reason',
           fullName: 'Updated Test User',
         }, ADMIN_PASSWORD);
 
@@ -275,6 +278,7 @@ describe('Users endpoints', () => {
       // an empty string must update cleanly and clear the stored email to NULL.
       it('accepts an empty email (email is optional) and clears it to null', async () => {
         const res = await authPut(app, `/api/users/${createdUserId}`, adminToken, {
+          reason: 'E2E test reason',
           fullName: 'Updated Test User',
           email: '',
         }, ADMIN_PASSWORD);
@@ -291,7 +295,7 @@ describe('Users endpoints', () => {
     describe('POST /api/users/:id/disable', () => {
       it('disables the user', async () => {
         expect(createdUserId).toBeTruthy();
-        const res = await authPost(app, `/api/users/${createdUserId}/disable`, adminToken, {}, ADMIN_PASSWORD);
+        const res = await authPost(app, `/api/users/${createdUserId}/disable`, adminToken, { reason: 'E2E test reason' }, ADMIN_PASSWORD);
         expect(res.statusCode).toBe(200);
         const body = JSON.parse(res.body);
         expect(body.success).toBe(true);
@@ -309,7 +313,7 @@ describe('Users endpoints', () => {
     describe('POST /api/users/:id/enable', () => {
       it('re-enables the user', async () => {
         expect(createdUserId).toBeTruthy();
-        const res = await authPost(app, `/api/users/${createdUserId}/enable`, adminToken, {}, ADMIN_PASSWORD);
+        const res = await authPost(app, `/api/users/${createdUserId}/enable`, adminToken, { reason: 'E2E test reason' }, ADMIN_PASSWORD);
         expect(res.statusCode).toBe(200);
         const body = JSON.parse(res.body);
         expect(body.success).toBe(true);
@@ -328,6 +332,7 @@ describe('Users endpoints', () => {
       it('unlocks the user with a new temporary password', async () => {
         expect(createdUserId).toBeTruthy();
         const res = await authPost(app, `/api/users/${createdUserId}/unlock`, adminToken, {
+          reason: 'E2E test reason',
           newPassword: 'Unlocked@123',
         }, ADMIN_PASSWORD);
 
@@ -343,6 +348,7 @@ describe('Users endpoints', () => {
       it('resets the user password', async () => {
         expect(createdUserId).toBeTruthy();
         const res = await authPost(app, `/api/users/${createdUserId}/reset-password`, adminToken, {
+          reason: 'E2E test reason',
           newPassword: 'ResetPass@123',
         }, ADMIN_PASSWORD);
 
@@ -357,7 +363,7 @@ describe('Users endpoints', () => {
     describe('DELETE /api/users/:id', () => {
       it('deletes the user', async () => {
         expect(createdUserId).toBeTruthy();
-        const res = await authDelete(app, `/api/users/${createdUserId}`, adminToken, ADMIN_PASSWORD);
+        const res = await authDelete(app, `/api/users/${createdUserId}`, adminToken, ADMIN_PASSWORD, { reason: 'E2E test reason' });
         expect(res.statusCode).toBe(200);
         const body = JSON.parse(res.body);
         expect(body.success).toBe(true);

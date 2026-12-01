@@ -49,14 +49,14 @@ describe('EquipmentGroupsService.create — always active', () => {
   });
 
   it('creates the group with isActive: true even when the block already has active groups', async () => {
-    await service.create(ctx, validPayload);
+    await service.create(ctx, validPayload, 'Test change reason');
 
     expect(txCreate).toHaveBeenCalledTimes(1);
     expect(txCreate.mock.calls[0][0].data).toMatchObject({ isActive: true, blockId: 'blk-1', name: 'Group B' });
   });
 
   it('does NOT read the block\'s active-group count to decide isActive (single-active logic removed)', async () => {
-    await service.create(ctx, validPayload);
+    await service.create(ctx, validPayload, 'Test change reason');
     // The removed logic did `tx.equipmentGroup.count({ where: { blockId, isActive: true } })`
     // to set createActive. No count call should gate the create anymore.
     expect(mockPrisma.equipmentGroup.count).not.toHaveBeenCalled();

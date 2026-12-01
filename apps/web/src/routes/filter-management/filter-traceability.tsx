@@ -7,9 +7,11 @@ import { ReportPageWrapper } from '@/components/report-page-wrapper';
 import { Pagination, formatListTotal } from '@/components/ui/pagination';
 import { usePaginationDefaults } from '@/hooks/use-pagination-config';
 import type { CleaningCycle, FilterEvent, PaginatedResponse } from '../../types/filter';
-import { transitionEndpoints, phaseSuffix } from '@/lib/cleaning-cycle-report';
+import { transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText } from '@/lib/cleaning-cycle-report';
 
-const TRACE_COLS = ['code', 'reason', 'status', 'started', 'completed', 'seq'];
+// `justification` / `termination` (2026-12-01): the start justification and why
+// a cycle was ended, which the Cycle History tab did not show.
+const TRACE_COLS = ['code', 'reason', 'status', 'started', 'completed', 'justification', 'termination', 'seq'];
 
 export function FilterTraceabilityPage() {
   const { id } = useParams<{ id: string }>();
@@ -106,10 +108,13 @@ export function FilterTraceabilityPage() {
                   </td>
                   <td className="px-4 py-2.5 text-slate-500 text-sm">{formatDate(c.startedAt)}</td>
                   <td className="px-4 py-2.5 text-slate-500 text-sm">{c.completedAt ? formatDate(c.completedAt) : '-'}</td>
+                  {/* In full, wrapped — no hover-only text on a tablet. */}
+                  <td className="px-4 py-2.5 text-slate-600 text-sm min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{cycleJustificationText(c) || '-'}</td>
+                  <td className="px-4 py-2.5 text-slate-600 text-sm min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{cycleTerminationText(c) || '-'}</td>
                   <td className="px-4 py-2.5 text-slate-500">#{c.sequenceNumber}</td>
                 </tr>
               ))}
-              {(cycles?.data ?? []).length === 0 && <tr><td colSpan={6} className="py-8 text-center text-slate-400">No cycles</td></tr>}
+              {(cycles?.data ?? []).length === 0 && <tr><td colSpan={TRACE_COLS.length} className="py-8 text-center text-slate-400">No cycles</td></tr>}
             </tbody>
           </table>
         </div>

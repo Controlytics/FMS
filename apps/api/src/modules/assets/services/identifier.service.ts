@@ -9,9 +9,27 @@ import { Prisma } from '@prisma/client';
 import { canonicalRfidValue, sameRfidValue } from '../../../lib/rfid-canonical.js';
 import { lockIdentifierScope } from './identifier-locks.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../../lib/date-range-guard.js';
+import { requireRemark } from '../../../lib/remarks.js';
+import { withSystemSentence } from '../master-data-reason.js';
 
+/**
+ * Assigning, re-tagging or removing a tag is an operational action: it carries
+ * a reason of at least 3 characters once trimmed (THE remarks rule, operator
+ * 2026-12-01, D2 — the assign had no reason field, the removal an optional
+ * one). The typed text is the audit row's `reason`, which the RFID Track Record
+ * report shows.
+ */
+export const requireIdentifierReason = (value: unknown): string =>
+  requireRemark(value, { label: 'Reason' });
 
 export const identifierService = {
+  /** 404 for an unknown identifier, no write (D03-09: checked before the signature). */
+  async assertExists(id: string) {
+    const found = await identifierRepository.findById(id);
+    if (!found) throw new NotFoundError('Identifier not found');
+    return found;
+  },
+
   async list(query: { assetId?: string; type?: string }) {
     const where: Record<string, unknown> = {};
     if (query.assetId) where.assetId = query.assetId;
@@ -32,7 +50,20 @@ export const identifierService = {
     return identifier;
   },
 
-  async create(rawData: { assetId: string; identifierType: string; identifierValue: string; label?: string; isPrimary?: boolean; replaceExisting?: boolean }, ctx: RequestContext) {
+  /**
+   * `opts.reason`: the trimmed reason POST /api/assets/identifiers required
+   * (2026-12-01). Written to the ASSET_IDENTIFIER_CREATED row and placed before
+   * the system sentence of any tag this assignment releases. Optional here only
+   * because two callers bind a tag as part of a larger, separately-reasoned
+   * action: the typed filter create (`rfidTag`) and the Super Admin record console.
+   */
+  /**
+   * create()'s refusals that need no lock (an empty RFID value, an unknown
+   * entity, a filter not through the creation workflow), no write. D03-09 /
+   * F-42 (2026-12-01): POST /identifiers runs it BEFORE the re-auth gate;
+   * create() runs it again. Returns the canonical data and the asset.
+   */
+  async assertCanAssign(rawData: { assetId: string; identifierType: string; identifierValue: string; label?: string; isPrimary?: boolean; replaceExisting?: boolean }) {
     // C-07 (2026-10-19): an RFID value is stored in its CANONICAL form — the
     // same rule every scan lookup applies (lib/rfid-canonical.ts mirrors
     // web lib/rfid-scan.ts). One place for every client (tablet assign, web
@@ -41,13 +72,20 @@ export const identifierService = {
     const isRfid = rawData.identifierType === 'RFID';
     const data = isRfid ? { ...rawData, identifierValue: canonicalRfidValue(rawData.identifierValue) } : rawData;
     if (isRfid && !data.identifierValue) throw new ValidationError('RFID tag value is empty');
-    const sameValue = (a: string, b: string) => (isRfid ? sameRfidValue(a, b) : a === b);
     const asset = await instanceRepository.findByIdSimple(data.assetId);
     if (!asset) throw new ValidationError('Entity instance not found');
     // 2026-10-08 (operator): a filter that has not passed review + approval
     // cannot be tagged — the web Filters page hid the control, but the tablet
     // RFID-assign page and the API did not. Non-filter assets carry APPROVED.
     assertFilterOperable((asset as any).approvalStatus, asset.name);
+    return { data, asset, isRfid };
+  },
+
+  async create(rawData: { assetId: string; identifierType: string; identifierValue: string; label?: string; isPrimary?: boolean; replaceExisting?: boolean }, ctx: RequestContext, opts: { reason?: string } = {}) {
+    const typedReason = opts.reason ? requireIdentifierReason(opts.reason) : undefined;
+    const withTyped = (system: string) => (typedReason ? withSystemSentence(typedReason, system) : system);
+    const { data, asset, isRfid } = await identifierService.assertCanAssign(rawData);
+    const sameValue = (a: string, b: string) => (isRfid ? sameRfidValue(a, b) : a === b);
 
     const identifier = await prisma.$transaction(async (tx) => {
       // D-DB-2 (2026-10-22): every check below used to run OUTSIDE this
@@ -123,7 +161,7 @@ export const identifierService = {
           targetType: 'asset_identifier', targetId: old.id,
           beforeValue: { assetId: old.assetId, identifierType: old.identifierType, identifierValue: old.identifierValue, filterName: asset.name },
           afterValue: { deleted: true, replacedBy: data.identifierValue },
-          reason: `Replaced by tag ${data.identifierValue} on "${asset.name}"`,
+          reason: withTyped(`Replaced by tag ${data.identifierValue} on "${asset.name}"`),
           signatureMeaning: `Identifier "${old.identifierValue}" released from "${asset.name}" — replaced by "${data.identifierValue}"`,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         }, tx);
@@ -136,7 +174,7 @@ export const identifierService = {
           targetType: 'asset_identifier', targetId: released.id,
           beforeValue: { assetId: released.assetId, identifierType: released.identifierType, identifierValue: released.identifierValue, filterName: released.holderName },
           afterValue: { deleted: true, reassignedTo: data.assetId },
-          reason: `Reassigned to "${asset.name}": previous holder "${released.holderName ?? released.assetId}" is retired or deactivated`,
+          reason: withTyped(`Reassigned to "${asset.name}": previous holder "${released.holderName ?? released.assetId}" is retired or deactivated`),
           signatureMeaning: `Identifier "${released.identifierValue}" released from retired/deactivated "${released.holderName ?? released.assetId}" on reassignment`,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         }, tx);
@@ -164,6 +202,7 @@ export const identifierService = {
         // audit UI cannot resolve the filter name at render time). identifierValue
         // is already on `identifier` — the template renders it as the RFID tag.
         afterValue: { ...row, filterName: asset.name },
+        ...(typedReason ? { reason: typedReason } : {}),
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
       return row;
@@ -172,17 +211,16 @@ export const identifierService = {
     return identifier;
   },
 
-  async delete(id: string, ctx: RequestContext, reason?: string | null) {
-    const found = await identifierRepository.findById(id);
-    if (!found) throw new NotFoundError('Identifier not found');
+  async delete(id: string, ctx: RequestContext, reason: unknown) {
+    // P4 (2026-06-03): the removal reason is captured so the RFID Track Record
+    // report can show WHY a tag was removed (audit_trail.reason). Mandatory
+    // since 2026-12-01 (was optional): at least 3 characters once trimmed.
+    const trimmedReason = requireIdentifierReason(reason);
+    const found = await identifierService.assertExists(id);
 
     // Resolve the filter name for a self-describing audit row (targetId is the
     // identifier UUID, so the audit UI can't look up the filter at render time).
     const asset = await instanceRepository.findByIdSimple(found.assetId);
-
-    // P4 (2026-06-03): capture an optional removal reason so the RFID Track
-    // Record report can show WHY a tag was removed (audit_trail.reason).
-    const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
 
     // D-DB-2 (2026-10-22): the same filter-then-tag locks as create(), so a
     // removal and a concurrent replace / re-assignment of this tag run one after
@@ -205,7 +243,7 @@ export const identifierService = {
           filterName: asset?.name ?? null,
         },
         afterValue: { deleted: true },
-        reason: trimmedReason || undefined,
+        reason: trimmedReason,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
     });

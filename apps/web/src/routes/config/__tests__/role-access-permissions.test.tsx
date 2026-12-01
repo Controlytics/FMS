@@ -77,7 +77,7 @@ describe('Role & Access — Permissions tab', { timeout: 30000 }, () => {
     expect(api.unmatched).toEqual([]);
   });
 
-  it('a change needs a reason: Save without one warns and sends nothing; with one it PUTs permissions + reason', async () => {
+  it('a change needs a reason: Save is disabled without one (no toast-only check); with one it PUTs permissions + reason', async () => {
     const api = setup({ extra: [{ method: 'PUT', path: PUT, body: { ok: true } }] });
     await openTab();
     fireEvent.click(box('Manage Debug Traces'));
@@ -87,11 +87,19 @@ describe('Role & Access — Permissions tab', { timeout: 30000 }, () => {
     const reason = screen.getByPlaceholderText("Why are this role's permissions changing?");
     expect(headerSave()).not.toBeNull();
 
+    // Operator 2026-12-01: no reason, a blank one or a short one keeps Save disabled.
+    expect(headerSave()).toBeDisabled();
+    fireEvent.change(reason, { target: { value: '     ' } });
+    expect(headerSave()).toBeDisabled();
+    fireEvent.change(reason, { target: { value: ' abcd ' } });
+    expect(headerSave()).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
     await act(async () => { fireEvent.click(headerSave()!); });
-    expect(await screen.findByText('Reason required')).toBeInTheDocument();
     expect(api.calls('PUT', PUT)).toHaveLength(0);
+    expect(screen.queryByText('Reason required')).toBeNull();
 
     fireEvent.change(reason, { target: { value: '  CAPA-77 grants trace mgmt  ' } });
+    expect(headerSave()).toBeEnabled();
     fireEvent.click(headerSave()!);
     expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
     await waitFor(() => expect(api.calls('PUT', PUT)).toHaveLength(1));

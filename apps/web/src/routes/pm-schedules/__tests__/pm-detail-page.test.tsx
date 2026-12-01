@@ -9,7 +9,10 @@
  *  - a failed read is an error with Retry (403: a permission message, no Retry);
  *  - visits whose tolerance windows overlap are flagged (grandfathered, not
  *    blocked) and two visits in one month are told apart by day;
- *  - Start PM is signed when its re-auth row is on.
+ *  - Start PM is signed when its re-auth row is on;
+ *  - Start PM asks WHY first (2026-12-01: every reason is mandatory): a dialog
+ *    whose "Confirm & start" waits for 3+ characters (trimmed) and sends the
+ *    trimmed reason with the execution.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
@@ -46,6 +49,16 @@ function open(user: any, answer: any, extra: MockRoute[] = [], reauthActions: st
   return api;
 }
 const card = (text: string) => screen.getByText(text).closest('.rounded-xl') as HTMLElement;
+// 2026-12-01: "Start PM" on a card opens a reason dialog; only "Confirm & start" posts.
+const START_REASON = 'monthly PM due';
+const startDialog = () => screen.getByRole('dialog', { name: 'Start PM' });
+const reasonBox = () => within(startDialog()).getByLabelText(/^Reason/);
+const confirmStart = () => within(startDialog()).getByRole('button', { name: 'Confirm & start' });
+const startWithReason = async (reason = START_REASON) => {
+  fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+  fireEvent.change(reasonBox(), { target: { value: reason } });
+  fireEvent.click(confirmStart());
+};
 
 describe('PM detail — no schedule / failed read', () => {
   it('no schedule for the year says so and links back to the list; the year arrows re-read', async () => {
@@ -181,11 +194,40 @@ describe('PM detail — Start PM', () => {
     const api = open(EXECUTOR, { version: 1, status: 'ACTIVE', entries: [visit('due', 0, { month: 1 })] }, [
       { method: 'POST', path: '/api/pm-executions', status: 201, body: { id: 'x1' } },
     ], [], true);
-    fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+    await startWithReason(`  ${START_REASON}  `);
     await waitFor(() => expect(api.calls('POST', '/api/pm-executions')).toHaveLength(1));
-    expect(api.calls('POST', '/api/pm-executions')[0].json).toEqual({ scheduleEntryId: 'due', entityId: 'ahu-1' });
+    // 2026-12-01: the body carries the reason, trimmed.
+    expect(api.calls('POST', '/api/pm-executions')[0].json).toEqual({ scheduleEntryId: 'due', entityId: 'ahu-1', reason: START_REASON });
     await waitFor(() => expect(api.calls('GET', '/api/pm-schedules/ahu-1').length).toBeGreaterThan(1));
     expect(screen.getByRole('button', { name: 'Start PM' })).toBeEnabled();
+    // A success closes the reason dialog.
+    expect(screen.queryByRole('dialog', { name: 'Start PM' })).toBeNull();
+  });
+
+  it('2026-12-01: Start PM asks why first; Confirm & start waits for 3+ characters (trimmed); Cancel sends nothing', async () => {
+    const api = open(EXECUTOR, { version: 1, status: 'ACTIVE', entries: [visit('due', 0, { month: 1 })] }, [
+      { method: 'POST', path: '/api/pm-executions', status: 201, body: { id: 'x1' } },
+    ]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+    expect(startDialog()).toHaveTextContent(`PM visit planned for ${ymd(at(0))}.`);
+    expect(api.calls('POST', '/api/pm-executions')).toHaveLength(0); // opening the dialog sends nothing
+    expect(reasonBox()).toHaveValue('');
+    expect(confirmStart()).toBeDisabled();
+    fireEvent.change(reasonBox(), { target: { value: '  ab  ' } });
+    expect(confirmStart()).toBeDisabled();
+    expect(startDialog()).toHaveTextContent('1 more character required');
+    fireEvent.click(within(startDialog()).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Start PM' })).toBeNull();
+    expect(api.calls('POST', '/api/pm-executions')).toHaveLength(0);
+    // Reopened, the box starts empty again.
+    fireEvent.click(screen.getByRole('button', { name: 'Start PM' }));
+    expect(reasonBox()).toHaveValue('');
+    fireEvent.change(reasonBox(), { target: { value: '  abc  ' } });
+    expect(confirmStart()).toBeEnabled();
+    fireEvent.click(confirmStart());
+    await waitFor(() => expect(api.calls('POST', '/api/pm-executions')).toHaveLength(1));
+    expect(api.calls('POST', '/api/pm-executions')[0].json).toEqual({ scheduleEntryId: 'due', entityId: 'ahu-1', reason: 'abc' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Start PM' })).toBeNull());
   });
 
   it('a refusal shows a dismissible banner and re-enables the button', async () => {
@@ -193,13 +235,15 @@ describe('PM detail — Start PM', () => {
       { method: 'POST', path: '/api/pm-executions', status: 409, times: 1, body: { error: 'ALREADY_STARTED', message: 'Already in progress' } },
       { method: 'POST', path: '/api/pm-executions', status: 500, body: { message: '' } },
     ]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+    await startWithReason();
     expect(await screen.findByText('Already in progress')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Start PM' })).toBeEnabled();
+    // 2026-12-01: a refusal closes the reason dialog; the banner says why.
+    expect(screen.queryByRole('dialog', { name: 'Start PM' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }));
     expect(screen.queryByText('Already in progress')).toBeNull();
-    // A refusal without a message still says what failed.
-    fireEvent.click(screen.getByRole('button', { name: 'Start PM' }));
+    // A refusal without a message still says what failed (the next try asks the reason again).
+    await startWithReason();
     expect(await screen.findByText('Failed to start PM')).toBeInTheDocument();
   });
 
@@ -208,17 +252,23 @@ describe('PM detail — Start PM', () => {
       { method: 'POST', path: '/api/pm-executions', status: 201, body: { id: 'x1' } },
     ], ['START_PM_TASK']);
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    fireEvent.click(await screen.findByRole('button', { name: 'Start PM' }));
+    await startWithReason();
     expect(await screen.findByText(/Start PM Task/)).toBeInTheDocument(); // the action label in the prompt
-    expect(screen.getByRole('button', { name: 'Starting...' })).toBeDisabled();
+    // 2026-12-01: while the password is asked, the card's button AND the dialog's confirm read "Starting...".
+    const busy = screen.getAllByRole('button', { name: 'Starting...' });
+    expect(busy).toHaveLength(2);
+    busy.forEach((b) => expect(b).toBeDisabled());
     const box = screen.getByText('Confirm Your Identity').closest('.relative') as HTMLElement;
     fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
     expect(await screen.findByRole('button', { name: 'Start PM' })).toBeEnabled();
     expect(api.calls('POST', '/api/pm-executions')).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Start PM' }));
+    // 2026-12-01: a dismissed prompt returns to the reason dialog with the reason kept; confirming again signs.
+    expect(reasonBox()).toHaveValue(START_REASON);
+    fireEvent.click(confirmStart());
     await passReauth();
     await waitFor(() => expect(api.calls('POST', '/api/pm-executions')).toHaveLength(1));
     expectSigned(api.calls('POST', '/api/pm-executions')[0]);
+    expect(api.calls('POST', '/api/pm-executions')[0].json.reason).toBe(START_REASON);
   });
 });

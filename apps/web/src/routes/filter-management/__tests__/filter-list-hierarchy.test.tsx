@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { usePageTestLifecycle, SA, role, passReauth, expectSigned, reauthOnce } from './fm-test-kit';
-import { setupApi, renderFilters, openBlock, field, waitForReauthConfig, cancelReauth, card, switchUser } from './filter-list-fixtures';
+import { setupApi, renderFilters, openBlock, field, waitForReauthConfig, cancelReauth, card, switchUser, giveReason, REASON } from './filter-list-fixtures';
 
 usePageTestLifecycle();
 
@@ -108,10 +108,13 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     fireEvent.change(input, { target: { value: '   ' } });
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
     fireEvent.change(input, { target: { value: ' Block A1 ' } });
+    // 2026-12-01 (D2): a rename says why — Save waits for a 5-character reason.
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    giveReason('  site renumbering  ');
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     // the toast names what was SAVED: the trimmed name, as sent
     expect(await screen.findByText('"Block A1" saved')).toBeInTheDocument();
-    expect(api.calls('PUT', '/api/assets/instances/b1')[0].json).toEqual({ name: 'Block A1' });
+    expect(api.calls('PUT', '/api/assets/instances/b1')[0].json).toEqual({ name: 'Block A1', reason: 'site renumbering' });
     expect(screen.queryByRole('heading', { name: 'Edit BLOCK' })).toBeNull();
   });
 
@@ -122,6 +125,7 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     fireEvent.click(screen.getByTitle('Edit Area'));
     const dlg = screen.getByRole('heading', { name: 'Edit Area' }).closest('.rounded-2xl') as HTMLElement;
     fireEvent.change(within(dlg).getByDisplayValue('Area North'), { target: { value: 'Area Main' } });
+    giveReason(REASON, dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     expect(await within(dlg).findByText('Area name already in use')).toBeInTheDocument();
     expect(within(dlg).getByRole('button', { name: 'Save Changes' })).toBeEnabled();
@@ -137,6 +141,7 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     await openBlock();
     fireEvent.click(screen.getAllByTitle('Edit AHU')[1]);
     fireEvent.change(screen.getByDisplayValue('AHU-02'), { target: { value: 'AHU-2B' } });
+    giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText(/Edit Hierarchy|requires identity verification/)).toBeInTheDocument();
     await passReauth();
@@ -154,6 +159,7 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     await waitForReauthConfig(api);
     await openBlock();
     fireEvent.click(screen.getAllByTitle('Edit AHU')[1]);
+    giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await passReauth('wrong');
     expect(await screen.findByText('Incorrect password. Please try again.')).toBeInTheDocument();
@@ -166,6 +172,7 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     await waitForReauthConfig(api);
     await openBlock();
     fireEvent.click(screen.getByTitle('Edit Area'));
+    giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await cancelReauth();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
@@ -183,6 +190,9 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     fireEvent.click(screen.getAllByTitle('Delete AHU')[0]);
     expect(screen.getByRole('heading', { name: 'Delete AHU' })).toBeInTheDocument();
     expect(screen.getByText(/Permanently delete/)).toHaveTextContent('"AHU-01"');
+    // 2026-12-01 (D2): Delete waits for a 5-character reason, sent in the body.
+    expect(within(card('Delete AHU')).getByRole('button', { name: 'Delete AHU' })).toBeDisabled();
+    giveReason('AHU decommissioned');
     fireEvent.click(within(card('Delete AHU')).getByRole('button', { name: 'Delete AHU' }));
     expect(await screen.findByText('AHU still has filters')).toBeInTheDocument();
     expect(screen.getByText('Delete failed')).toBeInTheDocument();
@@ -191,6 +201,7 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     fireEvent.click(within(card('Delete AHU')).getByRole('button', { name: 'Delete AHU' }));
     expect(await screen.findByText('AHU "AHU-01" removed')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/assets/instances/h1')).toHaveLength(2);
+    expect(api.calls('DELETE', '/api/assets/instances/h1')[1].json).toEqual({ reason: 'AHU decommissioned' });
     expect(screen.queryByRole('heading', { name: 'Delete AHU' })).toBeNull();
   });
 
@@ -202,6 +213,7 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     fireEvent.click(within(card('Delete Area')).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('heading', { name: 'Delete Area' })).toBeNull();
     fireEvent.click(screen.getByTitle('Delete Area'));
+    giveReason();
     fireEvent.click(within(card('Delete Area')).getByRole('button', { name: 'Delete Area' }));
     expect(await screen.findByText('Area "Area North" removed')).toBeInTheDocument();
   });
@@ -216,9 +228,12 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     fireEvent.click(screen.getByRole('heading', { name: 'Delete Block' }).closest('.fixed') as HTMLElement);
     expect(screen.queryByRole('heading', { name: 'Delete Block' })).toBeNull();
     fireEvent.click(screen.getAllByTitle('Delete block')[1]);
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+    giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(await screen.findByText('Block "Block Beta" deleted')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/assets/instances/b2')).toHaveLength(1);
+    expect(api.calls('DELETE', '/api/assets/instances/b2')[0].json).toEqual({ reason: REASON });
   });
 
   it('a refused block delete shows the reason and re-enables Delete', async () => {
@@ -226,6 +241,7 @@ describe('Filters page — edit / delete hierarchy nodes', () => {
     renderFilters(SA, api);
     await screen.findByText('Block Alpha');
     fireEvent.click(screen.getAllByTitle('Delete block')[0]);
+    giveReason();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(await screen.findByText('Block has cleaning history')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));

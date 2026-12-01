@@ -23,7 +23,10 @@ let ahuId: string;
 const F: Record<string, string> = {};
 const tag = (s: string) => `${own.tag}${s}`; // canonical RFID form (upper-case, no separators)
 
-const assign = (who: { call: Caller }, body: Record<string, unknown>, pw?: string) => who.call('POST', '/api/assets/identifiers', { body, pw });
+// An assignment carries a reason since 2026-12-01 (D2): it heads the audit reason.
+const ASSIGN_REASON = 'suite tagging';
+const assign = (who: { call: Caller }, body: Record<string, unknown>, pw?: string) =>
+  who.call('POST', '/api/assets/identifiers', { body: { reason: ASSIGN_REASON, ...body }, pw });
 
 beforeAll(async () => {
   app = await buildSliceApp();
@@ -83,7 +86,8 @@ describe('identifiers — assign', () => {
     expect(res.status).toBe(201);
     expect(await prisma.assetIdentifier.findMany({ where: { assetId: F.A }, select: { identifierValue: true } })).toEqual([{ identifierValue: tag('T2') }]);
     const [released] = await auditFor(old!.id, 'ASSET_IDENTIFIER_DELETED');
-    expect(released.reason).toBe(`Replaced by tag ${tag('T2')} on "${own.n('A')}"`);
+    expect(released.reason).toBe(`${ASSIGN_REASON} — Replaced by tag ${tag('T2')} on "${own.n('A')}"`);
+    expect((await auditFor(res.body.data.id, 'ASSET_IDENTIFIER_CREATED'))[0].reason).toBe(ASSIGN_REASON);
     expect(released.afterValue).toEqual({ deleted: true, replacedBy: tag('T2') });
   });
 
@@ -167,9 +171,9 @@ describe('identifiers — read', () => {
 });
 
 describe('identifiers — remove', () => {
-  it('removes a tag with an optional reason from the body or the query string, audited for the Track Record', async () => {
+  it('removes a tag with a mandatory reason from the body or the query string, audited for the Track Record', async () => {
     const [onA] = await prisma.assetIdentifier.findMany({ where: { assetId: F.A } });
-    const noPw = await rf.call('DELETE', `/api/assets/identifiers/${onA.id}`, { body: { reason: 'x' } });
+    const noPw = await rf.call('DELETE', `/api/assets/identifiers/${onA.id}`, { body: { reason: 'tag lost' } });
     expect(noPw.status).toBe(401);
     const res = await rf.call('DELETE', `/api/assets/identifiers/${onA.id}`, { pw: PASSWORD, body: { reason: '  tag damaged  ' } });
     expect(res.status).toBe(200);
@@ -183,12 +187,17 @@ describe('identifiers — remove', () => {
     const noBody = await sa.call('DELETE', `/api/assets/identifiers/${onC.id}?reason=lost`);
     expect(noBody.status).toBe(200);
     expect((await auditFor(onC.id, 'ASSET_IDENTIFIER_DELETED'))[0].reason).toBe('lost');
-    // The empty JSON body the web client always sends; no reason at all.
+    // The empty JSON body an older client sends: refused since 2026-12-01 (the
+    // reason is mandatory), and the tag stays bound.
     const [onD] = await prisma.assetIdentifier.findMany({ where: { assetId: F.D } });
-    await sa.call('DELETE', `/api/assets/identifiers/${onD.id}`, { body: {} });
-    expect((await auditFor(onD.id, 'ASSET_IDENTIFIER_DELETED'))[0].reason).toBeNull();
+    const bare = await sa.call('DELETE', `/api/assets/identifiers/${onD.id}`, { body: {} });
+    expect(bare.status).toBe(400);
+    expect(bare.body.error).toBe('REMARKS_REQUIRED');
+    expect(await prisma.assetIdentifier.count({ where: { id: onD.id } })).toBe(1);
+    await sa.call('DELETE', `/api/assets/identifiers/${onD.id}`, { body: { reason: 'decommissioned' } });
+    expect((await auditFor(onD.id, 'ASSET_IDENTIFIER_DELETED'))[0].reason).toBe('decommissioned');
 
-    const missing = await sa.call('DELETE', `/api/assets/identifiers/${randomUUID()}`);
+    const missing = await sa.call('DELETE', `/api/assets/identifiers/${randomUUID()}?reason=gone`);
     expect(missing.status).toBe(404);
   });
 });

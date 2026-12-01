@@ -6,6 +6,18 @@ import { EquipmentGroupsService } from './equipment-groups.service.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+import { reasonFromRequest } from '../../lib/change-reason.js';
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md, Phase 4): create, update and
+ * delete of an equipment group carry a typed reason (change reason, >= 5 after
+ * trimming). Checked before the re-auth gate (D03-09); recorded on the audit row
+ * and, for an update, as the archived version's change notes.
+ */
+const REASON_PROP = { reason: remarkSchemaProp('Why the equipment group is changed (at least 5 characters). Recorded on the audit row.') };
+const requireGroupReason = (value: unknown): string => requireRemark(value, { kind: 'changeReason' });
+const bodyReason = (body: unknown): unknown => (body as { reason?: unknown } | null | undefined)?.reason;
 
 const instrumentSchema = {
   type: 'object' as const,
@@ -170,17 +182,19 @@ export default async function equipmentGroupRoutes(app: FastifyInstance) {
           blockId: { type: 'string', format: 'uuid' },
           readingUrl: { type: 'string' },
           instruments: { type: 'array', items: instrumentSchema, minItems: 3, maxItems: 3 },
+          ...REASON_PROP,
         },
       },
       response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireGroupReason(bodyReason(req.body));
     await service.assertCanCreate(req.body);
     const { ok } = await enforceReauth('CREATE_EQUIPMENT_GROUP', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
-    const result = await service.create(ctx, req.body);
+    const result = await service.create(ctx, req.body, reason);
     return reply.code(201).send(result);
   });
 
@@ -197,6 +211,7 @@ export default async function equipmentGroupRoutes(app: FastifyInstance) {
           name: { type: 'string' },
           readingUrl: { type: 'string' },
           instruments: { type: 'array', items: instrumentSchema, minItems: 3, maxItems: 3 },
+          ...REASON_PROP,
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
@@ -205,10 +220,11 @@ export default async function equipmentGroupRoutes(app: FastifyInstance) {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireGroupReason(bodyReason(req.body));
     await service.assertCanUpdate(id, req.body);
     const { ok } = await enforceReauth('UPDATE_EQUIPMENT_GROUP', req, reply);
     if (!ok) return;
-    return service.update(ctx, id, req.body);
+    return service.update(ctx, id, req.body, reason);
   });
 
   // 2026-07-16: `PATCH /:id/active` (Enable/Disable) removed — a block may now
@@ -220,16 +236,19 @@ export default async function equipmentGroupRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Equipment Groups'],
       summary: 'Delete (deactivate) equipment group',
+      description: 'Requires a reason (>= 5 characters) in the body or as `?reason=`.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      querystring: { type: 'object', properties: { ...REASON_PROP } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireGroupReason(reasonFromRequest(req));
     await service.assertCanDelete(id);
     const { ok } = await enforceReauth('DELETE_EQUIPMENT_GROUP', req, reply);
     if (!ok) return;
-    return service.delete(ctx, id);
+    return service.delete(ctx, id, reason);
   });
 }

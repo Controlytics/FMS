@@ -105,7 +105,8 @@ afterAll(async () => {
   await app?.close();
 }, 60_000);
 
-const createBody = (name: string, blockId: string, extra: Record<string, unknown> = {}) => ({ name, blockId, instruments: instruments(), ...extra });
+// A create carries a change reason since 2026-12-01.
+const createBody = (name: string, blockId: string, extra: Record<string, unknown> = {}) => ({ reason: 'Equipment group test reason', name, blockId, instruments: instruments(), ...extra });
 
 describe('equipment-groups — create validation', () => {
   it('refuses a caller without any equipment permission', async () => {
@@ -127,7 +128,7 @@ describe('equipment-groups — create validation', () => {
       [[{ operatingMin: 5, operatingMax: 5 }], 'Instrument 1 (Compressed Air Pressure): Operating Min must be less than Operating Max'],
     ];
     for (const [over, message] of cases) {
-      const res = await sa.call('POST', '/api/equipment-groups', { body: { name: own.n('BAD'), blockId: block1, instruments: instruments(over) } });
+      const res = await sa.call('POST', '/api/equipment-groups', { body: { reason: 'Equipment group test reason', name: own.n('BAD'), blockId: block1, instruments: instruments(over) } });
       expect(res.status, message).toBe(400);
       expect(res.body).toMatchObject({ error: 'VALIDATION', message });
     }
@@ -140,7 +141,7 @@ describe('equipment-groups — create validation', () => {
     const noBlock = await sa.call('POST', '/api/equipment-groups', { body: createBody(own.n('BAD'), randomUUID()) });
     expect(noBlock.status).toBe(404);
     expect(noBlock.body.message).toBe('Block not found');
-    const two = await sa.call('POST', '/api/equipment-groups', { body: { name: own.n('BAD'), blockId: block1, instruments: instruments().slice(0, 2) } });
+    const two = await sa.call('POST', '/api/equipment-groups', { body: { reason: 'Equipment group test reason', name: own.n('BAD'), blockId: block1, instruments: instruments().slice(0, 2) } });
     expect(two.status).toBe(400);
     expect(two.body.error).toBe('VALIDATION_ERROR');
     expect(await prisma.equipmentGroup.count({ where: { name: own.n('BAD') } })).toBe(0);
@@ -163,6 +164,7 @@ describe('equipment-groups — create, read, update, versions', () => {
     const res = await eg.call('POST', '/api/equipment-groups', {
       pw: PASSWORD,
       body: {
+        reason: 'Equipment group test reason',
         name: `  ${own.n('G1')}  `, blockId: block1, readingUrl: `  ${base || 'http://10.0.0.1'}/ok  `,
         instruments: instruments([{ responseKey: ' air ', serialNumber: '  SN-1 ' }, { responseKey: 'missing_key' }, { responseKey: '', serialNumber: undefined }]),
       },
@@ -209,11 +211,11 @@ describe('equipment-groups — create, read, update, versions', () => {
   });
 
   it('update freezes the outgoing composite, bumps the version and audits; the version endpoints serve the snapshot', async () => {
-    const noPw = await eg.call('PUT', `/api/equipment-groups/${g1}`, { body: { instruments: instruments() } });
+    const noPw = await eg.call('PUT', `/api/equipment-groups/${g1}`, { body: { reason: 'Equipment group test reason', instruments: instruments() } });
     expect(noPw.status).toBe(401);
     const res = await eg.call('PUT', `/api/equipment-groups/${g1}`, {
       pw: PASSWORD,
-      body: { name: own.n('G1-renamed'), readingUrl: `${base || 'http://10.0.0.1'}/flat`, instruments: instruments([{ responseKey: 'air', operatingMax: 9 }, {}, { responseKey: 'temp' }]), changeNotes: 'moved to flat endpoint' },
+      body: { reason: 'Equipment group test reason', name: own.n('G1-renamed'), readingUrl: `${base || 'http://10.0.0.1'}/flat`, instruments: instruments([{ responseKey: 'air', operatingMax: 9 }, {}, { responseKey: 'temp' }]), changeNotes: 'moved to flat endpoint' },
     });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ name: own.n('G1-renamed'), version: 2, readingUrl: `${base || 'http://10.0.0.1'}/flat` });
@@ -222,7 +224,7 @@ describe('equipment-groups — create, read, update, versions', () => {
     const versions = await reader.call('GET', `/api/equipment-groups/${g1}/versions`);
     expect(versions.body).toMatchObject({ groupId: g1, currentVersion: 2 });
     expect(versions.body.versions).toHaveLength(1);
-    expect(versions.body.versions[0]).toMatchObject({ versionNumber: 1, createdBy: eg.id, changeNotes: 'moved to flat endpoint' });
+    expect(versions.body.versions[0]).toMatchObject({ versionNumber: 1, createdBy: eg.id, changeNotes: 'Equipment group test reason — moved to flat endpoint' });
     const v1 = await reader.call('GET', `/api/equipment-groups/${g1}/versions/1`);
     expect(v1.body).toMatchObject({ groupId: g1, versionNumber: 1, name: own.n('G1'), blockId: block1, isActive: true, readingUrl: `${base || 'http://10.0.0.1'}/ok` });
     expect(v1.body.instruments.map((i: any) => [i.responseKey, i.autoFetchEnabled, i.operatingMax])).toEqual([['air', true, 8], ['missing_key', true, 6], [null, false, 90]]);
@@ -233,10 +235,10 @@ describe('equipment-groups — create, read, update, versions', () => {
   });
 
   it('update keeps the name when it is omitted or unchanged, and an omitted readingUrl switches auto-fetch off', async () => {
-    const same = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { name: own.n('G2'), instruments: instruments() } });
+    const same = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason', name: own.n('G2'), instruments: instruments() } });
     expect(same.status).toBe(200);
     expect(same.body).toMatchObject({ name: own.n('G2'), version: 2 });
-    const omitted = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { instruments: instruments([{ responseKey: 'air' }]) } });
+    const omitted = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason', instruments: instruments([{ responseKey: 'air' }]) } });
     expect(omitted.body).toMatchObject({ name: own.n('G2'), version: 3, readingUrl: null });
     expect(omitted.body.instruments[0]).toMatchObject({ responseKey: 'air', autoFetchEnabled: false });
     const [audit] = await auditFor(g2, 'EQUIPMENT_GROUP_UPDATED');
@@ -244,12 +246,12 @@ describe('equipment-groups — create, read, update, versions', () => {
   });
 
   it('update refuses an unknown group and invalid input without bumping the version', async () => {
-    const missing = await sa.call('PUT', `/api/equipment-groups/${randomUUID()}`, { body: { instruments: instruments() } });
+    const missing = await sa.call('PUT', `/api/equipment-groups/${randomUUID()}`, { body: { reason: 'Equipment group test reason', instruments: instruments() } });
     expect(missing.status).toBe(404);
-    const bad = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { instruments: instruments([{}, {}, { leastCount: -1 }]) } });
+    const bad = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason', instruments: instruments([{}, {}, { leastCount: -1 }]) } });
     expect(bad.status).toBe(400);
     expect(bad.body.message).toBe('Instrument 3 (Dryer Temperature): Least Count must be greater than 0');
-    const badUrl = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { readingUrl: 'javascript:alert(1)', instruments: instruments() } });
+    const badUrl = await sa.call('PUT', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason', readingUrl: 'javascript:alert(1)', instruments: instruments() } });
     expect(badUrl.status).toBe(400);
     expect((await prisma.equipmentGroup.findUnique({ where: { id: g2 } }))!.version).toBe(3);
   });
@@ -266,7 +268,7 @@ describe('equipment-groups — create, read, update, versions', () => {
 describe('equipment-groups — delete (soft) guards', () => {
   it('refuses while a cycle bound to the group is in progress', async () => {
     const cycle = await own.cycle(fA, cpId, { equipmentGroupId: g2, cleaningAreaId: block1 });
-    const res = await eg.call('DELETE', `/api/equipment-groups/${g2}`, { pw: PASSWORD });
+    const res = await eg.call('DELETE', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason' }, pw: PASSWORD });
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ error: 'IN_USE', message: 'Cannot delete: equipment group is used by active cleaning cycles' });
     await prisma.cleaningCycle.update({ where: { id: cycle }, data: { status: 'COMPLETED', completedAt: new Date() } });
@@ -276,33 +278,33 @@ describe('equipment-groups — delete (soft) guards', () => {
     const solo = await sa.call('POST', '/api/equipment-groups', { body: createBody(own.n('G3'), block3) });
     const g3 = solo.body.id;
     const cycle = await own.cycle(fB, cpId, { cleaningAreaId: block3 });
-    const blocked = await sa.call('DELETE', `/api/equipment-groups/${g3}`);
+    const blocked = await sa.call('DELETE', `/api/equipment-groups/${g3}`, { body: { reason: 'Equipment group test reason' } });
     expect(blocked.status).toBe(409);
     expect(blocked.body.message).toBe('Cannot delete: this is the last active equipment group for this block and 1 in-progress cycle(s) have not yet bound a group — they would be unable to advance.');
     expect((await prisma.equipmentGroup.findUnique({ where: { id: g3 } }))!.isActive).toBe(true);
 
     const other = await sa.call('POST', '/api/equipment-groups', { body: createBody(own.n('G4'), block3) });
-    const ok = await sa.call('DELETE', `/api/equipment-groups/${g3}`);
+    const ok = await sa.call('DELETE', `/api/equipment-groups/${g3}`, { body: { reason: 'Equipment group test reason' } });
     expect(ok.status).toBe(200);
     expect((await prisma.equipmentGroup.findUnique({ where: { id: g3 } }))!.isActive).toBe(false);
     await prisma.cleaningCycle.update({ where: { id: cycle }, data: { status: 'COMPLETED', completedAt: new Date() } });
     // Last group, nothing depending on it: allowed.
-    const last = await sa.call('DELETE', `/api/equipment-groups/${other.body.id}`);
+    const last = await sa.call('DELETE', `/api/equipment-groups/${other.body.id}`, { body: { reason: 'Equipment group test reason' } });
     expect(last.status).toBe(200);
   });
 
   it('deletes (deactivates) with the password and audits; an already-inactive group deletes again; unknown is 404', async () => {
-    const noPw = await eg.call('DELETE', `/api/equipment-groups/${g2}`);
+    const noPw = await eg.call('DELETE', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason' } });
     expect(noPw.status).toBe(401);
-    const res = await eg.call('DELETE', `/api/equipment-groups/${g2}`, { pw: PASSWORD });
+    const res = await eg.call('DELETE', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason' }, pw: PASSWORD });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true });
     expect((await prisma.equipmentGroup.findUnique({ where: { id: g2 } }))!.isActive).toBe(false);
     const [audit] = await auditFor(g2, 'EQUIPMENT_GROUP_DELETED');
     expect(audit.afterValue).toEqual({ name: own.n('G2') });
-    const again = await sa.call('DELETE', `/api/equipment-groups/${g2}`);
+    const again = await sa.call('DELETE', `/api/equipment-groups/${g2}`, { body: { reason: 'Equipment group test reason' } });
     expect(again.status).toBe(200);
-    const missing = await sa.call('DELETE', `/api/equipment-groups/${randomUUID()}`);
+    const missing = await sa.call('DELETE', `/api/equipment-groups/${randomUUID()}`, { body: { reason: 'Equipment group test reason' } });
     expect(missing.status).toBe(404);
   });
 });

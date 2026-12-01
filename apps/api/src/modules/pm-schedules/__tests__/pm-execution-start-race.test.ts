@@ -59,7 +59,7 @@ describe('PM execution start — concurrent starts (QA-D001)', () => {
   it('20 simultaneous starts create one execution; the other 19 are refused with 409 CONFLICT', async () => {
     const N = 20;
     const settled = await Promise.allSettled(
-      Array.from({ length: N }, () => createExecution(ctx, { scheduleEntryId: entryId, entityId })),
+      Array.from({ length: N }, () => createExecution(ctx, { scheduleEntryId: entryId, entityId, reason: 'monthly PM due' })),
     );
 
     const ok = settled.filter((s) => s.status === 'fulfilled');

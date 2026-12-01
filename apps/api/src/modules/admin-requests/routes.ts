@@ -2,8 +2,9 @@ import { type FastifyInstance } from 'fastify';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
-import { adminRequestService } from './admin-request.service.js';
+import { adminRequestService, requireRequesterRemarks, requireAdminRemarks, ADMIN_REQUEST_REMARKS_MAX } from './admin-request.service.js';
 import { prisma } from '../../lib/prisma.js';
+import { remarkSchemaProp } from '../../lib/remarks.js';
 
 /** 'Siva Munnangi' -> 'S*** M*******': first letter of each word, length preserved. */
 export function maskFullName(name: string | null | undefined): string | null {
@@ -45,6 +46,9 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
       security: [],
       body: {
         type: 'object',
+        // `remarks` is mandatory (2026-12-01) but deliberately NOT in `required`:
+        // the trimmed check below is the one rule and gives one error code
+        // (REMARKS_REQUIRED) for missing, blank and too short alike.
         required: ['requestType', 'requesterName', 'requesterEmployeeId', 'requestData'],
         properties: {
           requestType: { type: 'string', enum: ['CREATE_USER', 'MODIFY_USER', 'UNLOCK', 'ENABLE_ACCOUNT', 'DISABLE_ACCOUNT', 'FORGOT_PASSWORD'] },
@@ -52,7 +56,7 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
           requesterEmployeeId: { type: 'string', minLength: 1, maxLength: 50 },
           requesterEmail: { type: 'string', format: 'email', maxLength: 100 },
           requestData: { type: 'object', additionalProperties: true },
-          remarks: { type: 'string', maxLength: 500 },
+          remarks: remarkSchemaProp('Why the request is made (required, at least 3 characters). Recorded on the audit row.', ADMIN_REQUEST_REMARKS_MAX),
         },
       },
       response: {
@@ -76,6 +80,8 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
       requestData: Record<string, unknown>;
       remarks?: string;
     };
+    // 2026-12-01: refused before anything is looked up or written.
+    requireRequesterRemarks(body.remarks);
 
     const request = await adminRequestService.create(body);
     return reply.code(201).send({
@@ -225,7 +231,7 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
         required: ['action'],
         properties: {
           action: { type: 'string', enum: ['approve', 'reject'] },
-          adminRemarks: { type: 'string', maxLength: 500 },
+          adminRemarks: remarkSchemaProp('Decision remarks (required, at least 3 characters). Recorded on the audit row.', ADMIN_REQUEST_REMARKS_MAX),
         },
       },
       response: {
@@ -252,11 +258,10 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
     // say why (2026-10-22; only the web page asked before). After the per-action
     // permission gate (preHandler), BEFORE the re-auth gate, so no signature is
     // spent on a decision that will be refused.
+    // 2026-12-01 (THE remarks rule): at least 3 characters after trimming (any
+    // non-blank text passed before), 400 REMARKS_REQUIRED.
     const { action, adminRemarks } = req.body as { action: 'approve' | 'reject'; adminRemarks?: string };
-    const remarks = typeof adminRemarks === 'string' ? adminRemarks.trim() : '';
-    if (!remarks) {
-      return reply.code(400).send({ error: 'VALIDATION', message: 'Remarks are required to approve or reject an admin request.' });
-    }
+    const remarks = requireAdminRemarks(adminRemarks);
 
     // M1 (audit 2026-05-04): use APPROVE_ADMIN_REQUEST instead of CREATE_USER.
     // The admin-request approve/reject flow covers password-reset / unlock /

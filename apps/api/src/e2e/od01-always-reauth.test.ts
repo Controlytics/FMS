@@ -77,6 +77,11 @@ function oneFileUpload(): { body: Buffer; contentType: string } {
   return {
     contentType: `multipart/form-data; boundary=${b}`,
     body: Buffer.from([
+      // 2026-12-01: the restore's reason rides BEFORE the file part.
+      `--${b}`,
+      'Content-Disposition: form-data; name="reason"',
+      '',
+      'OD-01 restore test reason',
       `--${b}`,
       'Content-Disposition: form-data; name="file"; filename="b.json"',
       'Content-Type: application/json',
@@ -124,6 +129,9 @@ interface Case {
 
 /** A pending admin request asking to change one field of `username`. */
 async function modifyUserRequest(username: string, modifyField: string, newValue: string) {
+  // An approval edits the account, and an edit needs a department on record
+  // (mandatory since 2026-12-01); the fixture user is given one.
+  await prisma.user.updateMany({ where: { username, department: null }, data: { department: 'OD-01 test' } });
   const r = await prisma.adminRequest.create({
     data: { requestType: 'MODIFY_USER', requesterName: 'OD-01 test', requestData: { username, modifyField, newValue } },
   });
@@ -188,7 +196,7 @@ const CASES: Case[] = [
     setup: async () => {
       const id = await createUser(`od01_del_${runSuffix()}`.toLowerCase(), 'OPERATOR', 'Od01Del@2026x');
       userIds.push(id);
-      return { call: { method: 'DELETE', url: `/api/users/${id}` }, untouched: async () => !!(await prisma.user.findUnique({ where: { id } })) };
+      return { call: { method: 'DELETE', url: `/api/users/${id}`, payload: { reason: REASON } }, untouched: async () => !!(await prisma.user.findUnique({ where: { id } })) };
     },
   },
   {
@@ -196,7 +204,7 @@ const CASES: Case[] = [
     setup: async () => {
       const id = await createUser(`od01_bdel_${runSuffix()}`.toLowerCase(), 'OPERATOR', 'Od01Del@2026x');
       userIds.push(id);
-      return { call: { method: 'POST', url: '/api/users/bulk-delete', payload: { userIds: [id] } }, untouched: async () => !!(await prisma.user.findUnique({ where: { id } })) };
+      return { call: { method: 'POST', url: '/api/users/bulk-delete', payload: { userIds: [id], reason: REASON } }, untouched: async () => !!(await prisma.user.findUnique({ where: { id } })) };
     },
   },
   {
@@ -205,7 +213,7 @@ const CASES: Case[] = [
       const name = `OD01C_${runSuffix()}`;
       roleNames.push(name);
       return {
-        call: { method: 'POST', url: '/api/roles', payload: { name, displayName: name, hierarchyLevel: 1, permissions: [] } },
+        call: { method: 'POST', url: '/api/roles', payload: { name, displayName: name, hierarchyLevel: 1, permissions: [], reason: REASON } },
         untouched: async () => !(await prisma.role.findUnique({ where: { name } })),
       };
     },
@@ -217,7 +225,7 @@ const CASES: Case[] = [
       roleNames.push(name);
       await createRole(name, []);
       return {
-        call: { method: 'PUT', url: `/api/roles/${name}`, payload: { description: 'edited by OD-01 test' } },
+        call: { method: 'PUT', url: `/api/roles/${name}`, payload: { description: 'edited by OD-01 test', reason: REASON } },
         untouched: async () => (await prisma.role.findUnique({ where: { name } }))?.description !== 'edited by OD-01 test',
       };
     },
@@ -228,7 +236,7 @@ const CASES: Case[] = [
       const name = `OD01D_${runSuffix()}`;
       roleNames.push(name);
       await createRole(name, []);
-      return { call: { method: 'DELETE', url: `/api/roles/${name}` }, untouched: async () => !!(await prisma.role.findUnique({ where: { name } })) };
+      return { call: { method: 'DELETE', url: `/api/roles/${name}`, payload: { reason: REASON } }, untouched: async () => !!(await prisma.role.findUnique({ where: { name } })) };
     },
   },
   {
@@ -238,7 +246,7 @@ const CASES: Case[] = [
       roleNames.push(name);
       await createRole(name, []);
       return {
-        call: { method: 'PUT', url: `/api/config/roles/${name}`, payload: { homeWidgets: ['od01-widget'] } },
+        call: { method: 'PUT', url: `/api/config/roles/${name}`, payload: { homeWidgets: ['od01-widget'], reason: REASON } },
         untouched: async () => !((await prisma.roleConfig.findUnique({ where: { role: name } }))?.homeWidgets as string[] | undefined)?.includes('od01-widget'),
       };
     },
@@ -250,7 +258,7 @@ const CASES: Case[] = [
       const id = await createUser(`od01_ucfg_${runSuffix()}`.toLowerCase(), 'OPERATOR', 'Od01Cfg@2026x');
       userIds.push(id);
       return {
-        call: { method: 'PUT', url: `/api/config/users/${id}`, payload: { homeWidgets: ['od01-widget'] } },
+        call: { method: 'PUT', url: `/api/config/users/${id}`, payload: { homeWidgets: ['od01-widget'], reason: REASON } },
         untouched: async () => !((await prisma.userConfig.findUnique({ where: { userId: id } }))?.homeWidgets as string[] | undefined)?.includes('od01-widget'),
       };
     },
@@ -261,7 +269,7 @@ const CASES: Case[] = [
       const id = await createUser(`od01_upd_${runSuffix()}`.toLowerCase(), 'OPERATOR', 'Od01Upd@2026x', 'OD01 Before');
       userIds.push(id);
       return {
-        call: { method: 'PUT', url: `/api/users/${id}`, payload: { fullName: 'OD01 After' } },
+        call: { method: 'PUT', url: `/api/users/${id}`, payload: { fullName: 'OD01 After', department: 'OD-01 test', reason: REASON } },
         untouched: async () => (await prisma.user.findUnique({ where: { id } }))?.fullName === 'OD01 Before',
       };
     },
@@ -285,7 +293,7 @@ const CASES: Case[] = [
       const id = await createFilter(h!.ahuId, `OD01-${runSuffix()}`);
       filterIds.push(id);
       return {
-        call: { method: 'DELETE', url: `/api/assets/instances/${id}` },
+        call: { method: 'DELETE', url: `/api/assets/instances/${id}`, payload: { reason: REASON } },
         untouched: async () => (await prisma.assetInstance.findUnique({ where: { id } }))?.isActive === true,
       };
     },
@@ -296,7 +304,7 @@ const CASES: Case[] = [
       const id = await createFilter(h!.ahuId, `OD01-${runSuffix()}`);
       filterIds.push(id);
       return {
-        call: { method: 'DELETE', url: `/api/hierarchy/filters/${id}` },
+        call: { method: 'DELETE', url: `/api/hierarchy/filters/${id}`, payload: { reason: REASON } },
         untouched: async () => (await prisma.assetInstance.findUnique({ where: { id } }))?.isActive === true,
       };
     },

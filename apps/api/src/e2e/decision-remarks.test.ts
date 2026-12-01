@@ -97,4 +97,39 @@ describe('every PM / Replacement Schedule / stage decision needs remarks, before
     const after = await prisma.auditTrail.count({ where: { userId: USER, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
     expect(after).toBe(before);
   });
+
+  // 2026-12-01: the single stage REJECT verified the always-on password (and
+  // wrote REAUTH_SUCCESS) BEFORE refusing blank remarks. It now refuses first,
+  // with the code a reject has always answered (REMARKS_REQUIRED), as the bulk
+  // reject already did.
+  it('a stage reject (single and bulk) with missing / blank / short remarks is refused before the always-on signature', async () => {
+    const sigs = () => prisma.auditTrail.count({ where: { userId: USER, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    const before = await sigs();
+    for (const remarks of [undefined, '', '    ', ' ab ']) {
+      const body = remarks === undefined ? {} : { remarks };
+      const single = await authPost(app, `/api/stage-approvals/${id}/reject`, tok, body, PW);
+      expect([single.statusCode, single.json().error], String(remarks)).toEqual([400, remarks === undefined ? 'VALIDATION_ERROR' : 'REMARKS_REQUIRED']);
+      const bulk = await authPost(app, '/api/stage-approvals/bulk-decide', tok, { ids: [id], action: 'reject', ...body }, PW);
+      expect([bulk.statusCode, bulk.json().error], String(remarks)).toEqual([400, 'REMARKS_REQUIRED']);
+    }
+    expect(await sigs()).toBe(before);
+    // With remarks the request reaches the always-on gate.
+    const ok = await authPost(app, `/api/stage-approvals/${id}/reject`, tok, { remarks: 'not clean' });
+    expect([ok.statusCode, ok.json().error]).toEqual([401, 'REAUTH_REQUIRED']);
+  });
+
+  // Every decision's remarks are capped at REMARK_MAX = 2000 (2026-12-01), at the
+  // schema, so an over-long one costs no signature either.
+  it('remarks over 2000 characters are refused on every decision route, before the signature', async () => {
+    const long = 'r'.repeat(2001);
+    const before = await prisma.auditTrail.count({ where: { userId: USER, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    for (const [label, url, , withRemarks] of DECISIONS) {
+      const body = { ...withRemarks, ...('comment' in withRemarks ? { comment: long } : { remarks: long }) };
+      const res = await authPost(app, url, tok, body, PW);
+      expect(res.statusCode, label).toBe(400);
+    }
+    const reject = await authPost(app, `/api/stage-approvals/${id}/reject`, tok, { remarks: long }, PW);
+    expect(reject.statusCode).toBe(400);
+    expect(await prisma.auditTrail.count({ where: { userId: USER, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(before);
+  });
 });

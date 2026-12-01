@@ -253,12 +253,15 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     expect(pdf.configs[0]).toMatchObject({ reportKey: 'audit-trail', title: 'Audit Trail', orientation: 'landscape' });
     expect(pdf.configs[0].subtitle).toContain('Total: 5 record(s)');
     const table = pdf.reports[0].addTable.mock.calls[0][0];
-    expect(table.head).toEqual(['Timestamp', 'Action', 'User', 'Role', 'Target Type', 'Description', 'IP Address']);
+    expect(table.head).toEqual(['Timestamp', 'Action', 'User', 'Role', 'Target Type', 'Description', 'Reason', 'IP Address']);
     expect(table.body).toHaveLength(5);
     expect(table.body[0].slice(1, 5)).toEqual(['USER UPDATED', '101010', 'ADMIN', 'User']);
     // the redacted record announces itself in the exported description
     expect(table.body[3][5]).toMatch(/^\[REDACTED by sa: PII entered by mistake\]/);
-    expect(table.body[0][5].length).toBeLessThanOrEqual(80);
+    // 2026-12-01: the description is exported in full (it was cut to 80
+    // characters), and the row's reason column is its own column.
+    expect(table.body[0]).toHaveLength(8);
+    expect(table.body[0][5]).not.toMatch(/\.\.\.$/);
     expect(pdf.reports[0].save.mock.calls[0][0]).toMatch(/^audit-trail.*\.pdf$/);
   });
 
@@ -275,7 +278,7 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     await openExport('Excel');
 
     await waitFor(() => expect(xls.calls).toHaveLength(1));
-    expect(xls.calls[0]).toMatchObject({ sheetName: 'Audit Trail', head: ['Timestamp', 'Action', 'User', 'Role', 'Target Type', 'Description', 'IP Address'] });
+    expect(xls.calls[0]).toMatchObject({ sheetName: 'Audit Trail', head: ['Timestamp', 'Action', 'User', 'Role', 'Target Type', 'Description', 'Reason', 'IP Address'] });
     expect(xls.calls[0].filename).toMatch(/^audit-trail-\d{4}-\d{2}-\d{2}$/);
     expect(xls.calls[0].rows).toHaveLength(5);
     const exportFetch = api.calls('GET', '/api/audit').find((r) => r.query.get('limit') === '200')!;
@@ -422,7 +425,7 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     expect(pdf.configs[0]).toMatchObject({ title: 'GxP Activity Log', subtitle: 'Site 2 — Line A' });
     const table = pdf.reports[0].addTable.mock.calls[0][0];
     expect(table.head[2]).toBe('Performed by');
-    expect(table.body[0].slice(1)).toEqual(['SYSTEM TICK', '-', '-', 'Hierarchy Link', 'system tick by System', '-']);
+    expect(table.body[0].slice(1)).toEqual(['SYSTEM TICK', '-', '-', 'Hierarchy Link', 'system tick by System', '-', '-']);
     const log = api.calls('POST', '/api/audit/report-export-log')[0].json;
     expect(log.period).toMatch(/ to Now$/);
     expect(log.search).toBe('ahu');

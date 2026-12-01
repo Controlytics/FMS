@@ -289,7 +289,7 @@ describe('a bare advance into the final stage is refused until its checklist is 
       method: 'POST',
       url: `/api/filters/${filterId}/advance`,
       headers: authHeaders,
-      payload: { targetState: 'S1', tapeVersion: await freshTape(), _currentPassword: TCA_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'S1', tapeVersion: await freshTape(), _currentPassword: TCA_PASSWORD },
     });
     expect(toS1.statusCode).toBe(200);
     expect(toS1.json().currentState).toBe('S1');
@@ -300,7 +300,7 @@ describe('a bare advance into the final stage is refused until its checklist is 
       method: 'POST',
       url: `/api/filters/${filterId}/advance`,
       headers: authHeaders,
-      payload: { targetState: 'S2', tapeVersion: await freshTape(), _currentPassword: TCA_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'S2', tapeVersion: await freshTape(), _currentPassword: TCA_PASSWORD },
     });
     expect(toS2.statusCode).toBe(409);
     expect(toS2.json().error).toBe('CHECKLIST_REQUIRED');
@@ -395,6 +395,7 @@ describe('a bare advance into the final stage is refused until its checklist is 
       url: `/api/filters/${filterId}/advance-with-checklist`,
       headers: authHeaders,
       payload: {
+        remarks: 'Test stage remark',
         targetState: 'S2',
         answers: { [checklistQuestionId]: 'YES' },
         tapeVersion: await freshTape(),
@@ -435,7 +436,7 @@ describe('a bare advance into the final stage is refused until its checklist is 
     const secondCycle = restart.json().id as string;
     const toS1 = await app.inject({
       method: 'POST', url: `/api/filters/${filterId}/advance`, headers: authHeaders,
-      payload: { targetState: 'S1', tapeVersion: await freshTape(), _currentPassword: TCA_PASSWORD },
+      payload: { remarks: 'Test stage remark', targetState: 'S1', tapeVersion: await freshTape(), _currentPassword: TCA_PASSWORD },
     });
     expect(toS1.statusCode).toBe(200);
 
@@ -443,6 +444,7 @@ describe('a bare advance into the final stage is refused until its checklist is 
       method: 'POST', url: `/api/filters/${filterId}/advance`,
       headers: { ...authHeaders, 'x-offline-replay-token': grant },
       payload: {
+        remarks: 'Test stage remark',
         targetState: 'S2', tapeVersion: await freshTape(),
         offlinePerformedAt: new Date().toISOString(), clientOpId: `tca-replay-${SUFFIX}`,
       },

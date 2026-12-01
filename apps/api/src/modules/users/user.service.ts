@@ -5,6 +5,7 @@ import { hashPassword } from '../../lib/password.js';
 import { validatePasswordPolicy } from '../../lib/password-validator.js';
 import { validateUserId } from '../../lib/user-id-validator.js';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '../../lib/errors.js';
+import { checkDepartment, assertDepartmentForEdit } from '../../lib/department.js';
 import { userRepository } from './user.repository.js';
 import { prisma } from '../../lib/prisma.js';
 import { createNotification } from '../notifications/notification.service.js';
@@ -13,8 +14,22 @@ import { dispatchNotification } from '../notification-delivery/notification-disp
 // change takes effect immediately instead of after the 30s TTL (audit M-7).
 import { invalidateUserAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
+import { requireRemark } from '../../lib/remarks.js';
 
 const userLog = getLogger('users', 'application');
+
+/**
+ * Operator 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): a change to an
+ * existing account carries a typed reason (change reason, >= 5 characters after
+ * trimming). The routes check it before the re-auth gate; every write checks it
+ * again here and records the trimmed text in the audit row's `reason` column.
+ * Internal callers (an approved admin request) pass a composed reason naming
+ * the request and the approver's remarks.
+ */
+const changeReason = (reason: unknown): string => requireRemark(reason, { kind: 'changeReason' });
+
+// Department is MANDATORY (operator 2026-12-01): one rule for Edit User and My
+// Profile, in lib/department.ts. LDAP just-in-time provisioning is exempt.
 
 /**
  * Privilege-boundary guard for user-mutating operations (audit C2 fix).
@@ -122,6 +137,9 @@ export const userService = {
     // safely — it matches no one.
     const email = (data.email ?? '').trim() || null;
 
+    // Department is mandatory (2026-12-01).
+    checkDepartment(data.department);
+
     // Validate User ID against configuration
     const userIdValidation = await validateUserId(data.username);
     if (!userIdValidation.valid) {
@@ -154,10 +172,13 @@ export const userService = {
     username: string; fullName: string; email?: string; department?: string;
     role: string; password: string; status?: string;
   }, ctx: RequestContext) {
+    // assertCanCreate sanitizes its own copy: given the RAW data, so a value is
+    // escaped once for its checks (escaping twice turned `&` into `&amp;amp;`
+    // and could refuse a department the column holds).
+    await userService.assertCanCreate(data, ctx);
     // Sanitize text inputs to prevent XSS
     data = sanitizeStrings(data, ['password', 'email']);
     const email = (data.email ?? '').trim() || null;
-    await userService.assertCanCreate(data, ctx);
 
     const passwordHash = await hashPassword(data.password);
     const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
@@ -166,7 +187,7 @@ export const userService = {
       username: data.username,
       fullName: data.fullName,
       email,
-      department: data.department,
+      department: checkDepartment(data.department),
       role: data.role,
       passwordHash,
       status: data.status ?? 'ENABLED',
@@ -183,7 +204,7 @@ export const userService = {
       action: 'USER_CREATED',
       targetType: 'user',
       targetId: user.id,
-      afterValue: { username: data.username, fullName: data.fullName, email: data.email, role: data.role, status: data.status },
+      afterValue: { username: data.username, fullName: data.fullName, email: data.email, department: user.department, role: data.role, status: data.status },
       signatureMeaning: 'New user account created by administrator',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
@@ -254,17 +275,31 @@ export const userService = {
       const dup = await userRepository.findByEmail(data.email);
       if (dup) throw new ConflictError('Email already exists');
     }
+
+    // Department (2026-12-01): checked last, so every other refusal keeps its own
+    // answer. A sent department may not be blank; an edit that omits it (a
+    // role-only change) is refused while the account has none on record, so an
+    // old account gets one on its next edit.
+    assertDepartmentForEdit(data.department, existing.department,
+      `Department is required: user "${existing.username}" has none on record. Enter a department with this change (Edit User page).`);
     return existing;
   },
 
-  async update(id: string, data: Record<string, any>, ctx: RequestContext) {
+  async update(id: string, data: Record<string, any>, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
+    // Never let a stray `reason` key reach the user row (Prisma has no such column).
+    const { reason: _r, ...fields } = data;
+    // assertCanUpdate sanitizes its own copy (given the raw fields, so nothing is
+    // escaped twice for its checks); the write below uses one sanitized copy.
+    const existing = await userService.assertCanUpdate(id, fields, ctx);
     // Sanitize text inputs to prevent XSS
-    data = sanitizeStrings(data, ['password', 'passwordHash', 'email']);
-    const existing = await userService.assertCanUpdate(id, data, ctx);
+    data = sanitizeStrings(fields, ['password', 'passwordHash', 'email']);
     // Normalize email: store NULL (not '') when blank (mirrors assertCanUpdate).
     if ('email' in data) {
       data.email = (data.email ?? '').trim() || null;
     }
+    // Stored trimmed (assertCanUpdate already refused a blank one).
+    if (data.department !== undefined) data.department = checkDepartment(data.department);
 
     const beforeValue = { fullName: existing.fullName, email: existing.email, department: existing.department, role: existing.role, status: existing.status };
 
@@ -304,13 +339,15 @@ export const userService = {
       targetId: id,
       beforeValue,
       afterValue: { ...auditData, username: user.username, fullName: user.fullName },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
 
     return { id: user.id, username: user.username, fullName: user.fullName, email: user.email, role: user.role, status: user.status };
   },
 
-  async delete(id: string, callerSub: string, ctx: RequestContext) {
+  async delete(id: string, callerSub: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
     const existing = await userRepository.findByIdFull(id);
     if (!existing) throw new NotFoundError('User not found');
     if (id === callerSub) throw new ValidationError('Cannot delete your own account');
@@ -323,6 +360,7 @@ export const userService = {
       targetId: id,
       beforeValue: { username: existing.username, fullName: existing.fullName, email: existing.email, role: existing.role, status: existing.status },
       afterValue: { deleted: true },
+      reason: why,
       signatureMeaning: 'User account permanently deleted by administrator',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
@@ -330,7 +368,8 @@ export const userService = {
     await userRepository.delete(id);
   },
 
-  async bulkDelete(userIds: string[], callerSub: string, ctx: RequestContext) {
+  async bulkDelete(userIds: string[], callerSub: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
     if (userIds.includes(callerSub)) throw new ValidationError('Cannot delete your own account');
 
     const users = await userRepository.findManyByIds(userIds);
@@ -351,6 +390,7 @@ export const userService = {
         targetId: user.id,
         beforeValue: { username: user.username, fullName: user.fullName, role: user.role, status: user.status },
         afterValue: { deleted: true },
+        reason: why,
         signatureMeaning: 'User account permanently deleted via bulk delete by administrator',
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       });
@@ -361,7 +401,8 @@ export const userService = {
     return { deletedCount: validIds.length, deletedUsers: users.map((u: any) => ({ id: u.id, username: u.username })) };
   },
 
-  async enable(id: string, ctx: RequestContext) {
+  async enable(id: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
@@ -374,6 +415,7 @@ export const userService = {
       targetType: 'user', targetId: id,
       beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
       afterValue: { username: user.username, status: 'ENABLED' },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
 
@@ -389,7 +431,8 @@ export const userService = {
     });
   },
 
-  async disable(id: string, ctx: RequestContext) {
+  async disable(id: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
@@ -403,6 +446,7 @@ export const userService = {
       targetType: 'user', targetId: id,
       beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
       afterValue: { username: user.username, status: 'DISABLED' },
+      reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
 
@@ -418,7 +462,8 @@ export const userService = {
     });
   },
 
-  async unlock(id: string, newPassword: string, ctx: RequestContext) {
+  async unlock(id: string, newPassword: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
@@ -442,12 +487,14 @@ export const userService = {
       targetType: 'user', targetId: id,
       beforeValue: { username: user.username, fullName: user.fullName, status: user.status, failedLoginAttempts: user.failedLoginAttempts },
       afterValue: { username: user.username, fullName: user.fullName, status: 'ENABLED', failedLoginAttempts: 0, forcePasswordChange: true, isTemporaryPassword: true },
+      reason: why,
       signatureMeaning: 'User account unlocked by administrator with temporary password',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
   },
 
-  async resetPassword(id: string, newPassword: string, ctx: RequestContext) {
+  async resetPassword(id: string, newPassword: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
@@ -468,6 +515,7 @@ export const userService = {
       targetType: 'user', targetId: id,
       beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
       afterValue: { status: 'ENABLED', forcePasswordChange: true, isTemporaryPassword: true },
+      reason: why,
       signatureMeaning: 'Administrator reset user password',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
@@ -505,7 +553,10 @@ export const userService = {
     return { count: await userRepository.countPendingResetRequests() };
   },
 
-  async processResetRequest(id: string, action: 'approve' | 'reject', newPassword: string | undefined, notes: string | undefined, ctx: RequestContext) {
+  async processResetRequest(id: string, action: 'approve' | 'reject', newPassword: string | undefined, notesIn: string | undefined, ctx: RequestContext) {
+    // Decision remarks (THE remarks rule, >= 3 after trimming), checked again for
+    // any caller other than the route; the trimmed text is stored and audited.
+    const notes = requireRemark(notesIn, { kind: 'remark' });
     const resetRequest = await userRepository.findResetRequestById(id);
     if (!resetRequest) throw new NotFoundError('Reset request not found');
     if (resetRequest.status !== 'PENDING') throw new ValidationError('Reset request has already been processed');
@@ -544,7 +595,10 @@ export const userService = {
       await auditLog({
         userId: ctx.userId, userRole: ctx.userRole, action: 'PASSWORD_RESET_REQUEST_APPROVED',
         targetType: 'user', targetId: user.id,
-        afterValue: { requestId: id, username: user.username },
+        // 2026-12-01: the approver's remarks were stored on the request but never
+        // reached the audit trail.
+        afterValue: { requestId: id, username: user.username, notes },
+        reason: notes,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       });
 
@@ -567,6 +621,7 @@ export const userService = {
         userId: ctx.userId, userRole: ctx.userRole, action: 'PASSWORD_RESET_REQUEST_REJECTED',
         targetType: 'password_reset_request', targetId: id,
         afterValue: { username: user.username, notes },
+        reason: notes,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       });
 

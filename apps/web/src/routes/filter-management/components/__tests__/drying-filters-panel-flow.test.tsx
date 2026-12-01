@@ -50,7 +50,16 @@ function setup(o: Opts = {}) {
   );
   return { ...props, ...view };
 }
-const submit = () => screen.getByRole('button', { name: /^Submit/ });
+/**
+ * The panel's Remarks are mandatory (2026-12-01): one remark per Submit, sent
+ * with every selected row. Typed before Submit, as an operator must.
+ */
+const PANEL_REMARK = 'Dryer temperature checked';
+const typeRemark = () => {
+  const box = screen.queryByTestId('drying-remarks') as HTMLTextAreaElement | null;
+  if (box && box.value === '') fireEvent.change(box, { target: { value: PANEL_REMARK } });
+};
+const submit = () => { typeRemark(); return screen.getByRole('button', { name: /^Submit/ }); };
 /**
  * A fetched value reaches the row through a chain: the row's state is read, the
  * half-time effect posts fetch-readings, the answer renders. Under a loaded run
@@ -121,7 +130,8 @@ describe('DryingFiltersPanel — manual temperature + submit', () => {
     expect(s.executeOrQueue).toHaveBeenCalledWith('advance', 'f1', 'FLT-1', {
       targetState: 'DRY_IN', dryerAction: 'SUBMIT_READINGS', equipmentGroupId: 'g1',
       instrumentReadings: { t1: 61, h1: 10 }, readingSources: { t1: 'MANUAL', h1: 'MANUAL' },
-      remarks: 'Dryer temperature 61°C - FLT-1',
+      // The operator's remark — no generated "Dryer temperature …" text (2026-12-01).
+      remarks: PANEL_REMARK,
     }, 'DRY_IN', undefined);
     await waitFor(() => expect(s.onSuccess).toHaveBeenCalledWith('1 filter(s) → Dry In complete'));
     expect(s.onAfterSubmit).toHaveBeenCalled();
@@ -396,7 +406,7 @@ describe('DryingFiltersPanel — edge cases', () => {
     await waitFor(() => expect(screen.getByText('0 of 2 ready filter(s) selected')).toBeInTheDocument());
     fireEvent.click(screen.getAllByTitle('Select for submission')[0]);
     expect(screen.getByText('1 of 2 ready filter(s) selected')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Submit (1)' })).toBeEnabled();
+    expect(submit()).toBeEnabled();
   });
 
   it('mobile: manual row + shared selects, and a typed row value can be cleared', async () => {
@@ -500,7 +510,7 @@ describe('DryingFiltersPanel - a wrong password in the sign-once prompt', () => 
     await waitFor(() => expect(screen.getByText('1 of 1 ready filter(s) selected')).toBeInTheDocument());
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '60' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Submit/ }));
+    fireEvent.click(submit());
     await passReauth('typo-password');
     await waitFor(() => expect(api.calls('POST', '/api/auth/verify')).toHaveLength(1));
     expect(await screen.findByText('Incorrect password. Please try again.')).toBeInTheDocument();

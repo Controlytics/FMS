@@ -25,7 +25,11 @@ const { mockPrisma } = vi.hoisted(() => ({
   },
 }));
 vi.mock('../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
-vi.mock('../pm-shared.js', () => ({ checkPmEnabled: vi.fn(async () => {}) }));
+vi.mock('../pm-shared.js', async (importOriginal) => ({
+  checkPmEnabled: vi.fn(async () => {}),
+  // The real reason rule (2026-12-01): an edit of an approved visit says why.
+  requirePmReason: (await importOriginal<typeof import('../pm-shared.js')>()).requirePmReason,
+}));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn(async () => {}) }));
 vi.mock('../../../lib/format-datetime.js', () => ({
   formatConfiguredDateTime: vi.fn(async () => '16 Jul 2026, 18:00'),
@@ -65,7 +69,7 @@ beforeEach(() => {
 
 describe('overwrite = editApprovedEntry (pending edit + QNN)', () => {
   it('stages the new date as a pending change and sends the entry to PENDING_REVIEW', async () => {
-    await editApprovedEntry(ctx, 'entry-1', { plannedDate: '2026-07-20', toleranceDays: 3 });
+    await editApprovedEntry(ctx, 'entry-1', { reason: 'shutdown moved', plannedDate: '2026-07-20', toleranceDays: 3 });
 
     expect(P.pmScheduleEntry.update).toHaveBeenCalledTimes(1);
     const data = P.pmScheduleEntry.update.mock.calls[0][0].data;
@@ -79,7 +83,7 @@ describe('overwrite = editApprovedEntry (pending edit + QNN)', () => {
   });
 
   it('raises a QNN (action EDIT) for the entry', async () => {
-    await editApprovedEntry(ctx, 'entry-1', { plannedDate: '2026-07-20' });
+    await editApprovedEntry(ctx, 'entry-1', { reason: 'shutdown moved', plannedDate: '2026-07-20' });
 
     expect(P.qualityNotification.create).toHaveBeenCalledTimes(1);
     const qnn = P.qualityNotification.create.mock.calls[0][0].data;
@@ -89,7 +93,7 @@ describe('overwrite = editApprovedEntry (pending edit + QNN)', () => {
   });
 
   it('routes the QNN notification to the REVIEW role (MANAGER)', async () => {
-    await editApprovedEntry(ctx, 'entry-1', { plannedDate: '2026-07-20' });
+    await editApprovedEntry(ctx, 'entry-1', { reason: 'shutdown moved', plannedDate: '2026-07-20' });
 
     expect(CN).toHaveBeenCalledTimes(1);
     const note = CN.mock.calls[0][0];
@@ -100,7 +104,7 @@ describe('overwrite = editApprovedEntry (pending edit + QNN)', () => {
   it('refuses to overwrite an entry that is not yet approved', async () => {
     P.pmScheduleEntry.findUnique.mockResolvedValue({ ...APPROVED_ENTRY, approvalStatus: 'PENDING_REVIEW' });
 
-    await expect(editApprovedEntry(ctx, 'entry-1', { plannedDate: '2026-07-20' }))
+    await expect(editApprovedEntry(ctx, 'entry-1', { reason: 'shutdown moved', plannedDate: '2026-07-20' }))
       .rejects.toMatchObject({ statusCode: 400, code: 'INVALID_STATUS' });
     expect(P.pmScheduleEntry.update).not.toHaveBeenCalled();
     expect(P.qualityNotification.create).not.toHaveBeenCalled();

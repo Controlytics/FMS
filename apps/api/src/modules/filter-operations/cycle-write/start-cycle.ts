@@ -147,7 +147,7 @@ export async function startCycleImpl(
   // Validate cross-block (must be before cycle creation). Mode-aware (CONFIRM vs
   // APPROVAL) and online-only — validateBlockChange auto-passes offline replays so a
   // queued offline start syncs rather than stranding the rest of the cycle's ops.
-  const blockClearance = await validateBlockChange(filterId, cleaningAreaId, ctx, data.acknowledgeBlockChange === true);
+  const blockClearance = await validateBlockChange(filterId, cleaningAreaId, ctx, data.acknowledgeBlockChange === true, data.blockChangeReason);
   if (blockClearance.replayExempt) replayExemptGates.push('BLOCK_CHANGE');
 
   const reasons = await getCleaningReasons(resolvedProfileIdForCycle);
@@ -223,6 +223,10 @@ export async function startCycleImpl(
   // the cycle and its CYCLE_STARTED event — a justification nobody gave for
   // this start, and possibly below the 10-character minimum.
   const storedJustification = reason.requiresJustification ? cleaningJustification : null;
+  const auditReason = [
+    storedJustification || null,
+    blockClearance.confirmed ? `Block change: ${blockClearance.confirmed.reason}` : null,
+  ].filter(Boolean).join(' — ');
 
   const prevCycleCount = await prisma.cleaningCycle.count({ where: { filterId } });
   const seq = prevCycleCount + 1;
@@ -391,6 +395,8 @@ export async function startCycleImpl(
         attributes: {
           cleaningReasonKey, cleaningReasonLabel: reason.name,
           ...(clientOpId ? { clientOpId } : {}),
+          // 2026-12-01: the reason the operator gave for cleaning it in another block (CONFIRM mode).
+          ...(blockClearance.confirmed ? { blockChangeReason: blockClearance.confirmed.reason } : {}),
           // 2026-09-25: which gates this replay skipped (REAUTH, BLOCK_CHANGE,
           // AHU_REPLACEMENT_OVERDUE, MISSED_PM) — visible, not silent.
           ...(replayExemptGates.length ? { replayExemptGates } : {}),
@@ -432,8 +438,14 @@ export async function startCycleImpl(
         cleaningReasonLabel: reason.name,
         filterId,
         filterName: filter.name,
+        ...(blockClearance.confirmed ? { blockChange: blockClearance.confirmed } : {}),
         ...(replayExemptGates.length ? { offlineReplay: true, replayExemptGates } : {}),
       },
+      // What the operator typed, in the row's own reason column (2026-12-01;
+      // recorded nowhere on this row before): the justification, when this
+      // cleaning reason asks for one, and the reason for cleaning in another
+      // block (CONFIRM mode), labelled, when they gave one.
+      ...(auditReason ? { reason: auditReason } : {}),
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     }, tx);
 

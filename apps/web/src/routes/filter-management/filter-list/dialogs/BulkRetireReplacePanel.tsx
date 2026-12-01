@@ -1,3 +1,5 @@
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
 type Props = {
   action: 'retire' | 'replace';
   selectedCount: number;
@@ -38,16 +40,20 @@ export function BulkRetireReplacePanel({
               ))}
             </div>
           </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-600 mb-1">Remarks <span className="text-red-500">*</span></label>
-            <textarea value={remarks} onChange={e => onRemarksChange(e.target.value)}
-              placeholder={`Enter reason for ${action === 'retire' ? 'retirement' : 'replacement'}...`} rows={4}
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-700 resize-none focus:ring-3 focus:ring-[var(--theme-focus-ring)] focus:border-[var(--theme-primary)]" />
-          </div>
+          {/* THE remarks rule (2026-12-01): at least 3 characters once trimmed — one remark for every selected filter. */}
+          <RemarksField
+            value={remarks}
+            onChange={onRemarksChange}
+            placeholder={`Enter reason for ${action === 'retire' ? 'retirement' : 'replacement'}...`}
+            hint="Recorded in the audit trail for every selected filter."
+            rows={4}
+            className="mt-0"
+            testId="bulk-retire-replace-remarks"
+          />
         </div>
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3">
           <button onClick={onClose} className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors">Cancel</button>
-          <button onClick={onSubmit} disabled={!remarks.trim() || submitting}
+          <button onClick={onSubmit} disabled={!isRemarkValid(remarks) || submitting}
             className={`flex-1 px-4 py-2 rounded-lg text-sm font-medium text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
               action === 'retire' ? 'bg-red-600 hover:bg-red-700' : 'bg-orange-600 hover:bg-orange-700'
             }`}>

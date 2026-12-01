@@ -25,9 +25,10 @@ describe('audit-helpers — FILTER_REPLACED names both filters', () => {
     },
   };
 
-  it('renders the old AND the new filter name', () => {
+  it('renders the old AND the new filter name, and the replace remarks', () => {
+    // 2026-12-01: the remarks typed on the replace are on the line too.
     expect(getAuditSummary(row, T)).toBe(
-      'Filter "L9/AHU-91/SB/00-05" replaced with "L9/AHU-91/SB/00-06" by superadmin',
+      'Filter "L9/AHU-91/SB/00-05" replaced with "L9/AHU-91/SB/00-06" by superadmin — remarks: "Pcc"',
     );
   });
 

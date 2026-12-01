@@ -2,8 +2,11 @@ import { useMemo, useState } from 'react';
 import { ALL_ROWS } from '@/lib/page-size';
 import useSWR from 'swr';
 import { useToast } from '@/hooks/use-toast';
+import { useReauth } from '@/hooks/use-reauth';
+import { ReauthPrompt } from '@/components/reauth-prompt';
 import { submitForReview } from '@/lib/report-review';
 import type { ReportSnapshot } from '@/lib/pdf-report';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface Role { name: string; displayName: string; }
 interface User { id: string; username: string; role?: string; fullName?: string; }
@@ -22,16 +25,35 @@ interface User { id: string; username: string; role?: string; fullName?: string;
 // re-enable — flip this flag back to true.
 const SEND_FOR_REVIEW_ENABLED = false;
 
-export function SendForReviewButton({ buildSnapshot, className }: {
+interface SendForReviewProps {
   buildSnapshot: () => Promise<ReportSnapshot | null> | ReportSnapshot | null;
   className?: string;
-}) {
+}
+
+export function SendForReviewButton(props: SendForReviewProps) {
+  // Hidden per request (see SEND_FOR_REVIEW_ENABLED). No hooks here, so a hidden
+  // button runs none of SendForReview's (no re-auth policy read, no request).
+  if (!SEND_FOR_REVIEW_ENABLED) return null;
+  return <SendForReview {...props} />;
+}
+
+/**
+ * The button and its dialog. Exported for its tests (the page wrapper above is
+ * switched off). The POST is gated by the SUBMIT_REPORT_REVIEW re-auth row, so it
+ * goes through useReauth and renders the prompt (2026-12-01): it used to post
+ * directly and get a bare 401 whenever the row was on.
+ */
+export function SendForReview({ buildSnapshot, className }: SendForReviewProps) {
   const { toast } = useToast();
+  const reauth = useReauth();
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<ReportSnapshot | null>(null);
   const [mode, setMode] = useState<'role' | 'user'>('role');
   const [role, setRole] = useState('');
   const [userId, setUserId] = useState('');
+  // Why it is sent (required since 2026-12-01; the server refuses a missing or
+  // short one before the signature). The audit row's reason.
+  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
 
   const { data: rolesData } = useSWR<Role[]>(open ? '/api/roles/active' : null);
@@ -46,27 +68,28 @@ export function SendForReviewButton({ buildSnapshot, className }: {
     try {
       const snap = await buildSnapshot();
       if (!snap || !snap.sections?.length) { toast.error('Nothing to send', 'There is no report data to send for review.'); return; }
-      setSnapshot(snap); setRole(''); setUserId(''); setMode('role'); setOpen(true);
+      setSnapshot(snap); setRole(''); setUserId(''); setReason(''); setMode('role'); setOpen(true);
     } catch (e: any) { toast.error('Failed', e?.message ?? 'Could not prepare the report.'); }
   };
 
-  const send = async () => {
-    if (!snapshot) return;
-    if (mode === 'role' && !role) { toast.error('Pick a role', 'Choose a role to send this to.'); return; }
-    if (mode === 'user' && !userId) { toast.error('Pick a user', 'Choose a user to send this to.'); return; }
+  // What Send waits for (no toast-only checks): an assignee and the reason.
+  const ready = !!snapshot && (mode === 'role' ? !!role : !!userId) && isRemarkValid(reason);
+  const send = () => {
+    if (!snapshot || !ready) return;
+    // Captured once: the execute callback runs again after a password prompt.
+    const snap = snapshot;
+    const assignee = mode === 'role' ? { role } : { userId };
+    const why = reason.trim();
     setBusy(true);
-    try {
-      await submitForReview(snapshot, mode === 'role' ? { role } : { userId });
-      toast.success('Sent for review', 'The report is now awaiting review.');
-      setOpen(false);
-    } catch (e: any) {
-      toast.error('Failed', e?.message ?? 'Could not send for review.');
-    } finally { setBusy(false); }
+    reauth.execute('SUBMIT_REPORT_REVIEW', async (password?: string) => {
+      await submitForReview(snap, assignee, why, password);
+    }, {
+      onSuccess: () => { toast.success('Sent for review', 'The report is now awaiting review.'); setOpen(false); setBusy(false); },
+      onError: (e: any) => { toast.error('Failed', e?.message ?? 'Could not send for review.'); setBusy(false); },
+      // A dismissed password prompt is not a failure: back to the dialog.
+      onCancel: () => setBusy(false),
+    });
   };
-
-  // Hidden per request (see SEND_FOR_REVIEW_ENABLED note above). Placed after all
-  // hooks so hook order stays consistent (Rules of Hooks).
-  if (!SEND_FOR_REVIEW_ENABLED) return null;
 
   return (
     <>
@@ -77,7 +100,7 @@ export function SendForReviewButton({ buildSnapshot, className }: {
 
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !busy && setOpen(false)}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-label="Send report for review" className="bg-white rounded-2xl shadow-2xl w-full max-w-md" onClick={(e) => e.stopPropagation()}>
             <div className="px-6 py-4 rounded-t-2xl text-white" style={{ background: 'linear-gradient(to right, var(--theme-gradient-from), var(--theme-gradient-to))' }}>
               <h3 className="font-bold">Send report for review</h3>
               <p className="text-white/80 text-[12px] mt-0.5">{snapshot?.title}</p>
@@ -88,24 +111,28 @@ export function SendForReviewButton({ buildSnapshot, className }: {
                 <button onClick={() => setMode('user')} className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold ${mode === 'user' ? 'text-white bg-cyan-600' : 'text-slate-600 bg-slate-100'}`}>To a user</button>
               </div>
               {mode === 'role' ? (
-                <select value={role} onChange={(e) => setRole(e.target.value)} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white focus:outline-none focus:ring-3 focus:ring-brand-600/15">
+                <select aria-label="Send to role" value={role} onChange={(e) => setRole(e.target.value)} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white focus:outline-none focus:ring-3 focus:ring-brand-600/15">
                   <option value="">Select a role…</option>
                   {roles.map((r) => <option key={r.name} value={r.name}>{r.displayName || r.name}</option>)}
                 </select>
               ) : (
-                <select value={userId} onChange={(e) => setUserId(e.target.value)} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white focus:outline-none focus:ring-3 focus:ring-brand-600/15">
+                <select aria-label="Send to user" value={userId} onChange={(e) => setUserId(e.target.value)} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white focus:outline-none focus:ring-3 focus:ring-brand-600/15">
                   <option value="">Select a user…</option>
                   {users.map((u) => <option key={u.id} value={u.id}>{u.username}{u.role ? ` (${u.role})` : ''}</option>)}
                 </select>
               )}
+              <RemarksField value={reason} onChange={setReason} label="Reason" disabled={busy}
+                placeholder="Why is this report sent for review? (required)" testId="send-for-review-reason" className="" />
             </div>
             <div className="px-6 py-4 bg-slate-50 rounded-b-2xl flex justify-end gap-2">
               <button onClick={() => setOpen(false)} disabled={busy} className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
-              <button onClick={send} disabled={busy} className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-gradient-to-r from-teal-500 to-cyan-600 disabled:opacity-50">{busy ? 'Sending…' : 'Send'}</button>
+              <button onClick={send} disabled={busy || !ready} className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-gradient-to-r from-teal-500 to-cyan-600 disabled:opacity-50">{busy ? 'Sending…' : 'Send'}</button>
             </div>
           </div>
         </div>
       )}
+
+      <ReauthPrompt reauth={reauth} actionLabel="Send for Review" />
     </>
   );
 }

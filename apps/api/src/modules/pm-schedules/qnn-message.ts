@@ -26,6 +26,16 @@ export function qnnReason(remarks?: string | null): string {
 }
 
 /**
+ * " Remarks: <remarks>." — the reviewer's / approver's remarks on a review or an
+ * approval (2026-12-01: every decision's remarks are shown, not only a
+ * rejection's); '' when there are none.
+ */
+export function qnnRemarks(remarks?: string | null): string {
+  const r = (remarks ?? '').trim().replace(/[.\s]+$/, '');
+  return r ? ` Remarks: ${r}.` : '';
+}
+
+/**
  * What happens next, from the status the record now has. "(Super Admin)" only
  * when it was one: with the workflow off, anyone's upload is approved at once.
  */

@@ -2,6 +2,7 @@ import type { FilterFieldOptions, LastCleaningDateState } from '../types';
 import { FilterFieldOptionsSection } from '../components/FilterFieldOptionsSection';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 /**
  * SUPER_ADMIN extension (2026-09-05, operator request): the same dialog also
@@ -54,7 +55,21 @@ type Props = {
   onLastCleaningChange: (s: LastCleaningDateState) => void;
   onClose: () => void;
   onSubmit: () => void;
+  /**
+   * The FILTER_EDIT dialog's own reason (2026-12-01, D2): mandatory, at least 5
+   * characters, recorded on the audit row. Not shown in Super Admin mode, which
+   * has its own "Reason for this change" box (`superAdmin.reason`).
+   */
+  reason?: string;
+  onReasonChange?: (v: string) => void;
   superAdmin?: EditFilterSuperAdminProps;
+  /**
+   * Edit-and-resubmit a REJECTED filter in one step (operator 2026-12-01). The
+   * same fields as the FILTER_EDIT dialog, prefilled; the rejection reason at the
+   * top; a "Reason for resubmitting" (a remark, at least 3 characters) and a
+   * "Save & resubmit" button. Never combined with `superAdmin`.
+   */
+  resubmit?: { rejectionRemarks?: string | null; rejectedByName?: string | null };
 };
 
 export function EditFilterDialog({
@@ -62,24 +77,37 @@ export function EditFilterDialog({
   fieldOptions, ahuType, filterType, micronSize, filterSize, lastCleaning,
   onNameChange, onFilterSetChange,
   onAhuTypeChange, onFilterTypeChange, onMicronSizeChange, onFilterSizeChange, onLastCleaningChange,
-  onClose, onSubmit, superAdmin,
+  onClose, onSubmit, reason = '', onReasonChange, superAdmin, resubmit,
 }: Props) {
-  const sa = superAdmin;
-  const reasonOk = !sa || sa.reason.trim().length >= 5;
+  const sa = resubmit ? undefined : superAdmin;
+  const reasonKind = resubmit ? 'remark' : 'changeReason';
+  const reasonOk = isRemarkValid(sa ? sa.reason : reason, reasonKind);
   const lifecycleChanged = !!sa && sa.lifecycleState !== sa.currentLifecycleState;
+  const title = resubmit ? 'Resubmit Filter' : sa ? 'Edit Filter (Super Admin)' : 'Edit Filter';
+  const subtitle = resubmit
+    ? 'Correct the details if needed, then resubmit for review'
+    : sa ? 'Every field - written to the database and recorded in the audit trail' : 'Update filter name, set, and field details';
+  const needReason = resubmit ? 'Enter a reason of at least 3 characters' : 'Enter a reason of at least 5 characters';
   return (
-    <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[55] p-4">
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md overflow-hidden flex flex-col shadow-2xl">
+    <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[55] p-4" data-testid={resubmit ? 'resubmit-filter-dialog' : undefined}>
+      <div role={resubmit ? 'dialog' : undefined} aria-modal={resubmit ? true : undefined} aria-label={resubmit ? `Resubmit ${name}` : undefined}
+        className="bg-white border border-slate-200 rounded-2xl w-full max-w-md overflow-hidden flex flex-col shadow-2xl">
         <div className="px-6 py-4 shrink-0 flex items-center justify-between bg-gradient-to-r from-amber-500 to-orange-500">
           <div>
-            <h2 className="text-lg font-bold text-white">{sa ? 'Edit Filter (Super Admin)' : 'Edit Filter'}</h2>
-            <p className="text-white/70 text-sm">{sa ? 'Every field - written to the database and recorded in the audit trail' : 'Update filter name, set, and field details'}</p>
+            <h2 className="text-lg font-bold text-white">{title}</h2>
+            <p className="text-white/70 text-sm">{subtitle}</p>
           </div>
-          <button onClick={onClose} className="text-white/80 hover:text-white">
+          <button onClick={onClose} aria-label={resubmit ? 'Close' : undefined} className="text-white/80 hover:text-white">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
         <div className="px-6 py-5 space-y-4 overflow-y-auto" style={{ maxHeight: 'calc(90vh - 160px)' }}>
+          {resubmit && (
+            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-800" data-testid="resubmit-rejection">
+              <span className="font-semibold">Rejected{resubmit.rejectedByName ? ` by ${resubmit.rejectedByName}` : ''}: </span>
+              {resubmit.rejectionRemarks ? <span className="italic">“{resubmit.rejectionRemarks}”</span> : <span className="text-red-600">no reason recorded</span>}
+            </div>
+          )}
           {error && (
             <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-700">{error}</div>
           )}
@@ -174,13 +202,27 @@ export function EditFilterDialog({
               </div>
             </>
           )}
+          {!sa && onReasonChange && (
+            <RemarksField
+              value={reason}
+              onChange={onReasonChange}
+              label={resubmit ? 'Reason for resubmitting' : 'Reason for this change'}
+              kind={reasonKind}
+              placeholder={resubmit ? 'What was corrected, or why it is right as it is (at least 3 characters)' : undefined}
+              hint={resubmit ? 'Recorded in the audit trail with any change made here.' : undefined}
+              className="pt-3 border-t border-slate-200"
+              testId={resubmit ? 'resubmit-reason' : 'edit-filter-reason'}
+            />
+          )}
         </div>
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3">
-          <button onClick={onClose} className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors">Cancel</button>
+          <button onClick={onClose} disabled={!!resubmit && submitting} className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors disabled:opacity-50">Cancel</button>
           <button onClick={onSubmit} disabled={submitting || !name.trim() || !reasonOk || (!!sa && sa.showHierarchy && !sa.ahuId)}
-            title={!reasonOk ? 'Enter a reason of at least 5 characters' : undefined}
+            title={!reasonOk ? needReason : undefined}
             className="flex-1 px-4 py-2 rounded-lg text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-            {submitting ? 'Saving...' : 'Save Changes'}
+            {resubmit
+              ? (submitting ? 'Resubmitting…' : 'Save & resubmit')
+              : (submitting ? 'Saving...' : 'Save Changes')}
           </button>
         </div>
       </div>

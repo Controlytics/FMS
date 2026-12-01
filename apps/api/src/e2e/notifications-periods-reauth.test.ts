@@ -96,11 +96,12 @@ describe('period / date filters', () => {
 
 describe('delete re-auth (PA-REAUTH-4)', () => {
   it('single and bulk delete demand the password for a role the policy names, and delete nothing without it', async () => {
-    const one = await app.inject({ method: 'DELETE', url: `/api/notifications/${ids.d800}`, headers: { authorization: `Bearer ${token}` } });
+    // 2026-12-01: each delete carries its reason (>= 5), so the refusal below is the signature's.
+    const one = await app.inject({ method: 'DELETE', url: `/api/notifications/${ids.d800}`, headers: { authorization: `Bearer ${token}` }, payload: { reason: 'Old reminder, no longer valid' } });
     expect(one.statusCode).toBe(401);
     expect(one.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'DELETE_NOTIFICATION' });
     const bulk = await app.inject({
-      method: 'POST', url: '/api/notifications/bulk-delete', headers: { authorization: `Bearer ${token}` }, payload: { ids: [ids.d100, ids.d800] },
+      method: 'POST', url: '/api/notifications/bulk-delete', headers: { authorization: `Bearer ${token}` }, payload: { ids: [ids.d100, ids.d800], reason: 'Old reminders, no longer valid' },
     });
     expect(bulk.statusCode).toBe(401);
     expect(bulk.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'BULK_DELETE_NOTIFICATIONS' });
@@ -108,6 +109,7 @@ describe('delete re-auth (PA-REAUTH-4)', () => {
 
     const ok = await app.inject({
       method: 'DELETE', url: `/api/notifications/${ids.d800}`, headers: { authorization: `Bearer ${token}`, 'x-reauth-password': PW },
+      payload: { reason: 'Old reminder, no longer valid' },
     });
     expect(ok.statusCode).toBe(200);
     expect(await prisma.notification.findUnique({ where: { id: ids.d800 } })).toBeNull();

@@ -37,8 +37,11 @@ let grant = '';
 let B1 = ''; let B2 = ''; let BEQ1 = ''; let BEQ2 = ''; let AHU1 = ''; let AHUEQ1 = ''; let AHUEQ2 = ''; let AHUPM = '';
 let FP = ''; let FP_DRAFT = '';
 
+/** The stage remark every stage write carries since 2026-12-01 (stage-remarks.ts). */
+const STAGE_REMARK = 'Coverage stage remark';
+const stageRemark = (url: string) => (/\/advance(-with-checklist)?$/.test(url) ? { remarks: STAGE_REMARK } : {});
 const post = (url: string, payload: Record<string, unknown>, h = saH) =>
-  app.inject({ method: 'POST', url, headers: h, payload: { _currentPassword: fx.password, ...payload } });
+  app.inject({ method: 'POST', url, headers: h, payload: { _currentPassword: fx.password, ...stageRemark(url), ...payload } });
 const start = (id: string, body: Record<string, unknown> = {}) => post(`/api/filters/${id}/start-cycle`, { cleaningReasonKey: 'ROUTINE', ...body });
 const replayStart = (id: string, body: Record<string, unknown>) => app.inject({
   method: 'POST', url: `/api/filters/${id}/start-cycle`,
@@ -237,7 +240,8 @@ describe('cross-block cleaning: CONFIRM / APPROVAL / NONE, start and mid-cycle',
     const refused = await start(f, { cleaningAreaId: B2 });
     expect(refused.statusCode).toBe(409);
     expect(refused.json()).toMatchObject({ error: 'BLOCK_CHANGE_CONFIRM', details: { mode: 'CONFIRM', homeBlockId: B1, requestedBlockId: B2 } });
-    const ok = await start(f, { cleaningAreaId: B2, acknowledgeBlockChange: true });
+    // The acknowledgement carries the operator's reason (mandatory, 2026-12-01).
+    const ok = await start(f, { cleaningAreaId: B2, acknowledgeBlockChange: true, blockChangeReason: 'Home bay is down for repair' });
     expect(ok.statusCode).toBe(201);
     expect(ok.json().cleaningAreaId).toBe(B2);
   });
@@ -408,7 +412,7 @@ describe('bulk-operate start-and-advance', () => {
       items: [{
         clientOpId: randomUUID(), filterId: f, kind: 'start-and-advance',
         cyclePayload: { cleaningReasonKey: 'ROUTINE' },
-        advancePayload: { targetState: 'WASH_IN', tapeVersion: (await state(f)).tapeVersion },
+        advancePayload: { targetState: 'WASH_IN', tapeVersion: (await state(f)).tapeVersion, remarks: STAGE_REMARK },
       }],
     });
     expect(res.statusCode).toBe(200);
@@ -420,7 +424,7 @@ describe('bulk-operate start-and-advance', () => {
   it('any other start refusal fails the item with its own code', async () => {
     const f = await fx.filter('BLKX', AHU1, FP);
     const res = await post('/api/filters/bulk-operate', {
-      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'NOPE' }, advancePayload: { targetState: 'WASH_IN' } }],
+      items: [{ clientOpId: randomUUID(), filterId: f, kind: 'start-and-advance', cyclePayload: { cleaningReasonKey: 'NOPE' }, advancePayload: { targetState: 'WASH_IN', remarks: STAGE_REMARK } }],
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().results[0]).toMatchObject({ status: 'failed', error: { code: 'INVALID_REASON' } });

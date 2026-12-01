@@ -15,6 +15,7 @@ import { generatePassword, DEFAULT_PASSWORD_POLICY } from '../../lib/password-ut
 import { useCopiedFlag } from '@/hooks/use-copied-flag';
 import { copyText, COPY_FAILED } from '@/lib/clipboard';
 import { useToast } from '@/hooks/use-toast';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 interface ResetRequest {
   id: string;
@@ -472,25 +473,25 @@ export function ResetRequestsPage() {
             </div>
           </div>
 
-          <div className="space-y-2">
-            <label htmlFor="reset-approve-remarks" className="text-sm font-semibold text-slate-700">
-              Remarks <span className="text-red-500">*</span>
-            </label>
-            <Input
-              id="reset-approve-remarks"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g., Identity verified by phone"
-              className="h-12"
-            />
-          </div>
+          {/* THE remarks rule (operator 2026-12-01): a decision remark is at least
+              3 characters after trimming, the same rule the API applies. */}
+          <RemarksField
+            value={notes}
+            onChange={setNotes}
+            label="Remarks"
+            kind="remark"
+            singleLine
+            placeholder="e.g., Identity verified by phone"
+            testId="reset-approve-remarks"
+            className="mt-0"
+          />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={closeDialog}>Cancel</Button>
           <Button
             className="bg-emerald-700 hover:bg-emerald-800"
             onClick={handleProcess}
-            disabled={isProcessing || !newPassword || !notes.trim()}
+            disabled={isProcessing || !newPassword || !isRemarkValid(notes, 'remark')}
           >
             {isProcessing ? (
               <>
@@ -544,25 +545,23 @@ export function ResetRequestsPage() {
             </div>
           )}
 
-          <div className="space-y-2">
-            <label htmlFor="reset-reject-reason" className="text-sm font-semibold text-slate-700">
-              Reason for rejection <span className="text-red-500">*</span>
-            </label>
-            <Input
-              id="reset-reject-reason"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g., User should contact IT directly"
-              className="h-12"
-            />
-          </div>
+          <RemarksField
+            value={notes}
+            onChange={setNotes}
+            label="Reason for rejection"
+            kind="remark"
+            singleLine
+            placeholder="e.g., User should contact IT directly"
+            testId="reset-reject-reason"
+            className="mt-0"
+          />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={closeDialog}>Cancel</Button>
           <Button
             variant="destructive"
             onClick={handleProcess}
-            disabled={isProcessing || !notes.trim()}
+            disabled={isProcessing || !isRemarkValid(notes, 'remark')}
           >
             {isProcessing ? (
               <>

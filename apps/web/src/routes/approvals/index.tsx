@@ -9,7 +9,7 @@ import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { Pagination } from '@/components/ui/pagination';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
-import { Input } from '@/components/ui/input';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import { usePageSize } from '@/hooks/use-pagination-config';
 
 const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; dot: string }> = {
@@ -43,7 +43,11 @@ export function ApprovalsPage() {
   const { data, isLoading } = useSWR(swrKey);
   const { data: pendingData } = useSWR(isApprover ? '/api/block-change-requests/pending-count' : null);
 
+  // Decision remarks are required (>= 3 once trimmed, max 500 — the API's rule).
+  const commentOk = (id: string) => processingId === id && isRemarkValid(processComment, 'remark', 500);
+
   const handleProcess = (id: string, action: 'approve' | 'reject') => {
+    if (!commentOk(id)) return;
     setProcessingId(id);
     processBlockChange(id, action, processComment, {
       mutateKeys: isApprover
@@ -174,23 +178,26 @@ export function ApprovalsPage() {
                     {/* Actions for approver — both nodes share gate ['BLOCK_CHANGE_APPROVE'] */}
                     {can('block_change.approve') && r.status === 'PENDING' && (
                       <div className="flex items-center gap-2 ml-4 shrink-0">
-                        <Input
-                          aria-label={`Comment on the block change for ${r.filterName} (required)`}
-                          className="w-48 h-8 text-xs [@media(pointer:coarse)]:h-10"
-                          style={{ ['--tw-ring-color' as any]: 'var(--theme-focus-ring)' }}
-                          onFocus={e => e.currentTarget.style.borderColor = 'var(--theme-primary-light)'}
-                          onBlur={e => e.currentTarget.style.borderColor = ''}
-                          placeholder="Comment (required) *"
+                        <RemarksField
+                          singleLine
+                          // Names the request, so each row's box is told apart (a11y).
+                          label={`Comment for ${r.filterName}`}
+                          kind="remark"
+                          max={500}
+                          className="w-56"
+                          testId={`block-change-comment-${r.id}`}
+                          placeholder="Comment (required)"
+                          hint="Required. Recorded in the audit trail."
                           value={processingId === r.id ? processComment : ''}
-                          onChange={e => { setProcessingId(r.id); setProcessComment(e.target.value); }}
+                          onChange={v => { if (processingId !== r.id) setProcessingId(r.id); setProcessComment(v); }}
                         />
                         <button onClick={() => handleProcess(r.id, 'approve')}
-                          disabled={!(processingId === r.id && processComment.trim())}
+                          disabled={!commentOk(r.id)}
                           className="h-8 px-4 bg-emerald-600 text-white text-xs font-semibold rounded-lg hover:bg-emerald-700 transition-colors disabled:opacity-50">
                           Approve
                         </button>
                         <button onClick={() => handleProcess(r.id, 'reject')}
-                          disabled={!(processingId === r.id && processComment.trim())}
+                          disabled={!commentOk(r.id)}
                           className="h-8 px-4 bg-red-600 text-white text-xs font-semibold rounded-lg hover:bg-red-700 transition-colors disabled:opacity-50">
                           Reject
                         </button>

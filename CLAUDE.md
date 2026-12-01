@@ -319,7 +319,19 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   Change a role's access there, not ad hoc.
 - RBAC redesign analysis + phase plans: `tasks/RBAC-SIDEBAR-REDESIGN-ANALYSIS.md`, `docs/superpowers/plans/2026-06-30-rbac-sidebar-phase-{1..5}.md`. Phases 1–3 + 5 done; Phase 4 (per-page View) optional/not executed.
 - New config defs must be imported in `config-discovery.ts` AND registered as a card in `config/index.tsx`
-- Approval/decision flows require remarks; filter cleaning stage remarks stay optional
+- 🔴 **Every remarks / reason field is mandatory, web AND tablet (operator 2026-12-01)** — including the cleaning
+  stage remarks (one remark per scan; a batch's one remark applies to every tag; no auto-generated fallback text).
+  ONE rule, `@digilog/shared` `remarks.ts`, measured after trimming: remark ≥3, change reason ≥5, justification ≥10,
+  max 2000. API `lib/remarks.ts` `requireRemark` runs BEFORE the re-auth gate; web `components/ui/remarks-field.tsx`
+  (button disabled, never toast-only). The typed text goes into the audit row's `reason` column. Offline replay is
+  exempt from a newly-required remark (`replayExemptGates: REMARKS`). Super Admin record-data fields (closure
+  reason, notes, message …) stay optional — every console edit already requires `_changeReason`.
+  Plan + decision log: `tasks/REMARKS-MANDATORY-PLAN.md`.
+- **Rejected → edit and resubmit in one step (2026-12-01):** a rejected filter's Resubmit carries the Edit Filter
+  fields (one call, one signature, one transaction; `filterService.prepareUpdate`/`applyUpdateTx` shared with
+  the normal edit); Replacement Schedule and PM resubmit carry date/tolerance(/qty). Every resubmit checks the
+  configured UPLOAD role. **Department is mandatory** on user create/edit/My Profile and on a new-account admin
+  request (`lib/department.ts`); LDAP just-in-time provisioning is exempt.
 - Cycle `profile_id` is locked at start — reassigning a block's profile does NOT migrate in-progress cycles
 - **Tablet Stage Approvals IS the web page (2026-10-01).** `/m` renders `StageApprovalsPage`
   (`routes/stage-approvals/index.tsx`); the separate tablet copy in `mobile-wrapper.tsx` was deleted

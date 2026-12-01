@@ -127,7 +127,7 @@ describe("a visit's deviation follows its date", () => {
 
   it("a Super Admin's change goes live at once and closes it, recorded and audited", async () => {
     // The operator's case: moved into a window that includes today (T-2..T+4).
-    const res = await call('PUT', `/entries/${entryOf.SA}/edit`, 'sa', { plannedDate: iso(day(1)) });
+    const res = await call('PUT', `/entries/${entryOf.SA}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(1)) });
     expect(res.statusCode, res.body).toBe(200);
     const dev = await deviationOf('SA');
     expect(dev).toMatchObject({ status: 'CLOSED', closureKind: 'RESCHEDULED', completedAt: null, delayDays: null });
@@ -151,7 +151,7 @@ describe("a visit's deviation follows its date", () => {
   });
 
   it('a staged change leaves it OPEN until the change is approved, then closes it', async () => {
-    const edit = await call('PUT', `/entries/${entryOf.STAGED}/edit`, 'ed', { plannedDate: iso(day(12)) });
+    const edit = await call('PUT', `/entries/${entryOf.STAGED}/edit`, 'ed', { reason: 'date moved', plannedDate: iso(day(12)) });
     expect(edit.statusCode, edit.body).toBe(200);
     expect((await deviationOf('STAGED'))?.status).toBe('OPEN'); // the visit is still owed on its old date
     const approve = await call('POST', '/entries/approve', 'apr', { entryIds: [entryOf.STAGED], comment: 'moved to the next shutdown' });
@@ -162,7 +162,7 @@ describe("a visit's deviation follows its date", () => {
   });
 
   it('moved to another date whose window has also closed: stays OPEN, on the new date, overdue recounted, audited', async () => {
-    const res = await call('PUT', `/entries/${entryOf.PAST}/edit`, 'sa', { plannedDate: iso(day(-8)) }); // window T-11..T-5
+    const res = await call('PUT', `/entries/${entryOf.PAST}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(-8)) }); // window T-11..T-5
     expect(res.statusCode, res.body).toBe(200);
     const dev = await deviationOf('PAST');
     expect(dev).toMatchObject({ status: 'OPEN', overdueDaysAtOpen: 8 });
@@ -179,7 +179,7 @@ describe("a visit's deviation follows its date", () => {
   it('a rescheduled visit moved back to a date already past REOPENS the same deviation at once, on that date', async () => {
     const before = await deviationOf('SA'); // closed as rescheduled by the first test
     expect(before).toMatchObject({ status: 'CLOSED', closureKind: 'RESCHEDULED' });
-    const res = await call('PUT', `/entries/${entryOf.SA}/edit`, 'sa', { plannedDate: iso(day(-6)) }); // window T-9..T-3
+    const res = await call('PUT', `/entries/${entryOf.SA}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(-6)) }); // window T-9..T-3
     expect(res.statusCode, res.body).toBe(200);
     const dev = await deviationOf('SA');
     expect(dev).toMatchObject({ id: before!.id, deviationNumber: before!.deviationNumber, status: 'OPEN', closureKind: null, closureReason: null, closedAt: null, overdueDaysAtOpen: 6 });
@@ -194,7 +194,7 @@ describe("a visit's deviation follows its date", () => {
   });
 
   it('a rescheduled deviation moved again to a date still ahead keeps its one note, on the latest date', async () => {
-    const res = await call('PUT', `/entries/${entryOf.STAGED}/edit`, 'sa', { plannedDate: iso(day(14)) });
+    const res = await call('PUT', `/entries/${entryOf.STAGED}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(14)) });
     expect(res.statusCode, res.body).toBe(200);
     const dev = await deviationOf('STAGED');
     expect(dev).toMatchObject({ status: 'CLOSED', closureKind: 'RESCHEDULED' });
@@ -211,7 +211,7 @@ describe("a visit's deviation follows its date", () => {
     const done = await deviationOf('DONE');
     expect(done).toMatchObject({ status: 'CLOSED', closureKind: null });
     expect(done!.completedAt).not.toBeNull();
-    const res = await call('PUT', `/entries/${entryOf.DONE}/edit`, 'sa', { plannedDate: iso(day(-7)) });
+    const res = await call('PUT', `/entries/${entryOf.DONE}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(-7)) });
     expect(res.statusCode, res.body).toBe(200);
     const after = await deviationOf('DONE');
     expect(after).toMatchObject({ status: 'CLOSED', closureKind: null, scheduledDate: done!.scheduledDate });

@@ -101,12 +101,15 @@ const state = async (id: string, h = opH) => {
   expect(res.statusCode).toBe(200);
   return res.json();
 };
+// Every stage write carries the operator's remark (mandatory since 2026-12-01);
+// replays carry one too, as the tablets' queues did, so the gates asserted here stay alone.
+const STAGE_REMARK = { remarks: 'Stage scan remark' };
 const advance = async (id: string, body: Record<string, unknown>, h = opH) =>
-  signed(`/api/filters/${id}/advance`, h, { tapeVersion: (await state(id, h)).tapeVersion, ...body });
+  signed(`/api/filters/${id}/advance`, h, { tapeVersion: (await state(id, h)).tapeVersion, ...STAGE_REMARK, ...body });
 const replay = async (id: string, op: string, body: Record<string, unknown>) =>
   app.inject({
     method: 'POST', url: `/api/filters/${id}/${op}`, headers: { ...opH, 'x-offline-replay-token': opGrant },
-    payload: { offlinePerformedAt: new Date().toISOString(), clientOpId: randomUUID(), tapeVersion: (await state(id)).tapeVersion, ...body },
+    payload: { offlinePerformedAt: new Date().toISOString(), clientOpId: randomUUID(), tapeVersion: (await state(id)).tapeVersion, ...(op.startsWith('advance') ? STAGE_REMARK : {}), ...body },
   });
 const start = async (id: string, h = opH) => {
   const res = await signed(`/api/filters/${id}/start-cycle`, h, { cleaningReasonKey: 'ROUTINE' });
@@ -606,7 +609,7 @@ describe('a FINAL gated stage with nothing after it: the approval completes the 
     const f = await fx.filter('CLWOC', ahu, FP_CLWO);
     await start(f);
     expect((await advance(f, { targetState: 'WASH_IN' })).statusCode).toBe(200);
-    const res = await signed(`/api/filters/${f}/advance-with-checklist`, opH, { targetState: 'WASH_OUT', answers: { [CLQ]: 'YES' }, tapeVersion: (await state(f)).tapeVersion });
+    const res = await signed(`/api/filters/${f}/advance-with-checklist`, opH, { targetState: 'WASH_OUT', answers: { [CLQ]: 'YES' }, tapeVersion: (await state(f)).tapeVersion, ...STAGE_REMARK });
     expect([res.statusCode, res.json().error]).toEqual([422, 'INTERLOCK_TERMINAL_STAGE']);
   });
 });

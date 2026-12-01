@@ -48,6 +48,9 @@ vi.mock('../../notifications/notification.service.js', () => ({ createNotificati
 import { userService } from '../user.service.js';
 
 const ctx = { userId: 'admin', userSub: 'sub-1', userRole: 'ADMIN', ipAddress: '127.0.0.1', userAgent: 'test', sessionId: 'sess-1' };
+// 2026-12-01: every account change carries a reason (>= 5), decisions remarks (>= 3).
+const R = "Test change reason";
+const NOTES = "Approved after identity check";
 
 describe('userService', () => {
   beforeEach(() => {
@@ -158,7 +161,7 @@ describe('userService', () => {
       const result = await userService.create({
         // Password must satisfy the active password-policy systemConfig
         // (minLength is 10 in the seeded dev DB). 'Pass@123' was 8 chars.
-        username: 'EMP001', fullName: 'Test', email: 't@t.com', role: 'OPERATOR', password: 'Test@Pass1234',
+        username: 'EMP001', fullName: 'Test', email: 't@t.com', department: 'QA', role: 'OPERATOR', password: 'Test@Pass1234',
       }, adminCtx);
 
       expect(result.username).toBe('EMP001');
@@ -168,7 +171,7 @@ describe('userService', () => {
     it('rejects invalid user ID', async () => {
       mockValidateUserId.mockResolvedValue({ valid: false, errors: ['Too short'] });
 
-      await expect(userService.create({ username: 'ab', fullName: 'T', email: 't@t.com', role: 'OP', password: 'p' }, ctx))
+      await expect(userService.create({ username: 'ab', fullName: 'T', email: 't@t.com', department: 'QA', role: 'OP', password: 'p' }, ctx))
         .rejects.toThrow('Too short');
     });
 
@@ -177,7 +180,7 @@ describe('userService', () => {
       mockUserRepo.findRole.mockResolvedValue({ name: 'ADMIN', hierarchyLevel: 5, isActive: true });
       mockUserRepo.findByUsernameOrEmail.mockResolvedValue({ username: 'dup' });
 
-      await expect(userService.create({ username: 'dup', fullName: 'T', email: 't@t.com', role: 'ADMIN', password: 'p' }, ctx))
+      await expect(userService.create({ username: 'dup', fullName: 'T', email: 't@t.com', department: 'QA', role: 'ADMIN', password: 'p' }, ctx))
         .rejects.toThrow('User ID "dup" already exists');
     });
 
@@ -186,7 +189,7 @@ describe('userService', () => {
       mockUserRepo.findRole.mockResolvedValue({ name: 'ADMIN', hierarchyLevel: 5, isActive: true });
       mockUserRepo.findByUsernameOrEmail.mockResolvedValue({ username: 'someoneelse', email: 't@t.com' });
 
-      await expect(userService.create({ username: 'newuser', fullName: 'T', email: 't@t.com', role: 'ADMIN', password: 'p' }, ctx))
+      await expect(userService.create({ username: 'newuser', fullName: 'T', email: 't@t.com', department: 'QA', role: 'ADMIN', password: 'p' }, ctx))
         .rejects.toThrow('Email already exists');
     });
 
@@ -196,7 +199,7 @@ describe('userService', () => {
       mockUserRepo.findRole.mockResolvedValueOnce({ name: 'SUPER_ADMIN', hierarchyLevel: 6, isActive: true });
       mockUserRepo.findByUsernameOrEmail.mockResolvedValue(null);
 
-      await expect(userService.create({ username: 'new', fullName: 'T', email: 't@t.com', role: 'SUPER_ADMIN', password: 'p' }, ctx))
+      await expect(userService.create({ username: 'new', fullName: 'T', email: 't@t.com', department: 'QA', role: 'SUPER_ADMIN', password: 'p' }, ctx))
         .rejects.toThrow('Cannot create');
     });
   });
@@ -204,26 +207,26 @@ describe('userService', () => {
   // ── update ──
   describe('update', () => {
     it('updates user fields', async () => {
-      mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', fullName: 'Old', email: 'old@t.com', role: 'OP', status: 'ENABLED', department: null, username: 'u1' });
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', fullName: 'Old', email: 'old@t.com', role: 'OP', status: 'ENABLED', department: 'QA', username: 'u1' });
       mockUserRepo.update.mockResolvedValue({ id: '1', fullName: 'New', email: 'old@t.com', role: 'OP', status: 'ENABLED', username: 'u1' });
 
-      const result = await userService.update('1', { fullName: 'New' }, ctx);
+      const result = await userService.update('1', { fullName: 'New' }, ctx, R);
       expect(result.fullName).toBe('New');
     });
 
     it('throws NotFoundError for missing user', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue(null);
-      await expect(userService.update('bad', {}, ctx)).rejects.toThrow('not found');
+      await expect(userService.update('bad', {}, ctx, R)).rejects.toThrow('not found');
     });
 
     it('normalizes a blank email to null (no @unique collision across no-email users)', async () => {
-      mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', fullName: 'Old', email: 'old@t.com', role: 'OP', status: 'ENABLED', department: null, username: 'u1' });
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', fullName: 'Old', email: 'old@t.com', role: 'OP', status: 'ENABLED', department: 'QA', username: 'u1' });
       mockUserRepo.update.mockResolvedValue({ id: '1', fullName: 'Old', email: null, role: 'OP', status: 'ENABLED', username: 'u1' });
 
       // The reported bug's core: an emailless user's edit form submits an empty
       // email. Update must succeed and store NULL, not '' (which would collide
       // on the @unique index across multiple no-email users).
-      await userService.update('1', { email: '' }, ctx);
+      await userService.update('1', { email: '' }, ctx, R);
       expect(mockUserRepo.update).toHaveBeenCalledWith('1', expect.objectContaining({ email: null }));
       // The blank email must NOT trigger the duplicate-email probe.
       expect(mockUserRepo.findByEmail).not.toHaveBeenCalled();
@@ -236,13 +239,13 @@ describe('userService', () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '2', username: 'u2', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' });
       mockUserRepo.delete.mockResolvedValue({});
 
-      await userService.delete('2', 'different-user', ctx);
+      await userService.delete('2', 'different-user', ctx, R);
       expect(mockUserRepo.delete).toHaveBeenCalledWith('2');
     });
 
     it('prevents self-deletion', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'me' });
-      await expect(userService.delete('me', 'me', ctx)).rejects.toThrow('own account');
+      await expect(userService.delete('me', 'me', ctx, R)).rejects.toThrow('own account');
     });
   });
 
@@ -255,18 +258,18 @@ describe('userService', () => {
       ]);
       mockUserRepo.deleteMany.mockResolvedValue({ count: 2 });
 
-      const result = await userService.bulkDelete(['1', '2'], 'admin-id', ctx);
+      const result = await userService.bulkDelete(['1', '2'], 'admin-id', ctx, R);
       expect(result.deletedCount).toBe(2);
     });
 
     it('prevents deleting SUPER_ADMIN users', async () => {
       mockUserRepo.findManyByIds.mockResolvedValue([{ id: '1', username: 'sa', role: 'SUPER_ADMIN', status: 'ENABLED' }]);
 
-      await expect(userService.bulkDelete(['1'], 'admin-id', ctx)).rejects.toThrow('SUPER_ADMIN');
+      await expect(userService.bulkDelete(['1'], 'admin-id', ctx, R)).rejects.toThrow('SUPER_ADMIN');
     });
 
     it('prevents deleting own account', async () => {
-      await expect(userService.bulkDelete(['me'], 'me', ctx)).rejects.toThrow('own account');
+      await expect(userService.bulkDelete(['me'], 'me', ctx, R)).rejects.toThrow('own account');
     });
   });
 
@@ -276,7 +279,7 @@ describe('userService', () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', status: 'DISABLED' });
       mockUserRepo.update.mockResolvedValue({});
 
-      await userService.enable('1', ctx);
+      await userService.enable('1', ctx, R);
       expect(mockUserRepo.update).toHaveBeenCalledWith('1', expect.objectContaining({ status: 'ENABLED' }));
       expect(mockCreateNotification).toHaveBeenCalled();
     });
@@ -288,7 +291,7 @@ describe('userService', () => {
       mockUserRepo.update.mockResolvedValue({});
       mockUserRepo.terminateSessions.mockResolvedValue({ count: 1 });
 
-      await userService.disable('1', ctx);
+      await userService.disable('1', ctx, R);
       expect(mockUserRepo.terminateSessions).toHaveBeenCalledWith('1', 'account_disabled');
     });
   });
@@ -301,7 +304,7 @@ describe('userService', () => {
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
       mockUserRepo.unlockUser.mockResolvedValue([]);
 
-      await userService.unlock('1', 'TempPass@1', ctx);
+      await userService.unlock('1', 'TempPass@1', ctx, R);
       expect(mockUserRepo.unlockUser).toHaveBeenCalled();
     });
 
@@ -312,7 +315,7 @@ describe('userService', () => {
       mockUserRepo.unlockUser.mockResolvedValue([]);
       mockUserRepo.terminateSessions.mockResolvedValue({ count: 2 });
 
-      await userService.unlock('1', 'TempPass@1', ctx);
+      await userService.unlock('1', 'TempPass@1', ctx, R);
       expect(mockUserRepo.terminateSessions).toHaveBeenCalledWith('1', 'account_unlocked');
     });
   });
@@ -325,8 +328,106 @@ describe('userService', () => {
       mockUserRepo.resetPassword.mockResolvedValue([]);
       mockUserRepo.terminateSessions.mockResolvedValue({ count: 1 });
 
-      await userService.resetPassword('1', 'NewPass@1', ctx);
+      await userService.resetPassword('1', 'NewPass@1', ctx, R);
       expect(mockUserRepo.terminateSessions).toHaveBeenCalledWith('1', 'password_reset');
+    });
+  });
+
+  // ── 2026-12-01: department is mandatory (create + every edit) ──
+  describe('department is mandatory', () => {
+    const user = { id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED', failedLoginAttempts: 0 };
+    beforeEach(() => { mockUserRepo.findRole.mockResolvedValue({ name: 'ANY', hierarchyLevel: 3, isActive: true }); });
+
+    it.each([[undefined], [''], ['     ']])('create refuses department %j before any lookup', async (department) => {
+      await expect(userService.create({ username: 'EMP009', fullName: 'T', department, role: 'OP', password: 'Test@Pass1234' } as any, ctx))
+        .rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_REQUIRED' });
+      expect(mockUserRepo.findRole).not.toHaveBeenCalled();
+      expect(mockUserRepo.create).not.toHaveBeenCalled();
+    });
+
+    it('create refuses a department over 50 characters (after sanitising)', async () => {
+      await expect(userService.create({ username: 'EMP009', fullName: 'T', department: 'R&D '.repeat(12), role: 'OP', password: 'Test@Pass1234' }, ctx))
+        .rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_TOO_LONG' });
+    });
+
+    it('update refuses blanking a department', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue({ ...user, department: 'QA' });
+      for (const department of ['', '   ', null]) {
+        await expect(userService.update('1', { department }, ctx, R)).rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_REQUIRED' });
+      }
+      expect(mockUserRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('a role-only edit of a user with NO department on record is refused; supplying one lets it through, stored trimmed', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue({ ...user, department: null });
+      await expect(userService.update('1', { role: 'OP' }, ctx, R))
+        .rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_REQUIRED', message: expect.stringContaining('user "u1" has none on record') });
+      expect(mockUserRepo.update).not.toHaveBeenCalled();
+      mockUserRepo.update.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' });
+      await userService.update('1', { role: 'OP', department: '  Stores  ' }, ctx, R);
+      expect(mockUserRepo.update).toHaveBeenCalledWith('1', expect.objectContaining({ department: 'Stores' }));
+    });
+
+    it('a role-only edit of a user WITH a department on record needs none in the body', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue({ ...user, department: 'QA' });
+      mockUserRepo.update.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' });
+      await userService.update('1', { role: 'OP' }, ctx, R);
+      expect(mockUserRepo.update.mock.calls[0][1]).not.toHaveProperty('department');
+    });
+  });
+
+  // ── 2026-12-01: the change reason (THE remarks rule) ──
+  describe('change reason on account changes', () => {
+    const target = { id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'DISABLED', department: 'QA', failedLoginAttempts: 0 };
+    // Caller and target at the same level: the privilege guard lets it through.
+    beforeEach(() => { mockUserRepo.findRole.mockResolvedValue({ name: 'ANY', hierarchyLevel: 3, isActive: true }); });
+
+    it.each([
+      ['enable', () => userService.enable('1', ctx, '   ')],
+      ['disable', () => userService.disable('1', ctx, 'abc')],
+      ['delete', () => userService.delete('1', 'other', ctx, '')],
+      ['bulkDelete', () => userService.bulkDelete(['1'], 'other', ctx, '    x   ')],
+      ['update', () => userService.update('1', { fullName: 'N' }, ctx, 'shrt')],
+      ['unlock', () => userService.unlock('1', 'TempPass@1', ctx, undefined as unknown as string)],
+      ['resetPassword', () => userService.resetPassword('1', 'NewPass@1', ctx, '  ab  ')],
+    ])('%s refuses a blank / short reason before touching anything', async (_name, call) => {
+      mockUserRepo.findByIdFull.mockResolvedValue(target);
+      mockUserRepo.findManyByIds.mockResolvedValue([target]);
+      await expect(call()).rejects.toMatchObject({ code: 'REMARKS_REQUIRED', statusCode: 400 });
+      expect(mockUserRepo.findByIdFull).not.toHaveBeenCalled();
+      expect(mockUserRepo.update).not.toHaveBeenCalled();
+      expect(mockAuditLog).not.toHaveBeenCalled();
+    });
+
+    it('enable writes the TRIMMED reason to the audit row', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue(target);
+      mockUserRepo.update.mockResolvedValue({});
+      await userService.enable('1', ctx, '  Returned from leave  ');
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_ENABLED', reason: 'Returned from leave' }));
+    });
+
+    it('update keeps `reason` out of the user row and puts it on USER_UPDATED', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue({ ...target, status: 'ENABLED' });
+      mockUserRepo.update.mockResolvedValue({ id: '1', username: 'u1', fullName: 'N', email: 'e', role: 'OP', status: 'ENABLED' });
+      await userService.update('1', { fullName: 'N', reason: 'smuggled' } as any, ctx, 'Name corrected per HR');
+      expect(mockUserRepo.update.mock.calls[0][1]).not.toHaveProperty('reason');
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_UPDATED', reason: 'Name corrected per HR' }));
+    });
+
+    it('processResetRequest refuses remarks under 3 characters and audits the notes on approve', async () => {
+      await expect(userService.processResetRequest('req-1', 'approve', 'NewPass@1', 'ok', ctx)).rejects.toMatchObject({ code: 'REMARKS_REQUIRED' });
+      expect(mockUserRepo.findResetRequestById).not.toHaveBeenCalled();
+
+      mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'user-1', status: 'PENDING' });
+      mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'u1', role: 'OPERATOR' });
+      mockUserRepo.findRole.mockResolvedValue({ name: 'OPERATOR', hierarchyLevel: 2, isActive: true });
+      mockHashPassword.mockResolvedValue('hash');
+      mockUserRepo.getPasswordExpiresAt.mockResolvedValue(null);
+      mockUserRepo.approveResetRequest.mockResolvedValue([]);
+      await userService.processResetRequest('req-1', 'approve', 'NewPass@1', '  Caller verified by phone  ', ctx);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'PASSWORD_RESET_REQUEST_APPROVED', reason: 'Caller verified by phone',
+      }));
     });
   });
 
@@ -339,7 +440,7 @@ describe('userService', () => {
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(null);
       mockUserRepo.approveResetRequest.mockResolvedValue([]);
 
-      const result = await userService.processResetRequest('req-1', 'approve', 'NewPass@1', undefined, ctx);
+      const result = await userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, ctx);
       expect(result.message).toContain('approved');
     });
 
@@ -355,7 +456,7 @@ describe('userService', () => {
     it('throws for already processed request', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', status: 'APPROVED' });
 
-      await expect(userService.processResetRequest('req-1', 'approve', 'pass', undefined, ctx))
+      await expect(userService.processResetRequest('req-1', 'approve', 'pass', NOTES, ctx))
         .rejects.toThrow('already been processed');
     });
   });
@@ -379,25 +480,25 @@ describe('userService', () => {
 
     it('ADMIN cannot resetPassword a SUPER_ADMIN', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'sa', username: 'superadmin', fullName: 'SA', role: 'SUPER_ADMIN', status: 'ENABLED' });
-      await expect(userService.resetPassword('sa', 'NewPass@1', adminCtx)).rejects.toThrow(/higher than yours/);
+      await expect(userService.resetPassword('sa', 'NewPass@1', adminCtx, R)).rejects.toThrow(/higher than yours/);
       expect(mockUserRepo.resetPassword).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot unlock a SUPER_ADMIN', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'sa', username: 'superadmin', fullName: 'SA', role: 'SUPER_ADMIN', status: 'LOCKED', failedLoginAttempts: 5 });
-      await expect(userService.unlock('sa', 'NewPass@1', adminCtx)).rejects.toThrow(/higher than yours/);
+      await expect(userService.unlock('sa', 'NewPass@1', adminCtx, R)).rejects.toThrow(/higher than yours/);
       expect(mockUserRepo.unlockUser).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot disable a SUPER_ADMIN', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'sa', username: 'superadmin', fullName: 'SA', role: 'SUPER_ADMIN', status: 'ENABLED' });
-      await expect(userService.disable('sa', adminCtx)).rejects.toThrow(/higher than yours/);
+      await expect(userService.disable('sa', adminCtx, R)).rejects.toThrow(/higher than yours/);
       expect(mockUserRepo.update).not.toHaveBeenCalled();
     });
 
     it('ADMIN CAN resetPassword a lower-level user', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'op', username: 'op1', fullName: 'Op', role: 'OPERATOR', status: 'ENABLED' });
-      await userService.resetPassword('op', 'NewPass@1', adminCtx);
+      await userService.resetPassword('op', 'NewPass@1', adminCtx, R);
       expect(mockUserRepo.resetPassword).toHaveBeenCalled();
     });
 
@@ -408,14 +509,14 @@ describe('userService', () => {
     it('ADMIN cannot approve a reset request for a SUPER_ADMIN', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'sa', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'sa', username: 'superadmin', role: 'SUPER_ADMIN' });
-      await expect(userService.processResetRequest('req-1', 'approve', 'NewPass@1', undefined, adminCtx)).rejects.toThrow(/higher than yours/);
+      await expect(userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, adminCtx)).rejects.toThrow(/higher than yours/);
       expect(mockUserRepo.approveResetRequest).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot reject a reset request for a SUPER_ADMIN', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'sa', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'sa', username: 'superadmin', role: 'SUPER_ADMIN' });
-      await expect(userService.processResetRequest('req-1', 'reject', undefined, 'no', adminCtx)).rejects.toThrow(/higher than yours/);
+      await expect(userService.processResetRequest('req-1', 'reject', undefined, 'not allowed', adminCtx)).rejects.toThrow(/higher than yours/);
       expect(mockUserRepo.rejectResetRequest).not.toHaveBeenCalled();
     });
 
@@ -423,7 +524,7 @@ describe('userService', () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'op', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'op', username: 'op1', role: 'OPERATOR' });
       mockUserRepo.approveResetRequest.mockResolvedValue([]);
-      await userService.processResetRequest('req-1', 'approve', 'NewPass@1', undefined, adminCtx);
+      await userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, adminCtx);
       expect(mockUserRepo.approveResetRequest).toHaveBeenCalled();
     });
   });
@@ -450,20 +551,20 @@ describe('userService', () => {
 
     it('unlock rejects a password that violates the policy', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OPERATOR', status: 'LOCKED', failedLoginAttempts: 5 });
-      await expect(userService.unlock('1', WEAK, ctx)).rejects.toThrow(/uppercase letter/);
+      await expect(userService.unlock('1', WEAK, ctx, R)).rejects.toThrow(/uppercase letter/);
       expect(mockUserRepo.unlockUser).not.toHaveBeenCalled();
     });
 
     it('resetPassword rejects a password that violates the policy', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OPERATOR', status: 'ENABLED' });
-      await expect(userService.resetPassword('1', WEAK, ctx)).rejects.toThrow(/uppercase letter/);
+      await expect(userService.resetPassword('1', WEAK, ctx, R)).rejects.toThrow(/uppercase letter/);
       expect(mockUserRepo.resetPassword).not.toHaveBeenCalled();
     });
 
     it('processResetRequest approve rejects a password that violates the policy', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'user-1', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'u1', role: 'OPERATOR' });
-      await expect(userService.processResetRequest('req-1', 'approve', WEAK, undefined, ctx))
+      await expect(userService.processResetRequest('req-1', 'approve', WEAK, NOTES, ctx))
         .rejects.toThrow(/uppercase letter/);
       expect(mockUserRepo.approveResetRequest).not.toHaveBeenCalled();
     });
@@ -472,13 +573,13 @@ describe('userService', () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'emp001', fullName: 'F', role: 'OPERATOR', status: 'ENABLED' });
       // Policy-complex but built around the username — the check the bare
       // minLength floor could never make.
-      await expect(userService.resetPassword('1', 'Emp001@2026', ctx)).rejects.toThrow(/cannot contain User ID/);
+      await expect(userService.resetPassword('1', 'Emp001@2026', ctx, R)).rejects.toThrow(/cannot contain User ID/);
       expect(mockUserRepo.resetPassword).not.toHaveBeenCalled();
     });
 
     it('still accepts a policy-compliant password', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OPERATOR', status: 'ENABLED' });
-      await userService.resetPassword('1', 'NewPass@1', ctx);
+      await userService.resetPassword('1', 'NewPass@1', ctx, R);
       expect(mockUserRepo.resetPassword).toHaveBeenCalled();
     });
   });

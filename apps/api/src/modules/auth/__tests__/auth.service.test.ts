@@ -62,7 +62,7 @@ import { authService } from '../auth.service.js';
 function makeUser(overrides: Record<string, unknown> = {}) {
   return {
     id: 'user-1', username: 'admin', fullName: 'Admin User',
-    email: 'admin@test.com', role: 'ADMIN', status: 'ENABLED',
+    email: 'admin@test.com', department: 'QA', role: 'ADMIN', status: 'ENABLED',
     passwordHash: '$2b$12$hash', failedLoginAttempts: 0,
     forcePasswordChange: false, isTemporaryPassword: false,
     lockoutUntil: null, lockedAt: null,

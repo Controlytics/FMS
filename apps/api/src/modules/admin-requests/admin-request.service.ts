@@ -1,13 +1,44 @@
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { stripHtml } from '../../lib/sanitize.js';
-import { NotFoundError, ValidationError } from '../../lib/errors.js';
+import { AppError, NotFoundError, ValidationError } from '../../lib/errors.js';
 import { userService, assertCanManageTarget } from '../users/user.service.js';
 import { userRepository } from '../users/user.repository.js';
-import { updateUserSchema, generatePassword } from '@digilog/shared';
+import { updateUserSchema, generatePassword, isDepartmentValid, DEPARTMENT_MAX } from '@digilog/shared';
 import type { PasswordGeneratorPolicy } from '@digilog/shared';
 import { authRepository } from '../auth/auth.repository.js';
 import type { RequestContext } from '../../types/context.js';
+import { requireRemark } from '../../lib/remarks.js';
+
+/**
+ * Operator 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): the requester's
+ * remarks and the approver's remarks are both mandatory (THE remarks rule,
+ * >= 3 characters after trimming), capped at the column's 500. The routes check
+ * them before anything else (and before the signature); create() / process()
+ * check again for any other caller.
+ */
+export const ADMIN_REQUEST_REMARKS_MAX = 500;
+export function requireRequesterRemarks(value: unknown): string {
+  return requireRemark(value, { kind: 'remark', max: ADMIN_REQUEST_REMARKS_MAX });
+}
+export function requireAdminRemarks(value: unknown): string {
+  return requireRemark(value, { kind: 'remark', max: ADMIN_REQUEST_REMARKS_MAX });
+}
+
+/**
+ * Department is mandatory for every user account (operator 2026-12-01), so a
+ * new-account request must carry one — refused at SUBMIT, not discovered at
+ * approval. Same rule as the shared `departmentSchema` (trimmed, 1–50).
+ */
+export function requireRequestDepartment(value: unknown): string {
+  if (!isDepartmentValid(value)) {
+    const tooLong = typeof value === 'string' && value.trim().length > DEPARTMENT_MAX;
+    throw new AppError(400, tooLong ? 'DEPARTMENT_TOO_LONG' : 'DEPARTMENT_REQUIRED', tooLong
+      ? `Department must be ${DEPARTMENT_MAX} characters or fewer.`
+      : 'Department is required for a new-account request.');
+  }
+  return (value as string).trim();
+}
 
 
 /**
@@ -132,6 +163,9 @@ export const adminRequestService = {
     requestData: Record<string, unknown>;
     remarks?: string;
   }) {
+    // 2026-12-01: mandatory on the server too (only the page asked before). The
+    // stored and audited text is the trimmed, HTML-stripped remark.
+    const remarks = requireRequesterRemarks(typeof data.remarks === 'string' ? stripHtml(data.remarks) : data.remarks);
     // Audit 2026-09-04 (Low #3): the public user-lookup now returns a MASKED name,
     // which the form echoes back as requesterName. When the employee ID matches a
     // user, the record carries that user's real name from the users table, not
@@ -144,6 +178,11 @@ export const adminRequestService = {
     if (data.requestType === 'MODIFY_USER') {
       data = { ...data, requestData: await validateRoleChangeRequest(data.requestData ?? {}) };
     }
+    if (data.requestType === 'CREATE_USER') {
+      // 2026-12-01: a new account needs a department; stored trimmed and HTML-stripped.
+      const department = requireRequestDepartment((data.requestData ?? {}).department);
+      data = { ...data, requestData: { ...(data.requestData ?? {}), department: requireRequestDepartment(stripHtml(department)) } };
+    }
     const request = await prisma.adminRequest.create({
       data: {
         requestType: data.requestType,
@@ -151,7 +190,7 @@ export const adminRequestService = {
         requesterEmployeeId: data.requesterEmployeeId ? stripHtml(data.requesterEmployeeId) : null,
         requesterEmail: data.requesterEmail ?? null,
         requestData: data.requestData as any,
-        remarks: data.remarks ? stripHtml(data.remarks) : null,
+        remarks,
         status: 'PENDING',
       },
     });
@@ -184,8 +223,11 @@ export const adminRequestService = {
         requesterEmployeeId: request.requesterEmployeeId,
         requesterRole,
         ...subjectFields(request.requestType, data.requestData ?? {}),
+        remarks,
       },
-      reason: `${formatRequestType(request.requestType)} request for ${subject}, submitted by ${requesterLabel}`,
+      // 2026-12-01 (contract rule 2): the requester's typed remarks first, verbatim,
+      // then the system sentence this column carried before.
+      reason: `${remarks} — ${formatRequestType(request.requestType)} request for ${subject}, submitted by ${requesterLabel}`,
       signatureMeaning: `Admin request (${formatRequestType(request.requestType)}) for ${subject}, submitted by ${requesterLabel}`,
     });
 
@@ -235,15 +277,25 @@ export const adminRequestService = {
       const { user, parsed } = await checkModifyUser((request.requestData ?? {}) as Record<string, any>);
       await userService.assertCanUpdate(user.id, { ...parsed }, ctx);
     }
+    // 2026-12-01: a new-account request submitted before department became
+    // mandatory cannot be approved (userService.create would refuse it AFTER the
+    // claim). Refused here, before the signature; the approver rejects it and the
+    // requester sends a new one with the department.
+    if (action === 'approve' && request.requestType === 'CREATE_USER'
+      && !isDepartmentValid(((request.requestData ?? {}) as Record<string, unknown>).department)) {
+      throw new AppError(400, 'DEPARTMENT_REQUIRED',
+        'This new-account request has no department, which is now required. Reject it and ask for a new request with the department.');
+    }
     return request;
   },
 
   async process(
     id: string,
     action: 'approve' | 'reject',
-    adminRemarks: string,
+    adminRemarksIn: string,
     ctx: RequestContext,
   ) {
+    const adminRemarks = requireAdminRemarks(adminRemarksIn);
     const request = await adminRequestService.assertCanProcess(id, action, ctx);
 
     const newStatus = action === 'approve' ? 'APPROVED' : 'REJECTED';
@@ -274,7 +326,7 @@ export const adminRequestService = {
     let actionOutcome: ActionOutcome = {};
     if (action === 'approve') {
       try {
-        actionOutcome = await executeApproval(request, ctx);
+        actionOutcome = await executeApproval(request, ctx, adminRemarks);
       } catch (err) {
         // Hand the request back so the admin can retry — the original
         // "if it fails, leave it PENDING" intent. Scoped to our own claim, so a
@@ -326,7 +378,9 @@ export const adminRequestService = {
       // the signature meaning read literally "... approved by admin", the word
       // "admin", on a 21 CFR Part 11 electronic signature. The meaning of a
       // signature has to say who signed it and what for.
-      reason: `${formatRequestType(request.requestType)} request for ${subject} ${newStatus.toLowerCase()} by ${ctx.userId} — ${adminRemarks}`
+      // 2026-12-01 (contract rule 2): the approver's typed remarks first, verbatim,
+      // then the system sentence (it used to lead and end with the remarks).
+      reason: `${adminRemarks} — ${formatRequestType(request.requestType)} request for ${subject} ${newStatus.toLowerCase()} by ${ctx.userId}`
         + (actionOutcome.message ? ` (${actionOutcome.message})` : ''),
       signatureMeaning: `Admin request (${formatRequestType(request.requestType)}) for ${subject}, `
         + `${newStatus.toLowerCase()} by ${ctx.userId} (${ctx.userRole})`
@@ -370,8 +424,15 @@ async function checkModifyUser(data: Record<string, any>) {
 async function executeApproval(
   request: { id: string; requestType: string; requestData: unknown; requesterName: string; requesterEmail: string | null },
   ctx: RequestContext,
+  adminRemarks: string,
 ): Promise<ActionOutcome> {
   const data = (request.requestData ?? {}) as Record<string, any>;
+  // The account change an approval makes is audited on its own row (USER_UPDATED,
+  // ACCOUNT_UNLOCKED, …), which needs a reason like any other account change
+  // (2026-12-01). The approver's remarks come first, verbatim (contract rule 2),
+  // then the request it came from, so the row reads as the consequence of that
+  // decision. The suffix also keeps it over the 5-character minimum.
+  const why = `${adminRemarks} — Approved admin request (${formatRequestType(request.requestType)}) ${request.id}`;
   switch (request.requestType) {
     case 'CREATE_USER': {
       // Email is optional (no longer mandatory on the contact-admin form).
@@ -435,7 +496,7 @@ async function executeApproval(
         };
       }
       const temporaryPassword = await generateTempPassword();
-      await userService.unlock(user.id, temporaryPassword, ctx);
+      await userService.unlock(user.id, temporaryPassword, ctx, why);
       return { username: targetUsername, temporaryPassword, actionTaken: true, message: `Account "${targetUsername}" unlocked.` };
     }
 
@@ -455,7 +516,7 @@ async function executeApproval(
           message: `No action taken — account "${targetUsername}" is locked, not disabled. Submit an Unlock Account request to restore access.`,
         };
       }
-      await userService.enable(user.id, ctx);
+      await userService.enable(user.id, ctx, why);
       return { username: targetUsername, actionTaken: true, message: `Account "${targetUsername}" enabled (was ${user.status}).` };
     }
 
@@ -467,7 +528,7 @@ async function executeApproval(
           message: `No action taken — account "${targetUsername}" is already disabled.`,
         };
       }
-      await userService.disable(user.id, ctx);
+      await userService.disable(user.id, ctx, why);
       return { username: targetUsername, actionTaken: true, message: `Account "${targetUsername}" disabled (was ${user.status}).` };
     }
 
@@ -477,13 +538,13 @@ async function executeApproval(
       const user = await userRepository.findByUsername(targetUsername);
       if (!user) throw new NotFoundError(`User "${targetUsername}" not found`);
       const temporaryPassword = await generateTempPassword();
-      await userService.resetPassword(user.id, temporaryPassword, ctx);
+      await userService.resetPassword(user.id, temporaryPassword, ctx, why);
       return { username: targetUsername, temporaryPassword, message: `Password reset for "${targetUsername}".` };
     }
 
     case 'MODIFY_USER': {
       const { user, parsed, targetUsername, field } = await checkModifyUser(data);
-      await userService.update(user.id, parsed, ctx);
+      await userService.update(user.id, parsed, ctx, why);
       return { username: targetUsername, message: `User "${targetUsername}" updated (${field}).` };
     }
 

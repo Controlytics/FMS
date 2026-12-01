@@ -58,19 +58,23 @@ async function xlsx(rows: unknown[][], opts: { headers?: string[]; sheets?: stri
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-function multipart(file: Buffer | null, fileName = 'sched.xlsx') {
+// The upload's reason (required for POST / since 2026-12-01; the dry run ignores it).
+const UPLOAD_REASON = 'quarterly replacement plan';
+/** `reason: null` sends no reason field; the field goes AFTER the file (any order is read). */
+function multipart(file: Buffer | null, fileName = 'sched.xlsx', reason: string | null = UPLOAD_REASON) {
   const B = '----cvoreplupload';
   const parts: Buffer[] = [Buffer.from(`--${B}\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n`)];
   if (file) {
     parts.push(Buffer.from(`--${B}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n`));
     parts.push(file, Buffer.from('\r\n'));
   }
+  if (reason !== null) parts.push(Buffer.from(`--${B}\r\nContent-Disposition: form-data; name="reason"\r\n\r\n${reason}\r\n`));
   parts.push(Buffer.from(`--${B}--\r\n`));
   return { payload: Buffer.concat(parts), contentType: `multipart/form-data; boundary=${B}` };
 }
 
-async function send(path: '/validate' | '', token: string, file: Buffer | null, opts: { pw?: string; fileName?: string } = {}) {
-  const { payload, contentType } = multipart(file, opts.fileName);
+async function send(path: '/validate' | '', token: string, file: Buffer | null, opts: { pw?: string; fileName?: string; reason?: string | null } = {}) {
+  const { payload, contentType } = multipart(file, opts.fileName, opts.reason === undefined ? UPLOAD_REASON : opts.reason);
   return app.inject({
     method: 'POST', url: `/api/replacement-schedules${path}`, payload,
     headers: { 'content-type': contentType, authorization: `Bearer ${token}`, ...(opts.pw ? { 'x-reauth-password': opts.pw } : {}) },
@@ -334,6 +338,22 @@ describe('POST / — create (all-or-nothing, workflow, re-auth, audit, QNN)', ()
     expect(res.json().error).toBe('VALIDATION');
   });
 
+  // 2026-12-01 (remarks mandatory, D2): the upload says why. Checked after the
+  // file's own checks and BEFORE the signature, so a refused one costs no password.
+  it('a missing / blank / short reason is refused before the signature; nothing is created', async () => {
+    const buf = await xlsx([[1, AHU, '5', '300x300x50', 1, FUTURE]]);
+    for (const reason of [null, '', '     ', ' ab ', 'r'.repeat(2001)]) {
+      const since = new Date();
+      const res = await send('', tok.up, buf, { fileName: `cvo-${S}-noreason.xlsx`, pw: PW, reason });
+      expect(res.statusCode, String(reason)).toBe(400);
+      expect(res.json().error).toBe(reason && reason.length > 2000 ? 'REMARKS_TOO_LONG' : 'REMARKS_REQUIRED');
+      expect(await prisma.auditTrail.count({ where: { userId: U.up, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(0);
+    }
+    expect((await mySchedules()).filter((s) => s.fileName === `cvo-${S}-noreason.xlsx`)).toHaveLength(0);
+    // The dry run asks for none: it writes nothing.
+    expect((await send('/validate', tok.up, buf, { reason: null })).statusCode).toBe(200);
+  });
+
   it('the uploader role must re-authenticate; without the password nothing is created', async () => {
     const buf = await xlsx([[1, AHU, '5', '300x300x50', 1, FUTURE]]);
     const res = await send('', tok.up, buf, { fileName: `cvo-${S}-noreauth.xlsx` });
@@ -367,7 +387,8 @@ describe('POST / — create (all-or-nothing, workflow, re-auth, audit, QNN)', ()
       fileName: `cvo-${S}-wf.xlsx`, entries: 2,
       ahus: [`AHU: ${AHU} · Size: 610x610x150 · Micron: 10µ · Qty: 3`, `AHU: ${AHU} · Size: 300x300x50 · Micron: 5µ · Qty: 1`],
     });
-    expect(audit!.reason).toBe('Uploaded replacement schedule with 2 entries');
+    // The typed reason first, then the system sentence (2026-12-01).
+    expect(audit!.reason).toBe(`${UPLOAD_REASON} — Uploaded replacement schedule with 2 entries`);
     const sig = await prisma.auditTrail.findFirst({ where: { action: 'REAUTH_SUCCESS', userId: U.up }, orderBy: { chainPosition: 'desc' } });
     expect((audit as any).signatureAuditId).toBe(sig!.id);
 
@@ -412,7 +433,7 @@ describe('POST / — create (all-or-nothing, workflow, re-auth, audit, QNN)', ()
       expect(e!.windowStart.toISOString().slice(0, 10)).toBe(FUTURE);
       expect(e!.windowEnd.toISOString().slice(0, 10)).toBe(FUTURE);
       const audit = await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_UPLOADED', targetId: res.json().scheduleId } });
-      expect(audit!.reason).toBe('Uploaded replacement schedule with 1 entry');
+      expect(audit!.reason).toBe(`${UPLOAD_REASON} — Uploaded replacement schedule with 1 entry`);
       const qnn = await prisma.qualityNotification.findFirst({ where: { scheduleId: res.json().scheduleId } });
       expect(qnn!.message).toBe('Replacement schedule uploaded with 1 row. Approved at once (Super Admin).');
     } finally {
@@ -444,6 +465,8 @@ describe('GET / and GET /export.xlsx', () => {
     const ws = wb.getWorksheet('Replacement Schedule')!;
     // Qty is the row's Qty today, the uploaded one beside it (2026-10-26).
     expect([5, 6, 7, 12].map((c) => ws.getRow(1).getCell(c).value)).toEqual(['Qty', 'Uploaded Qty', 'Replaced', 'Status']);
+    // Separate remark columns (2026-12-01): review, approval, rejection, execution.
+    expect([20, 21, 22, 23].map((c) => ws.getRow(1).getCell(c).value)).toEqual(['Review Remarks', 'Approval Remarks', 'Rejection Remarks', 'Execution Remarks']);
     const rows: any[] = [];
     ws.eachRow((r, n) => { if (n > 1 && r.getCell(2).value === AHU) rows.push(r); });
     expect(rows.length).toBeGreaterThanOrEqual(3);

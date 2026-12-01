@@ -13,6 +13,7 @@ import { StageApprovalDetailsCard } from '@/components/stage-approval-details';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
 import { SuperAdminCycleEditDialog } from '@/components/super-admin-cycle-edit';
 import { PageHeader } from '@/components/ui/page-header';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 const APPROVAL_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'SUPERSEDED'];
 /** Sentinel for the decided-by picker: "" means keep, this means clear. */
@@ -167,8 +168,9 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
   const submit = () => {
     if (!dlg) return;
     const { item, action } = dlg;
-    // An approval says why too, not only a rejection (D03-13, 2026-10-22).
-    if (remarks.trim().length < 3) { toast.error('Remarks required', 'Add at least 3 characters.'); return; }
+    // An approval says why too, not only a rejection (D03-13, 2026-10-22). The
+    // button waits for it (2026-12-01: no toast-only check); this is the backstop.
+    if (!isRemarkValid(remarks)) return;
     const url = `/api/stage-approvals/${item.id}/${action}`;
     const body: Record<string, unknown> = { remarks: remarks.trim() };
     const reauthAction = action === 'approve' ? 'APPROVE_CLEANING_STAGE' : 'REJECT_CLEANING_STAGE';
@@ -195,7 +197,7 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
     if (ids.length === 0) { setBulkDlg(null); return; }
     // Backend caps the batch at 200 — give a clear message instead of a raw 400.
     if (ids.length > 200) { toast.error('Too many selected', 'Approve/reject at most 200 at a time.'); return; }
-    if (remarks.trim().length < 3) { toast.error('Remarks required', 'Add at least 3 characters.'); return; }
+    if (!isRemarkValid(remarks)) return; // the button waits for it (2026-12-01)
     const cleanRemarks = remarks.trim();
     const reauthAction = action === 'approve' ? 'APPROVE_CLEANING_STAGE' : 'REJECT_CLEANING_STAGE';
 
@@ -270,7 +272,10 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
         <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full border ${STATUS_CHIP[r.status] ?? 'bg-slate-100 text-slate-500 border-slate-200'}`}>
           {inQueue ? 'Verify now' : (STATUS_LABEL[r.status] ?? r.status)}
         </span>
-        {r.status === 'REJECTED' && r.decisionRemarks && <div className="text-[11px] text-rose-500 mt-1">{r.decisionRemarks}</div>}
+        {/* The decision's remarks on APPROVED rows too (2026-12-01), not only rejected ones. */}
+        {(r.status === 'REJECTED' || r.status === 'APPROVED') && r.decisionRemarks && (
+          <div className={`text-[11px] mt-1 break-words ${r.status === 'REJECTED' ? 'text-rose-500' : 'text-slate-500'}`} data-testid="stage-decision-remarks">{r.decisionRemarks}</div>
+        )}
       </div>
       <div className="flex items-center gap-2 justify-end">
         <button onClick={() => toggleExpanded(r.id)} aria-expanded={expanded.has(r.id)}
@@ -302,6 +307,7 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
     {expanded.has(r.id) && (
       <div className="px-4 pb-4 pt-1 bg-slate-50/40">
         <StageApprovalDetailsCard stageKey={r.stageKey} details={r.stageDetails}
+          decision={{ status: r.status, decidedByName: r.decidedByName, decidedAt: r.decidedAt, decisionRemarks: r.decisionRemarks }}
           onEdit={isSuperAdmin ? () => { if (cycleEditLoading !== r.id) void openCycleEdit(r); } : undefined} />
       </div>
     )}
@@ -412,16 +418,13 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
                   Rejecting sends this filter back to <b>{prettyStage(dlg.item.rejectToStateKey)}</b> for re-cleaning.
                 </p>
               )}
-              <div>
-                <label htmlFor="stage-decision-remarks" className="text-xs font-semibold text-slate-500">Remarks <span className="text-rose-500">*</span></label>
-                <textarea id="stage-decision-remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={3}
-                  className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 focus:outline-none focus:ring-3 focus:ring-brand-600/15"
-                  placeholder={dlg.action === 'reject' ? 'Reason for rejection (required)' : 'What was checked (required)'} />
-              </div>
+              <RemarksField value={remarks} onChange={setRemarks} label="Remarks" rows={3} danger={dlg.action === 'reject'}
+                placeholder={dlg.action === 'reject' ? 'Reason for rejection (required)' : 'What was checked (required)'}
+                testId="stage-decision-remarks" className="" />
             </div>
             <div className="px-6 py-4 bg-slate-50 rounded-b-2xl flex justify-end gap-2 shrink-0">
               <button onClick={() => setDlg(null)} disabled={busy} className="px-4 py-2 rounded-lg text-sm font-semibold [@media(pointer:coarse)]:min-h-11 text-slate-600 hover:bg-slate-100">Cancel</button>
-              <button onClick={submit} disabled={busy}
+              <button onClick={submit} disabled={busy || !isRemarkValid(remarks)}
                 className={`px-4 py-2 rounded-lg text-sm font-semibold [@media(pointer:coarse)]:min-h-11 text-white disabled:opacity-50 ${dlg.action === 'reject' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
                 {busy ? 'Working…' : (dlg.action === 'reject' ? 'Reject' : 'Approve')}
               </button>
@@ -453,16 +456,13 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
                   Each filter is sent back to its prior cleaning stage (Wash Out → Wash In, Dry Out → Dry In) for re-cleaning. The same reason applies to all selected filters.
                 </p>
               )}
-              <div>
-                <label htmlFor="stage-bulk-remarks" className="text-xs font-semibold text-slate-500">Remarks <span className="text-rose-500">*</span></label>
-                <textarea id="stage-bulk-remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={3}
-                  className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 focus:outline-none focus:ring-3 focus:ring-brand-600/15"
-                  placeholder={bulkDlg === 'reject' ? 'Reason for rejection (required, applies to all)' : 'What was checked (required, applies to all)'} />
-              </div>
+              <RemarksField value={remarks} onChange={setRemarks} label="Remarks" rows={3} danger={bulkDlg === 'reject'}
+                placeholder={bulkDlg === 'reject' ? 'Reason for rejection (required, applies to all)' : 'What was checked (required, applies to all)'}
+                testId="stage-bulk-remarks" className="" />
             </div>
             <div className="px-6 py-4 bg-slate-50 rounded-b-2xl flex justify-end gap-2">
               <button onClick={() => setBulkDlg(null)} disabled={busy} className="px-4 py-2 rounded-lg text-sm font-semibold [@media(pointer:coarse)]:min-h-11 text-slate-600 hover:bg-slate-100">Cancel</button>
-              <button onClick={submitBulk} disabled={busy}
+              <button onClick={submitBulk} disabled={busy || !isRemarkValid(remarks)}
                 className={`px-4 py-2 rounded-lg text-sm font-semibold [@media(pointer:coarse)]:min-h-11 text-white disabled:opacity-50 ${bulkDlg === 'reject' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
                 {busy ? 'Working…' : (bulkDlg === 'reject' ? `Reject ${bulkCount}` : `Approve ${bulkCount}`)}
               </button>

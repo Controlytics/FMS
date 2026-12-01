@@ -3,7 +3,26 @@ import { ChecklistProfileService } from './checklist-profile.service.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+import { reasonFromRequest } from '../../lib/change-reason.js';
 import { ChecklistQuestionType } from '@prisma/client';
+
+/**
+ * 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md, Phase 4): every change to a
+ * checklist profile — create, edit / enable / disable, delete, and each question
+ * add / edit / delete — carries a typed reason (change reason, >= 5 after
+ * trimming). Checked before the re-auth gate (D03-09); recorded on the audit row
+ * and in the version's change notes.
+ *
+ * NOT required on PUT /:id/reorder: the page sends one request per up/down
+ * click, so a reason box per click would be asked many times for one
+ * rearrangement. It is accepted (and recorded) when sent. Reported to the
+ * operator instead of guessed (brief item 6).
+ */
+const REASON_PROP = { reason: remarkSchemaProp('Why the checklist is changed (at least 5 characters). Recorded on the audit row.') };
+const requireChecklistReason = (value: unknown): string => requireRemark(value, { kind: 'changeReason' });
+const bodyReason = (body: unknown): unknown => (body as { reason?: unknown } | null | undefined)?.reason;
+const REASON_QUERY = { type: 'object', properties: { ...REASON_PROP } } as const;
 
 // An unknown question type reached Prisma unvalidated (generic 400 + an
 // error-level "input reached the database unvalidated" log line). The allowed
@@ -37,80 +56,89 @@ export default async function checklistProfileRoutes(app: FastifyInstance) {
 
   app.post('/', {
     preHandler: [app.requirePermission('CHECKLIST_CREATE')],
-    schema: { tags: ['Checklist Profiles'], body: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, description: { type: 'string' } } }, response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses } },
+    schema: { tags: ['Checklist Profiles'], body: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, description: { type: 'string' }, ...REASON_PROP } }, response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses } },
   }, async (req, reply) => {
+    const reason = requireChecklistReason(bodyReason(req.body));
     const { ok } = await enforceReauth('CREATE_CHECKLIST_PROFILE', req, reply);
     if (!ok) return;
-    const r = await service.create(buildContext(req), req.body);
+    const r = await service.create(buildContext(req), req.body, reason);
     return reply.code(201).send(r);
   });
 
   app.put('/:id', {
     preHandler: [app.requirePermission('CHECKLIST_EDIT')],
-    schema: { tags: ['Checklist Profiles'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', properties: { name: { type: 'string' }, description: { type: 'string' }, isActive: { type: 'boolean' } } }, response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses } },
+    schema: { tags: ['Checklist Profiles'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', properties: { name: { type: 'string' }, description: { type: 'string' }, isActive: { type: 'boolean' }, ...REASON_PROP } }, response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses } },
   }, async (req, reply) => {
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireChecklistReason(bodyReason(req.body));
     await service.assertCanUpdate((req.params as any).id, req.body);
     const { ok } = await enforceReauth('UPDATE_CHECKLIST_PROFILE', req, reply);
     if (!ok) return;
-    return service.update(buildContext(req), (req.params as any).id, req.body);
+    return service.update(buildContext(req), (req.params as any).id, req.body, reason);
   });
 
   app.delete('/:id', {
     preHandler: [app.requirePermission('CHECKLIST_DELETE')],
-    schema: { tags: ['Checklist Profiles'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses } },
+    schema: { tags: ['Checklist Profiles'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, querystring: REASON_QUERY, response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses } },
   }, async (req, reply) => {
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireChecklistReason(reasonFromRequest(req));
     await service.assertCanDelete(buildContext(req), (req.params as any).id);
     const { ok } = await enforceReauth('DELETE_CHECKLIST_PROFILE', req, reply);
     if (!ok) return;
-    return service.delete(buildContext(req), (req.params as any).id);
+    return service.delete(buildContext(req), (req.params as any).id, reason);
   });
 
   // Questions
   app.post('/:id/questions', {
     preHandler: [app.requirePermission('CHECKLIST_CREATE')],
-    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', required: ['question'], properties: { question: { type: 'string' }, questionType: { type: 'string', enum: QUESTION_TYPES }, required: { type: 'boolean' }, section: { type: 'string' }, description: { type: 'string' }, options: { type: 'array' }, validation: { type: 'object' }, sortOrder: { type: 'integer' } } }, response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses } },
+    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', required: ['question'], properties: { question: { type: 'string' }, questionType: { type: 'string', enum: QUESTION_TYPES }, required: { type: 'boolean' }, section: { type: 'string' }, description: { type: 'string' }, options: { type: 'array' }, validation: { type: 'object' }, sortOrder: { type: 'integer' }, ...REASON_PROP } }, response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses } },
   }, async (req, reply) => {
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireChecklistReason(bodyReason(req.body));
     await service.assertProfileExists((req.params as any).id);
     const { ok } = await enforceReauth('CREATE_CHECKLIST_PROFILE', req, reply);
     if (!ok) return;
-    const r = await service.addQuestion(buildContext(req), (req.params as any).id, req.body);
+    const r = await service.addQuestion(buildContext(req), (req.params as any).id, req.body, reason);
     return reply.code(201).send(r);
   });
 
   app.put('/:id/questions/:questionId', {
     preHandler: [app.requirePermission('CHECKLIST_EDIT')],
-    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id', 'questionId'], properties: { id: { type: 'string', format: 'uuid' }, questionId: { type: 'string', format: 'uuid' } } }, body: { type: 'object', properties: { question: { type: 'string' }, questionType: { type: 'string', enum: QUESTION_TYPES }, required: { type: 'boolean' }, section: { type: 'string' }, description: { type: 'string' }, options: { type: 'array' }, validation: { type: 'object' }, sortOrder: { type: 'integer' } } }, response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses } },
+    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id', 'questionId'], properties: { id: { type: 'string', format: 'uuid' }, questionId: { type: 'string', format: 'uuid' } } }, body: { type: 'object', properties: { question: { type: 'string' }, questionType: { type: 'string', enum: QUESTION_TYPES }, required: { type: 'boolean' }, section: { type: 'string' }, description: { type: 'string' }, options: { type: 'array' }, validation: { type: 'object' }, sortOrder: { type: 'integer' }, ...REASON_PROP } }, response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses } },
   }, async (req, reply) => {
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireChecklistReason(bodyReason(req.body));
     await service.assertQuestionExists((req.params as any).id, (req.params as any).questionId);
     const { ok } = await enforceReauth('UPDATE_CHECKLIST_PROFILE', req, reply);
     if (!ok) return;
-    return service.updateQuestion(buildContext(req), (req.params as any).id, (req.params as any).questionId, req.body);
+    return service.updateQuestion(buildContext(req), (req.params as any).id, (req.params as any).questionId, req.body, reason);
   });
 
   app.delete('/:id/questions/:questionId', {
     preHandler: [app.requirePermission('CHECKLIST_DELETE')],
-    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id', 'questionId'], properties: { id: { type: 'string', format: 'uuid' }, questionId: { type: 'string', format: 'uuid' } } }, response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses } },
+    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id', 'questionId'], properties: { id: { type: 'string', format: 'uuid' }, questionId: { type: 'string', format: 'uuid' } } }, querystring: REASON_QUERY, response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses } },
   }, async (req, reply) => {
     // D03-09 / F-42: refusals BEFORE the signature.
+    const reason = requireChecklistReason(reasonFromRequest(req));
     await service.assertQuestionExists((req.params as any).id, (req.params as any).questionId);
     const { ok } = await enforceReauth('DELETE_CHECKLIST_PROFILE', req, reply);
     if (!ok) return;
-    return service.deleteQuestion(buildContext(req), (req.params as any).id, (req.params as any).questionId);
+    return service.deleteQuestion(buildContext(req), (req.params as any).id, (req.params as any).questionId, reason);
   });
 
   app.put('/:id/reorder', {
     preHandler: [app.requirePermission('CHECKLIST_EDIT')],
-    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', required: ['questionIds'], properties: { questionIds: { type: 'array', items: { type: 'string', format: 'uuid' } } } }, response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses } },
+    schema: { tags: ['Checklist Questions'], params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', required: ['questionIds'], properties: { questionIds: { type: 'array', items: { type: 'string', format: 'uuid' } }, ...REASON_PROP } }, response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses } },
   }, async (req, reply) => {
-    // D03-09 / F-42: refusals BEFORE the signature.
+    // D03-09 / F-42: refusals BEFORE the signature. The reason is optional here
+    // (see the note at the top); a non-blank one is held to the usual rule.
+    const raw = bodyReason(req.body);
+    const reason = typeof raw === 'string' && raw.trim() !== '' ? requireChecklistReason(raw) : undefined;
     await service.assertCanReorder((req.params as any).id, (req.body as any).questionIds);
     const { ok } = await enforceReauth('UPDATE_CHECKLIST_PROFILE', req, reply);
     if (!ok) return;
-    return service.reorderQuestions(buildContext(req), (req.params as any).id, (req.body as any).questionIds);
+    return service.reorderQuestions(buildContext(req), (req.params as any).id, (req.body as any).questionIds, reason);
   });
 
   // ─── Version history (Phase A.1) ────────────────────────────

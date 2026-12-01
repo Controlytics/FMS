@@ -48,6 +48,16 @@ const okDialog = async (title: string, message?: string | RegExp) => {
 const toggleOf = (name: string) => within(cardOf(name)).queryByRole('button', { name: new RegExp(`^(Activate|Deactivate) ${name}$`) }) as HTMLButtonElement;
 const reauthReady = (api: ReturnType<typeof mockApi>) =>
   waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
+// Operator 2026-12-01: create / activate / deactivate / delete carry a reason (>= 5, trimmed).
+const REASON = 'Superseded by SOP-44 rev 3';
+const giveCreateReason = (text = REASON) =>
+  fireEvent.change(within(createDlg()).getByTestId('checklist-create-reason'), { target: { value: text } });
+/** The confirm a switch / bin opens: type the reason and press its button. */
+const confirmWithReason = (title: string, button: string, text = REASON) => {
+  const dlg = screen.getByRole('dialog', { name: title });
+  fireEvent.change(within(dlg).getByTestId('checklist-reason'), { target: { value: text } });
+  fireEvent.click(within(dlg).getByRole('button', { name: button }));
+};
 
 describe('Checklist list — what is shown', () => {
   it('cards, stats, filters and search; reads only the list (every row)', async () => {
@@ -142,9 +152,15 @@ describe('Checklist list — create', () => {
     expect(desc.style.borderColor).toBe('var(--theme-primary)');
     fireEvent.blur(desc);
     fireEvent.change(desc, { target: { value: 'After Dry Out' } });
+    // A name alone is not enough: the reason (>= 5 characters) is required too.
+    expect(submit).toBeDisabled();
+    giveCreateReason('abcd');
+    expect(submit).toBeDisabled();
+    giveCreateReason('  ' + REASON + ' ');
+    expect(submit).toBeEnabled();
     fireEvent.click(submit);
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/checklists/new1'));
-    expect(api.calls('POST', KEY)[0].json).toEqual({ name: 'Post-dry checks', description: 'After Dry Out' });
+    expect(api.calls('POST', KEY)[0].json).toEqual({ name: 'Post-dry checks', description: 'After Dry Out', reason: REASON });
     expect(screen.queryByRole('heading', { name: 'Create Checklist' })).toBeNull();
     // The list is re-read (global mutate on the list key).
     await waitFor(() => expect(api.calls('GET', KEY).length).toBeGreaterThan(1));
@@ -157,10 +173,13 @@ describe('Checklist list — create', () => {
     fireEvent.keyDown(name, { key: 'Enter' }); // empty name: nothing happens
     expect(api.calls('POST', KEY)).toHaveLength(0);
     fireEvent.change(name, { target: { value: 'Pre-wash checks' } });
+    fireEvent.keyDown(name, { key: 'Enter' }); // no reason yet: nothing happens
+    expect(api.calls('POST', KEY)).toHaveLength(0);
+    giveCreateReason();
     fireEvent.keyDown(name, { key: 'a' });
     fireEvent.keyDown(name, { key: 'Enter' });
     await okDialog('Name already used');
-    expect(api.calls('POST', KEY)[0].json).toEqual({ name: 'Pre-wash checks' });
+    expect(api.calls('POST', KEY)[0].json).toEqual({ name: 'Pre-wash checks', reason: REASON });
     expect(screen.getByTestId('location')).toHaveTextContent('/checklists');
     expect(screen.getByRole('heading', { name: 'Create Checklist' })).toBeInTheDocument();
   });
@@ -172,6 +191,7 @@ describe('Checklist list — create', () => {
     expect(stat('Total Questions')).toHaveTextContent('2');
     fireEvent.click(screen.getByRole('button', { name: 'Create Checklist' }));
     fireEvent.change(within(createDlg()).getByPlaceholderText('e.g. HEPA Pre-Wash Checklist'), { target: { value: 'X' } });
+    giveCreateReason();
     fireEvent.click(within(createDlg()).getAllByRole('button', { name: 'Create Checklist' }).at(-1)!);
     await okDialog('Failed to create checklist');
   });
@@ -181,6 +201,7 @@ describe('Checklist list — create', () => {
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Create Checklist' }));
     fireEvent.change(within(createDlg()).getByPlaceholderText('e.g. HEPA Pre-Wash Checklist'), { target: { value: 'Signed one' } });
+    giveCreateReason();
     fireEvent.click(within(createDlg()).getAllByRole('button', { name: 'Create Checklist' }).at(-1)!);
     await passReauth();
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/checklists/n2'));
@@ -206,10 +227,19 @@ describe('Checklist list — activate / deactivate', () => {
     const api = open(ALL_PERMS, PROFILES, [{ method: 'PUT', path: `${KEY}/a`, body: { ok: true } }, { method: 'PUT', path: `${KEY}/b`, body: { ok: true } }], [], true);
     await screen.findByRole('heading', { name: 'Pre-wash checks' });
     fireEvent.click(toggleOf('Pre-wash checks'));
+    // The switch opens a confirm; nothing is sent until a valid reason is given.
+    const dlg = screen.getByRole('dialog', { name: 'Deactivate checklist' });
+    expect(within(dlg).getByRole('button', { name: 'Deactivate' })).toBeDisabled();
+    fireEvent.change(within(dlg).getByTestId('checklist-reason'), { target: { value: ' abcd ' } });
+    expect(within(dlg).getByRole('button', { name: 'Deactivate' })).toBeDisabled();
+    expect(api.calls('PUT', `${KEY}/a`)).toHaveLength(0);
+    confirmWithReason('Deactivate checklist', 'Deactivate');
     await waitFor(() => expect(api.calls('PUT', `${KEY}/a`)).toHaveLength(1));
-    expect(api.calls('PUT', `${KEY}/a`)[0].json).toEqual({ isActive: false });
+    expect(api.calls('PUT', `${KEY}/a`)[0].json).toEqual({ isActive: false, reason: REASON });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Deactivate checklist' })).toBeNull());
     fireEvent.click(toggleOf('Dryer checks'));
-    await waitFor(() => expect(api.calls('PUT', `${KEY}/b`)[0]?.json).toEqual({ isActive: true }));
+    confirmWithReason('Activate checklist', 'Activate');
+    await waitFor(() => expect(api.calls('PUT', `${KEY}/b`)[0]?.json).toEqual({ isActive: true, reason: REASON }));
     expect(screen.getByTestId('location')).toHaveTextContent(/^\/checklists$/);
     await waitFor(() => expect(api.calls('GET', KEY).length).toBeGreaterThan(1));
   });
@@ -218,6 +248,7 @@ describe('Checklist list — activate / deactivate', () => {
     open(ALL_PERMS, PROFILES, [{ method: 'PUT', path: `${KEY}/a`, status: 409, body: { error: 'CHECKLIST_IN_USE', message: 'Used by cleaning profile DRY STORAGE' } }]);
     await screen.findByRole('heading', { name: 'Pre-wash checks' });
     fireEvent.click(toggleOf('Pre-wash checks'));
+    confirmWithReason('Deactivate checklist', 'Deactivate');
     await okDialog('Used by cleaning profile DRY STORAGE');
   });
 
@@ -226,6 +257,7 @@ describe('Checklist list — activate / deactivate', () => {
     await reauthReady(api);
     await screen.findByRole('heading', { name: 'Pre-wash checks' });
     fireEvent.click(toggleOf('Pre-wash checks'));
+    confirmWithReason('Deactivate checklist', 'Deactivate');
     await passReauth();
     await waitFor(() => expect(api.calls('PUT', `${KEY}/a`)).toHaveLength(1));
     expectSigned(api.calls('PUT', `${KEY}/a`)[0]);
@@ -239,43 +271,51 @@ describe('Checklist list — activate / deactivate', () => {
 });
 
 describe('Checklist list — delete', () => {
-  it('asks first; a declined confirm sends nothing; a confirmed one DELETEs and re-reads', async () => {
+  it('asks first (with a reason); a cancelled confirm sends nothing; a confirmed one DELETEs and re-reads', async () => {
     await clearGlobalSwrCache();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     const api = open(SA, PROFILES, [{ method: 'DELETE', path: `${KEY}/c`, status: 204 }], [], true);
     const del = await screen.findByRole('button', { name: 'Delete Storage checks' });
     fireEvent.click(del);
-    expect(confirm).toHaveBeenCalledWith('Delete "Storage checks"? This cannot be undone.');
+    const dlg = screen.getByRole('dialog', { name: 'Delete checklist' });
+    expect(dlg).toHaveTextContent('Delete "Storage checks"? This cannot be undone.');
+    expect(within(dlg).getByRole('button', { name: 'Delete' })).toBeDisabled();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Delete checklist' })).toBeNull();
     expect(api.calls('DELETE', `${KEY}/c`)).toHaveLength(0);
     fireEvent.click(del);
+    confirmWithReason('Delete checklist', 'Delete');
     await waitFor(() => expect(api.calls('DELETE', `${KEY}/c`)).toHaveLength(1));
+    expect(api.calls('DELETE', `${KEY}/c`)[0].json).toEqual({ reason: REASON });
     expect(screen.getByTestId('location')).toHaveTextContent(/^\/checklists$/);
     await waitFor(() => expect(api.calls('GET', KEY).length).toBeGreaterThan(1));
   });
 
   it('a refused delete is shown; with the row on, the delete is signed', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = open(ALL_PERMS, PROFILES, [
       { method: 'DELETE', path: `${KEY}/a`, status: 409, times: 1, body: { error: 'IN_USE', message: 'Checklist is in use' } },
       { method: 'DELETE', path: `${KEY}/a`, status: 204 },
     ], ['DELETE_CHECKLIST_PROFILE']);
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Pre-wash checks' }));
+    confirmWithReason('Delete checklist', 'Delete');
     await passReauth();
     await okDialog('Checklist is in use');
     fireEvent.click(screen.getByRole('button', { name: 'Delete Pre-wash checks' }));
+    confirmWithReason('Delete checklist', 'Delete');
     await passReauth();
     await waitFor(() => expect(api.calls('DELETE', `${KEY}/a`)).toHaveLength(2));
     expectSigned(api.calls('DELETE', `${KEY}/a`)[1]);
   });
 
   it('a server that demands re-auth the config did not (stale) gets the prompt; the signed retry deletes', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = open(ALL_PERMS, PROFILES, [reauthOnce('DELETE', `${KEY}/a`), { method: 'DELETE', path: `${KEY}/a`, status: 204 }]);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Pre-wash checks' }));
+    confirmWithReason('Delete checklist', 'Delete');
     expect(await screen.findByPlaceholderText('Enter your password')).toBeInTheDocument();
     await passReauth();
     await waitFor(() => expect(api.calls('DELETE', `${KEY}/a`)).toHaveLength(2));
     expectSigned(api.calls('DELETE', `${KEY}/a`)[1]);
+    // The reason was read before the signed call, so the retry still carries it.
+    expect(api.calls('DELETE', `${KEY}/a`)[1].json).toMatchObject({ reason: REASON });
   });
 });

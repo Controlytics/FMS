@@ -26,6 +26,7 @@ describe('D-OPS-9 — an empty refusal message still says something', () => {
     mockApi([{ method: 'POST', path: '/api/pm-schedules/deviations/d9/acknowledge', status: 409, body: { message: '' } }]);
     render(<OverdueAckDialog task={{ ahuName: 'AHU-7', totalFilters: 1, deviation: { deviationId: 'd9', deviationNumber: 'DEV-9', overdueDays: 1 } }}
       canConfirm onCancel={() => {}} onAcknowledged={() => {}} />);
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'shutdown overran' } }); // mandatory since 2026-12-01
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Secret@123' } });
     fireEvent.click(screen.getByRole('button', { name: /Confirm & Continue/ }));
     expect(await screen.findByText('Could not confirm — please try again.')).toBeInTheDocument();

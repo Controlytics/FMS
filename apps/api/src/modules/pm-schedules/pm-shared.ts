@@ -4,6 +4,8 @@
 import { prisma } from '../../lib/prisma.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
+import type { RemarkKind } from '@digilog/shared';
 import { dateColumnDayStart, dateColumnDayEnd } from '../../lib/date-range-guard.js';
 import { loadFilterSlots, settleMembers, type SlotFilter } from '../assets/filter-slots.js';
 
@@ -33,6 +35,19 @@ export function isPmEnabled(settings: Record<string, any>): boolean {
  */
 export async function checkPmEnabled() {
   if (!isPmEnabled(await readPmSettings())) throw new AppError(404, 'PM_DISABLED', 'PM scheduling module is not enabled');
+}
+
+/**
+ * The reason a PM write asks for (2026-12-01, operator decision D2): upload,
+ * resubmit, edit, reviewer change, add visit, delete schedule, start PM task,
+ * overdue acknowledge. THE remarks rule (`@digilog/shared` remarks.ts), kind
+ * `remark`: trimmed, >= 3, <= REMARK_MAX. Each assertCan* runs it LAST, after
+ * its existence and state checks, so the route refuses before the signature
+ * (D03-09) and the write runs it again. Returns the trimmed text, which goes
+ * verbatim into the audit row's `reason`.
+ */
+export function requirePmReason(value: unknown, kind: RemarkKind = 'remark'): string {
+  return requireRemark(value, { label: 'A reason', kind });
 }
 
 /**

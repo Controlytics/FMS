@@ -10,6 +10,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Select } from '@/components/ui/select';
 import { useAuth } from '@/hooks/use-auth';
 import { downloadReview, canDownloadReview, type ReviewSummary } from '@/lib/report-review';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 const STATUS_CHIP: Record<string, string> = {
   PENDING_REVIEW: 'bg-sky-50 text-sky-700 border-sky-200',
@@ -51,13 +52,16 @@ export function ReportReviewsPage() {
     setDlg({ item, action }); setRemarks(''); setApproverRole('');
   };
 
+  // What the confirm button waits for (2026-12-01: no toast-only checks): the
+  // remarks (THE remarks rule, >= 3 once trimmed — approve and reject alike) and,
+  // when a reviewer sends a report on, the approver role.
+  const needsApprover = !!dlg && dlg.item.stage === 'REVIEW' && dlg.action === 'approve';
+  const ready = !!dlg && isRemarkValid(remarks) && (!needsApprover || !!approverRole);
+
   const submit = () => {
-    if (!dlg) return;
+    if (!dlg || !ready) return;
     const { item, action } = dlg;
     const isReview = item.stage === 'REVIEW';
-    if (isReview && action === 'approve' && !approverRole) { toast.error('Approver required', 'Choose a role to approve this.'); return; }
-    // Approve and reject both say why (2026-10-22) — the server refuses either without 3+ characters.
-    if (remarks.trim().length < 3) { toast.error('Remarks required', 'Add at least 3 characters.'); return; }
 
     const url = `/api/report-reviews/${item.id}/${isReview ? 'review' : 'approve'}`;
     const body: Record<string, unknown> = { action, remarks: remarks.trim() };
@@ -108,8 +112,17 @@ export function ReportReviewsPage() {
           <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full border ${STATUS_CHIP[r.status] ?? 'bg-slate-100 text-slate-500 border-slate-200'}`}>
             {inQueue && r.stage ? (r.stage === 'REVIEW' ? 'Review now' : 'Approve now') : (STATUS_LABEL[r.status] ?? r.status)}
           </span>
-          {r.status === 'REJECTED' && (r.reviewRemarks || r.approvalRemarks) && (
-            <div className="text-[11px] text-rose-500 mt-1">{r.approvalRemarks || r.reviewRemarks}</div>
+          {/* Every decision's remarks, on every row (2026-12-01): they were shown
+              only on a rejected report, and then only one of the two. */}
+          {r.reviewRemarks?.trim() && (
+            <div className={`text-[11px] mt-1 break-words ${r.status === 'REJECTED' && r.rejectionStage === 'REVIEW' ? 'text-rose-500' : 'text-slate-500'}`} data-testid="rr-review-remarks">
+              <span className="font-semibold">{r.status === 'REJECTED' && r.rejectionStage === 'REVIEW' ? 'Rejected at review:' : 'Review:'}</span> {r.reviewRemarks.trim()}
+            </div>
+          )}
+          {r.approvalRemarks?.trim() && (
+            <div className={`text-[11px] mt-1 break-words ${r.status === 'REJECTED' ? 'text-rose-500' : 'text-slate-500'}`} data-testid="rr-approval-remarks">
+              <span className="font-semibold">{r.status === 'REJECTED' ? 'Rejected at approval:' : 'Approval:'}</span> {r.approvalRemarks.trim()}
+            </div>
           )}
         </div>
         <div className="flex items-center gap-2 justify-end">
@@ -170,7 +183,7 @@ export function ReportReviewsPage() {
             <div className="p-6 space-y-4">
               {dlg.item.stage === 'REVIEW' && dlg.action === 'approve' && (
                 <div>
-                  <label htmlFor="rr-approver-role" className="text-xs font-semibold text-slate-500">Send to (approver role)</label>
+                  <label htmlFor="rr-approver-role" className="text-xs font-semibold text-slate-500">Send to (approver role) <span className="text-red-500">*</span></label>
                   <Select id="rr-approver-role" value={approverRole} onChange={(e) => setApproverRole(e.target.value)}
                     className="mt-1">
                     <option value="">Select a role…</option>
@@ -178,16 +191,13 @@ export function ReportReviewsPage() {
                   </Select>
                 </div>
               )}
-              <div>
-                <label htmlFor="rr-remarks" className="text-xs font-semibold text-slate-500">Remarks <span className="text-rose-500">*</span></label>
-                <textarea id="rr-remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={3}
-                  className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 hover:border-slate-400 focus:outline-none focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15"
-                  placeholder={dlg.action === 'reject' ? 'Reason for rejection (required)' : 'Reason for approval (required)'} />
-              </div>
+              <RemarksField value={remarks} onChange={setRemarks} label="Remarks" rows={3} danger={dlg.action === 'reject'}
+                placeholder={dlg.action === 'reject' ? 'Reason for rejection (required)' : 'Reason for approval (required)'}
+                testId="rr-remarks" className="" />
             </div>
             <div className="px-6 py-4 bg-slate-50 rounded-b-2xl flex justify-end gap-2">
               <button onClick={() => setDlg(null)} disabled={busy} className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
-              <button onClick={submit} disabled={busy}
+              <button onClick={submit} disabled={busy || !ready}
                 className={`px-4 py-2 rounded-lg text-sm font-semibold text-white disabled:opacity-50 ${dlg.action === 'reject' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
                 {busy ? 'Working…' : (dlg.action === 'reject' ? 'Reject' : 'Confirm')}
               </button>

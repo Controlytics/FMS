@@ -149,7 +149,86 @@ const JUSTIFICATION_ACTIONS = new Set([
   'MANUAL_RECORD_CREATED', 'MANUAL_RECORD_UPDATED', 'MANUAL_RECORD_DELETED',
   'AUDIT_RECORD_UPDATED', 'AUDIT_RECORD_DELETED', 'AUDIT_RECORD_REDACTED',
   'AUDIT_RECORDS_BULK_DELETED', 'AUDIT_RECORDS_BULK_REDACTED',
+  // 2026-12-01 (operator: every remark and reason is mandatory and goes into the
+  // audit trail): these rows now carry the typed text in the reason column.
+  // CYCLE_STARTED is deliberately NOT here: its {reason} is the cleaning REASON
+  // (PM / Breakdown); its typed justification shows in the Reason column.
+  // STAGE_APPROVAL_SUPERSEDED is not here either: the system writes it, and its
+  // {reason} is a system sentence in afterValue.
+  'STATE_TRANSITION', 'BYPASS_DEVIATION', 'CYCLE_TERMINATED',
+  'FILTER_RETIRED', 'FILTER_REPLACED',
+  'STAGE_APPROVAL_APPROVED', 'STAGE_APPROVAL_REJECTED',
+  'PM_SCHEDULE_CREATED', 'PM_SCHEDULE_UPDATED', 'PM_SCHEDULE_DELETED', 'PM_SCHEDULE_IMPORTED',
+  'PM_SCHEDULE_REVIEWED', 'PM_SCHEDULE_APPROVED', 'PM_SCHEDULE_REJECTED',
+  'PM_SCHEDULE_REVIEW_MODIFIED', 'PM_SCHEDULE_EDIT_REQUESTED', 'PM_SCHEDULE_RESUBMITTED',
+  'REPLACEMENT_SCHEDULE_UPLOADED', 'REPLACEMENT_SCHEDULE_REVIEWED', 'REPLACEMENT_SCHEDULE_APPROVED',
+  'REPLACEMENT_SCHEDULE_REJECTED', 'REPLACEMENT_SCHEDULE_REVIEW_MODIFIED', 'REPLACEMENT_SCHEDULE_RESUBMITTED',
+  'REPORT_REVIEW_SUBMITTED', 'REPORT_REVIEW_REVIEWED', 'REPORT_REVIEW_APPROVED', 'REPORT_REVIEW_REJECTED',
+  'BLOCK_CHANGE_REQUESTED', 'BLOCK_CHANGE_APPROVED', 'BLOCK_CHANGE_REJECTED',
+  'FILTER_REVIEWED', 'FILTER_APPROVED', 'FILTER_REJECTED', 'FILTER_RESUBMITTED',
+  'ADMIN_REQUEST_SUBMITTED', 'ADMIN_REQUEST_APPROVED', 'ADMIN_REQUEST_REJECTED',
+  'ASSET_IDENTIFIER_CREATED', 'ASSET_IDENTIFIER_DELETED',
+  'PASSWORD_RESET', 'PASSWORD_RESET_REQUESTED', 'PASSWORD_RESET_REQUEST_APPROVED', 'PASSWORD_RESET_REQUEST_REJECTED',
+  'USER_CREATED', 'USER_UPDATED', 'USER_DELETED', 'BULK_USER_DELETED', 'USER_ENABLED', 'USER_DISABLED',
+  'ACCOUNT_UNLOCKED', 'ROLE_ASSIGNED', 'ROLE_CREATED', 'ROLE_UPDATED', 'ROLE_DELETED',
+  'FILTER_LIFECYCLE_STATE_CHANGED',
 ]);
+
+/**
+ * Where a row's typed text lived in afterValue BEFORE 2026-12-01, per action,
+ * checked from each writer. Rows written before the text reached the reason
+ * column keep their meaning through these; new rows keep the afterValue copy too
+ * (contract rule 2), so the two agree. Read FIRST, before the column, because a
+ * record keyed in on the Filter Data Management console writes its own change
+ * reason in the column while afterValue.remarks holds the record's remarks.
+ *
+ * Per action on purpose, never one generic chain: a REPORT_REVIEW_APPROVED row
+ * carries both reviewRemarks and approvalRemarks, and a block-change decision's
+ * snapshot would otherwise hand the REQUESTER's reason to the approver.
+ */
+const LEGACY_REASON_KEYS: Readonly<Record<string, readonly string[]>> = {
+  CYCLE_TERMINATED: ['justification'],
+  BYPASS_DEVIATION: ['justification'],
+  FILTER_RETIRED: ['remarks'],
+  FILTER_REPLACED: ['remarks'],
+  STAGE_APPROVAL_APPROVED: ['remarks'],
+  STAGE_APPROVAL_REJECTED: ['remarks'],
+  FILTER_REVIEWED: ['reviewRemarks'],
+  FILTER_APPROVED: ['approvalRemarks'],
+  FILTER_REJECTED: ['rejectionRemarks'],
+  PM_SCHEDULE_REVIEWED: ['remarks'],
+  PM_SCHEDULE_APPROVED: ['comment'],
+  PM_SCHEDULE_REJECTED: ['remarks'],
+  REPLACEMENT_SCHEDULE_REVIEWED: ['remarks'],
+  REPLACEMENT_SCHEDULE_APPROVED: ['comment'],
+  REPLACEMENT_SCHEDULE_REJECTED: ['remarks'],
+  REPORT_REVIEW_REVIEWED: ['reviewRemarks'],
+  REPORT_REVIEW_APPROVED: ['approvalRemarks'],
+  // Rejected at review: only reviewRemarks is set. At approval: approvalRemarks
+  // is the rejection, reviewRemarks the earlier review.
+  REPORT_REVIEW_REJECTED: ['approvalRemarks', 'reviewRemarks'],
+  BLOCK_CHANGE_APPROVED: ['comment'],
+  BLOCK_CHANGE_REJECTED: ['comment'],
+  PASSWORD_RESET_REQUEST_REJECTED: ['notes'],
+};
+
+const nonBlank = (v: unknown): string => (typeof v === 'string' && v.trim() ? v.trim() : '');
+
+/**
+ * The operator's typed reason / remarks for a row, or '' when it has none.
+ * Only for JUSTIFICATION_ACTIONS: the afterValue copy for that action, then the
+ * reason column.
+ */
+export function typedAuditReason(record: any): string {
+  const action = record?.action as string;
+  if (!JUSTIFICATION_ACTIONS.has(action)) return '';
+  const after = record?.afterValue || {};
+  for (const key of LEGACY_REASON_KEYS[action] ?? []) {
+    const v = nonBlank(after[key]);
+    if (v) return v;
+  }
+  return nonBlank(record?.reason);
+}
 
 const ACTION_BADGE_OVERRIDES: Record<string, (after: any, before: any) => string> = {
   ASSET_IDENTIFIER_CREATED: (after) => {
@@ -242,10 +321,12 @@ export function getAuditSummary(record: any, templates: Record<string, string>):
   // packages/shared/src/types/audit-templates.ts:342) but had no substitution
   // here — rendered as literal "{reason}" on every cycle-start row. Read
   // cleaningReasonLabel (human-readable) with fallback to the key.
-  const reason = (JUSTIFICATION_ACTIONS.has(record.action) ? record.reason : '')
-    || after.cleaningReasonLabel || before.cleaningReasonLabel
+  // For JUSTIFICATION_ACTIONS {reason} is the typed text ONLY: a payload's own
+  // `reason` field there is something else (a block-change snapshot carries the
+  // REQUESTER's reason, which must never read as the approver's).
+  const reason = JUSTIFICATION_ACTIONS.has(record.action) ? typedAuditReason(record) : (after.cleaningReasonLabel || before.cleaningReasonLabel
     || after.cleaningReasonKey || before.cleaningReasonKey
-    || after.reason || before.reason || '';
+    || after.reason || before.reason || '');
 
   // 2026-05-20 fix: add {stage} (checklist/state-transition rows have
   // afterValue.stage / afterValue.state) and generic {status} (many flows
@@ -321,7 +402,17 @@ export function getAuditSummary(record: any, templates: Record<string, string>):
   const testOutcome = after.success === true ? 'succeeded' : after.success === false ? 'failed' : 'outcome not recorded';
 
   const replacePlaceholders = (tpl: string) => {
-    const filled = tpl
+    // {reason} is the operator's typed text (2026-12-01). With none, its LABELLED
+    // segment leaves the template (` — remarks: "{reason}"`, `; justification:
+    // "{reason}"`, ` with reason "{reason}"`), so an older row ends cleanly
+    // instead of on a dangling "remarks:". With text, it is substituted LAST,
+    // after the empty-quote clean-up below, so a remark that itself starts or
+    // ends with a quote is printed exactly as typed.
+    const shaped = reason
+      ? tpl
+      : tpl.replace(/\s*(?:[—–;,]\s*)?(?:with\s+)?(?:reason|remarks|justification|comment)\s*:?\s*"\{reason\}"/gi, '')
+        .replace(/\s*"\{reason\}"/g, '');
+    const filled = shaped
       .replace(/\{requesterClause\}/g, requesterClause)
       .replace(/\{actorRole\}/g, actorRole)
       .replace(/\{outcomeClause\}/g, outcomeClause)
@@ -345,7 +436,6 @@ export function getAuditSummary(record: any, templates: Record<string, string>):
       .replace(/\{signedAction\}/g, signedAction)
       .replace(/\{identifierType\}/g, identifierType)
       .replace(/\{identifierValue\}/g, identifierValue)
-      .replace(/\{reason\}/g, reason)
       .replace(/\{stage\}/g, stage)
       .replace(/\{fromStage\}/g, fromStage)
       .replace(/\{status\}/g, status)
@@ -360,7 +450,10 @@ export function getAuditSummary(record: any, templates: Record<string, string>):
     // otherwise render 'PM schedule "" reviewed by EMP-123'. An empty "" is
     // always a missing-value artifact, never intentional, so collapse it and
     // tidy the resulting whitespace.
-    return filled.replace(/\s*""/g, '').replace(/[ \t]{2,}/g, ' ').trim();
+    return filled
+      .replace(/\s*""/g, '').replace(/[ \t]{2,}/g, ' ').trim()
+      // A function, so a `$&` / `$1` typed in a remark is not read as a pattern.
+      .replace(/\{reason\}/g, () => reason);
   };
 
   // Self-action handling: check for _SELF variant
@@ -379,7 +472,9 @@ export function getAuditSummary(record: any, templates: Record<string, string>):
   }
 
   // Fallback for unknown actions — avoid showing UUIDs as "names"
-  const label = record.action.replace(/_/g, ' ').toLowerCase();
+  // A sparse row with no action (Filter Data Management lists raw rows) must
+  // not throw while rendering its description.
+  const label = String(record.action ?? 'unknown action').replace(/_/g, ' ').toLowerCase();
   const name = nonUuid(targetName) || nonUuid(targetUser);
   return name ? `${label} — "${name}" by ${actor}` : `${label} by ${actor}`;
 }
@@ -415,6 +510,34 @@ export function redactionDetail(record: any): RedactionDetail {
 export function redactionNote(record: any): string {
   const { by, reason } = redactionDetail(record);
   return `[REDACTED by ${by}: ${reason}]`;
+}
+
+/**
+ * Audit Trail PDF / Excel columns, in order (report-labels keys). `reason` is
+ * the row's reason COLUMN (2026-12-01): every remark and reason the app asks for
+ * lands there, and an export without it carried none of them.
+ */
+export const AUDIT_EXPORT_COLS = ['timestamp', 'action', 'user', 'role', 'targetType', 'description', 'reason', 'ipAddress'] as const;
+
+/**
+ * One export row per record, in AUDIT_EXPORT_COLS order. The description is the
+ * FULL summary: it used to be cut to 80 characters, which dropped the end of
+ * every long line - the reason clause, an approver, an outcome - from the
+ * document an inspector receives. A redacted record leads with its note.
+ */
+export function auditExportRow(
+  r: any,
+  templates: Record<string, string>,
+  formatDateTime: (s: string) => string,
+): string[] {
+  const summary = getAuditSummary(r, templates);
+  const description = isRedacted(r) ? `${redactionNote(r)} ${summary}`.trim() : summary;
+  return [
+    formatDateTime(r.timestamp), r.action?.replace(/_/g, ' ') ?? '-', r.userId ?? '-',
+    r.userRole ?? '-', friendlyTargetType(r), description,
+    typeof r.reason === 'string' && r.reason.trim() ? r.reason.trim() : '-',
+    r.ipAddress ?? '-',
+  ];
 }
 
 /**

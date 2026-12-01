@@ -3,6 +3,8 @@ import { apiClient } from '@/lib/api-client';
 import { getCachedData } from '@/lib/offline-store';
 import { normalizeRfidScan } from '@/lib/rfid-scan';
 import { Select } from '@/components/ui/select';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { useScanBurstRedirect } from '@/lib/filter-ops/use-scan-burst-redirect';
 
 interface QueueItem {
   filterId: string;
@@ -81,6 +83,8 @@ export function StageScanDialog({
   const [filterInfo, setFilterInfo] = useState<{ name: string; parentName: string } | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const rfidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const remarksBoxRef = useRef<HTMLDivElement | null>(null);
   // Cancel a pending "tag complete" timer. Every path that consumes or discards
   // the typed value must call this: a manual Add left it armed, so 300 ms later
   // the same text came back as a "Tag Detected" with its own Add button and
@@ -188,8 +192,25 @@ export function StageScanDialog({
       setRfidDetected(null);
       setFilterInfo(null);
       onScanValueChange('');
+      // Back to the scan field, so the next tag is read there and not lost on
+      // the Add button.
+      scanInputRef.current?.focus();
     }
   };
+
+  // The stage remark is mandatory (2026-12-01) and always on screen beside the
+  // scan field. A tag read while the remarks box has focus is taken out of the
+  // remark and scanned (lib/filter-ops/use-scan-burst-redirect.ts).
+  const remarksNow = useRef(remarks);
+  remarksNow.current = remarks;
+  useScanBurstRedirect({
+    boxRef: remarksBoxRef,
+    getRemark: () => remarksNow.current,
+    setRemark: onRemarksChange,
+    onScan: handleScanInput,
+    enabled: !!activeStage && step === 'scan',
+  });
+  const remarkOk = isRemarkValid(remarks);
 
   const handleRemove = () => {
     setRfidDetected(null);
@@ -299,6 +320,7 @@ export function StageScanDialog({
                   <div>
                     <label className="text-sm font-medium text-slate-500 mb-1 block">Scan or Enter Filter Identifier</label>
                     <input type="text"
+                      ref={scanInputRef}
                       className="w-full bg-slate-50 border-2 border-slate-300 rounded-xl px-4 py-4 text-slate-800 text-center font-mono text-xl placeholder:text-slate-300 focus:border-brand-600 outline-none"
                       placeholder="Scan tag or type filter name"
                       value={scanValue}
@@ -312,11 +334,19 @@ export function StageScanDialog({
                 </>
               )}
 
-              {/* Remarks — only show when no tag detected yet */}
-              {!rfidDetected && (
-                <textarea className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-2 text-slate-800 text-sm placeholder:text-slate-400" rows={2}
-                  placeholder="Remarks (optional)" value={remarks} onChange={e => onRemarksChange(e.target.value)} />
-              )}
+              {/* Remarks — mandatory (2026-12-01): one remark per scan, applied to
+                  every filter in the batch. Shown while a tag is detected too. */}
+              <div ref={remarksBoxRef}>
+                <RemarksField
+                  value={remarks}
+                  onChange={onRemarksChange}
+                  label="Remarks"
+                  kind="remark"
+                  className="mt-0"
+                  testId="stage-remarks"
+                  hint="Applied to every filter in this submit. Recorded in the audit trail."
+                />
+              </div>
 
               {error && <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">{error}</div>}
 
@@ -372,7 +402,8 @@ export function StageScanDialog({
               {/* Action buttons */}
               <div className="flex gap-3">
                 <button onClick={onClose} className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl">Close</button>
-                <button onClick={onSubmitBatch} disabled={loading || queue.length === 0 || (selectedIds ? queue.every(q => !selectedIds.has(q.filterId)) : false)}
+                <button onClick={onSubmitBatch} disabled={loading || queue.length === 0 || !remarkOk || (selectedIds ? queue.every(q => !selectedIds.has(q.filterId)) : false)}
+                  title={remarkOk ? undefined : 'Enter the remarks first'}
                   className="flex-1 py-3 bg-green-600 text-white rounded-xl font-bold disabled:opacity-40 flex items-center justify-center gap-2 hover:bg-green-500 transition-colors">
                   {loading ? <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" /> :
                     <><svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" /></svg>Submit {selectedIds ? `Selected (${queue.filter(q => selectedIds.has(q.filterId)).length})` : `All (${queue.length})`}</>}

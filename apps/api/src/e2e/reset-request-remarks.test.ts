@@ -26,7 +26,8 @@ const SIGNER = lc(`rrr_sg_${S}`);
 const TARGET = lc(`rrr_tg_${S}`);
 const R_TARGET = `RRR_T_${S}`;
 const R_SIGNER = `RRR_S_${S}`;
-const MESSAGE = 'Remarks are required to approve or reject a password reset request.';
+// 2026-12-01: THE remarks rule (>= 3 after trimming) — one code and message for every remark.
+const MESSAGE = 'Remarks are required (at least 3 characters).';
 
 let app: FastifyInstance;
 let saTok = '', signerTok = '';
@@ -76,7 +77,7 @@ describe('reset request decisions need remarks', () => {
     const before = (await prisma.user.findUnique({ where: { id: ids.TARGET } }))!.passwordHash;
     const res = await process(id, saTok, { action: 'approve', newPassword: NEW_PW });
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ error: 'VALIDATION', message: MESSAGE });
+    expect(res.json()).toMatchObject({ error: 'REMARKS_REQUIRED', message: MESSAGE });
     expect(await statusOf(id)).toBe('PENDING');
     expect((await prisma.user.findUnique({ where: { id: ids.TARGET } }))!.passwordHash).toBe(before);
     expect(internalErrors).toEqual([]);

@@ -14,12 +14,13 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { requireDecisionRemarks } from '../../lib/decision-remarks.js';
-import { checkPmEnabled } from './pm-shared.js';
+import { requireRemark } from '../../lib/remarks.js';
+import { checkPmEnabled, requirePmReason } from './pm-shared.js';
 import { getPmWorkflowConfig, assertPmRole, generateQnn, newQnnBatchRef, qnnBatchTag, type QnnAction } from './pm-workflow.js';
 import { assertSeparation, assertBatchSeparation } from './pm-separation-guard.js';
 import { pmReviewSkippedBySuperAdmin } from './pm-submission.js';
 import { superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
-import { qnnDay, qnnReason, qnnNextStep } from './qnn-message.js';
+import { qnnDay, qnnReason, qnnRemarks, qnnNextStep } from './qnn-message.js';
 import { syncDeviationWithVisit } from './pm-deviations.js';
 
 const MS_DAY = 86400000;
@@ -126,6 +127,11 @@ export async function listEntries(
     rejectionStage: e.rejectionStage,
     pendingPlannedDate: e.pendingPlannedDate,
     pendingToleranceDays: e.pendingToleranceDays,
+    // A visit written off as "Not Performed" (missed-PM gate): who, when, why.
+    // Shown on the PM Schedules screen and exports (2026-12-01).
+    skippedAt: e.skippedAt,
+    skippedByName: e.skippedByName,
+    skipReason: e.skipReason,
   }));
 
   return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
@@ -243,9 +249,11 @@ export async function reviewEntries(
           reviewRemarks: remarks,
         },
       });
-      qnns.push(await mintQnn('REVIEW', entry, ahuName, ctx, `${await pmSubject(entry, ahuName)} reviewed. Sent for approval.`,
+      qnns.push(await mintQnn('REVIEW', entry, ahuName, ctx, `${await pmSubject(entry, ahuName)} reviewed. Sent for approval.${qnnRemarks(remarks)}`,
         qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REVIEWED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { remarks, ahuName }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+      // The typed remarks are the audit row's `reason` (2026-12-01): the detail
+      // view shows that column to every role; afterValue keeps its copy.
+      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REVIEWED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { remarks, ahuName }, reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     } else {
       await prisma.pmScheduleEntry.update({
         where: { id: entry.id },
@@ -253,7 +261,7 @@ export async function reviewEntries(
       });
       qnns.push(await mintQnn('REJECT', entry, ahuName, ctx, await pmRejected(entry, ahuName, 'review', remarks!),
         qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'REVIEW', remarks!.trim()), ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'REVIEW', remarks!.trim()), reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     }
   }
   return { processed: qnns.length, qnns };
@@ -336,9 +344,9 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
     const approvedNote = hasPendingEdit
       ? `${await pmSubject(entry, approvedAhu)} approved. The visit is now on ${await qnnDay(newPlannedDate)}.`
       : `${await pmSubject(entry, approvedAhu)} approved.`;
-    qnns.push(await mintQnn('APPROVE', entry, approvedAhu, ctx, approvedNote,
+    qnns.push(await mintQnn('APPROVE', entry, approvedAhu, ctx, `${approvedNote}${qnnRemarks(comment)}`,
       qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_APPROVED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { comment, hasPendingEdit, ahuName: ahuNames.get(entry.id) ?? '?' }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_APPROVED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { comment, hasPendingEdit, ahuName: ahuNames.get(entry.id) ?? '?' }, reason: comment, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     // The approved date change is live: the visit's deviation follows it
     // (syncDeviationWithVisit, 2026-10-24).
     if (hasPendingEdit) {
@@ -354,9 +362,8 @@ export async function rejectEntries(ctx: RequestContext, entryIds: string[], rem
   await checkPmEnabled();
   const cfg = await getPmWorkflowConfig();
   assertPmRole(ctx.userRole, cfg.approvalRole, 'approve');
-  if (!remarks || remarks.trim().length < 3) {
-    throw new AppError(400, 'REMARKS_REQUIRED', 'Remarks are required when rejecting (min 3 characters)');
-  }
+  // THE remarks rule (trimmed, >= 3, <= REMARK_MAX), same as the route's check.
+  remarks = requireRemark(remarks);
 
   const entries = await prisma.pmScheduleEntry.findMany({ where: { id: { in: entryIds } }, include: { schedule: true } });
   if (entries.length === 0) throw new AppError(404, 'NOT_FOUND', 'No entries found');
@@ -386,7 +393,7 @@ export async function rejectEntries(ctx: RequestContext, entryIds: string[], rem
     qnns.push(await mintQnn('REJECT', entry, ahuNames.get(entry.id) ?? '?', ctx,
       await pmRejected(entry, ahuNames.get(entry.id) ?? '?', 'approval', remarks),
       qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'APPROVAL', remarks.trim()), ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'APPROVAL', remarks.trim()), reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   }
   // Count what was actually rejected (one QNN each), not what was asked for.
   return { processed: qnns.length, qnns };
@@ -396,9 +403,18 @@ export async function rejectEntries(ctx: RequestContext, entryIds: string[], rem
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
 // refused request costs no password and leaves no REAUTH_* row); the write
 // runs it again.
-export async function assertCanResubmit(entryId: string, data: { plannedDate: string; toleranceDays?: number }) {
+/** The body of a resubmit / edit / reviewer change. `reason` is required (2026-12-01). */
+export interface PmEntryChange { plannedDate: string; toleranceDays?: number; reason?: string }
+
+export async function assertCanResubmit(ctx: RequestContext, entryId: string, data: PmEntryChange) {
   await checkPmEnabled();
   const cfg = await getPmWorkflowConfig();
+  // A re-submission puts the visit back into the workflow, so it is held to step 1
+  // of the separation-of-duties chain like every other door in (upload, POST /,
+  // POST /visits, filter re-submit): the configured UPLOAD role (2026-12-01). It
+  // was open to anyone holding the route permission. A Super Admin passes
+  // (assertPmRole), so its own-work behaviour below is unchanged.
+  assertPmRole(ctx.userRole, cfg.uploadRole, 're-submit');
   const entry = await prisma.pmScheduleEntry.findUnique({ where: { id: entryId }, include: { schedule: true } });
   if (!entry) throw new AppError(404, 'NOT_FOUND', 'Entry not found');
   if (entry.approvalStatus !== 'REJECTED') {
@@ -409,15 +425,16 @@ export async function assertCanResubmit(entryId: string, data: { plannedDate: st
   if (isNaN(planned.getTime())) throw new AppError(400, 'INVALID_DATE', 'Invalid date');
   const tol = data.toleranceDays ?? entry.toleranceDays;
   await assertSeparation(entry.scheduleId, { plannedDate: planned, toleranceDays: tol, entryId: entryId }, 'This visit');
-  return { cfg, entry, planned, tol };
+  const reason = requirePmReason(data.reason);
+  return { cfg, entry, planned, tol, reason };
 }
 
 export async function resubmitEntry(
   ctx: RequestContext,
   entryId: string,
-  data: { plannedDate: string; toleranceDays?: number },
+  data: PmEntryChange,
 ) {
-  const { cfg, entry, planned, tol } = await assertCanResubmit(entryId, data);
+  const { cfg, entry, planned, tol, reason } = await assertCanResubmit(ctx, entryId, data);
   const { windowStart, windowEnd } = windowsFor(planned, tol);
   // A Super Admin's own re-submission is not held (2026-10-24): approved at once,
   // with the same fields a Super Admin's new visit gets (submissionApprovalFields),
@@ -446,7 +463,7 @@ export async function resubmitEntry(
   const qnn = await mintQnn('RESUBMIT', entry, ahuName, ctx,
     `PM visit for ${ahuName} resubmitted for ${await qnnDay(planned)}.${qnnNextStep(nextStatus, ctx.userRole)}`);
 
-  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_RESUBMITTED', targetType: 'pm_schedule_entry', targetId: entryId, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, approvalStatus: nextStatus, ...superAdminExemptionFields(saOwn ? ['PM_REVIEW'] : []) }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_RESUBMITTED', targetType: 'pm_schedule_entry', targetId: entryId, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, approvalStatus: nextStatus, ...superAdminExemptionFields(saOwn ? ['PM_REVIEW'] : []) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   return { ...updated, qnn };
 }
 
@@ -454,7 +471,7 @@ export async function resubmitEntry(
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
 // refused request costs no password and leaves no REAUTH_* row); the write
 // runs it again.
-export async function assertCanEditApproved(entryId: string, data: { plannedDate: string; toleranceDays?: number }) {
+export async function assertCanEditApproved(entryId: string, data: PmEntryChange) {
   await checkPmEnabled();
   const cfg = await getPmWorkflowConfig();
   const entry = await prisma.pmScheduleEntry.findUnique({ where: { id: entryId }, include: { schedule: true } });
@@ -473,15 +490,16 @@ export async function assertCanEditApproved(entryId: string, data: { plannedDate
     { plannedDate: planned, toleranceDays: data.toleranceDays ?? entry.toleranceDays, entryId },
     'This visit',
   );
-  return { cfg, entry, planned };
+  const reason = requirePmReason(data.reason);
+  return { cfg, entry, planned, reason };
 }
 
 export async function editApprovedEntry(
   ctx: RequestContext,
   entryId: string,
-  data: { plannedDate: string; toleranceDays?: number },
+  data: PmEntryChange,
 ) {
-  const { cfg, entry, planned } = await assertCanEditApproved(entryId, data);
+  const { cfg, entry, planned, reason } = await assertCanEditApproved(entryId, data);
   // A Super Admin's own change is not held (2026-10-24): it goes live at once —
   // the same write approveEntries() makes when a staged change is approved, with
   // the separation rule already checked by assertCanEditApproved — recorded
@@ -503,7 +521,7 @@ export async function editApprovedEntry(
     const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
     const qnn = await mintQnn('EDIT', entry, ahuName, ctx,
       `PM visit for ${ahuName} moved from ${await qnnDay(entry.plannedDate)} to ${await qnnDay(planned)}. Applied at once (Super Admin).`);
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, appliedAtOnce: true, ...superAdminExemptionFields(['PM_REVIEW']) }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, appliedAtOnce: true, ...superAdminExemptionFields(['PM_REVIEW']) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     // Live at once, so the visit's deviation follows the new date now.
     await syncDeviationWithVisit(applied, ctx, { movedBy: ctx.userId });
     return { ...applied, qnn };
@@ -529,7 +547,7 @@ export async function editApprovedEntry(
   const qnn = await mintQnn('EDIT', entry, ahuName, ctx,
     `Date change requested for ${ahuName} PM visit: ${await qnnDay(entry.plannedDate)} to ${await qnnDay(planned)}.${qnnNextStep(nextStatus, ctx.userRole)}`);
 
-  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { pendingPlannedDate: data.plannedDate, pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { pendingPlannedDate: data.plannedDate, pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   return { ...updated, qnn };
 }
 
@@ -537,11 +555,10 @@ export async function editApprovedEntry(
  * Reviewer modifies a PENDING_REVIEW entry in place (date/tolerance) before
  * sending it on for approval. Status stays PENDING_REVIEW. Gated by reviewRole.
  */
-export async function modifyReviewEntry(
-  ctx: RequestContext,
-  entryId: string,
-  data: { plannedDate: string; toleranceDays?: number },
-) {
+// D03-09 (2026-12-01): the route used to take the signature FIRST and only then
+// run these refusals; it now runs this before the re-auth gate, and the write
+// runs it again.
+export async function assertCanModifyReview(ctx: RequestContext, entryId: string, data: PmEntryChange) {
   await checkPmEnabled();
   const cfg = await getPmWorkflowConfig();
   assertPmRole(ctx.userRole, cfg.reviewRole, 'review');
@@ -559,10 +576,20 @@ export async function modifyReviewEntry(
   // proposal on top, discarding the reviewer's change.
   const isEdit = entry.pendingPlannedDate != null;
   const tol = data.toleranceDays ?? (isEdit ? entry.pendingToleranceDays ?? entry.toleranceDays : entry.toleranceDays);
-  const { windowStart, windowEnd } = windowsFor(planned, tol);
   // Audit 2026-09-24 (C-F4): the review-edit was the one single-entry write with
   // no separation check — a reviewer could move a visit onto a sibling's window.
   await assertSeparation(entry.scheduleId, { plannedDate: planned, toleranceDays: tol, entryId }, 'This visit');
+  const reason = requirePmReason(data.reason);
+  return { entry, planned, isEdit, tol, reason };
+}
+
+export async function modifyReviewEntry(
+  ctx: RequestContext,
+  entryId: string,
+  data: PmEntryChange,
+) {
+  const { entry, planned, isEdit, tol, reason } = await assertCanModifyReview(ctx, entryId, data);
+  const { windowStart, windowEnd } = windowsFor(planned, tol);
 
   const updated = await prisma.pmScheduleEntry.update({
     where: { id: entryId },
@@ -586,6 +613,7 @@ export async function modifyReviewEntry(
     afterValue: isEdit
       ? { pendingPlannedDate: data.plannedDate, pendingToleranceDays: tol }
       : { plannedDate: data.plannedDate, toleranceDays: tol },
+    reason,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   });
   return { ...updated, qnn };

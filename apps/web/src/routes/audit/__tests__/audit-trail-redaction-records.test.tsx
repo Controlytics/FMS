@@ -49,7 +49,7 @@ afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); con.r
 
 async function ready(api: ReturnType<typeof mockApi>) {
   await myActionsLoaded(api);
-  await screen.findByText(/Mask PII single/);
+  await screen.findAllByText(/Mask PII single/);
   await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(LIST.length + 1));
 }
 const singleRow = () => rowOf(/Mask PII single/);

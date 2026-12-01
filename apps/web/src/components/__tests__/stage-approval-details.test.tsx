@@ -94,4 +94,25 @@ describe('StageApprovalDetailsCard', () => {
     expect(screen.getByText('Wash In')).toHaveClass('text-[11px]');
     expect(screen.getByText('op1')).toHaveClass('text-[13px]');
   });
+
+  // 2026-12-01: a decided request shows its decision — approved ones too.
+  it('shows the decision (who, when, remarks) for an APPROVED or REJECTED request, nothing while PENDING', async () => {
+    const m = api();
+    const view = renderPage(
+      <StageApprovalDetailsCard stageKey="WASH_OUT" details={washOut}
+        decision={{ status: 'APPROVED', decidedByName: 'qa1', decidedAt: '2026-09-05T09:00:00.000Z', decisionRemarks: 'readings checked' }} />,
+      { api: m },
+    );
+    await settle(m);
+    const d = screen.getByTestId('stage-decision');
+    expect(d).toHaveTextContent('Approved');
+    expect(d).toHaveTextContent('qa1');
+    expect(d).toHaveTextContent('2026-09-05');
+    expect(d).toHaveTextContent('readings checked');
+    view.unmount();
+    const m2 = api();
+    renderPage(<StageApprovalDetailsCard stageKey="WASH_OUT" details={washOut} decision={{ status: 'PENDING', decidedByName: null, decisionRemarks: null }} />, { api: m2 });
+    await settle(m2);
+    expect(screen.queryByTestId('stage-decision')).toBeNull();
+  });
 });

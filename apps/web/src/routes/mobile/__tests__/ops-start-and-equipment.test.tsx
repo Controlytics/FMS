@@ -10,7 +10,7 @@ import type { MockRequest, MockRoute } from '@/test-utils/page-harness';
 import { useMobileLifecycle, flush, queuedOps, passReauth, cancelReauth, cachedValue } from './support/mobile-kit';
 import {
   renderOps, scanTag, inQueue, adv, graph, bulkItems, submitButton, message, dismissAll, submitChecklist,
-  OPS_INSTANCES, F1, F3, CHECKLIST_PROFILE,
+  OPS_INSTANCES, F1, F3, CHECKLIST_PROFILE, TABLET_REMARK,
 } from './support/ops-harness';
 
 vi.mock('@/lib/connectivity', async () => (await import('./support/fakes')).connectivityModule);
@@ -112,7 +112,7 @@ describe('Cleaning Reason dialog', () => {
   it('a single start (no equipment) posts start-cycle then advance with the fresh tape, and reports it', async () => {
     const { api } = await renderOps({ stage: 'WASH_OUT', states: { f3: NO_CYCLE(['WASH_OUT', 'STORAGE_IN']) }, routes: startRoutes('f3') });
     await scanTag('E3'); await inQueue('F-003');
-    fireEvent.change(screen.getByPlaceholderText('Remarks (optional)'), { target: { value: 'night shift' } });
+    fireEvent.change(screen.getByTestId('tablet-stage-remarks'), { target: { value: 'night shift' } });
     await toReasonDialog('WASH_OUT');
     fireEvent.click(reasonBtn(/Breakdown/));
     fireEvent.change(screen.getByPlaceholderText('Justification (min 10 chars)'), { target: { value: 'Fan bearing seized' } });
@@ -500,7 +500,7 @@ describe('Equipment Readings dialog (Wash In start)', () => {
     expect(screen.getByText('RO water pressure').nextSibling).toHaveTextContent('1.5 bar');
     expect(screen.getByText('Compressed air').nextSibling).toHaveTextContent('5 bar');
     expect(api.calls('POST', '/api/filters/f3/advance')[0].json).toMatchObject({
-      targetState: 'WASH_IN', cleaningAreaId: 'b1', equipmentGroupId: 'gw', instrumentReadings: { ro: 1.5, ca: 5 }, remarks: 'WASH IN - F-003',
+      targetState: 'WASH_IN', cleaningAreaId: 'b1', equipmentGroupId: 'gw', instrumentReadings: { ro: 1.5, ca: 5 }, remarks: TABLET_REMARK,
     });
     expect(await message('F-003 → WASH IN')).toBeInTheDocument();
   });
@@ -879,5 +879,61 @@ describe('batch START with readings (one reason, one readings dialog)', () => {
     expect(await message('Started 1 cycle successfully')).toBeInTheDocument();
     expect(screen.queryByText(/Started 2 cycles/)).toBeNull();
     expect(queuedOps().map((o) => o.filterId)).toEqual(['f1']);
+  });
+});
+
+// 2026-12-01 (operator decision D1): every remark / reason is mandatory.
+describe('mandatory remarks on the tablet', () => {
+  it('Submit stays disabled until the stage remark has 3 characters once trimmed; the remark rides on the write', async () => {
+    const { api } = await renderOps({ stage: 'WASH_OUT', states: { f3: NO_CYCLE(['WASH_OUT', 'STORAGE_IN']) }, routes: startRoutes('f3') });
+    await scanTag('E3'); await inQueue('F-003');
+    const box = screen.getByTestId('tablet-stage-remarks');
+    const submit = screen.getByRole('button', { name: /Submit/ });
+    expect(box).toHaveAttribute('aria-required', 'true');
+    for (const v of ['', '    ', ' ab ']) {
+      fireEvent.change(box, { target: { value: v } });
+      expect(submit).toBeDisabled();
+    }
+    fireEvent.click(submit);
+    expect(screen.queryByText('Cleaning Reason')).toBeNull();
+    fireEvent.change(box, { target: { value: '  Shift B wash  ' } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await screen.findByText('Cleaning Reason');
+    fireEvent.click(reasonBtn(/Preventive Maintenance/));
+    fireEvent.click(startBtn());
+    expect(await message('F-003 → WASH OUT')).toBeInTheDocument();
+    expect(api.calls('POST', '/api/filters/f3/advance')[0].json).toMatchObject({ targetState: 'WASH_OUT', remarks: 'Shift B wash' });
+  });
+
+  it('CONFIRM mode: the block-change reason is required, and rides on the start as blockChangeReason', async () => {
+    const { api } = await renderOps({
+      stage: 'WASH_OUT',
+      states: { f3: NO_CYCLE(['WASH_OUT', 'STORAGE_IN'], { blockChangeStatus: 'CONFIRM' }) },
+      routes: [
+        { method: 'POST', path: '/api/filters/f3/start-cycle', status: 409, body: { error: 'BLOCK_CHANGE_CONFIRM', message: 'block', details: { filterId: 'f3', homeBlockId: 'b1', homeBlockName: 'North', requestedBlockId: 'b2', requestedBlockName: 'South' } } },
+      ],
+    });
+    await scanTag('E3'); await inQueue('F-003');
+    await toReasonDialog('WASH_OUT');
+    fireEvent.click(reasonBtn(/Preventive Maintenance/));
+    fireEvent.click(startBtn());
+    expect(await screen.findByText('Cleaning in a different block')).toBeInTheDocument();
+    const dlg = screen.getByText('Cleaning in a different block').closest('div.p-6')! as HTMLElement;
+    const cont = within(dlg).getByRole('button', { name: 'Continue with cleaning' });
+    expect(cont).toBeDisabled();
+    fireEvent.change(within(dlg).getByTestId('tablet-block-change-reason'), { target: { value: '  North bay closed  ' } });
+    fireEvent.click(cont);
+    expect(await message('Confirmed. Scan F-003 again to clean it in this block.')).toBeInTheDocument();
+    await dismissAll();
+    // The re-scan's start carries the acknowledgement AND its reason.
+    api.routes.unshift(...startRoutes('f3'));
+    await scanTag('E3'); await inQueue('F-003');
+    await toReasonDialog('WASH_OUT');
+    fireEvent.click(reasonBtn(/Preventive Maintenance/));
+    fireEvent.click(startBtn());
+    expect(await message('F-003 → WASH OUT')).toBeInTheDocument();
+    const starts = api.calls('POST', '/api/filters/f3/start-cycle');
+    expect(starts[starts.length - 1].json).toMatchObject({ acknowledgeBlockChange: true, blockChangeReason: 'North bay closed' });
   });
 });

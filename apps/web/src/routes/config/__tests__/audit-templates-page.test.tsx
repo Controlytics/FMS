@@ -66,7 +66,7 @@ describe('Audit Text Templates', () => {
   it('the replacement preview substitutes both filter names', async () => {
     setup();
     await loaded();
-    expect(previewOf('FILTER_REPLACED')).toBe('Filter "L9/AHU-91/SB/00-05" replaced with "L9/AHU-91/SB/00-06" by operator1');
+    expect(previewOf('FILTER_REPLACED')).toBe('Filter "L9/AHU-91/SB/00-05" replaced with "L9/AHU-91/SB/00-06" by operator1 — remarks: "Wrong reading entered"');
     // A template whose placeholders are all sampled renders no braces.
     expect(previewOf('LDAP_CONFIG_UPDATED')).toBe('LDAP configuration updated by operator1');
   });

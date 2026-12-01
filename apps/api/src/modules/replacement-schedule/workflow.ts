@@ -11,8 +11,9 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { requireDecisionRemarks } from '../../lib/decision-remarks.js';
+import { requireRemark } from '../../lib/remarks.js';
 import { getReplacementWorkflowConfig, assertPmRole, generateQnn, newQnnBatchRef, qnnBatchTag, type QnnAction } from '../pm-schedules/pm-workflow.js';
-import { qnnDay, qnnReason, qnnNextStep, qnnCount } from '../pm-schedules/qnn-message.js';
+import { qnnDay, qnnReason, qnnRemarks, qnnNextStep, qnnCount } from '../pm-schedules/qnn-message.js';
 import { isSuperAdminOwnWork, superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
 
 const MS_DAY = 86400000;
@@ -111,15 +112,16 @@ export async function reviewEntries(ctx: RequestContext, entryIds: string[], act
         where: { id: entry.id },
         data: { approvalStatus: 'PENDING_APPROVAL', reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(), reviewRemarks: remarks },
       });
-      qnns.push(await mintQnn('REVIEW', entry, ctx, 'reviewed. Sent for approval.', qnnBatchTag(batch.ref, qnns.length + 1, batch.total, batch.ahus)));
-      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REVIEWED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), remarks }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+      qnns.push(await mintQnn('REVIEW', entry, ctx, `reviewed. Sent for approval.${qnnRemarks(remarks)}`, qnnBatchTag(batch.ref, qnns.length + 1, batch.total, batch.ahus)));
+      // The typed remarks are the audit row's `reason` (2026-12-01); afterValue keeps its copy.
+      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REVIEWED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), remarks }, reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     } else {
       await prisma.replacementScheduleEntry.update({
         where: { id: entry.id },
         data: { approvalStatus: 'REJECTED', rejectionStage: 'REVIEW', rejectedBy: ctx.userSub, rejectedByName: ctx.userId, rejectedAt: new Date(), approvalRemarks: remarks!.trim() },
       });
       qnns.push(await mintQnn('REJECT', entry, ctx, `rejected at review.${qnnReason(remarks)}`, qnnBatchTag(batch.ref, qnns.length + 1, batch.total, batch.ahus)));
-      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REJECTED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), stage: 'REVIEW', remarks: remarks!.trim() }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REJECTED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), stage: 'REVIEW', remarks: remarks!.trim() }, reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     }
   }
   return { processed: qnns.length, qnns };
@@ -141,8 +143,8 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
       where: { id: entry.id },
       data: { approvalStatus: 'APPROVED', approvalRemarks: comment, approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(), rejectionStage: null, rejectedBy: null, rejectedByName: null, rejectedAt: null },
     });
-    qnns.push(await mintQnn('APPROVE', entry, ctx, 'approved.', qnnBatchTag(batch.ref, qnns.length + 1, batch.total, batch.ahus)));
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_APPROVED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), comment }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    qnns.push(await mintQnn('APPROVE', entry, ctx, `approved.${qnnRemarks(comment)}`, qnnBatchTag(batch.ref, qnns.length + 1, batch.total, batch.ahus)));
+    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_APPROVED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), comment }, reason: comment, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   }
   return { processed: qnns.length, qnns };
 }
@@ -151,7 +153,8 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
 export async function rejectEntries(ctx: RequestContext, entryIds: string[], remarks: string) {
   const cfg = await getReplacementWorkflowConfig();
   assertPmRole(ctx.userRole, cfg.approvalRole, 'approve', 'replacement schedules');
-  if (!remarks || remarks.trim().length < 3) throw new AppError(400, 'REMARKS_REQUIRED', 'Remarks are required when rejecting (min 3 characters)');
+  // THE remarks rule (trimmed, >= 3, <= REMARK_MAX), same as the route's check.
+  remarks = requireRemark(remarks);
   const entries = await prisma.replacementScheduleEntry.findMany({ where: { id: { in: entryIds } } });
   if (entries.length === 0) throw new AppError(404, 'NOT_FOUND', 'No entries found');
   const actionable = entries.filter((e) => e.approvalStatus === 'PENDING_APPROVAL' || e.approvalStatus === 'PENDING');
@@ -164,19 +167,41 @@ export async function rejectEntries(ctx: RequestContext, entryIds: string[], rem
       data: { approvalStatus: 'REJECTED', rejectionStage: 'APPROVAL', rejectedBy: ctx.userSub, rejectedByName: ctx.userId, rejectedAt: new Date(), approvalRemarks: remarks.trim() },
     });
     qnns.push(await mintQnn('REJECT', entry, ctx, `rejected at approval.${qnnReason(remarks)}`, qnnBatchTag(batch.ref, qnns.length + 1, batch.total, batch.ahus)));
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REJECTED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), stage: 'APPROVAL', remarks: remarks.trim() }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REJECTED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), stage: 'APPROVAL', remarks: remarks.trim() }, reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   }
   return { processed: qnns.length, qnns };
 }
 
-/** Re-submit a rejected entry (corrected date/tolerance/qty) → back to PENDING_REVIEW. */
-export async function resubmitEntry(ctx: RequestContext, entryId: string, data: { scheduleDate: string; toleranceDays?: number; qty?: number }) {
+/** The body of a replacement resubmit / reviewer change. `reason` is required (2026-12-01, D2). */
+export interface ReplacementEntryChange { scheduleDate: string; toleranceDays?: number; qty?: number; reason?: string }
+
+/** THE remarks rule, kind `remark`, for the reason a resubmit / reviewer change asks for. */
+const requireReason = (v: unknown) => requireRemark(v, { label: 'A reason' });
+
+/**
+ * Every refusal of a resubmit, run by the route BEFORE the re-auth gate
+ * (D03-09, 2026-12-01: the route used to sign first) and again by the write.
+ * The reason is checked last, after the entry, status and date.
+ */
+export async function assertCanResubmit(ctx: RequestContext, entryId: string, data: ReplacementEntryChange) {
+  // Step 1 of the separation-of-duties chain, as the upload applies it: the
+  // configured UPLOAD role (2026-12-01). A re-submission puts the row back into
+  // the workflow, and it was open to anyone holding REPLACEMENT_SCHEDULE_UPLOAD.
+  // A Super Admin passes (assertPmRole), so its own-work behaviour is unchanged.
   const cfg = await getReplacementWorkflowConfig();
+  assertPmRole(ctx.userRole, cfg.uploadRole, 're-submit', 'replacement schedules');
   const entry = await prisma.replacementScheduleEntry.findUnique({ where: { id: entryId } });
   if (!entry) throw new AppError(404, 'NOT_FOUND', 'Entry not found');
   if (entry.approvalStatus !== 'REJECTED') throw new AppError(400, 'INVALID_STATUS', 'Only rejected entries can be re-submitted');
   const planned = new Date(`${data.scheduleDate}T00:00:00Z`);
   if (isNaN(planned.getTime())) throw new AppError(400, 'INVALID_DATE', 'Invalid date');
+  return { entry, planned, reason: requireReason(data.reason) };
+}
+
+/** Re-submit a rejected entry (corrected date/tolerance/qty) → back to PENDING_REVIEW. */
+export async function resubmitEntry(ctx: RequestContext, entryId: string, data: ReplacementEntryChange) {
+  const cfg = await getReplacementWorkflowConfig();
+  const { entry, planned, reason } = await assertCanResubmit(ctx, entryId, data);
   const tol = data.toleranceDays ?? entry.toleranceDays;
   const { windowStart, windowEnd } = windowsFor(planned, tol);
   // A Super Admin's own re-submission is not held (2026-10-24): APPROVED like
@@ -193,12 +218,12 @@ export async function resubmitEntry(ctx: RequestContext, entryId: string, data: 
     },
   });
   const qnn = await mintQnn('RESUBMIT', updated, ctx, `resubmitted.${qnnNextStep(updated.approvalStatus, ctx.userRole)}`);
-  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_RESUBMITTED', targetType: 'replacement_schedule_entry', targetId: entryId, afterValue: { ...entryDetail(entry), scheduleDate: data.scheduleDate, toleranceDays: tol, ...superAdminExemptionFields(reviewSkipped ? ['REPLACEMENT_REVIEW'] : []) }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_RESUBMITTED', targetType: 'replacement_schedule_entry', targetId: entryId, afterValue: { ...entryDetail(entry), scheduleDate: data.scheduleDate, toleranceDays: tol, ...superAdminExemptionFields(reviewSkipped ? ['REPLACEMENT_REVIEW'] : []) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   return { ...updated, qnn };
 }
 
-/** Reviewer modifies a PENDING_REVIEW entry in place (stays in review). */
-export async function modifyReviewEntry(ctx: RequestContext, entryId: string, data: { scheduleDate: string; toleranceDays?: number; qty?: number }) {
+/** Every refusal of a reviewer change, before the re-auth gate and again in the write (see assertCanResubmit). */
+export async function assertCanModifyReview(ctx: RequestContext, entryId: string, data: ReplacementEntryChange) {
   const cfg = await getReplacementWorkflowConfig();
   assertPmRole(ctx.userRole, cfg.reviewRole, 'review', 'replacement schedules');
   const entry = await prisma.replacementScheduleEntry.findUnique({ where: { id: entryId } });
@@ -206,6 +231,12 @@ export async function modifyReviewEntry(ctx: RequestContext, entryId: string, da
   if (entry.approvalStatus !== 'PENDING_REVIEW') throw new AppError(400, 'INVALID_STATUS', 'Only entries awaiting review can be modified by the reviewer');
   const planned = new Date(`${data.scheduleDate}T00:00:00Z`);
   if (isNaN(planned.getTime())) throw new AppError(400, 'INVALID_DATE', 'Invalid date');
+  return { entry, planned, reason: requireReason(data.reason) };
+}
+
+/** Reviewer modifies a PENDING_REVIEW entry in place (stays in review). */
+export async function modifyReviewEntry(ctx: RequestContext, entryId: string, data: ReplacementEntryChange) {
+  const { entry, planned, reason } = await assertCanModifyReview(ctx, entryId, data);
   const tol = data.toleranceDays ?? entry.toleranceDays;
   const { windowStart, windowEnd } = windowsFor(planned, tol);
   const updated = await prisma.replacementScheduleEntry.update({
@@ -213,6 +244,6 @@ export async function modifyReviewEntry(ctx: RequestContext, entryId: string, da
     data: { scheduleDate: planned, toleranceDays: tol, windowStart, windowEnd, ...(data.qty != null ? { qty: data.qty } : {}), reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date() },
   });
   const qnn = await mintQnn('EDIT', updated, ctx, 'changed at review.');
-  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REVIEW_MODIFIED', targetType: 'replacement_schedule_entry', targetId: entryId, afterValue: { ...entryDetail(entry), scheduleDate: data.scheduleDate, toleranceDays: tol }, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_REVIEW_MODIFIED', targetType: 'replacement_schedule_entry', targetId: entryId, afterValue: { ...entryDetail(entry), scheduleDate: data.scheduleDate, toleranceDays: tol }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   return { ...updated, qnn };
 }

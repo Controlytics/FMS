@@ -5,6 +5,10 @@ import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+
+/** Block-change reasons and decision comments have always been capped at 500. */
+const BLOCK_CHANGE_TEXT_MAX = 500;
 
 /**
  * Verify the current user is allowed to approve/reject block change requests
@@ -45,7 +49,9 @@ export default async function blockChangeRoutes(app: FastifyInstance) {
           fromBlockName: { type: 'string' },
           toBlockId: { type: 'string', format: 'uuid' },
           toBlockName: { type: 'string' },
-          reason: { type: 'string', maxLength: 500 },
+          // Required in every mode (2026-12-01), >= 3 once trimmed — checked
+          // below before the signature; the schema carries only the cap.
+          reason: remarkSchemaProp('Why the filter must be cleaned in this block (required)', BLOCK_CHANGE_TEXT_MAX),
         },
         // Defense-in-depth: with this unset, Fastify/AJV passes unknown keys
         // straight through to req.body. The service builds its Prisma row from
@@ -56,6 +62,8 @@ export default async function blockChangeRoutes(app: FastifyInstance) {
       response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
+    // D03-09 (2026-12-01): the reason before the signature. The service checks again.
+    requireRemark((req.body as { reason?: unknown }).reason, { label: 'Reason', max: BLOCK_CHANGE_TEXT_MAX });
     const { ok: reauthOk } = await enforceReauth('REQUEST_BLOCK_CHANGE', req, reply);
     if (!reauthOk) return;
     const ctx = buildContext(req);
@@ -115,16 +123,22 @@ export default async function blockChangeRoutes(app: FastifyInstance) {
       tags: ['Block Change Requests'],
       summary: 'Approve a block change request',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
-      body: { type: 'object', properties: { comment: { type: 'string', maxLength: 500 } } },
+      // The comment is required (2026-12-01): approval/decision flows require remarks.
+      body: { type: 'object', properties: { comment: remarkSchemaProp('Decision remarks (required, >= 3 characters once trimmed)', BLOCK_CHANGE_TEXT_MAX) } },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
+    // D03-09 (2026-12-01): the remarks run BEFORE the signature — a decision
+    // that will be refused for having none costs no password and writes no
+    // REAUTH_* row. It used to sign first. (The approver-role check stays after
+    // the signature, as before.)
+    const { comment } = (req.body as any) ?? {};
+    requireRemark(comment, { label: 'Remarks', max: BLOCK_CHANGE_TEXT_MAX });
     const { ok } = await enforceReauth('APPROVE_BLOCK_CHANGE', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
     await assertApprovalRoleAllowed(ctx.userRole);
     const { id } = req.params as { id: string };
-    const { comment } = (req.body as any) ?? {};
     return blockChangeService.process(ctx, id, 'approve', comment);
   });
 
@@ -134,16 +148,19 @@ export default async function blockChangeRoutes(app: FastifyInstance) {
       tags: ['Block Change Requests'],
       summary: 'Reject a block change request',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
-      body: { type: 'object', properties: { comment: { type: 'string', maxLength: 500 } } },
+      // The comment is required (2026-12-01): approval/decision flows require remarks.
+      body: { type: 'object', properties: { comment: remarkSchemaProp('Decision remarks (required, >= 3 characters once trimmed)', BLOCK_CHANGE_TEXT_MAX) } },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
+    // D03-09 (2026-12-01): the remarks before the signature (role check after, as before).
+    const { comment } = (req.body as any) ?? {};
+    requireRemark(comment, { label: 'Remarks', max: BLOCK_CHANGE_TEXT_MAX });
     const { ok } = await enforceReauth('REJECT_BLOCK_CHANGE', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
     await assertApprovalRoleAllowed(ctx.userRole);
     const { id } = req.params as { id: string };
-    const { comment } = (req.body as any) ?? {};
     return blockChangeService.process(ctx, id, 'reject', comment);
   });
 }

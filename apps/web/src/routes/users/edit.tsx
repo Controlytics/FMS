@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { updateUserSchema, type UpdateUserInput, type PasswordPolicyConfig, type RoleData } from '@digilog/shared';
+import { updateUserSchema, isDepartmentValid, DEPARTMENT_MAX, type UpdateUserInput, type PasswordPolicyConfig, type RoleData } from '@digilog/shared';
 import { useAuth } from '@/hooks/use-auth';
 import { useReauth } from '@/hooks/use-reauth';
 import { useToast } from '@/hooks/use-toast';
@@ -19,6 +19,7 @@ import { copyText, COPY_FAILED } from '@/lib/clipboard';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { generatePassword, DEFAULT_PASSWORD_POLICY } from '../../lib/password-utils';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 const statusConfig: Record<string, { color: string; bg: string; icon: string }> = {
   ENABLED: { color: 'text-emerald-700', bg: 'bg-gradient-to-r from-emerald-400 to-emerald-400', icon: 'M5 13l4 4L19 7' },
@@ -52,6 +53,13 @@ export function EditUserPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [copied, showCopied, resetCopied] = useCopiedFlag(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  // Operator 2026-12-01: every change to a user says why (recorded on the audit
+  // row). Two separate boxes: the edit and the temporary-password reset are two
+  // different signed actions with their own reasons.
+  const [editReason, setEditReason] = useState('');
+  const [resetReason, setResetReason] = useState('');
+  const editReasonOk = isRemarkValid(editReason, 'changeReason');
+  const resetReasonOk = isRemarkValid(resetReason, 'changeReason');
   const reauth = useReauth();
 
   // Fetch password policy
@@ -75,7 +83,7 @@ export function EditUserPage() {
     ...creatableRoles,
   ];
 
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<UpdateUserInput>({
+  const { register, handleSubmit, watch, formState: { errors, isSubmitting } } = useForm<UpdateUserInput>({
     resolver: zodResolver(updateUserSchema),
     values: userData ? {
       fullName: userData.fullName,
@@ -93,11 +101,24 @@ export function EditUserPage() {
     } : undefined,
   });
 
+  // Department is mandatory (operator 2026-12-01): Save stays disabled until it
+  // holds 1-50 characters after trimming, the API's rule. A user with NO
+  // department on record cannot be saved at all without one (the API refuses even
+  // a role-only change, 400 DEPARTMENT_REQUIRED), so the field is then editable
+  // for every editor, an Admin included (see the field below).
+  const departmentOnRecord = typeof userData?.department === 'string' && userData.department.trim() !== '';
+  const departmentOk = isDepartmentValid(watch('department'));
+
   const onSubmit = async (data: UpdateUserInput) => {
     setError('');
+    // Captured BEFORE execute: UPDATE_USER is always-on (OD-01), so the callback
+    // runs twice (server 401 REAUTH_REQUIRED, then with the password).
+    const reason = editReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     await reauth.execute('UPDATE_USER', async (password?) => {
-      if (password) await apiClient.putWithReauth(`/api/users/${id}`, data, password);
-      else await apiClient.put(`/api/users/${id}`, data);
+      const body = { ...data, reason };
+      if (password) await apiClient.putWithReauth(`/api/users/${id}`, body, password);
+      else await apiClient.put(`/api/users/${id}`, body);
       toast.success('User updated', 'The user’s details were updated successfully.');
       navigate('/users');
     }, {
@@ -116,6 +137,7 @@ export function EditUserPage() {
     setGeneratedPassword(newPassword);
     setShowPassword(false);
     resetCopied();
+    setResetReason('');
     setTempPasswordDialog(true);
   };
 
@@ -136,14 +158,17 @@ export function EditUserPage() {
   // back to it silently (E-2/E-3, 2026-10-22). It used to close before the
   // request, and a success said nothing at all.
   const handleGenerateTempPassword = () => {
+    const reason = resetReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     setIsGenerating(true);
     reauth.execute('RESET_PASSWORD', async (password?) => {
-      if (password) await apiClient.postWithReauth(`/api/users/${id}/reset-password`, { newPassword: generatedPassword }, password);
-      else await apiClient.post(`/api/users/${id}/reset-password`, { newPassword: generatedPassword });
+      if (password) await apiClient.postWithReauth(`/api/users/${id}/reset-password`, { newPassword: generatedPassword, reason }, password);
+      else await apiClient.post(`/api/users/${id}/reset-password`, { newPassword: generatedPassword, reason });
     }, {
       onSuccess: () => {
         setTempPasswordDialog(false);
         setGeneratedPassword('');
+        setResetReason('');
         setIsGenerating(false);
         mutate();
         toast.success('Password reset', `User "${userData?.username}" must sign in with the temporary password and change it.`);
@@ -197,8 +222,10 @@ export function EditUserPage() {
 
   const status = statusConfig[userData.status] || statusConfig.ENABLED;
 
-  // Admin can only edit role and email, not fullName and department
+  // Admin can only edit role and email, not fullName and department — except a
+  // missing department, which must be entered before any edit can be saved.
   const isAdmin = currentUser?.role === 'ADMIN';
+  const departmentLocked = isAdmin && departmentOnRecord;
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -305,15 +332,29 @@ export function EditUserPage() {
             <div className="grid grid-cols-2 gap-6 mt-6">
               <div className="space-y-2">
                 <label htmlFor="edit-department" className="text-sm font-semibold text-slate-700">
-                  {userLabels.department}
-                  {isAdmin && <span className="ml-2 text-xs text-slate-400 font-normal">(User can edit)</span>}
+                  {userLabels.department} <span className="text-red-500">*</span>
+                  {departmentLocked && <span className="ml-2 text-xs text-slate-400 font-normal">(User can edit)</span>}
                 </label>
                 <Input
                   id="edit-department"
                   {...register('department')}
-                  disabled={isAdmin}
-                  className={`h-12 ${isAdmin ? 'bg-slate-50 text-slate-500' : ''}`}
+                  aria-required="true"
+                  maxLength={DEPARTMENT_MAX}
+                  disabled={departmentLocked}
+                  className={`h-12 ${departmentLocked ? 'bg-slate-50 text-slate-500' : ''}`}
                 />
+                {errors.department ? (
+                  <p className="text-sm text-red-500 flex items-center gap-1">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    {errors.department.message}
+                  </p>
+                ) : !departmentOnRecord && (
+                  <p className="text-xs text-amber-700" data-testid="edit-department-missing">
+                    This user has no {userLabels.department.toLowerCase()} on record. Enter one to save any change.
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
                 <label htmlFor="edit-role" className="text-sm font-semibold text-slate-700">{userLabels.role}</label>
@@ -398,6 +439,20 @@ export function EditUserPage() {
             </div>
           </div>
 
+          {canEdit && (
+            <div className="px-6 pb-2">
+              <RemarksField
+                value={editReason}
+                onChange={setEditReason}
+                label="Reason for this change"
+                kind="changeReason"
+                placeholder="Why is this user being changed?"
+                testId="user-edit-reason"
+                className="mt-4"
+              />
+            </div>
+          )}
+
           {/* Footer Actions — 2026-05-26 gated per-button */}
           <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between">
             {canResetPassword ? (
@@ -419,7 +474,7 @@ export function EditUserPage() {
                 </Button>
               </Link>
               {canEdit && (
-                <Button type="submit" disabled={isSubmitting}>
+                <Button type="submit" disabled={isSubmitting || !editReasonOk || !departmentOk}>
                   {isSubmitting ? 'Saving...' : 'Save Changes'}
                 </Button>
               )}
@@ -518,12 +573,22 @@ export function EditUserPage() {
               </div>
             </div>
           </div>
+
+          <RemarksField
+            value={resetReason}
+            onChange={setResetReason}
+            label="Reason"
+            kind="changeReason"
+            placeholder="Why is this password being reset?"
+            testId="user-reset-password-reason"
+            className="mt-0"
+          />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setTempPasswordDialog(false)}>Cancel</Button>
           <Button
             onClick={handleGenerateTempPassword}
-            disabled={isGenerating}
+            disabled={isGenerating || !resetReasonOk}
             className="bg-amber-700 hover:bg-amber-800"
           >
             {isGenerating ? (

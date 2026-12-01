@@ -40,6 +40,15 @@ import { CleaningProfileEditorPage } from '../cleaning-profile-editor';
 
 const saveBtn = () => screen.getByRole('button', { name: /^(Save|Saving\.\.\.)$/ });
 
+// Operator 2026-12-01: Save checks the pipeline, then asks for a reason; the
+// signed PUT runs from the reason dialog's 'Confirm save'.
+const REASON = 'Added a drying step per SOP';
+async function saveWithReason() {
+  await act(async () => { fireEvent.click(saveBtn()); });
+  fireEvent.change(screen.getByTestId('cp-save-reason'), { target: { value: REASON } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirm save' })); });
+}
+
 beforeEach(() => { vi.clearAllMocks(); h.actions = []; });
 
 describe('M87 — cleaning-profile Save guard', () => {
@@ -47,10 +56,11 @@ describe('M87 — cleaning-profile Save guard', () => {
     let resolvePut: (v: unknown) => void = () => {};
     put.mockImplementation(() => new Promise((r) => { resolvePut = r; }));
     render(<CleaningProfileEditorPage />);
-    await act(async () => { fireEvent.click(saveBtn()); });
+    await saveWithReason();
     expect(saveBtn()).toBeDisabled();
     fireEvent.click(saveBtn());
     expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][1]).toMatchObject({ reason: REASON, name: 'Std' });
     await act(async () => { resolvePut({ id: 'p1' }); });
     await waitFor(() => expect(saveBtn()).not.toBeDisabled());
     expect(screen.getByText('Cleaning profile saved successfully')).toBeInTheDocument();
@@ -60,7 +70,7 @@ describe('M87 — cleaning-profile Save guard', () => {
     h.actions = ['UPDATE_CLEANING_PROFILE'];
     putWithReauth.mockRejectedValueOnce({ error: 'REAUTH_FAILED', message: 'Incorrect password. Please try again.' });
     render(<CleaningProfileEditorPage />);
-    await act(async () => { fireEvent.click(saveBtn()); });
+    await saveWithReason();
     const pw = await screen.findByPlaceholderText('Enter your password');
     expect(saveBtn()).toBeDisabled();
 
@@ -71,15 +81,30 @@ describe('M87 — cleaning-profile Save guard', () => {
     // A wrong password is the dialog's message, not a "save failed" toast.
     expect(screen.queryByText(/Failed to save profile/)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const cancels = screen.getAllByRole('button', { name: 'Cancel' });
+    fireEvent.click(cancels[cancels.length - 1]);
     await waitFor(() => expect(saveBtn()).not.toBeDisabled());
   });
 
   it('a server refusal re-enables Save and shows the error', async () => {
     put.mockRejectedValueOnce(Object.assign(new Error('Profile name already exists'), { status: 409 }));
     render(<CleaningProfileEditorPage />);
-    await act(async () => { fireEvent.click(saveBtn()); });
+    await saveWithReason();
     await waitFor(() => expect(saveBtn()).not.toBeDisabled());
     expect(screen.getByText('Profile name already exists')).toBeInTheDocument();
+    // The reason dialog stays open with the reason, for another try.
+    expect(screen.getByTestId('cp-save-reason')).toHaveValue(REASON);
+  });
+
+  it('the reason dialog: nothing is sent until a reason of 5+ characters is given', async () => {
+    render(<CleaningProfileEditorPage />);
+    await act(async () => { fireEvent.click(saveBtn()); });
+    const confirm = screen.getByRole('button', { name: 'Confirm save' });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByTestId('cp-save-reason'), { target: { value: '  abcd  ' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(put).not.toHaveBeenCalled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
   });
 });

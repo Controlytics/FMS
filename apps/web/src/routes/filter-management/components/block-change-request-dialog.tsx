@@ -1,3 +1,8 @@
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
+/** Block-change reasons have always been capped at 500 (API). */
+const BLOCK_CHANGE_REASON_MAX = 500;
+
 interface BlockChangeRequestDialogProps {
   dialog: {
     filterId: string;
@@ -23,6 +28,10 @@ interface BlockChangeRequestDialogProps {
  * the stage-operations render branch and once inside the main page render
  * branch — and the two copies had drifted (placeholder copy + asterisk styling).
  * Now there's one source of truth.
+ *
+ * 2026-12-01: the reason is mandatory in BOTH modes (operator: every reason is
+ * mandatory). APPROVAL sends it with the request; CONFIRM (no request) carries it
+ * on the cycle start as `blockChangeReason`, recorded on CYCLE_STARTED.
  */
 export function BlockChangeRequestDialog({
   dialog,
@@ -35,6 +44,7 @@ export function BlockChangeRequestDialog({
 }: BlockChangeRequestDialogProps) {
   if (!dialog) return null;
   const isApproval = mode === 'APPROVAL';
+  const reasonOk = isRemarkValid(reason, 'remark', BLOCK_CHANGE_REASON_MAX);
 
   return (
     <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
@@ -70,26 +80,26 @@ export function BlockChangeRequestDialog({
               </div>
             </div>
             {isApproval ? (
-              <div>
-                <p className="text-sm text-slate-600 mb-2">
-                  This filter belongs to <span className="font-semibold">{dialog.homeBlockName}</span>. Cleaning it in{' '}
-                  <span className="font-semibold text-amber-700">{dialog.requestedBlockName}</span> needs approval. Submit a request below.
-                </p>
-                <label className="text-xs font-semibold text-slate-500 mb-1.5 block">Reason</label>
-                <textarea
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm text-slate-800 focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15 outline-none"
-                  rows={2}
-                  value={reason}
-                  onChange={(e) => onReasonChange(e.target.value)}
-                  placeholder="Why does this filter need to be cleaned in a different block?"
-                />
-              </div>
+              <p className="text-sm text-slate-600">
+                This filter belongs to <span className="font-semibold">{dialog.homeBlockName}</span>. Cleaning it in{' '}
+                <span className="font-semibold text-amber-700">{dialog.requestedBlockName}</span> needs approval. Submit a request below.
+              </p>
             ) : (
               <p className="text-sm text-slate-600">
                 This filter belongs to <span className="font-semibold">{dialog.homeBlockName}</span>. You are cleaning it in{' '}
                 <span className="font-semibold text-amber-700">{dialog.requestedBlockName}</span>. Continue with cleaning?
               </p>
             )}
+            <RemarksField
+              value={reason}
+              onChange={onReasonChange}
+              label="Reason"
+              kind="remark"
+              max={BLOCK_CHANGE_REASON_MAX}
+              className="mt-0"
+              testId="block-change-reason"
+              placeholder="Why does this filter need to be cleaned in a different block?"
+            />
           </div>
           <div className="flex gap-3">
             <button
@@ -100,7 +110,7 @@ export function BlockChangeRequestDialog({
             </button>
             <button
               onClick={onSubmit}
-              disabled={submitting || (isApproval && !reason.trim())}
+              disabled={submitting || !reasonOk}
               className="flex-1 py-2.5 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-sm font-semibold disabled:opacity-50 shadow-xs"
             >
               {isApproval ? (submitting ? 'Submitting…' : 'Request approval') : 'Continue with cleaning'}

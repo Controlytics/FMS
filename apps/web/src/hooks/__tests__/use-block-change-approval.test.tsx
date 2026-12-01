@@ -79,15 +79,16 @@ describe('useBlockChangeApproval', () => {
     await waitFor(() => expect(listCalls(api, countKey)).toBe(2));
   });
 
-  it('rejects with an empty comment sent as absent, and without mutateKeys revalidates nothing', async () => {
+  // 2026-12-01: the comment is required; the hook sends it trimmed, never drops it.
+  it('rejects with the comment trimmed, and without mutateKeys revalidates nothing', async () => {
     const { result, api, listKey } = setup([], [
       { method: 'POST', path: '/api/block-change-requests/r2/reject', body: {} },
     ]);
     await waitFor(() => expect(listCalls(api, listKey)).toBe(1));
     const onSuccess = vi.fn();
-    await act(async () => { result.current.process('r2', 'reject', '', { onSuccess }); });
+    await act(async () => { result.current.process('r2', 'reject', '  wrong bay  ', { onSuccess }); });
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
-    expect(api.calls('POST', '/api/block-change-requests/r2/reject')[0].json).toEqual({});
+    expect(api.calls('POST', '/api/block-change-requests/r2/reject')[0].json).toEqual({ comment: 'wrong bay' });
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(listCalls(api, listKey)).toBe(1);
   });

@@ -9,7 +9,7 @@ import { appendCycleDetailToReport } from './cycle-detail-pdf';
 import { exportToExcel } from '@/lib/excel-export';
 import { ExportMenu } from '@/components/ExportMenu';
 import { SendForReviewButton } from '@/components/SendForReviewButton';
-import { effectiveCycleStatus, performerLabel, transitionEndpoints, phaseSuffix } from '../../lib/cleaning-cycle-report';
+import { effectiveCycleStatus, performerLabel, transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText } from '../../lib/cleaning-cycle-report';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
 import { useToast } from '@/hooks/use-toast';
 import { useReauth } from '@/hooks/use-reauth';
@@ -136,7 +136,14 @@ export function CleaningCycleTimelinePage() {
         ];
       });
       await requireExportReauth(reauth, { reportType: 'Cleaning Cycle Detail', format: 'Excel', recordCount: rows.length, filters: { Cycle: cycle.cycleCode, Filter: cycle.filterName } }, toast.warning);
-      exportToExcel({ filename: `cycle-${cycle.filterName ?? 'filter'}-${formatDate(cycle.startedAt)}`, sheetName: 'Cycle Detail', head, rows });
+      // The cycle's start justification and why it ended (2026-12-01), as on the
+      // PDF: under the timeline, one labelled row each, only when present.
+      const justification = cycleJustificationText(cycle);
+      const termination = cycleTerminationText(cycle);
+      const summary: string[][] = justification || termination
+        ? [[], ...(justification ? [['Justification', justification]] : []), ...(termination ? [['Termination reason', termination]] : [])]
+        : [];
+      exportToExcel({ filename: `cycle-${cycle.filterName ?? 'filter'}-${formatDate(cycle.startedAt)}`, sheetName: 'Cycle Detail', head, rows: [...rows, ...summary] });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

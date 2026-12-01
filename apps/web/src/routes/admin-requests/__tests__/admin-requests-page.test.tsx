@@ -71,6 +71,12 @@ describe('Admin Requests — queue', () => {
     // pending rows say Review, processed rows say View
     expect(row(/Review Create User request from alice/)).toBeInTheDocument();
     expect(row(/View Modify User request from bob/)).toBeInTheDocument();
+    // Operator 2026-12-01: requester and admin remarks are columns of the list itself.
+    expect(screen.getByRole('columnheader', { name: 'Requester remarks' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Admin remarks' })).toBeInTheDocument();
+    expect(within(row(/Create User request from alice/)).getByText('New joiner')).toHaveAttribute('title', 'New joiner');
+    expect(within(row(/Modify User request from bob/)).getByText('Done as asked')).toBeInTheDocument();
+    expect(within(row(/Forgot Password request from dave/)).getAllByText('-')).toHaveLength(2);
     expect(api.unmatched).toEqual([]);
   });
 
@@ -212,14 +218,27 @@ describe('Admin Requests — details panel', () => {
     expect(within(panel).getByText('ON_HOLD')).toBeInTheDocument();
   });
 
-  it('a pending request with no remarks warns instead of sending', async () => {
+  it('Approve and Reject stay disabled until the remark has 3+ characters (trimmed); nothing is sent', async () => {
     const api = mockApi(routes(REQS()));
     renderPage(<AdminRequestsPage />, { user: APPROVER, api });
     fireEvent.click(await screen.findByRole('button', { name: /Forgot Password request from dave/ }));
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    const reject = screen.getByRole('button', { name: 'Reject' });
+    // Operator 2026-12-01: no toast-only check — the buttons are disabled.
+    expect(approve).toBeDisabled();
+    expect(reject).toBeDisabled();
     fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: '   ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText('Remarks Required')).toBeInTheDocument();
+    expect(approve).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: ' ok ' } });
+    expect(approve).toBeDisabled();
+    expect(reject).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
+    fireEvent.click(approve);
+    expect(screen.queryByText('Remarks Required')).toBeNull();
     expect(api.calls('POST', '/api/admin-requests/r4/process')).toHaveLength(0);
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: ' ok! ' } });
+    expect(approve).toBeEnabled();
+    expect(reject).toBeEnabled();
   });
 
   it('approving a password reset shows the one-time credentials, copies them, and Escape / Done dismiss', async () => {
@@ -345,7 +364,7 @@ describe('Admin Requests — details panel', () => {
     ]);
     renderPage(<AdminRequestsPage />, { user: APPROVER, api });
     fireEvent.click(await screen.findByRole('button', { name: /Create User request from alice/ }));
-    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: 'ok' } });
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: 'ok, approved' } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     const result = await screen.findByRole('dialog', { name: 'Request processed' });
     expect(within(result).getByText('Action completed successfully.')).toBeInTheDocument();
@@ -384,7 +403,7 @@ describe('Admin Requests — details panel', () => {
     ]);
     renderPage(<AdminRequestsPage />, { user: APPROVER, api });
     fireEvent.click(await screen.findByRole('button', { name: /Forgot Password request from dave/ }));
-    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: 'x' } });
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: 'not verified' } });
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
     expect(await screen.findByText('Action Failed')).toBeInTheDocument();
     expect(screen.getByText('Request already processed')).toBeInTheDocument();

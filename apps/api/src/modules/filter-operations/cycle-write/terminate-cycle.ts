@@ -87,9 +87,15 @@ export async function terminateCycleImpl(
     // in the cleaning_cycles table without joining filter_events. Now both
     // columns are written and the column name matches the cycle status.
     const terminatedAt = new Date();
+    // terminationReason = the operator's justification (2026-12-01). It was
+    // never set by an operator terminate, so the cycle screen's "Termination
+    // reason" box never showed. The column also carries the codes RETIRED /
+    // REPLACED (retire / replace mid-cycle); every reader treats only those two
+    // values as codes and shows anything else as text, and a justification
+    // (>= 10 characters) can never equal either of them.
     await tx.cleaningCycle.update({
       where: { id: filterCurrentCycleId! },
-      data: { status: 'TERMINATED', completedAt: terminatedAt, terminatedAt },
+      data: { status: 'TERMINATED', completedAt: terminatedAt, terminatedAt, terminationReason: justification || null },
     });
     // currentCycleId + currentLifecycleState moved to FilterDetails (Step 6).
     await tx.filterDetails.update({
@@ -120,6 +126,8 @@ export async function terminateCycleImpl(
         cycleId: filterCurrentCycleId, justification,
         ...(replayExemptGates.length ? { offlineReplay: true, replayExemptGates } : {}),
       },
+      // The typed justification in the row's own reason column (2026-12-01).
+      ...(justification ? { reason: justification } : {}),
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     }, tx);
   });

@@ -53,7 +53,8 @@ describe('every control on the live operations screens is named', () => {
     await screen.findByText('Cleaning Reason');
     fireEvent.click(screen.getByRole('button', { name: /Breakdown/ })); // shows the justification box
     expectAllControlsNamed();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Justification' }), { target: { value: 'Fan bearing seized' } });
+    // Labelled with the required asterisk since 2026-12-01 (RemarksField).
+    fireEvent.change(screen.getByRole('textbox', { name: /^Justification/ }), { target: { value: 'Fan bearing seized' } });
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
     await screen.findByText('Equipment Readings');
     fireEvent.click(screen.getByRole('button', { name: 'Wash Bay' }));

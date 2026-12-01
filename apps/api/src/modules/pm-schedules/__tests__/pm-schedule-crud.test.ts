@@ -8,7 +8,11 @@ vi.mock('../../../lib/prisma.js', () => ({
     $transaction: vi.fn(),
   },
 }));
-vi.mock('../pm-shared.js', () => ({ checkPmEnabled: vi.fn(async () => {}) }));
+vi.mock('../pm-shared.js', async (importOriginal) => ({
+  checkPmEnabled: vi.fn(async () => {}),
+  // The real reason rule (2026-12-01): a new version of the visits says why.
+  requirePmReason: (await importOriginal<typeof import('../pm-shared.js')>()).requirePmReason,
+}));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn() }));
 
 import { update } from '../pm-schedule-crud.js';
@@ -63,17 +67,19 @@ describe('update — entry validation precedes any write', () => {
 
 describe('update — archive + recreate atomicity', () => {
   it('archives and recreates in a single transaction, bumping the version', async () => {
-    const result = await update(ctx, 'sched-1', { entries: VALID_ENTRIES });
+    const result = await update(ctx, 'sched-1', { entries: VALID_ENTRIES, reason: '  new version  ' });
 
     expect(P.$transaction).toHaveBeenCalledTimes(1);
     expect(typeof P.$transaction.mock.calls[0][0]).toBe('function');
     expect(P.pmSchedule.update).toHaveBeenCalledWith({ where: { id: 'sched-1' }, data: { status: 'ARCHIVED' } });
     expect(P.pmSchedule.create.mock.calls[0][0].data).toMatchObject({ version: 2, status: 'ACTIVE' });
     expect(result).toMatchObject({ id: 'sched-2' });
+    // The typed reason, trimmed, is the UPDATED audit row's reason (2026-12-01).
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'UPDATED', reason: 'new version' }));
   });
 
   it('derives the tolerance window from plannedDate ± toleranceDays', async () => {
-    await update(ctx, 'sched-1', { entries: [{ month: 4, plannedDate: '2026-04-12', toleranceDays: 2 }] });
+    await update(ctx, 'sched-1', { entries: [{ month: 4, plannedDate: '2026-04-12', toleranceDays: 2 }], reason: 'new version' });
 
     const [entry] = P.pmSchedule.create.mock.calls[0][0].data.entries.create;
     expect(entry.windowStart.toISOString()).toBe('2026-04-10T00:00:00.000Z');
@@ -82,7 +88,7 @@ describe('update — archive + recreate atomicity', () => {
 
   it('does not audit when the transaction fails', async () => {
     P.$transaction.mockRejectedValue(new Error('serialization failure'));
-    await expect(update(ctx, 'sched-1', { entries: VALID_ENTRIES })).rejects.toThrow('serialization failure');
+    await expect(update(ctx, 'sched-1', { entries: VALID_ENTRIES, reason: 'new version' })).rejects.toThrow('serialization failure');
     expect(auditLog).not.toHaveBeenCalled();
   });
 });

@@ -56,7 +56,16 @@ export function auditRoutes(o: AuditRouteOpts = {}): MockRoute[] {
 export const listCalls = (api: MockApi) => api.calls('GET', '/api/audit').filter((r) => r.query.get('limit') !== '200');
 export const lastList = (api: MockApi) => { const c = listCalls(api); return c[c.length - 1]; };
 export const myActionsLoaded = (api: MockApi) => waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-export const rowOf = (text: string | RegExp) => screen.getByText(text).closest('tr') as HTMLElement;
+/**
+ * The table row holding the text. Since 2026-12-01 a row's reason shows twice -
+ * in the description (templates render {reason}) and in its own Reason column -
+ * so a match may be several cells of ONE row; they must all be in the same row.
+ */
+export const rowOf = (text: string | RegExp) => {
+  const rows = [...new Set(screen.getAllByText(text).map((el) => el.closest('tr')))];
+  if (rows.length !== 1) throw new Error(`${String(text)} is in ${rows.length} rows`);
+  return rows[0] as HTMLElement;
+};
 
 /** Error / success notices are blocking message dialogs shown one at a time; acknowledge the current one. */
 export async function ack(title: string) {

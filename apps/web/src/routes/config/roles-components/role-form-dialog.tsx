@@ -2,7 +2,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { RoleColorPicker } from './role-color-picker';
-import { ReasonBox, reasonOk } from '@/components/ui/reason-box';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+
+/** The role-change reason cap (API `lib/change-reason.ts` MAX_CHANGE_REASON). */
+export const ROLE_REASON_MAX = 500;
 
 export interface RoleFormData {
   name: string;
@@ -24,10 +27,10 @@ interface RoleFormDialogProps {
   onSubmit: () => void;
   isEdit: boolean;
   isSystem?: boolean;
-  /** P4-10: shown (and required) when an edit changes the hierarchy level. */
-  reasonRequired?: boolean;
-  reason?: string;
-  onReasonChange?: (v: string) => void;
+  /** Operator 2026-12-01: every create and every edit carries a reason (>= 5
+   *  characters after trimming, <= 500). Submit stays disabled until it does. */
+  reason: string;
+  onReasonChange: (v: string) => void;
 }
 
 export function RoleFormDialog({
@@ -41,10 +44,10 @@ export function RoleFormDialog({
   onSubmit,
   isEdit,
   isSystem,
-  reasonRequired,
-  reason = '',
+  reason,
   onReasonChange,
 }: RoleFormDialogProps) {
+  const reasonOk = isRemarkValid(reason, 'changeReason', ROLE_REASON_MAX);
   return (
     <Dialog open={open} onClose={onClose} className="max-w-lg">
       <DialogHeader>
@@ -171,11 +174,17 @@ export function RoleFormDialog({
           </p>
         </div>
 
-        {reasonRequired && onReasonChange && (
-          <ReasonBox value={reason} onChange={onReasonChange}
-            placeholder="Why is this role's hierarchy level changing?"
-            hint="A hierarchy change alters what this role may manage; it is recorded on the audit trail." />
-        )}
+        <RemarksField
+          value={reason}
+          onChange={onReasonChange}
+          label="Reason for this change"
+          kind="changeReason"
+          max={ROLE_REASON_MAX}
+          placeholder={isEdit ? 'Why is this role being changed?' : 'Why is this role being created?'}
+          hint="Recorded on the audit trail with the role's before/after values."
+          testId="role-form-reason"
+          className="mt-0"
+        />
 
         {/* Actions */}
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
@@ -184,7 +193,7 @@ export function RoleFormDialog({
           </Button>
           <Button
             onClick={onSubmit}
-            disabled={saving || (!!reasonRequired && !reasonOk(reason))}
+            disabled={saving || !reasonOk}
           >
             {saving
               ? (isEdit ? 'Saving...' : 'Creating...')

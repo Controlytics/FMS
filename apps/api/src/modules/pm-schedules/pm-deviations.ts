@@ -36,7 +36,7 @@ import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { formatConfiguredDate } from '../../lib/format-datetime.js';
-import { checkPmEnabled, resolvePmReasonKeys, readPmSettings, settlePmVisits, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, type CountedAhu, type PmVisitProgress } from './pm-shared.js';
+import { checkPmEnabled, requirePmReason, resolvePmReasonKeys, readPmSettings, settlePmVisits, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, type CountedAhu, type PmVisitProgress } from './pm-shared.js';
 import { toDateColumnDay, dateColumnDayStart } from '../../lib/date-range-guard.js';
 
 const DAY = 86400000;
@@ -531,15 +531,17 @@ export async function syncDeviationWithVisit(
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
 // refused request costs no password and leaves no REAUTH_* row); the write
 // runs it again.
-export async function assertCanAcknowledgeDeviation(id: string) {
+export async function assertCanAcknowledgeDeviation(id: string, reasonInput: unknown) {
   const dev = await prisma.deviation.findUnique({ where: { id } });
   if (!dev) throw new AppError(404, 'NOT_FOUND', 'Deviation not found');
   if (dev.status === 'CLOSED') throw new AppError(409, 'CONFLICT', 'Deviation is already closed');
-  return dev;
+  // Why the overdue task is being done now (2026-12-01, D2). The deviation has
+  // no column for it: it is the ACKNOWLEDGE_PM_OVERDUE audit row's `reason`.
+  return { dev, reason: requirePmReason(reasonInput) };
 }
 
-export async function acknowledgeDeviation(ctx: RequestContext, id: string) {
-  const dev = await assertCanAcknowledgeDeviation(id);
+export async function acknowledgeDeviation(ctx: RequestContext, id: string, reasonInput: unknown) {
+  const { dev, reason } = await assertCanAcknowledgeDeviation(id, reasonInput);
   const updated = await prisma.deviation.update({
     where: { id },
     data: {
@@ -553,7 +555,9 @@ export async function acknowledgeDeviation(ctx: RequestContext, id: string) {
     action: 'ACKNOWLEDGE_PM_OVERDUE', targetType: 'deviation', targetId: id,
     beforeValue: { status: dev.status },
     afterValue: { status: 'ACKNOWLEDGED', passwordVerified: true, overdueDays: dev.overdueDaysAtOpen },
-    reason: `Acknowledged overdue cleaning for ${dev.ahuName} (overdue by ${dev.overdueDaysAtOpen} day(s)) — password re-verified before completion`,
+    // The operator's typed reason first, verbatim; the system sentence it used
+    // to be is kept after it (2026-12-01, remarks plan rule 2).
+    reason: `${reason} — Acknowledged overdue cleaning for ${dev.ahuName} (overdue by ${dev.overdueDaysAtOpen} day(s)) — password re-verified before completion`,
     signatureMeaning: `${ctx.userId} confirmed and authorized overdue cleaning for AHU "${dev.ahuName}" (deviation ${dev.deviationNumber})`,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
   });

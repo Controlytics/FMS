@@ -24,6 +24,8 @@ const I: Record<string, string> = {};
 let fpId: string;
 
 const create = (who: U, body: Record<string, unknown>, pw?: string) => who.call('POST', '/api/assets/instances', { body, pw });
+/** Edits, status changes and deletes carry a reason since 2026-12-01; it heads the audit reason. */
+const R = 'suite change reason';
 const mineIds = (rows: Array<{ id: string; name: string }>) => rows.filter((r) => r.name.startsWith(own.tag)).map((r) => r.id).sort();
 
 beforeAll(async () => {
@@ -194,71 +196,71 @@ describe('instances — read', () => {
 
 describe('instances — update', () => {
   it('records each kind of change in the audit reason', async () => {
-    const noPw = await ed.call('PUT', `/api/assets/instances/${I.O1}`, { body: { description: 'x' } });
+    const noPw = await ed.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, description: 'x' } });
     expect(noPw.status).toBe(401);
     const res = await ed.call('PUT', `/api/assets/instances/${I.O1}`, {
       pw: PASSWORD,
-      body: { description: 'big tank', attributes: { capacity: 6 }, telemetryConfig: { rate: 1 }, customAttributes: { colour: 'blue' }, status: 'Active' },
+      body: { reason: R, description: 'big tank', attributes: { capacity: 6 }, telemetryConfig: { rate: 1 }, customAttributes: { colour: 'blue' }, status: 'Active' },
     });
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ description: 'big tank', attributes: { capacity: 6 }, telemetryConfig: { rate: 1 }, customAttributes: { colour: 'blue' }, updatedBy: ed.username });
     const [audit] = await auditFor(I.O1, 'ASSET_UPDATED');
-    expect(audit.reason).toBe('Description updated; Attributes changed: capacity: 5 → 6; Telemetry config updated; Custom attributes updated');
+    expect(audit.reason).toBe(`${R} — Description updated; Attributes changed: capacity: 5 → 6; Telemetry config updated; Custom attributes updated`);
     expect(audit.beforeValue).toMatchObject({ description: 'tank', attributes: { capacity: 5 } });
 
-    await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { attributes: { capacity: 6 } } });
-    expect((await auditFor(I.O1, 'ASSET_UPDATED'))[0].reason).toBe('Attributes updated (no value changes)');
-    await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: {} });
+    await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, attributes: { capacity: 6 } } });
+    expect((await auditFor(I.O1, 'ASSET_UPDATED'))[0].reason).toBe(`${R} — Attributes updated (no value changes)`);
+    await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R } });
     const [empty] = await auditFor(I.O1, 'ASSET_UPDATED');
-    expect(empty.reason).toBe('OTHER updated');
+    expect(empty.reason).toBe(`${R} — OTHER updated`);
     expect(empty.signatureMeaning).toBe(`OTHER "${own.n('O1')}" updated: updated`);
     // A case-only rename is not a duplicate of itself.
-    await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { name: own.n('o1'), status: 'Spare' } });
+    await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, name: own.n('o1'), status: 'Spare' } });
     const [renamed] = await auditFor(I.O1, 'ASSET_UPDATED');
-    expect(renamed.reason).toBe(`Name: "${own.n('O1')}" → "${own.n('o1')}"; Status: "Active" → "Spare"`);
+    expect(renamed.reason).toBe(`${R} — Name: "${own.n('O1')}" → "${own.n('o1')}"; Status: "Active" → "Spare"`);
   });
 
   it('validates attributes, unique names and the target before writing', async () => {
-    const attr = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { attributes: { capacity: 'lots' } } });
+    const attr = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, attributes: { capacity: 'lots' } } });
     expect(attr.status).toBe(400);
     expect(attr.body.details).toEqual(['"capacity" must be an integer']);
-    const taken = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { name: own.n('B') } });
+    const taken = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, name: own.n('B') } });
     expect(taken.status).toBe(400);
     expect(taken.body.message).toBe(`An entity with the name "${own.n('B')}" already exists`);
-    const missing = await sa.call('PUT', `/api/assets/instances/${randomUUID()}`, { body: { name: 'x' } });
+    const missing = await sa.call('PUT', `/api/assets/instances/${randomUUID()}`, { body: { reason: R, name: 'x' } });
     expect(missing.status).toBe(404);
-    const zod = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { name: '' } });
+    const zod = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, name: '' } });
     expect(zod.status).toBe(400);
     expect(zod.body.error).toBe('VALIDATION_ERROR');
   });
 
   it('a filter\'s status is lifecycle-owned, its fields are master-data validated, and it cannot be detached', async () => {
-    const status = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { status: 'Retired' } });
+    const status = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, status: 'Retired' } });
     expect(status.status).toBe(409);
     expect(status.body.error).toBe('FILTER_STATUS_LIFECYCLE_OWNED');
-    const same = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { status: 'Active' } });
+    const same = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, status: 'Active' } });
     expect(same.status).toBe(200);
-    const fields = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { attributes: { ahuType: 'process', micronSize: '', note: 'keep me' } } });
+    const fields = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, attributes: { ahuType: 'process', micronSize: '', note: 'keep me' } } });
     expect(fields.status).toBe(200);
     expect(fields.body.data.attributes).toEqual({ ahuType: 'Process', note: 'keep me' });
     expect((await prisma.filter.findUnique({ where: { id: I.F } }))!.attributes).toEqual({ ahuType: 'Process', note: 'keep me' });
-    const bad = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { attributes: { ahuType: 'Bogus' } } });
+    const bad = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, attributes: { ahuType: 'Bogus' } } });
     expect(bad.status).toBe(400);
     expect(bad.body.message).toBe('One or more filter fields are invalid');
-    const detach = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { parentId: null } });
+    const detach = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, parentId: null } });
     expect(detach.status).toBe(400);
     expect(detach.body.message).toBe('A filter cannot be detached from its AHU. Move it to another AHU or retire it.');
-    const sets = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { filterSet: 'B', filterProfileId: null } });
+    const sets = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, filterSet: 'B', filterProfileId: null } });
     expect(sets.status).toBe(200);
     expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: I.F } })).toMatchObject({ filterSet: 'SET_B', filterProfileId: null });
-    await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { filterSet: null, filterProfileId: fpId } });
+    await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, filterSet: null, filterProfileId: fpId } });
     expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: I.F } })).toMatchObject({ filterSet: null, filterProfileId: fpId });
     // Non-filter: the sidecar fields are ignored, no FilterDetails row appears.
-    await sa.call('PUT', `/api/assets/instances/${I.H}`, { body: { filterSet: 'A' } });
+    await sa.call('PUT', `/api/assets/instances/${I.H}`, { body: { reason: R, filterSet: 'A' } });
     expect(await prisma.filterDetails.count({ where: { assetInstanceId: I.H } })).toBe(0);
 
     await prisma.filter.update({ where: { id: I.FN }, data: { isActive: false } });
-    const retired = await sa.call('PUT', `/api/assets/instances/${I.FN}`, { body: { description: 'x' } });
+    const retired = await sa.call('PUT', `/api/assets/instances/${I.FN}`, { body: { reason: R, description: 'x' } });
     expect(retired.status).toBe(409);
     expect(retired.body.error).toBe('FILTER_INACTIVE');
     await prisma.filter.update({ where: { id: I.FN }, data: { isActive: true } });
@@ -266,40 +268,40 @@ describe('instances — update', () => {
 
   it('moving an AHU swaps its containment links, audits the move twice, and the mirror follows', async () => {
     I.H3 = (await create(sa, { name: own.n('H3'), templateId: T.ahu, parentId: I.B })).body.data.id;
-    const res = await sa.call('PUT', `/api/assets/instances/${I.H3}`, { body: { parentId: I.A } });
+    const res = await sa.call('PUT', `/api/assets/instances/${I.H3}`, { body: { reason: R, parentId: I.A } });
     expect(res.status).toBe(200);
     expect(await prisma.ahu.findUnique({ where: { id: I.H3 } })).toMatchObject({ areaId: I.A, blockId: null });
     const rels = await prisma.assetRelationship.findMany({ where: { OR: [{ sourceAssetId: I.H3, relationshipType: 'CONTAINED_IN' }, { targetAssetId: I.H3, relationshipType: 'CONTAINS' }] } });
     expect(rels.map((r) => (r.relationshipType === 'CONTAINS' ? r.sourceAssetId : r.targetAssetId))).toEqual([I.A, I.A]);
     const [del] = await auditFor(I.H3, 'ASSET_RELATIONSHIP_DELETED');
-    expect(del.reason).toBe(`Parent changed: "${own.n('H3')}" removed from under "${own.n('B')}"`);
+    expect(del.reason).toBe(`${R} — Parent changed: "${own.n('H3')}" removed from under "${own.n('B')}"`);
     expect(del.beforeValue).toMatchObject({ sourceKind: 'BLOCK', targetKind: 'AHU' });
-    const created = await prisma.auditTrail.findFirst({ where: { action: 'ASSET_RELATIONSHIP_CREATED', reason: `Parent changed: "${own.n('H3')}" now placed under "${own.n('A')}"` } });
+    const created = await prisma.auditTrail.findFirst({ where: { action: 'ASSET_RELATIONSHIP_CREATED', reason: `${R} — Parent changed: "${own.n('H3')}" now placed under "${own.n('A')}"` } });
     expect(created).toBeTruthy();
     // An AHU that already holds filters cannot itself become a child.
-    const busy = await sa.call('PUT', `/api/assets/instances/${I.H2}`, { body: { parentId: I.A } });
+    const busy = await sa.call('PUT', `/api/assets/instances/${I.H2}`, { body: { reason: R, parentId: I.A } });
     expect(busy.status).toBe(400);
     const [upd] = await auditFor(I.H3, 'ASSET_UPDATED');
-    expect(upd.reason).toBe(`Parent: "${I.B}" → "${I.A}"`);
+    expect(upd.reason).toBe(`${R} — Parent: "${I.B}" → "${I.A}"`);
 
     // A root node gaining its first parent only creates (nothing to remove).
-    const r2 = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { parentId: I.B } });
+    const r2 = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, parentId: I.B } });
     expect(r2.status).toBe(200);
     expect(await auditFor(I.O1, 'ASSET_RELATIONSHIP_DELETED')).toHaveLength(0);
   });
 
   it('refuses a self-parent, moving a node that has children, a deactivated parent, and a cycle', async () => {
-    const self = await sa.call('PUT', `/api/assets/instances/${I.A}`, { body: { parentId: I.A } });
+    const self = await sa.call('PUT', `/api/assets/instances/${I.A}`, { body: { reason: R, parentId: I.A } });
     expect(self.body.message).toBe('Cannot set self as parent');
-    const withKids = await sa.call('PUT', `/api/assets/instances/${I.A}`, { body: { parentId: I.O1 } });
+    const withKids = await sa.call('PUT', `/api/assets/instances/${I.A}`, { body: { reason: R, parentId: I.O1 } });
     expect(withKids.status).toBe(400);
     expect(withKids.body.message).toBe('This entity is already a parent node with children and cannot be connected as a child node');
-    const dead = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { parentId: I.dead } });
+    const dead = await sa.call('PUT', `/api/assets/instances/${I.O1}`, { body: { reason: R, parentId: I.dead } });
     expect(dead.body.message).toBe('Parent entity is deactivated and cannot receive children');
     // parentId-only hierarchy (no CONTAINS rows) still detects the loop.
     const p = await own.instance('LOOP-P', T.plain);
     const c = await own.instance('LOOP-C', T.plain, p);
-    const loop = await sa.call('PUT', `/api/assets/instances/${p}`, { body: { parentId: c } });
+    const loop = await sa.call('PUT', `/api/assets/instances/${p}`, { body: { reason: R, parentId: c } });
     expect(loop.status).toBe(400);
     expect(loop.body.message).toBe('Cannot set parent: would create a cycle in the hierarchy');
   });
@@ -307,24 +309,24 @@ describe('instances — update', () => {
 
 describe('instances — status', () => {
   it('changes a non-filter status with remarks in the audit reason; refuses a blank status and a filter status change', async () => {
-    const noPw = await ed.call('PATCH', `/api/assets/instances/${I.BSC1}/status`, { body: { status: 'Under Maintenance' } });
+    const noPw = await ed.call('PATCH', `/api/assets/instances/${I.BSC1}/status`, { body: { status: 'Under Maintenance', remarks: 'pump swap' } });
     expect(noPw.status).toBe(401);
     const res = await ed.call('PATCH', `/api/assets/instances/${I.BSC1}/status`, { pw: PASSWORD, body: { status: ' Under Maintenance ', remarks: 'pump swap' } });
     expect(res.status).toBe(200);
     expect(res.body.data.status).toBe('Under Maintenance');
     const [audit] = await auditFor(I.BSC1, 'ASSET_STATUS_CHANGED');
-    expect(audit.reason).toBe('Status: "Active" → "Under Maintenance" — pump swap');
-    expect(audit.afterValue).toEqual({ status: 'Under Maintenance', templateKind: 'OTHER' });
-    await sa.call('PATCH', `/api/assets/instances/${I.BSC1}/status`, { body: { status: 'Active' } });
-    expect((await auditFor(I.BSC1, 'ASSET_STATUS_CHANGED'))[0].reason).toBe('Status: "Under Maintenance" → "Active"');
+    expect(audit.reason).toBe('pump swap — Status: "Active" → "Under Maintenance"');
+    expect(audit.afterValue).toEqual({ status: 'Under Maintenance', templateKind: 'OTHER', remarks: 'pump swap' });
+    await sa.call('PATCH', `/api/assets/instances/${I.BSC1}/status`, { body: { status: 'Active', remarks: 'back in service' } });
+    expect((await auditFor(I.BSC1, 'ASSET_STATUS_CHANGED'))[0].reason).toBe('back in service — Status: "Under Maintenance" → "Active"');
 
-    const blank = await sa.call('PATCH', `/api/assets/instances/${I.BSC1}/status`, { body: { status: '   ' } });
+    const blank = await sa.call('PATCH', `/api/assets/instances/${I.BSC1}/status`, { body: { status: '   ' , remarks: R } });
     expect(blank.status).toBe(400);
     expect(blank.body.message).toBe('Status is required and must be a non-empty string');
-    const filter = await sa.call('PATCH', `/api/assets/instances/${I.F}/status`, { body: { status: 'Retired' } });
+    const filter = await sa.call('PATCH', `/api/assets/instances/${I.F}/status`, { body: { status: 'Retired' , remarks: R } });
     expect(filter.status).toBe(409);
     expect(filter.body.error).toBe('FILTER_STATUS_LIFECYCLE_OWNED');
-    const missing = await sa.call('PATCH', `/api/assets/instances/${randomUUID()}/status`, { body: { status: 'x' } });
+    const missing = await sa.call('PATCH', `/api/assets/instances/${randomUUID()}/status`, { body: { status: 'x' , remarks: R } });
     expect(missing.status).toBe(404);
   });
 });
@@ -383,7 +385,7 @@ describe('instances — delete (soft, with cascade)', () => {
   it('refuses while any filter in the subtree is mid-cycle, naming it', async () => {
     const cp = await prisma.filterProfile.findUnique({ where: { id: fpId } });
     const cycle = await own.cycle(I.FB, cp!.cleaningProfileId);
-    const res = await sa.call('DELETE', `/api/assets/instances/${I.B}`, { pw: PASSWORD });
+    const res = await sa.call('DELETE', `/api/assets/instances/${I.B}`, { pw: PASSWORD, body: { reason: R } });
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('FILTER_CYCLE_IN_PROGRESS');
     const code = (await prisma.cleaningCycle.findUnique({ where: { id: cycle } }))!.cycleCode;
@@ -396,9 +398,9 @@ describe('instances — delete (soft, with cascade)', () => {
   it('deactivates the subtree, deletes its tags and links with audit rows, and deactivates the block\'s equipment groups', async () => {
     const tag = await prisma.assetIdentifier.create({ data: { assetId: I.F, identifierType: 'RFID', identifierValue: own.n('TAG-F') } });
     const group = await prisma.equipmentGroup.create({ data: { name: own.n('EG'), blockId: I.B } });
-    const noPw = await ed.call('DELETE', `/api/assets/instances/${I.B}`);
+    const noPw = await ed.call('DELETE', `/api/assets/instances/${I.B}`, { body: { reason: R } });
     expect(noPw.status).toBe(401);
-    const res = await ed.call('DELETE', `/api/assets/instances/${I.B}`, { pw: PASSWORD });
+    const res = await ed.call('DELETE', `/api/assets/instances/${I.B}`, { pw: PASSWORD, body: { reason: R } });
     expect(res.status).toBe(200);
     // B, A, H, H3, H2, F, FN, FB, O1 (moved under B earlier)
     expect(res.body).toEqual({ success: true, deactivatedCount: 9 });
@@ -410,7 +412,7 @@ describe('instances — delete (soft, with cascade)', () => {
     expect(await prisma.assetRelationship.count({ where: { OR: [{ sourceAssetId: I.H }, { targetAssetId: I.H }] } })).toBe(0);
     expect((await prisma.equipmentGroup.findUnique({ where: { id: group.id } }))!.isActive).toBe(false);
     const [identAudit] = await auditFor(tag.id, 'ASSET_IDENTIFIER_DELETED');
-    expect(identAudit.reason).toBe(`Cascade: BLOCK "${own.n('B')}" deleted`);
+    expect(identAudit.reason).toBe(`${R} — Cascade: BLOCK "${own.n('B')}" deleted`);
     expect(identAudit.beforeValue).toMatchObject({ assetId: I.F, identifierValue: own.n('TAG-F'), filterName: own.n('F') });
     const [del] = await auditFor(I.B, 'ASSET_DELETED');
     expect(del.afterValue).toEqual({ isActive: false, cascadeDeactivated: 8, templateKind: 'BLOCK', equipmentGroupsDeactivated: 1 });
@@ -418,11 +420,11 @@ describe('instances — delete (soft, with cascade)', () => {
   });
 
   it('a leaf deletes on its own (no groups recorded); an unknown id is 404', async () => {
-    const res = await sa.call('DELETE', `/api/assets/instances/${I.BSC1}`, { pw: PASSWORD });
+    const res = await sa.call('DELETE', `/api/assets/instances/${I.BSC1}`, { pw: PASSWORD, body: { reason: R } });
     expect(res.body).toEqual({ success: true, deactivatedCount: 1 });
     const [del] = await auditFor(I.BSC1, 'ASSET_DELETED');
     expect(del.afterValue).toEqual({ isActive: false, cascadeDeactivated: 0, templateKind: 'OTHER' });
-    const missing = await sa.call('DELETE', `/api/assets/instances/${randomUUID()}`, { pw: PASSWORD });
+    const missing = await sa.call('DELETE', `/api/assets/instances/${randomUUID()}`, { pw: PASSWORD, body: { reason: R } });
     expect(missing.status).toBe(404);
   });
 });

@@ -9,7 +9,7 @@ import { useOffline } from '../../hooks/use-offline';
 import { useReauth } from '@/hooks/use-reauth';
 import { useAndroidBackButton } from '@/hooks/use-android-back-button';
 import { retireOrReplaceFilter } from '@/lib/filter-lifecycle-actions';
-import { cycleEndInfo, effectiveCycleStatus, performerLabel, transitionEndpoints, phaseSuffix } from '@/lib/cleaning-cycle-report';
+import { cycleEndInfo, effectiveCycleStatus, performerLabel, transitionEndpoints, phaseSuffix, cycleTerminationText } from '@/lib/cleaning-cycle-report';
 import { useRfidScanField } from '@/hooks/use-rfid-scan-field';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { scopeFiltersToCascade, countByStage } from '@/lib/filter-status-scope';
@@ -33,6 +33,7 @@ import { onServerMoved } from '@/lib/server-discovery';
 import { useToast } from '@/hooks/use-toast';
 import { useCan } from '@/hooks/use-can';
 import { useTabletAccess, canUseStageApprovals } from './use-tablet-access';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import { resolveTaskFirstStage } from './task-first-stage';
 import { isTaskTerminal, needsOverdueAck } from '../my-tasks/task-rules';
 import { OverdueAckDialog } from '../my-tasks/overdue-ack-dialog';
@@ -443,6 +444,14 @@ function MobileShell() {
   // second tag (409 ENTITY_HAS_IDENTIFIER) unless the request carries
   // `replaceExisting`, which this screen sends only after that confirm.
   const [rfidReplaceConfirm, setRfidReplaceConfirm] = useState<string | null>(null);
+  // Why a tag is assigned / replaced / removed (2026-12-01, D2): one mandatory
+  // box (≥ 3), same rule as the web RFID panel. Unlike the web panel it is KEPT
+  // across tags and filters (operator: one remark per batch — tagging 50 filters
+  // means typing it once); every tag's audit row gets it. Cleared only when the
+  // operator leaves RFID Assign — by any exit (back button, Home, bottom nav),
+  // hence the effect below rather than one reset per exit — or empties it.
+  const [rfidReason, setRfidReason] = useState('');
+  useEffect(() => { if (view !== 'rfid-assign') setRfidReason(''); }, [view]);
 
   // 2026-05-26: Filter Status → Scan RFID modal state. Operator taps
   // "Scan RFID" on the Status view, scans a tag, sees the mapped
@@ -556,8 +565,9 @@ function MobileShell() {
   const [replTaskPinned, setReplTaskPinned] = useState<string[]>([]);
   const [replTaskSearch, setReplTaskSearch] = useState('');
   const replBatchResultRef = useRef<{ done: number; failed: string[] } | null>(null);
-  // Operator remarks for a task replacement (blank = the standard text) and the
-  // result line shown on the task list after a batch (2026-10-08).
+  // Operator remarks for a task replacement (mandatory since 2026-12-01, ≥ 3;
+  // the "blank = standard text" fallback is gone) and the result line shown on
+  // the task list after a batch (2026-10-08).
   const [replTaskRemarks, setReplTaskRemarks] = useState('');
   const [replTaskSuccess, setReplTaskSuccess] = useState('');
 
@@ -736,6 +746,7 @@ function MobileShell() {
     setRfidError('');
     setRfidSuccess('');
     setRfidReplaceConfirm(null);
+    setRfidReason('');
     setScanRfidOpen(false);
     setScanRfidValue('');
     // 2026-05-17 stale-stage-counter fix: revalidate `instances` on
@@ -774,6 +785,14 @@ function MobileShell() {
       setRfidError('Enter or scan a tag value.');
       return;
     }
+    // 2026-12-01 (D2): the reason is mandatory (≥ 3). Checked BEFORE the
+    // duplicate-scan guard, so a scan refused for a missing reason is not
+    // remembered as submitted — the operator types the reason and scans again.
+    if (!isRemarkValid(rfidReason)) {
+      setRfidError('Enter a reason (at least 3 characters) before assigning the tag.');
+      return;
+    }
+    const reason = rfidReason.trim();
     // 2026-05-26: guard against double-fire from the scanner emitting the
     // same physical scan twice within ~1s. Silent skip — the operator
     // already saw a success toast from the first submit. NOT for the replace
@@ -810,6 +829,7 @@ function MobileShell() {
           assetId: rfidSelectedFilter!.id,
           identifierType: 'RFID',
           identifierValue: tagValue,
+          reason,
           ...(opts.replace ? { replaceExisting: true } : {}),
         };
         if (password) {
@@ -838,6 +858,13 @@ function MobileShell() {
   };
 
   const unassignRfid = (identifierId: string) => {
+    // 2026-12-01 (D2): the removal reason is mandatory (≥ 3; the API used to
+    // accept none). Captured before the call — the callback can run twice.
+    if (!isRemarkValid(rfidReason)) {
+      setRfidError('Enter a reason (at least 3 characters) before removing the tag.');
+      return;
+    }
+    const reason = rfidReason.trim();
     setRfidSubmitting(true);
     setRfidError('');
     setRfidSuccess('');
@@ -846,9 +873,9 @@ function MobileShell() {
       'DELETE_ASSET_IDENTIFIER',
       async (password?: string) => {
         if (password) {
-          await api.deleteWithReauth(`/api/assets/identifiers/${identifierId}`, password);
+          await api.deleteWithReauth(`/api/assets/identifiers/${identifierId}`, password, { reason });
         } else {
-          await apiClient.delete(`/api/assets/identifiers/${identifierId}`);
+          await apiClient.delete(`/api/assets/identifiers/${identifierId}`, { reason });
         }
       },
       {
@@ -963,12 +990,18 @@ function MobileShell() {
   // (not a generic popup) handles them.
   const executeBatchReplTask = () => {
     if (!activeReplTask || replTaskSelected.size === 0) return;
+    // 2026-12-01: the remarks are mandatory (≥ 3) and the operator's own — the
+    // standard "Replaced via schedule task" fallback is gone (the API requires them).
+    if (!isRemarkValid(replTaskRemarks)) {
+      setReplTaskError('Enter remarks (at least 3 characters) for the replacement.');
+      return;
+    }
     const ids = [...replTaskSelected];
     const taskId = activeReplTask.id;
     const ahuName = activeReplTask.ahuName;
     setReplTaskSubmitting(true); setReplTaskError(''); setReplTaskSuccess('');
     setReauthLabel('Replace Filter');
-    const remarks = replTaskRemarks.trim() || `Replaced via schedule task (AHU ${ahuName})`;
+    const remarks = replTaskRemarks.trim();
     reauth.execute('REPLACE_FILTER', async (password?: string) => {
       // Counters are reset INSIDE the callback: it re-runs from the top when the
       // server asks for the password mid-way (REAUTH_REQUIRED).
@@ -1020,7 +1053,8 @@ function MobileShell() {
   // aborts the rest; REAUTH errors escape so the password dialog handles them.
   const handleBulkReplaceSubmit = () => {
     const ids = [...replaceMulti];
-    if (ids.length === 0 || !replaceBulkRemarks.trim()) return;
+    // THE remarks rule (2026-12-01): ≥ 3 characters once trimmed, like the API.
+    if (ids.length === 0 || !isRemarkValid(replaceBulkRemarks)) return;
     const remarks = replaceBulkRemarks.trim();
     setReplaceSubmitting(true); setReplaceError(''); setReplaceSuccess('');
     setReauthLabel('Replace Filter');
@@ -1059,7 +1093,7 @@ function MobileShell() {
   };
 
   const handleReplaceSubmit = () => {
-    if (!replaceSelectedFilter || !replaceRemarks.trim()) return;
+    if (!replaceSelectedFilter || !isRemarkValid(replaceRemarks)) return;
     const target = replaceSelectedFilter;
     setReplaceSubmitting(true);
     setReplaceError('');
@@ -2421,12 +2455,18 @@ function MobileShell() {
                     {cycleDetail.cleaningJustification}
                   </div>
                 )}
-                {/* RETIRED / REPLACED are the status, already on the badge. */}
-                {cycleDetail.terminationReason && cycleDetail.terminationReason !== 'RETIRED' && cycleDetail.terminationReason !== 'REPLACED' && (
-                  <div className="mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-[12px] text-red-700 leading-snug">
-                    <span className="font-semibold">Termination reason: </span>{cycleDetail.terminationReason}
-                  </div>
-                )}
+                {/* RETIRED / REPLACED are the status, already on the badge.
+                    cycleTerminationText (one rule with the web report) falls back
+                    to the CYCLE_TERMINATED event's justification when the cycle's
+                    own column was never set (operator terminations before 2026-12-01). */}
+                {(() => {
+                  const terminationText = cycleTerminationText(cycleDetail);
+                  return terminationText ? (
+                    <div className="mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-[12px] text-red-700 leading-snug">
+                      <span className="font-semibold">Termination reason: </span>{terminationText}
+                    </div>
+                  ) : null;
+                })()}
               </div>
 
               {/* Event timeline */}
@@ -2801,6 +2841,20 @@ function MobileShell() {
                   <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-sm text-emerald-700">{rfidSuccess}</div>
                 )}
 
+                {/* 2026-12-01 (D2): one mandatory reason (≥ 3) for whatever is
+                    done here — assign, replace or remove — kept for every tag
+                    scanned until the operator leaves the view. No data-rfid, so
+                    the RFID guard keeps scans out of it. */}
+                <RemarksField
+                  value={rfidReason}
+                  onChange={setRfidReason}
+                  label="Reason"
+                  placeholder="Why the tags are assigned, replaced or removed — applies to every tag you scan"
+                  hint="Applies to every tag you scan, until you leave RFID Assign. Recorded in the audit trail and the RFID Track Record."
+                  className="mt-0"
+                  testId="m-rfid-reason"
+                />
+
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Assigned Tags</label>
                   {currentRfidTags.length === 0 ? (
@@ -2813,7 +2867,7 @@ function MobileShell() {
                             <div className="text-xs text-slate-400">RFID</div>
                             <div className="text-sm font-mono font-semibold text-slate-800 break-all">{tag.identifierValue}</div>
                           </div>
-                          <button onClick={() => unassignRfid(tag.id)} disabled={rfidSubmitting}
+                          <button onClick={() => unassignRfid(tag.id)} disabled={rfidSubmitting || !isRemarkValid(rfidReason)}
                             className="px-3 py-1.5 rounded-lg text-xs font-semibold text-red-600 border border-red-200 bg-red-50 active:bg-red-100 disabled:opacity-50">
                             Remove
                           </button>
@@ -2863,14 +2917,14 @@ function MobileShell() {
                           className="py-2.5 rounded-xl text-sm font-semibold text-slate-700 bg-white border border-slate-300 active:bg-slate-100 disabled:opacity-50">
                           Cancel
                         </button>
-                        <button onClick={() => assignRfid({ replace: true })} disabled={rfidSubmitting}
+                        <button onClick={() => assignRfid({ replace: true })} disabled={rfidSubmitting || !isRemarkValid(rfidReason)}
                           className="py-2.5 rounded-xl text-sm font-semibold text-white bg-amber-600 active:bg-amber-700 disabled:opacity-50">
                           {rfidSubmitting ? 'Replacing...' : 'Replace Tag'}
                         </button>
                       </div>
                     </div>
                   ) : (
-                    <button onClick={() => assignRfid()} disabled={rfidSubmitting || !rfidScan.value.trim()}
+                    <button onClick={() => assignRfid()} disabled={rfidSubmitting || !rfidScan.value.trim() || !isRemarkValid(rfidReason)}
                       className="w-full mt-3 py-3 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-violet-500 to-purple-600 shadow-lg shadow-violet-500/20 active:shadow-none disabled:opacity-50 disabled:cursor-not-allowed">
                       {rfidSubmitting ? 'Assigning...' : currentRfidTags.length > 0 ? 'Replace Tag' : 'Assign Tag'}
                     </button>
@@ -3089,13 +3143,19 @@ function MobileShell() {
                     <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-2.5 text-[11px]">
                       Each filter is retired and a replacement is created with the same details, its RFID tag, and an incremented ID suffix. Permanent.
                     </div>
-                    <textarea value={replaceBulkRemarks} onChange={e => setReplaceBulkRemarks(e.target.value)} rows={2}
-                      placeholder="Reason for replacement (applies to every selected filter) *"
-                      className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white resize-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500" />
+                    {/* THE remarks rule (2026-12-01): ≥ 3 characters once trimmed — the API refuses less. */}
+                    <RemarksField
+                      value={replaceBulkRemarks}
+                      onChange={setReplaceBulkRemarks}
+                      placeholder="Reason for replacement (applies to every selected filter)"
+                      hint="Recorded in the audit trail for every selected filter."
+                      className="mt-0"
+                      testId="m-replace-bulk-remarks"
+                    />
                     <div className="flex items-center gap-3">
                       <button onClick={() => setReplaceMulti(new Set())} disabled={replaceSubmitting}
                         className="flex-1 px-4 py-3 border border-slate-300 rounded-xl text-sm font-semibold text-slate-600 active:bg-slate-100 disabled:opacity-50">Clear</button>
-                      <button onClick={handleBulkReplaceSubmit} disabled={!replaceBulkRemarks.trim() || replaceSubmitting || !online}
+                      <button onClick={handleBulkReplaceSubmit} disabled={!isRemarkValid(replaceBulkRemarks) || replaceSubmitting || !online}
                         className="flex-1 px-4 py-3 rounded-xl text-sm font-semibold text-white bg-amber-600 active:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed">
                         {replaceSubmitting ? 'Replacing…' : `Replace ${replaceMulti.size} selected`}
                       </button>
@@ -3150,19 +3210,22 @@ function MobileShell() {
                   This retires the current filter and creates a new replacement with the same details, RFID tag, and an incremented ID suffix. The action is permanent.
                 </div>
 
-                <div>
-                  <label htmlFor="m-replace-remarks" className="block text-[10px] uppercase tracking-[0.15em] text-slate-400 font-medium mb-1">Remarks <span className="text-rose-500">*</span></label>
-                  <textarea id="m-replace-remarks" value={replaceRemarks} onChange={e => setReplaceRemarks(e.target.value)} rows={3}
-                    placeholder="Reason for replacement…"
-                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white resize-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500" />
-                </div>
+                {/* THE remarks rule (2026-12-01): ≥ 3 characters once trimmed — the API refuses less. */}
+                <RemarksField
+                  value={replaceRemarks}
+                  onChange={setReplaceRemarks}
+                  placeholder="Reason for replacement…"
+                  rows={3}
+                  className="mt-0"
+                  testId="m-replace-remarks"
+                />
 
                 <div className="flex items-center gap-3">
                   <button onClick={() => { setReplaceSelectedFilter(null); setReplaceRemarks(''); setReplaceError(''); }}
                     className="flex-1 px-4 py-3 border border-slate-300 rounded-xl text-sm font-semibold text-slate-600 active:bg-slate-100">
                     Cancel
                   </button>
-                  <button onClick={handleReplaceSubmit} disabled={!replaceRemarks.trim() || replaceSubmitting || !online}
+                  <button onClick={handleReplaceSubmit} disabled={!isRemarkValid(replaceRemarks) || replaceSubmitting || !online}
                     className="flex-1 px-4 py-3 rounded-xl text-sm font-semibold text-white bg-amber-600 active:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed">
                     {replaceSubmitting ? 'Replacing…' : 'Replace Filter'}
                   </button>
@@ -3610,16 +3673,20 @@ function MobileShell() {
                   )}
                 </div>
 
-                <div>
-                  <label htmlFor="m-repltask-remarks" className="block text-[10px] uppercase tracking-[0.15em] text-slate-500 font-semibold mb-1">Remarks <span className="normal-case tracking-normal font-normal text-slate-400">(optional — applies to every filter replaced)</span></label>
-                  <textarea id="m-repltask-remarks" value={replTaskRemarks} onChange={e => setReplTaskRemarks(e.target.value)} rows={2}
-                    placeholder={`Replaced via schedule task (AHU ${activeReplTask.ahuName})`}
-                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white resize-none focus:ring-2 focus:ring-rose-500 focus:border-rose-500" />
-                </div>
+                {/* Mandatory since 2026-12-01 (≥ 3): the operator's own remarks,
+                    no standard fallback text; one remark for every filter replaced. */}
+                <RemarksField
+                  value={replTaskRemarks}
+                  onChange={setReplTaskRemarks}
+                  placeholder="Reason for the replacement (applies to every filter replaced, at least 3 characters)"
+                  hint="Recorded in the audit trail for every filter replaced."
+                  className="mt-0"
+                  testId="m-repltask-remarks"
+                />
 
                 {replTaskError && <div className="text-[12px] text-rose-700 font-medium">{replTaskError}</div>}
 
-                <button onClick={executeBatchReplTask} disabled={replTaskSubmitting || replTaskSelected.size === 0}
+                <button onClick={executeBatchReplTask} disabled={replTaskSubmitting || replTaskSelected.size === 0 || !isRemarkValid(replTaskRemarks)}
                   className="w-full py-3 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-rose-500 to-pink-600 shadow-lg active:shadow-none disabled:opacity-50">
                   {replTaskSubmitting
                     ? 'Replacing…'

@@ -11,6 +11,8 @@ import { PRESET_COLORS } from './roles-components/role-color-picker';
 import { RoleTable } from './roles-components/role-table';
 import { RoleFormDialog } from './roles-components/role-form-dialog';
 import type { RoleFormData } from './roles-components/role-form-dialog';
+import { ROLE_REASON_MAX } from './roles-components/role-form-dialog';
+import { isRemarkValid } from '@/components/ui/remarks-field';
 import { RoleDeleteDialog } from './roles-components/role-delete-dialog';
 import { PermissionsTab } from './roles-components/permissions-tab';
 import type { PermissionsTabHandle } from './roles-components/permissions-tab';
@@ -33,8 +35,8 @@ export function RoleAccessPage() {
   const reauthRef = useRef<ReauthTabHandle>(null);
 
   // ── Tab state lifted from children for header buttons ──
-  const [permState, setPermState] = useState({ dirty: false, saving: false });
-  const [sidebarState, setSidebarState] = useState({ dirty: false, saving: false, canSave: false });
+  const [permState, setPermState] = useState({ dirty: false, saving: false, reasonOk: false });
+  const [sidebarState, setSidebarState] = useState({ dirty: false, saving: false, canSave: false, reasonOk: false });
   const [reauthState, setReauthState] = useState({ hasChanges: false, saving: false });
 
   // ── Shared data fetches ──
@@ -54,7 +56,11 @@ export function RoleAccessPage() {
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [selectedRoleForEdit, setSelectedRoleForEdit] = useState<RoleData | null>(null);
+  // Operator 2026-12-01: create, edit and delete each carry a reason. One box per
+  // dialog; each handler reads it BEFORE reauth.execute (CREATE/UPDATE/DELETE_ROLE
+  // are always-on, so the callback can run twice).
   const [editReason, setEditReason] = useState('');
+  const [createReason, setCreateReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -69,6 +75,7 @@ export function RoleAccessPage() {
   // ── Roles tab handlers ──
   const resetForm = () => {
     setFormData({ name: '', displayName: '', description: '', hierarchyLevel: 1, color: PRESET_COLORS[0].value, permissions: [] });
+    setCreateReason('');
     setError('');
   };
   const openCreateDialog = () => { resetForm(); setShowCreateDialog(true); };
@@ -80,8 +87,10 @@ export function RoleAccessPage() {
   };
   const handleCreate = async () => {
     if (!formData.name || !formData.displayName) { setError('Name and Display Name are required'); return; }
+    const reason = createReason.trim();
+    if (!isRemarkValid(reason, 'changeReason', ROLE_REASON_MAX)) return; // Create is disabled until the reason meets the rule
     setSaving(true); setError('');
-    const body = { name: formData.name.toUpperCase().replace(/\s+/g, '_'), displayName: formData.displayName, description: formData.description, hierarchyLevel: formData.hierarchyLevel, color: formData.color, permissions: formData.permissions };
+    const body = { name: formData.name.toUpperCase().replace(/\s+/g, '_'), displayName: formData.displayName, description: formData.description, hierarchyLevel: formData.hierarchyLevel, color: formData.color, permissions: formData.permissions, reason };
     await reauth.execute('CREATE_ROLE', async (password?) => {
       if (password) await api.postWithReauth('/api/roles', body, password);
       else await api.post('/api/roles', body);
@@ -97,15 +106,18 @@ export function RoleAccessPage() {
   };
   const handleUpdate = async () => {
     if (!selectedRoleForEdit) return;
+    const reason = editReason.trim();
+    if (!isRemarkValid(reason, 'changeReason', ROLE_REASON_MAX)) return; // Save is disabled until the reason meets the rule
     setSaving(true); setError('');
     const roleName = selectedRoleForEdit.name;
     // P4-10 (2026-10-21): this dialog never edits permissions (that is the
-    // Permissions tab), so they are no longer re-sent; the hierarchy level is sent
-    // only when it changed, and then the API requires a reason.
+    // Permissions tab), so they are not re-sent; the hierarchy level is sent only
+    // when it changed. Operator 2026-12-01: every save carries a reason.
     const levelChanged = formData.hierarchyLevel !== selectedRoleForEdit.hierarchyLevel;
     const body = {
       displayName: formData.displayName, description: formData.description, color: formData.color,
-      ...(levelChanged ? { hierarchyLevel: formData.hierarchyLevel, reason: editReason.trim() } : {}),
+      ...(levelChanged ? { hierarchyLevel: formData.hierarchyLevel } : {}),
+      reason,
     };
     await reauth.execute('UPDATE_ROLE', async (password?) => {
       if (password) await api.putWithReauth(`/api/roles/${roleName}`, body, password);
@@ -119,13 +131,13 @@ export function RoleAccessPage() {
     setSaving(false);
   };
   const openDeleteDialog = (role: RoleData) => { setDeleteTarget(role); setDeleteError(''); setShowDeleteDialog(true); };
-  const handleDelete = async () => {
-    if (!deleteTarget) return;
+  const handleDelete = async (reason: string) => {
+    if (!deleteTarget || !isRemarkValid(reason, 'changeReason', ROLE_REASON_MAX)) return;
     setDeleting(true); setDeleteError('');
     const roleName = deleteTarget.name;
     await reauth.execute('DELETE_ROLE', async (password?) => {
-      if (password) await api.deleteWithReauth(`/api/roles/${roleName}`, password);
-      else await api.delete(`/api/roles/${roleName}`);
+      if (password) await api.deleteWithReauth(`/api/roles/${roleName}`, password, { reason });
+      else await api.delete(`/api/roles/${roleName}`, { reason });
       mutateRoles();
       setShowDeleteDialog(false); setDeleteTarget(null);
     }, {
@@ -155,7 +167,7 @@ export function RoleAccessPage() {
     }
     if (activeTab === 'permissions' && permState.dirty) {
       return (
-        <Button onClick={() => permissionsRef.current?.save()} disabled={permState.saving} className="bg-white text-brand-700 hover:bg-slate-50 shadow-lg font-semibold">
+        <Button onClick={() => permissionsRef.current?.save()} disabled={permState.saving || !permState.reasonOk} className="bg-white text-brand-700 hover:bg-slate-50 shadow-lg font-semibold">
           {permState.saving ? (
             <><svg className="w-4 h-4 mr-2 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>Saving...</>
           ) : (
@@ -166,7 +178,7 @@ export function RoleAccessPage() {
     }
     if (activeTab === 'sidebar' && sidebarState.dirty && sidebarState.canSave) {
       return (
-        <Button onClick={() => sidebarRef.current?.save()} disabled={sidebarState.saving} className="bg-white text-brand-700 hover:bg-slate-50 shadow-lg font-semibold">
+        <Button onClick={() => sidebarRef.current?.save()} disabled={sidebarState.saving || !sidebarState.reasonOk} className="bg-white text-brand-700 hover:bg-slate-50 shadow-lg font-semibold">
           {sidebarState.saving ? (
             <><svg className="w-4 h-4 mr-2 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>Saving...</>
           ) : (
@@ -265,10 +277,10 @@ export function RoleAccessPage() {
             </div>
           </div>
 
-          <RoleFormDialog open={showCreateDialog} onClose={() => setShowCreateDialog(false)} title="Create New Role" formData={formData} setFormData={setFormData} error={error} saving={saving} onSubmit={handleCreate} isEdit={false} />
+          <RoleFormDialog open={showCreateDialog} onClose={() => setShowCreateDialog(false)} title="Create New Role" formData={formData} setFormData={setFormData} error={error} saving={saving} onSubmit={handleCreate} isEdit={false}
+            reason={createReason} onReasonChange={setCreateReason} />
           <RoleDeleteDialog open={showDeleteDialog} role={deleteTarget} error={deleteError} deleting={deleting} onClose={() => setShowDeleteDialog(false)} onDelete={handleDelete} />
           <RoleFormDialog open={showEditDialog} onClose={() => setShowEditDialog(false)} title={`Edit Role: ${selectedRoleForEdit?.displayName}`} formData={formData} setFormData={setFormData} error={error} saving={saving} onSubmit={handleUpdate} isEdit={true} isSystem={selectedRoleForEdit?.isSystem}
-            reasonRequired={!!selectedRoleForEdit && formData.hierarchyLevel !== selectedRoleForEdit.hierarchyLevel}
             reason={editReason} onReasonChange={setEditReason} />
         </>
       )}

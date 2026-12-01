@@ -71,6 +71,16 @@ const autoSwitch = () => within(dialog()).getAllByRole('button').find((b) => b.h
 const saveBtn = () => screen.getByRole('button', { name: /Save Equipment Group|Saving/ });
 const save = async () => { await act(async () => { fireEvent.click(saveBtn()); }); };
 const groupCard = (name: string) => screen.getByRole('heading', { name, level: 3 }).closest('div.bg-white') as HTMLElement;
+// Operator 2026-12-01: create / edit / delete of a group carry a reason (>= 5, trimmed).
+const REASON = 'New dryer installed in Block A';
+const giveSaveReason = (text = REASON) => set(within(dialog()).getByTestId('eg-save-reason'), text);
+/** The bin opens a confirm; type the reason and confirm. */
+const deleteWithReason = async (name: string, text = REASON) => {
+  fireEvent.click(within(groupCard(name)).getByRole('button', { name: 'Delete' }));
+  const dlg = screen.getByRole('dialog', { name: 'Delete equipment group' });
+  set(within(dlg).getByTestId('eg-delete-reason'), text);
+  await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Delete group' })); });
+};
 
 describe('Equipment Groups page - list', () => {
   // D03-01 (2026-10-22): the visible "Select Block" label was not bound to its select.
@@ -168,29 +178,34 @@ describe('Equipment Groups page - list', () => {
 });
 
 describe('Equipment Groups page - delete', () => {
-  it('declining the confirm sends nothing', async () => {
+  it('cancelling the confirm sends nothing; Delete waits for a reason', async () => {
     const api = setup();
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
     await screen.findByRole('heading', { name: 'EG Alpha' });
     fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Delete' }));
-    expect(window.confirm).toHaveBeenCalledWith('Delete equipment group "EG Alpha"?');
+    const dlg = screen.getByRole('dialog', { name: 'Delete equipment group' });
+    expect(dlg).toHaveTextContent('Delete equipment group "EG Alpha"?');
+    const del = within(dlg).getByRole('button', { name: 'Delete group' });
+    expect(del).toBeDisabled();
+    set(within(dlg).getByTestId('eg-delete-reason'), ' abcd ');
+    expect(del).toBeDisabled();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Delete equipment group' })).toBeNull();
     expect(api.calls('DELETE', `${groupsPath}/g1`)).toHaveLength(0);
   });
 
-  it('confirming DELETEs the group', async () => {
+  it('confirming DELETEs the group with the reason', async () => {
     const api = setup({ extra: [{ method: 'DELETE', path: `${groupsPath}/g1`, status: 204 }] });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await screen.findByRole('heading', { name: 'EG Alpha' });
-    await act(async () => { fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Delete' })); });
+    await deleteWithReason('EG Alpha', '  ' + REASON + ' ');
     await waitFor(() => expect(api.calls('DELETE', `${groupsPath}/g1`)).toHaveLength(1));
+    expect(api.calls('DELETE', `${groupsPath}/g1`)[0].json).toEqual({ reason: REASON });
     expect(screen.queryByText(/Failed to delete/)).toBeNull();
   });
 
   it('a refused delete shows the server message, dismissible', async () => {
     setup({ extra: [{ method: 'DELETE', path: `${groupsPath}/g1`, status: 409, body: { error: 'IN_USE', message: 'Group is referenced by cycles' } }] });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await screen.findByRole('heading', { name: 'EG Alpha' });
-    await act(async () => { fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Delete' })); });
+    await deleteWithReason('EG Alpha');
     const banner = await screen.findByText('Group is referenced by cycles');
     fireEvent.click(within(banner.parentElement!).getByRole('button', { name: '×' }));
     expect(screen.queryByText('Group is referenced by cycles')).toBeNull();
@@ -199,22 +214,20 @@ describe('Equipment Groups page - delete', () => {
   it('server demands a signature for delete: retried with the password', async () => {
     const p = `${groupsPath}/g1`;
     const api = setup({ extra: [reauthRequired('DELETE', p), { method: 'DELETE', path: p, status: 204 }] });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await screen.findByRole('heading', { name: 'EG Alpha' });
-    await act(async () => { fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Delete' })); });
+    await deleteWithReason('EG Alpha');
     await signReauth('del-pw');
     await waitFor(() => expect(api.calls('DELETE', p)).toHaveLength(2));
     expect(api.calls('DELETE', p)[1].headers['x-reauth-password']).toBe('del-pw');
-    expect(api.calls('DELETE', p)[1].json).toEqual({ _currentPassword: 'del-pw' });
+    expect(api.calls('DELETE', p)[1].json).toEqual({ reason: REASON, _currentPassword: 'del-pw' });
   });
 
   it('cancelling the delete signature deletes nothing and reports no failure (item 9)', async () => {
     const p = `${groupsPath}/g1`;
     const api = setup({ extra: [reauthRequired('DELETE', p)] });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await screen.findByRole('heading', { name: 'EG Alpha' });
     const consoleError = spyConsoleError();
-    await act(async () => { fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Delete' })); });
+    await deleteWithReason('EG Alpha');
     await cancelReauth();
     await waitFor(() => expect(screen.queryByPlaceholderText('Enter your password')).toBeNull());
     expectSilentCancel(consoleError);
@@ -228,8 +241,29 @@ describe('Equipment Groups page - create', () => {
     await screen.findByRole('heading', { name: 'EG Alpha' });
     fireEvent.click(screen.getByRole('button', { name: /Add Equipment Group/ }));
     await screen.findByRole('heading', { name: 'Add Equipment Group', level: 2 });
+    giveSaveReason();
     return api;
   }
+
+  it('Save waits for a reason of 5+ characters; the create carries it trimmed', async () => {
+    const api = setup({ extra: [{ method: 'POST', path: groupsPath, status: 201, body: { id: 'new' } }] });
+    await screen.findByRole('heading', { name: 'EG Alpha' });
+    fireEvent.click(screen.getByRole('button', { name: /Add Equipment Group/ }));
+    await screen.findByRole('heading', { name: 'Add Equipment Group', level: 2 });
+    set(within(dialog()).getByPlaceholderText('e.g. Equipment Group 1'), 'New EG');
+    for (const [d, id] of [['Compressed Air Pressure', 'CAP-9'], ['RO Water Pressure', 'ROW-9'], ['Dryer Temperature', 'DT-9']]) set(fields(d).id, id);
+    expect(saveBtn()).toBeDisabled();
+    giveSaveReason('abcd');
+    expect(saveBtn()).toBeDisabled();
+    expect(within(dialog()).getByText('1 more character required')).toBeInTheDocument();
+    await save();
+    expect(api.calls('POST', groupsPath)).toHaveLength(0);
+    giveSaveReason('  ' + REASON + ' ');
+    expect(saveBtn()).toBeEnabled();
+    await save();
+    await waitFor(() => expect(api.calls('POST', groupsPath)).toHaveLength(1));
+    expect(api.calls('POST', groupsPath)[0].json).toMatchObject({ name: 'New EG', reason: REASON });
+  });
 
   it('opens with the three default instruments and the block picker; overlay click closes it', async () => {
     await openCreate();
@@ -531,10 +565,13 @@ describe('Equipment Groups page - edit', () => {
     set(fields('RO Water Pressure').id, 'ROW-2');
     fireEvent.click(autoSwitch()); // off
     expect(within(dialog()).queryByText('Instrument Auto-Fetch')).toBeNull();
+    // An edit opens with an empty reason; Save waits for it.
+    expect(saveBtn()).toBeDisabled();
+    giveSaveReason();
     await save();
     await waitFor(() => expect(api.calls('PUT', p)).toHaveLength(1));
     const body = api.calls('PUT', p)[0].json;
-    expect(body).toMatchObject({ name: 'EG Alpha', blockId: 'b1', readingUrl: '' });
+    expect(body).toMatchObject({ name: 'EG Alpha', blockId: 'b1', readingUrl: '', reason: REASON });
     expect(body.instruments.map((i: any) => [i.instrumentId, i.responseKey])).toEqual([['CAP-1', ''], ['ROW-2', ''], ['DT-1', '']]);
     expect(await screen.findByText('Equipment group saved')).toBeInTheDocument();
   });
@@ -546,12 +583,13 @@ describe('Equipment Groups page - edit', () => {
     await act(async () => { fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Edit' })); });
     await screen.findByRole('heading', { name: 'Edit Equipment Group', level: 2 });
     set(fields('RO Water Pressure').id, 'ROW-3');
+    giveSaveReason();
     await save();
     await signReauth('up-pw');
     await waitFor(() => expect(api.calls('PUT', p)).toHaveLength(2));
     expect(api.calls('PUT', p)[1].headers['x-reauth-password']).toBe('up-pw');
     // Auto-fetch stayed on: the URL and each key go with the signed retry.
-    expect(api.calls('PUT', p)[1].json).toMatchObject({ name: 'EG Alpha', readingUrl: 'http://10.0.0.5/r', _currentPassword: 'up-pw' });
+    expect(api.calls('PUT', p)[1].json).toMatchObject({ name: 'EG Alpha', readingUrl: 'http://10.0.0.5/r', reason: REASON, _currentPassword: 'up-pw' });
     expect(api.calls('PUT', p)[1].json.instruments.map((i: any) => i.responseKey)).toEqual(['air_pressure', '', '']);
     expect(await screen.findByText('Equipment group saved')).toBeInTheDocument();
   });

@@ -75,12 +75,12 @@ describe('equipment-group delete() deactivation guard', () => {
     it('refuses to delete a group referenced by IN_PROGRESS cycles', async () => {
       cycleCounts({ pinned: 8 });
 
-      await expect(service.delete(ctx, 'g1')).rejects.toMatchObject({ statusCode: 409, code: 'IN_USE' });
+      await expect(service.delete(ctx, 'g1', 'Test change reason')).rejects.toMatchObject({ statusCode: 409, code: 'IN_USE' });
       expect(tx.equipmentGroup.update).not.toHaveBeenCalled();
     });
 
     it('counts the pinned in-progress cycles for this group', async () => {
-      await service.delete(ctx, 'g1');
+      await service.delete(ctx, 'g1', 'Test change reason');
 
       expect(mockPrisma.cleaningCycle.count).toHaveBeenCalledWith({
         where: { equipmentGroupId: 'g1', status: 'IN_PROGRESS' },
@@ -88,7 +88,7 @@ describe('equipment-group delete() deactivation guard', () => {
     });
 
     it('soft-deletes (isActive=false) when nothing references the group', async () => {
-      await service.delete(ctx, 'g1');
+      await service.delete(ctx, 'g1', 'Test change reason');
       expect(tx.equipmentGroup.update).toHaveBeenCalledWith({ where: { id: 'g1' }, data: { isActive: false } });
     });
   });
@@ -104,13 +104,13 @@ describe('equipment-group delete() deactivation guard', () => {
     it('refuses to delete the block\'s LAST active group when unbound cycles exist', async () => {
       lastGroupWithUnbound(3);
 
-      await expect(service.delete(ctx, 'g1')).rejects.toMatchObject({ statusCode: 409, code: 'IN_USE' });
+      await expect(service.delete(ctx, 'g1', 'Test change reason')).rejects.toMatchObject({ statusCode: 409, code: 'IN_USE' });
       expect(tx.equipmentGroup.update).not.toHaveBeenCalled();
     });
 
     it('scopes the unbound-cycle lookup to this block and to cycles with no group', async () => {
       lastGroupWithUnbound(1);
-      await service.delete(ctx, 'g1').catch(() => {});
+      await service.delete(ctx, 'g1', 'Test change reason').catch(() => {});
 
       expect(mockPrisma.cleaningCycle.count).toHaveBeenLastCalledWith({
         where: { cleaningAreaId: BLOCK, equipmentGroupId: null, status: 'IN_PROGRESS' },
@@ -124,7 +124,7 @@ describe('equipment-group delete() deactivation guard', () => {
       mockPrisma.equipmentGroup.count.mockResolvedValue(1); // a sibling remains
       cycleCounts({ pinned: 0, unbound: 5 }); // unbound cycles exist but are safe
 
-      await service.delete(ctx, 'g1');
+      await service.delete(ctx, 'g1', 'Test change reason');
       expect(tx.equipmentGroup.update).toHaveBeenCalled();
       // Never needed to ask about unbound cycles — a group remains to bind to.
       expect(mockPrisma.cleaningCycle.count).toHaveBeenCalledTimes(1);
@@ -134,14 +134,14 @@ describe('equipment-group delete() deactivation guard', () => {
       mockPrisma.equipmentGroup.count.mockResolvedValue(0);
       cycleCounts({ pinned: 0, unbound: 0 });
 
-      await service.delete(ctx, 'g1');
+      await service.delete(ctx, 'g1', 'Test change reason');
       expect(tx.equipmentGroup.update).toHaveBeenCalled();
     });
   });
 
   // ── TOCTOU ──
   it('locks the block\'s groups before reading the active count', async () => {
-    await service.delete(ctx, 'g1');
+    await service.delete(ctx, 'g1', 'Test change reason');
 
     expect(mockPrisma.$queryRaw).toHaveBeenCalled();
     // The lock must precede the reads it protects, inside the same transaction.
@@ -153,7 +153,7 @@ describe('equipment-group delete() deactivation guard', () => {
   it('still 404s for an unknown group before touching cycles', async () => {
     mockPrisma.equipmentGroup.findFirst.mockResolvedValue(null);
 
-    await expect(service.delete(ctx, 'nope')).rejects.toMatchObject({ statusCode: 404 });
+    await expect(service.delete(ctx, 'nope', 'Test change reason')).rejects.toMatchObject({ statusCode: 404 });
     expect(mockPrisma.cleaningCycle.count).not.toHaveBeenCalled();
   });
 });

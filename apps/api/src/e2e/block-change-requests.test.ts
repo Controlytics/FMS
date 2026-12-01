@@ -53,8 +53,11 @@ const req = (method: 'GET' | 'POST', url: string, who: string, payload?: unknown
     headers: { authorization: `Bearer ${tok[who]}`, ...(withPw ? { 'x-reauth-password': PW } : {}) },
     ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}),
   });
+// The reason is required in every mode since 2026-12-01 (>= 3 once trimmed).
+const DEFAULT_REASON = `${PREFIX} home bay closed`;
 const body = (toBlockId = randomUUID(), extra: Record<string, unknown> = {}) => ({
-  filterId, filterName: `${PREFIX}-F`, fromBlockId: h.blockId, fromBlockName: `${PREFIX}-B1`, toBlockId, toBlockName: `${PREFIX}-B2`, ...extra,
+  filterId, filterName: `${PREFIX}-F`, fromBlockId: h.blockId, fromBlockName: `${PREFIX}-B1`, toBlockId, toBlockName: `${PREFIX}-B2`,
+  reason: DEFAULT_REASON, ...extra,
 });
 const submit = async (who = REQ, extra: Record<string, unknown> = {}) => {
   const res = await req('POST', base, who, body(randomUUID(), extra));
@@ -139,7 +142,8 @@ describe('POST / (submit)', () => {
     expect(r).toMatchObject({ status: 'PENDING', requestedBy: uid[REQ], requestedByName: REQ, toBlockId, manualEntry: false, processedBy: null });
 
     const audit = await prisma.auditTrail.findFirst({ where: { action: 'BLOCK_CHANGE_REQUESTED', targetId: r.id } });
-    expect(audit).toMatchObject({ userId: REQ, userRole: ROLE_REQ, targetType: 'block_change_request' });
+    // The requester's reason is in the row's own reason column (2026-12-01).
+    expect(audit).toMatchObject({ userId: REQ, userRole: ROLE_REQ, targetType: 'block_change_request', reason: `${PREFIX} wrong block on the trolley` });
     expect(audit?.afterValue).toEqual({ filterId, fromBlock: `${PREFIX}-B1`, toBlock: `${PREFIX}-B2` });
 
     const role = (await readApprovalRole())?.trim() || 'ADMIN';
@@ -153,10 +157,17 @@ describe('POST / (submit)', () => {
     expect(await prisma.blockChangeRequest.count({ where: { filterId, toBlockId } })).toBe(1);
   });
 
-  it('a request without a reason notifies without one', async () => {
-    const r = await submit();
-    const note = await prisma.notification.findFirst({ where: { metadata: { path: ['requestId'], equals: r.id } } });
-    expect(note?.message).toBe(`${REQ} requested approval to clean ${PREFIX}-F (from ${PREFIX}-B1) in ${PREFIX}-B2.`);
+  // 2026-12-01: the reason is mandatory. Before, a request without one was
+  // accepted and its notification carried no reason.
+  it('a request without a reason (missing, blank or too short) is refused before the signature; nothing is written', async () => {
+    const toBlockId = randomUUID();
+    const since = new Date();
+    for (const reason of [undefined, '', '    ', 'ab']) {
+      const res = await req('POST', base, REQ, body(toBlockId, { reason }));
+      expect([res.statusCode, res.json().error]).toEqual([400, 'REMARKS_REQUIRED']);
+    }
+    expect(await prisma.blockChangeRequest.count({ where: { filterId, toBlockId } })).toBe(0);
+    expect(await prisma.auditTrail.count({ where: { userId: REQ, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(0);
   });
 });
 
@@ -195,18 +206,18 @@ describe('POST /:id/approve | /:id/reject', () => {
   it('an approver outside the configured role passes re-auth and is then refused (FORBIDDEN_ROLE)', async () => {
     const r = await submit();
     const configured = (await readApprovalRole())?.trim();
-    const noPw = await req('POST', `${base}/${r.id}/approve`, APR, {}, false);
+    const noPw = await req('POST', `${base}/${r.id}/approve`, APR, { comment: 'probe' }, false);
     expect(noPw.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'APPROVE_BLOCK_CHANGE' });
-    const noPwReject = await req('POST', `${base}/${r.id}/reject`, APR, {}, false);
+    const noPwReject = await req('POST', `${base}/${r.id}/reject`, APR, { comment: 'probe' }, false);
     expect(noPwReject.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'REJECT_BLOCK_CHANGE' });
     if (configured) {
-      const res = await req('POST', `${base}/${r.id}/approve`, APR, { comment: 'ok' });
+      const res = await req('POST', `${base}/${r.id}/approve`, APR, { comment: 'ok to go' });
       expect(res.statusCode).toBe(403);
       expect(res.json()).toMatchObject({ error: 'FORBIDDEN_ROLE', message: `Only users with role "${configured}" can approve block change requests` });
-      expect((await req('POST', `${base}/${r.id}/reject`, APR, { comment: 'no' })).json().error).toBe('FORBIDDEN_ROLE');
+      expect((await req('POST', `${base}/${r.id}/reject`, APR, { comment: 'not today' })).json().error).toBe('FORBIDDEN_ROLE');
     }
     expect((await prisma.blockChangeRequest.findUnique({ where: { id: r.id } }))?.status).toBe('PENDING');
-    expect((await req('POST', `${base}/${r.id}/approve`, REQ, {})).statusCode).toBe(403); // no APPROVE permission
+    expect((await req('POST', `${base}/${r.id}/approve`, REQ, { comment: 'probe' })).statusCode).toBe(403); // no APPROVE permission
   });
 
   it('SUPER_ADMIN approves: row decided, audited, requester notified with the note; a second decision is 409', async () => {
@@ -216,7 +227,7 @@ describe('POST /:id/approve | /:id/reject', () => {
     expect(res.json()).toMatchObject({ id: r.id, status: 'APPROVED', processedBy: uid[SA], processedByName: SA, processedComment: 'checked trolley' });
     expect(res.json().processedAt).toBeTruthy();
     const audit = await prisma.auditTrail.findFirst({ where: { action: 'BLOCK_CHANGE_APPROVED', targetId: r.id } });
-    expect(audit).toMatchObject({ userId: SA, userRole: 'SUPER_ADMIN' });
+    expect(audit).toMatchObject({ userId: SA, userRole: 'SUPER_ADMIN', reason: 'checked trolley' });
     expect(audit?.beforeValue).toEqual({ status: 'PENDING' });
     expect(audit?.afterValue).toEqual({ status: 'APPROVED', comment: 'checked trolley' });
     const note = await prisma.notification.findFirst({ where: { type: 'BLOCK_CHANGE_APPROVED', forUserId: REQ, metadata: { path: ['requestId'], equals: r.id } } });
@@ -224,18 +235,19 @@ describe('POST /:id/approve | /:id/reject', () => {
 
     expect(await blockChangeService.hasApproval(filterId, r.toBlockId)).toBe(true);
 
-    // Approved without a note: the requester's message carries none.
+    // An approval without remarks is refused (2026-12-01; it used to be decided
+    // with no note), before the signature, and the request stays PENDING.
     const plain = await submit();
-    expect((await req('POST', `${base}/${plain.id}/approve`, SA, {})).json()).toMatchObject({ status: 'APPROVED', processedComment: null });
-    const plainNote = await prisma.notification.findFirst({ where: { type: 'BLOCK_CHANGE_APPROVED', metadata: { path: ['requestId'], equals: plain.id } } });
-    expect(plainNote?.message).toBe(`Your request to clean ${PREFIX}-F in ${PREFIX}-B2 was approved by ${SA}.`);
+    const bare = await req('POST', `${base}/${plain.id}/approve`, SA, {});
+    expect([bare.statusCode, bare.json().error]).toEqual([400, 'REMARKS_REQUIRED']);
+    expect((await prisma.blockChangeRequest.findUnique({ where: { id: plain.id } }))?.status).toBe('PENDING');
 
-    const again = await req('POST', `${base}/${r.id}/reject`, SA, {});
+    const again = await req('POST', `${base}/${r.id}/reject`, SA, { comment: 'second look' });
     expect(again.statusCode).toBe(409);
     expect(again.json()).toMatchObject({ error: 'ALREADY_PROCESSED', message: 'Request already approved' });
   });
 
-  it('SUPER_ADMIN rejects, with and without a comment', async () => {
+  it('SUPER_ADMIN rejects with a comment; without one it is refused', async () => {
     const r = await submit();
     const res = await req('POST', `${base}/${r.id}/reject`, SA, { comment: 'wrong area' });
     expect(res.json()).toMatchObject({ status: 'REJECTED', processedComment: 'wrong area' });
@@ -249,15 +261,18 @@ describe('POST /:id/approve | /:id/reject', () => {
     const noBody = await app.inject({ method: 'POST', url: `${base}/${r2.id}/reject`, headers: { authorization: `Bearer ${tok[SA]}` } });
     expect(noBody.statusCode).toBe(400);
     expect((await prisma.blockChangeRequest.findUnique({ where: { id: r2.id } }))?.status).toBe('PENDING');
-    const res2 = await req('POST', `${base}/${r2.id}/reject`, SA, {});
-    expect(res2.json()).toMatchObject({ status: 'REJECTED', processedComment: null });
-    const note2 = await prisma.notification.findFirst({ where: { type: 'BLOCK_CHANGE_REJECTED', metadata: { path: ['requestId'], equals: r2.id } } });
-    expect(note2?.message).toBe(`Your request to clean ${PREFIX}-F in ${PREFIX}-B2 was rejected by ${SA}.`);
+    // Without a comment (or a blank one) the rejection is refused (2026-12-01).
+    for (const comment of [undefined, '   ']) {
+      const res2 = await req('POST', `${base}/${r2.id}/reject`, SA, comment === undefined ? {} : { comment });
+      expect([res2.statusCode, res2.json().error]).toEqual([400, 'REMARKS_REQUIRED']);
+    }
+    expect((await prisma.blockChangeRequest.findUnique({ where: { id: r2.id } }))?.status).toBe('PENDING');
+    expect(await prisma.auditTrail.count({ where: { action: 'BLOCK_CHANGE_REJECTED', targetId: r2.id } })).toBe(0);
   });
 
   it('a requester can never decide their own request — not even a SUPER_ADMIN', async () => {
     const own = await submit(SA);
-    const res = await req('POST', `${base}/${own.id}/approve`, SA, {});
+    const res = await req('POST', `${base}/${own.id}/approve`, SA, { comment: 'my own' });
     expect(res.statusCode).toBe(403);
     expect(res.json().error).toBe('SELF_APPROVAL_FORBIDDEN');
     expect((await prisma.blockChangeRequest.findUnique({ where: { id: own.id } }))?.status).toBe('PENDING');
@@ -265,8 +280,8 @@ describe('POST /:id/approve | /:id/reject', () => {
   });
 
   it('unknown request 404; a malformed id is refused by the schema', async () => {
-    expect((await req('POST', `${base}/${randomUUID()}/approve`, SA, {})).json()).toMatchObject({ error: 'NOT_FOUND' });
-    expect((await req('POST', `${base}/not-a-uuid/approve`, SA, {})).statusCode).toBe(400);
+    expect((await req('POST', `${base}/${randomUUID()}/approve`, SA, { comment: 'probe' })).json()).toMatchObject({ error: 'NOT_FOUND' });
+    expect((await req('POST', `${base}/not-a-uuid/approve`, SA, { comment: 'probe' })).statusCode).toBe(400);
   });
 
   it('concurrent decisions on one request: exactly one wins, one audit row, the rest 409', async () => {

@@ -47,6 +47,8 @@ async function openRestore() {
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
   });
   fireEvent.click(await screen.findByRole('button', { name: /Restore Database from This Backup/ }));
+  // Operator 2026-12-01: the restore reason is typed before the password prompt opens.
+  fireEvent.change(screen.getByTestId('restore-reason'), { target: { value: 'Recover lost data' } });
   fireEvent.click(screen.getByRole('button', { name: 'Restore Database' }));
 }
 
@@ -61,6 +63,10 @@ describe('OD-01 — the restore asks for the password first and uploads once', (
     expect(await screen.findByText('Restore Successful')).toBeInTheDocument();
     expect(restoreCalls()).toHaveLength(1);
     expect((restoreCalls()[0][1] as RequestInit).headers).toMatchObject({ 'x-reauth-password': 'pw-restore' });
+    // The one upload carries the reason, ahead of the file part.
+    const form = (restoreCalls()[0][1] as RequestInit).body as FormData;
+    expect(form.get('reason')).toBe('Recover lost data');
+    expect([...form.keys()]).toEqual(['reason', 'file']);
   });
 
   it('a cancelled prompt uploads nothing and reports nothing', async () => {

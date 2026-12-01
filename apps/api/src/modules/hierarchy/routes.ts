@@ -21,6 +21,9 @@ import { hierarchyService, type CreateFilterInput } from './hierarchy.service.js
 import { filterService } from '../assets/services/filter.service.js';
 import { buildContext } from '../../lib/build-context.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
+import { remarkSchemaProp } from '../../lib/remarks.js';
+import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchema } from '../assets/master-data-reason.js';
+import { filterEditBodyProperties } from '../assets/filter-edit-fields.js';
 
 // Shared building blocks for response schemas. Block/Area/Ahu share most
 // fields; Filter adds the legacy FilterDetails columns inlined by Step 6.
@@ -60,6 +63,14 @@ const filterExtraProps = {
   // serialisation. Only the FLAT list (/hierarchy/filters, via zipFilterDetails)
   // populates it; read it from there, not from the tree.
   approvalStatus: { type: ['string', 'null'], nullable: true },
+  // Who decided each workflow step and why (2026-12-01) — the Filters page
+  // export prints them. Same nullability note as approvalStatus.
+  reviewedByName: { type: ['string', 'null'], nullable: true },
+  reviewRemarks: { type: ['string', 'null'], nullable: true },
+  approvedByName: { type: ['string', 'null'], nullable: true },
+  approvalRemarks: { type: ['string', 'null'], nullable: true },
+  rejectedByName: { type: ['string', 'null'], nullable: true },
+  rejectionRemarks: { type: ['string', 'null'], nullable: true },
 } as const;
 
 const filterSchema = {
@@ -372,13 +383,13 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       body: {
         type: 'object',
         properties: {
-          name: { type: 'string', minLength: 1, maxLength: 255 },
-          filterSet: { type: 'string', enum: ['A', 'B'] },
-          ahuType: { type: 'string' },
-          filterType: { type: 'string' },
-          micronSize: { type: 'string' },
-          filterSize: { type: 'string' },
-          lastCleaningDate: { type: 'string' },
+          // The FILTER_EDIT fields — one definition shared with the
+          // edit-and-resubmit of a rejected filter (2026-12-01).
+          ...filterEditBodyProperties,
+          // 2026-12-01 (D2): why the filter is edited (at least 5 characters
+          // once trimmed). Listed here because additionalProperties:false makes
+          // Fastify STRIP an unlisted key, which would refuse every edit.
+          reason: remarkSchemaProp('Why the filter is changed (required, at least 5 characters). Recorded on the audit row.'),
         },
         additionalProperties: false,
       },
@@ -389,11 +400,15 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    // D03-09 / F-42: missing, retired, bad name / field values — before the signature.
-    await filterService.assertCanUpdate(id, req.body as any);
+    // The reason is not a filter field: kept out of the input the field
+    // validators and the update see.
+    const { reason: rawReason, ...input } = (req.body ?? {}) as Record<string, unknown>;
+    // D03-09 / F-42: the reason, then missing, retired, bad name / field values — before the signature.
+    const reason = requireMasterDataReason(rawReason);
+    await filterService.assertCanUpdate(id, input as any);
     const { ok } = await enforceReauth(['UPDATE_ASSET', 'EDIT_FILTER'], req, reply);
     if (!ok) return;
-    const data = await hierarchyService.updateFilter(id, req.body as any, buildContext(req));
+    const data = await hierarchyService.updateFilter(id, input as any, buildContext(req), { reason });
     return reply.send({ success: true, data });
   });
 
@@ -403,7 +418,9 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Hierarchy'],
       summary: 'Soft-delete a filter (typed)',
+      description: 'Requires `reason` (at least 5 characters once trimmed), in the JSON body or as `?reason=`. Recorded on the audit row.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      ...masterDataDeleteReasonSchema,
       response: {
         200: { type: 'object', properties: { success: { type: 'boolean' } } },
         ...errorResponses,
@@ -412,10 +429,12 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     // OD-01 (2026-10-22): deleting a filter — always signed.
     const { id } = req.params as { id: string };
-    await filterService.assertCanSoftDelete(id); // D03-09 / F-42: missing / mid-cycle before the signature
+    // D03-09 / F-42: the reason (2026-12-01), missing / mid-cycle — before the signature.
+    const reason = requireMasterDataReason(reasonFromRequest(req));
+    await filterService.assertCanSoftDelete(id);
     const { ok } = await enforceReauthAlways(['DELETE_ASSET', 'DELETE_FILTER'], req, reply);
     if (!ok) return;
-    await hierarchyService.deleteFilter(id, buildContext(req));
+    await hierarchyService.deleteFilter(id, buildContext(req), { reason });
     return reply.send({ success: true });
   });
 

@@ -9,6 +9,7 @@ import { createCountCache } from '../../lib/count-cache.js';
 import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
 import { assertFilterOperable } from '../assets/filter-workflow.js';
 import { computeChecksum } from './helpers.js';
 import {
@@ -861,7 +862,10 @@ export class FilterOperationsService {
     return filter;
   }
 
-  async retire(ctx: RequestContext, filterId: string, remarks: string, terminationReason: string = 'RETIRED') {
+  async retire(ctx: RequestContext, filterId: string, rawRemarks: unknown, terminationReason: string = 'RETIRED') {
+    // THE remarks rule (2026-12-01): >= 3 once trimmed. POST /:id/retire checks
+    // it before the signature; this covers every other caller.
+    const remarks = requireRemark(rawRemarks, { label: 'Remarks' });
     const filter = await this.assertCanRetire(ctx, filterId);
 
     // Retire the filter, terminate cycle, remove from tree AND write the audit
@@ -956,6 +960,8 @@ export class FilterOperationsService {
       action: 'FILTER_RETIRED',
       targetType: 'filter', targetId: filterId,
       afterValue: { remarks, filterName: filter.name, terminationReason },
+      // The typed remark in the row's own reason column (2026-12-01).
+      reason: remarks,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     }, tx);
   }
@@ -1018,7 +1024,10 @@ export class FilterOperationsService {
     return { instance, oldName, newName, resolved };
   }
 
-  async replace(ctx: RequestContext, filterId: string, remarks: string) {
+  async replace(ctx: RequestContext, filterId: string, rawRemarks: unknown) {
+    // THE remarks rule (2026-12-01): >= 3 once trimmed. POST /:id/replace checks
+    // it before the signature; this covers the replacement-schedule execute too.
+    const remarks = requireRemark(rawRemarks, { label: 'Remarks' });
     const { instance, oldName, newName, resolved } = await this.assertCanReplace(ctx, filterId);
 
     // Snapshot the old filter's FilterDetails BEFORE retire() clears them.
@@ -1115,6 +1124,8 @@ export class FilterOperationsService {
             identifiersMoved: movedTagCount,
             remarks,
           },
+          // The typed remark in the row's own reason column (2026-12-01).
+          reason: remarks,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
         }, tx);
 
@@ -1224,7 +1235,10 @@ export class FilterOperationsService {
           orderBy: { timestamp: 'desc' },
         })
       : [];
-    const retireByFilter = new Map<string, { remarks: string | null; retiredBy: string | null; retiredAt: Date }>();
+    const retireByFilter = new Map<string, {
+      remarks: string | null; retiredBy: string | null; retiredAt: Date;
+      terminationReason: 'RETIRED' | 'REPLACED' | null;
+    }>();
     for (const a of retireAudits) {
       if (!a.targetId || retireByFilter.has(a.targetId)) continue; // desc order → first seen is the most recent
       const v = (a.afterValue as any) ?? {};
@@ -1232,8 +1246,22 @@ export class FilterOperationsService {
         remarks: v.remarks ?? null,
         retiredBy: a.userName ?? a.userId ?? null,
         retiredAt: a.timestamp,
+        // 2026-12-01: retire() stamps WHY on the FILTER_RETIRED row — RETIRED, or
+        // REPLACED when replace() retired it. The list hard-coded "Retired".
+        // Rows that predate the field (or carry anything else) read as null.
+        terminationReason: v.terminationReason === 'RETIRED' || v.terminationReason === 'REPLACED' ? v.terminationReason : null,
       });
     }
+    // The performer's FULL name (2026-12-01). The audit row's userId is the
+    // username; `retiredBy` keeps it (unchanged field), `retiredByName` is the
+    // person's name, falling back to the username for a deleted user.
+    const performerUsernames = [...new Set([...retireByFilter.values()].map(r => r.retiredBy).filter((u): u is string => !!u))];
+    const performerNames = performerUsernames.length > 0
+      ? new Map((await prisma.user.findMany({
+          where: { username: { in: performerUsernames } },
+          select: { username: true, fullName: true },
+        })).map(u => [u.username, u.fullName || u.username]))
+      : new Map<string, string>();
 
     // Block / AHU scope for the Retirement List cascade filter. `retire()` nulls
     // parentId, so the pre-retire parent is the primary candidate; the live
@@ -1258,7 +1286,9 @@ export class FilterOperationsService {
         preRetireParentName: preRetireParentId ? parentMap.get(preRetireParentId) ?? null : null,
         remarks: audit?.remarks ?? null,
         retiredBy: audit?.retiredBy ?? null,
+        retiredByName: audit?.retiredBy ? (performerNames.get(audit.retiredBy) ?? audit.retiredBy) : null,
         retiredAt: audit?.retiredAt ?? r.updatedAt,
+        terminationReason: audit?.terminationReason ?? null,
       };
     });
   }

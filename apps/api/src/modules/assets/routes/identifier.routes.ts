@@ -3,7 +3,9 @@ import { enforceReauth } from '../../../lib/reauth-check.js';
 import { buildContext } from '../../../lib/build-context.js';
 import { errorResponses } from '../../../lib/error-schemas.js';
 import { createAssetIdentifierSchema } from '@digilog/shared';
-import { identifierService } from '../services/identifier.service.js';
+import { identifierService, requireIdentifierReason } from '../services/identifier.service.js';
+import { remarkSchemaProp } from '../../../lib/remarks.js';
+import { reasonFromRequest } from '../master-data-reason.js';
 
 export default async function identifierRoutes(app: FastifyInstance) {
 
@@ -124,6 +126,10 @@ export default async function identifierRoutes(app: FastifyInstance) {
           label: { type: 'string' },
           isPrimary: { type: 'boolean' },
           replaceExisting: { type: 'boolean' },
+          // 2026-12-01 (D2): why the tag is assigned / re-tagged (at least 3
+          // characters once trimmed). Recorded on the ASSET_IDENTIFIER_CREATED
+          // row (and heads a released tag's row), so the RFID Track Record shows it.
+          reason: remarkSchemaProp('Why the tag is assigned (required, at least 3 characters). Recorded on the audit row.'),
         },
       },
       response: {
@@ -139,15 +145,21 @@ export default async function identifierRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     // D03-09 / F-42: validate BEFORE the signature — a refused body costs no password.
+    const reason = requireIdentifierReason((req.body as { reason?: unknown } | null)?.reason);
     const parsed = createAssetIdentifierSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
+    // 2026-12-01: an empty RFID value, an unknown entity and a filter still in
+    // the creation workflow are refused before the signature too (they were
+    // refused only after it). The tag conflicts stay inside create()'s locked
+    // transaction, where they are race-safe.
+    await identifierService.assertCanAssign(parsed.data);
 
     const { ok } = await enforceReauth('CREATE_ASSET_IDENTIFIER', req, reply);
     if (!ok) return;
 
-    const identifier = await identifierService.create(parsed.data, buildContext(req));
+    const identifier = await identifierService.create(parsed.data, buildContext(req), { reason });
     return reply.code(201).send({ success: true, data: identifier });
   });
 
@@ -163,11 +175,13 @@ export default async function identifierRoutes(app: FastifyInstance) {
         required: ['id'],
         properties: { id: { type: 'string', format: 'uuid' } },
       },
-      // P4: optional removal reason (body or query) captured into the audit
+      // P4: the removal reason (body or query) is captured into the audit
       // trail so the RFID Track Record report can show why a tag was removed.
+      // REQUIRED since 2026-12-01 (was optional): at least 3 characters once
+      // trimmed, checked by requireRemark (AJV would count spaces).
       querystring: {
         type: 'object',
-        properties: { reason: { type: 'string' } },
+        properties: { reason: remarkSchemaProp('Why the tag is removed (or send it in the body).') },
       },
       // nullable (D3, 2026-10-21): Fastify validates an ABSENT body as null, so
       // a plain DELETE with only `?reason=` was refused "body must be object".
@@ -175,7 +189,7 @@ export default async function identifierRoutes(app: FastifyInstance) {
       body: {
         type: 'object',
         nullable: true,
-        properties: { reason: { type: 'string' } },
+        properties: { reason: remarkSchemaProp('Why the tag is removed (required, at least 3 characters). Recorded on the audit row.') },
         additionalProperties: true,
       },
       response: {
@@ -187,13 +201,14 @@ export default async function identifierRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    // D03-09 / F-42 (2026-12-01): the reason and an unknown tag are refused
+    // BEFORE the signature — this route used to sign first.
+    const reason = requireIdentifierReason(reasonFromRequest(req));
+    await identifierService.assertExists(id);
     const { ok } = await enforceReauth('DELETE_ASSET_IDENTIFIER', req, reply);
     if (!ok) return;
 
-    const { id } = req.params as { id: string };
-    const reason = (req.body as { reason?: string } | undefined)?.reason
-      ?? (req.query as { reason?: string } | undefined)?.reason
-      ?? null;
     await identifierService.delete(id, buildContext(req), reason);
     return { success: true };
   });

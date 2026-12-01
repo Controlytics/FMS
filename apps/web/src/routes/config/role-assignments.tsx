@@ -455,13 +455,13 @@ export function RoleAssignmentsPage() {
                       <span className="mt-1 block text-[11px] text-slate-400">0 = approved requests never expire.</span>
                     </label>
 
+                    {/* The "Require reason" switch was removed 2026-12-01: nothing ever read
+                        `requireReason` (dead config), and a reason is now ALWAYS required —
+                        from the operator in both modes and from the approver on every
+                        decision. The def key stays so stored values still load. */}
                     <div>
-                      <span className="block text-[13px] font-semibold text-slate-700 mb-1">Require reason</span>
-                      <div className="flex items-center gap-2 h-10">
-                        <Switch on={cfg[bk]?.requireReason !== false} label="Require reason"
-                          onClick={() => patch(bk, 'requireReason', !(cfg[bk]?.requireReason !== false))} />
-                        <span className="text-xs text-slate-500">{cfg[bk]?.requireReason !== false ? 'Operator must give a reason' : 'Reason optional'}</span>
-                      </div>
+                      <span className="block text-[13px] font-semibold text-slate-700 mb-1">Reason</span>
+                      <p className="text-xs text-slate-500 leading-snug pt-2">Always required: the operator gives a reason, and the approver a comment on every decision.</p>
                     </div>
                   </div>
                 )}

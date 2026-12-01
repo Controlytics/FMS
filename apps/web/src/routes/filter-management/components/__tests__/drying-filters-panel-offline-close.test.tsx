@@ -78,7 +78,16 @@ async function setup(checklist: boolean) {
   renderPage(<DryingFiltersPanel filters={[{ id: 'f1', name: 'FLT-1' }]} online={false} variant="mobile" {...props} />, { user: OPERATOR, api });
   return props;
 }
-const submit = () => screen.getByRole('button', { name: /^Submit \(/ });
+/**
+ * The panel's Remarks are mandatory (2026-12-01): one remark per Submit, sent
+ * with every selected row. Typed before Submit, as an operator must.
+ */
+const PANEL_REMARK = 'Dryer temperature checked';
+const typeRemark = () => {
+  const box = screen.queryByTestId('drying-remarks') as HTMLTextAreaElement | null;
+  if (box && box.value === '') fireEvent.change(box, { target: { value: PANEL_REMARK } });
+};
+const submit = () => { typeRemark(); return screen.getByRole('button', { name: /^Submit \(/ }); };
 const cachedRow = () => idb.rows('cache').find((r) => r.key === 'filter-state-f1')?.data;
 async function enterTemperature() {
   await waitFor(() => expect(screen.getByText('1 of 1 ready filter(s) selected')).toBeInTheDocument());

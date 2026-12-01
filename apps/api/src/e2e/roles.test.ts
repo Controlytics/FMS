@@ -6,6 +6,8 @@ import { prisma } from '../lib/prisma.js';
 const SUFFIX = Date.now();
 // Role names are capped at 20 chars (audit_trail.user_role VarChar(20)); `TEST_ROLE_<ms>` was 23.
 const TEST_ROLE_NAME = `TEST_ROLE_${SUFFIX % 1e8}`;
+// 2026-12-01: role create / every edit / delete carry a reason (>= 5).
+const ROLE_REASON = 'Roles e2e test reason';
 
 describe('Roles endpoints', () => {
   let app: FastifyInstance;
@@ -18,7 +20,7 @@ describe('Roles endpoints', () => {
 
   afterAll(async () => {
     // Cleanup: try to delete the test role in case a test left it behind
-    await authDelete(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, ADMIN_PASSWORD);
+    await authDelete(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, ADMIN_PASSWORD, { reason: ROLE_REASON });
     await app.close();
   });
 
@@ -108,6 +110,7 @@ describe('Roles endpoints', () => {
   describe('POST /api/roles — Create role', () => {
     it('creates a new custom role', async () => {
       const res = await authPost(app, '/api/roles', adminToken, {
+        reason: ROLE_REASON,
         name: TEST_ROLE_NAME,
         displayName: `Test Role ${SUFFIX}`,
         description: 'Role created by e2e test',
@@ -128,6 +131,7 @@ describe('Roles endpoints', () => {
 
     it('returns 409 when creating a duplicate role name', async () => {
       const res = await authPost(app, '/api/roles', adminToken, {
+        reason: ROLE_REASON,
         name: TEST_ROLE_NAME,
         displayName: 'Duplicate Role',
         hierarchyLevel: 1,
@@ -140,6 +144,7 @@ describe('Roles endpoints', () => {
 
     it('returns 400 for invalid input (missing required fields)', async () => {
       const res = await authPost(app, '/api/roles', adminToken, {
+        reason: ROLE_REASON,
         name: 'x', // Too short and lowercase
       }, ADMIN_PASSWORD);
 
@@ -151,6 +156,7 @@ describe('Roles endpoints', () => {
     it('updates the displayName of the test role', async () => {
       const newDisplayName = `Updated Role ${SUFFIX}`;
       const res = await authPut(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, {
+        reason: ROLE_REASON,
         displayName: newDisplayName,
         description: 'Updated by e2e test',
       }, ADMIN_PASSWORD);
@@ -163,9 +169,10 @@ describe('Roles endpoints', () => {
     });
 
     // P4-10 (2026-10-21): changing what a role may do needs a reason, which is
-    // recorded on the ROLE_UPDATED audit row. Cosmetic edits (above) need none.
-    it('refuses a permission change without a reason (400 REASON_REQUIRED)', async () => {
-      for (const body of [{ permissions: ['AUDIT_READ'] }, { hierarchyLevel: 2 }, { permissions: ['AUDIT_READ'], reason: 'abc' }]) {
+    // recorded on the ROLE_UPDATED audit row. Since 2026-12-01 a cosmetic edit
+    // (display name, colour) needs one too.
+    it('refuses any edit without a reason (400 REASON_REQUIRED)', async () => {
+      for (const body of [{ permissions: ['AUDIT_READ'] }, { hierarchyLevel: 2 }, { permissions: ['AUDIT_READ'], reason: 'abc' }, { color: '#000000' }, { displayName: 'Cosmetic', reason: '     ' }]) {
         const res = await authPut(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, body, ADMIN_PASSWORD);
         expect(res.statusCode, JSON.stringify(body)).toBe(400);
         expect(JSON.parse(res.body).error).toBe('REASON_REQUIRED');
@@ -197,6 +204,7 @@ describe('Roles endpoints', () => {
       const original = JSON.parse(before.body);
 
       const res = await authPut(app, '/api/roles/SUPERVISOR', adminToken, {
+        reason: ROLE_REASON,
         displayName: 'Supervisor Updated',
         color: '#ef4444',
       }, ADMIN_PASSWORD);
@@ -208,6 +216,7 @@ describe('Roles endpoints', () => {
 
       // Restore original values
       await authPut(app, '/api/roles/SUPERVISOR', adminToken, {
+        reason: ROLE_REASON,
         displayName: original.displayName,
         color: original.color,
       }, ADMIN_PASSWORD);
@@ -215,6 +224,7 @@ describe('Roles endpoints', () => {
 
     it('returns 404 for updating a non-existent role', async () => {
       const res = await authPut(app, '/api/roles/NONEXISTENT_ROLE_XYZ', adminToken, {
+        reason: ROLE_REASON,
         displayName: 'Ghost',
       }, ADMIN_PASSWORD);
 
@@ -228,7 +238,7 @@ describe('Roles endpoints', () => {
       // system role with users is refused as SYSTEM_ROLE, not ROLE_HAS_USERS
       // (which implied it could be deleted once emptied). The ROLE_HAS_USERS path
       // for custom roles is covered in modules/roles/__tests__/role.service.test.ts.
-      const res = await authDelete(app, '/api/roles/SUPER_ADMIN', adminToken, ADMIN_PASSWORD);
+      const res = await authDelete(app, '/api/roles/SUPER_ADMIN', adminToken, ADMIN_PASSWORD, { reason: ROLE_REASON });
 
       expect(res.statusCode).toBe(409);
       const body = JSON.parse(res.body);
@@ -236,7 +246,7 @@ describe('Roles endpoints', () => {
     });
 
     it('deletes the test role successfully', async () => {
-      const res = await authDelete(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, ADMIN_PASSWORD);
+      const res = await authDelete(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, ADMIN_PASSWORD, { reason: ROLE_REASON });
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
@@ -244,7 +254,7 @@ describe('Roles endpoints', () => {
     });
 
     it('returns 404 when deleting an already-deleted role', async () => {
-      const res = await authDelete(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, ADMIN_PASSWORD);
+      const res = await authDelete(app, `/api/roles/${TEST_ROLE_NAME}`, adminToken, ADMIN_PASSWORD, { reason: ROLE_REASON });
 
       expect(res.statusCode).toBe(404);
     });

@@ -3,8 +3,22 @@ import { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchem
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+import { reasonFromRequest } from '../../lib/change-reason.js';
 import { userService } from './user.service.js';
 import { sweepPasswordExpiryNotifications } from '../auth/password-expiry-sweep.js';
+
+/**
+ * Operator 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md, Phase 4): every change
+ * to an existing account — edit / role change, delete, bulk delete, enable,
+ * disable, unlock, reset password — carries a typed reason (change reason, >= 5
+ * characters after trimming). Checked BEFORE the re-auth gate (D03-09: an
+ * invalid request costs no password and writes no REAUTH_* row); the service
+ * checks it again and writes it to the audit row's `reason` column.
+ */
+const REASON_PROP = { reason: remarkSchemaProp('Why the account is being changed (at least 5 characters). Recorded on the audit row.') };
+const requireUserChangeReason = (value: unknown): string => requireRemark(value, { kind: 'changeReason' });
+const bodyReason = (body: unknown): unknown => (body as { reason?: unknown } | null | undefined)?.reason;
 
 export default async function userRoutes(app: FastifyInstance) {
   // POST /api/users — Create user
@@ -24,7 +38,7 @@ export default async function userRoutes(app: FastifyInstance) {
           // non-empty value is supplied. No `format: 'email'` here so '' passes
           // the Fastify layer.
           email: { type: 'string' },
-          department: { type: 'string' },
+          department: { type: 'string', description: 'Required (operator 2026-12-01): non-blank after trimming, max 50.' },
           role: { type: 'string', description: 'Role name (dynamic, from roles management)' },
           password: { type: 'string', minLength: 8 },
           confirmPassword: { type: 'string' },
@@ -93,6 +107,7 @@ export default async function userRoutes(app: FastifyInstance) {
         required: ['userIds'],
         properties: {
           userIds: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
+          ...REASON_PROP,
         },
       },
       response: {
@@ -112,11 +127,12 @@ export default async function userRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
+    const reason = requireUserChangeReason(bodyReason(req.body));
 
     const { ok } = await enforceReauthAlways('BULK_DELETE_USERS', req, reply);
     if (!ok) return;
 
-    const result = await userService.bulkDelete(parsed.data.userIds, req.user.sub, buildContext(req));
+    const result = await userService.bulkDelete(parsed.data.userIds, req.user.sub, buildContext(req), reason);
     return { success: true, ...result };
   });
 
@@ -172,7 +188,7 @@ export default async function userRoutes(app: FastifyInstance) {
         properties: {
           action: { type: 'string', enum: ['approve', 'reject'] },
           newPassword: { type: 'string', description: 'Required when approving' },
-          notes: { type: 'string' },
+          notes: remarkSchemaProp('Decision remarks (required, at least 3 characters). Recorded on the audit row.'),
         },
       },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' } } }, ...errorResponses },
@@ -181,12 +197,9 @@ export default async function userRoutes(app: FastifyInstance) {
     // Approval/decision flows require remarks (CLAUDE.md): an approve and a reject
     // both say why (2026-10-22; notes used to be optional). Checked BEFORE the
     // re-auth gate, so no signature is spent on a decision that will be refused.
-    const notes = typeof (req.body as { notes?: unknown })?.notes === 'string'
-      ? ((req.body as { notes: string }).notes).trim()
-      : '';
-    if (!notes) {
-      return reply.code(400).send({ error: 'VALIDATION', message: 'Remarks are required to approve or reject a password reset request.' });
-    }
+    // 2026-12-01 (THE remarks rule): at least 3 characters after trimming —
+    // a lone space or "ok" passed before. Written to the audit row's `reason`.
+    const notes = requireRemark((req.body as { notes?: unknown })?.notes, { kind: 'remark' });
 
     const { id } = req.params as { id: string };
     const body = req.body as { action: 'approve' | 'reject'; newPassword?: string; notes?: string };
@@ -290,8 +303,9 @@ export default async function userRoutes(app: FastifyInstance) {
           // layer) and nullable (an emailless user's edit form submits ''/null).
           // Format is enforced by updateUserSchema (Zod) only when non-empty.
           fullName: { type: 'string' }, email: { type: ['string', 'null'] },
-          department: { type: 'string' }, role: { type: 'string' },
+          department: { type: 'string', description: 'May be omitted, never blanked. Required when the user has no department on record (400 DEPARTMENT_REQUIRED).' }, role: { type: 'string' },
           status: { type: 'string', enum: ['ENABLED', 'DISABLED'] },
+          ...REASON_PROP,
         },
       },
       response: {
@@ -312,13 +326,16 @@ export default async function userRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
+    // Read from the raw body: zod strips `reason` from parsed.data, which is
+    // spread into the user row and must never carry it.
+    const reason = requireUserChangeReason(bodyReason(req.body));
     await userService.assertCanUpdate(id, { ...parsed.data }, buildContext(req));
 
     // OD-01 (2026-10-22): an edit can change the user's role — always signed.
     const { ok } = await enforceReauthAlways('UPDATE_USER', req, reply);
     if (!ok) return;
 
-    return userService.update(id, parsed.data, buildContext(req));
+    return userService.update(id, parsed.data, buildContext(req), reason);
   });
 
   // DELETE /api/users/:id — Requires SUPER_ADMIN
@@ -327,16 +344,18 @@ export default async function userRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Users'],
       summary: 'Delete user',
-      description: 'Permanently delete a user and all related data. Requires SUPER_ADMIN.',
+      description: 'Permanently delete a user and all related data. Requires SUPER_ADMIN and a reason (>= 5 characters) in the body or as `?reason=`.',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
+      querystring: { type: 'object', properties: { ...REASON_PROP } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
+    const reason = requireUserChangeReason(reasonFromRequest(req));
     const { ok } = await enforceReauthAlways('DELETE_USER', req, reply);
     if (!ok) return;
 
     const { id } = req.params as { id: string };
-    await userService.delete(id, req.user.sub, buildContext(req));
+    await userService.delete(id, req.user.sub, buildContext(req), reason);
     return { success: true };
   });
 
@@ -344,15 +363,16 @@ export default async function userRoutes(app: FastifyInstance) {
   app.post('/:id/enable', {
     preHandler: [app.requirePermission('USER_ENABLE_DISABLE')],
     schema: {
-      tags: ['Users'], summary: 'Enable user', description: 'Re-enable a disabled user account',
+      tags: ['Users'], summary: 'Enable user', description: 'Re-enable a disabled user account. Requires a reason (>= 5 characters).',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
+    const reason = requireUserChangeReason(bodyReason(req.body));
     const { ok } = await enforceReauth('ENABLE_USER', req, reply);
     if (!ok) return;
     const { id } = req.params as { id: string };
-    await userService.enable(id, buildContext(req));
+    await userService.enable(id, buildContext(req), reason);
     return { success: true };
   });
 
@@ -360,15 +380,16 @@ export default async function userRoutes(app: FastifyInstance) {
   app.post('/:id/disable', {
     preHandler: [app.requirePermission('USER_ENABLE_DISABLE')],
     schema: {
-      tags: ['Users'], summary: 'Disable user', description: 'Disable a user account and terminate all active sessions',
+      tags: ['Users'], summary: 'Disable user', description: 'Disable a user account and terminate all active sessions. Requires a reason (>= 5 characters).',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
+    const reason = requireUserChangeReason(bodyReason(req.body));
     const { ok } = await enforceReauth('DISABLE_USER', req, reply);
     if (!ok) return;
     const { id } = req.params as { id: string };
-    await userService.disable(id, buildContext(req));
+    await userService.disable(id, buildContext(req), reason);
     return { success: true };
   });
 
@@ -379,15 +400,16 @@ export default async function userRoutes(app: FastifyInstance) {
       tags: ['Users'], summary: 'Unlock user',
       description: 'Unlock a locked user account with a temporary password. User must change password on next login.',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
-      body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: 8 } } },
+      body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: 8 }, ...REASON_PROP } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
+    const reason = requireUserChangeReason(bodyReason(req.body));
     const { ok } = await enforceReauth('UNLOCK_USER', req, reply);
     if (!ok) return;
     const { id } = req.params as { id: string };
     const { newPassword } = req.body as { newPassword: string };
-    await userService.unlock(id, newPassword, buildContext(req));
+    await userService.unlock(id, newPassword, buildContext(req), reason);
     return { success: true, message: 'Account unlocked with temporary password. User must change password on next login.' };
   });
 
@@ -397,7 +419,7 @@ export default async function userRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Users'], summary: 'Reset password', description: 'Admin-initiated password reset. Sets temporary password.',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
-      body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: 8 } } },
+      body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: 8 }, ...REASON_PROP } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
@@ -407,9 +429,10 @@ export default async function userRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
+    const reason = requireUserChangeReason(bodyReason(req.body));
     const { ok } = await enforceReauth('RESET_PASSWORD', req, reply);
     if (!ok) return;
-    await userService.resetPassword(id, parsed.data.newPassword, buildContext(req));
+    await userService.resetPassword(id, parsed.data.newPassword, buildContext(req), reason);
     return { success: true, message: 'Password reset successfully. User must change on next login.' };
   });
 

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { api } from '@/lib/api-client';
 import { LIFECYCLE_STATE_OPTIONS } from '../constants';
 import { Select } from '@/components/ui/select';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
 type CleaningReason = { key: string; name: string; requiresJustification?: boolean };
 type StageOption = { state: string; allowed: boolean; classification: string; isCurrent: boolean };
@@ -98,12 +99,12 @@ export function BulkStatusUpdatePanel({
   const needsReason = CLEANING_STAGES.includes(state) && (!optsLoaded || profiledCanTake(state));
   const chosenReason = reasons.find(r => r.key === reasonKey) ?? null;
   const needsJustification = !!chosenReason?.requiresJustification;
-  const reasonIncomplete = needsReason && (!reasonKey || (needsJustification && justification.trim().length < 10));
+  const reasonIncomplete = needsReason && (!reasonKey || (needsJustification && !isRemarkValid(justification, 'justification')));
 
   const chosenCount = state ? validCount(state) : 0;
   const noneValid = optsLoaded && !!state && chosenCount === 0;
   const partialValid = optsLoaded && !!state && chosenCount > 0 && chosenCount < total;
-  const submitDisabled = !state || !remarks.trim() || submitting || reasonIncomplete || noneValid;
+  const submitDisabled = !state || !isRemarkValid(remarks) || submitting || reasonIncomplete || noneValid;
 
   return (
     <>
@@ -176,22 +177,30 @@ export function BulkStatusUpdatePanel({
                 )}
               </div>
               {needsJustification && (
-                <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-1">Justification <span className="text-red-500">*</span></label>
-                  <textarea value={justification} onChange={e => setJustification(e.target.value)}
-                    placeholder="Min 10 characters…" rows={3}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-700 resize-none focus:ring-3 focus:ring-brand-600/15 focus:border-brand-600" />
-                </div>
+                <RemarksField
+                  value={justification}
+                  onChange={setJustification}
+                  label="Justification"
+                  kind="justification"
+                  placeholder="Min 10 characters…"
+                  rows={3}
+                  className="mt-0"
+                  testId="bulk-status-justification"
+                />
               )}
             </>
           )}
 
-          <div>
-            <label className="block text-sm font-medium text-slate-600 mb-1">Remarks <span className="text-red-500">*</span></label>
-            <textarea value={remarks} onChange={e => onRemarksChange(e.target.value)}
-              placeholder="Enter reason for status change..." rows={4}
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-700 resize-none focus:ring-3 focus:ring-brand-600/15 focus:border-brand-600" />
-          </div>
+          {/* THE remarks rule (2026-12-01): at least 3 characters once trimmed — one remark for every selected filter. */}
+          <RemarksField
+            value={remarks}
+            onChange={onRemarksChange}
+            placeholder="Enter reason for status change..."
+            hint="Recorded in the audit trail for every selected filter."
+            rows={4}
+            className="mt-0"
+            testId="bulk-status-remarks"
+          />
         </div>
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3">
           <button onClick={onClose} className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors">Cancel</button>

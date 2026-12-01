@@ -149,9 +149,9 @@ describe('Role Assignments page', () => {
     fireEvent.change(expire, { target: { value: '' } });
     expect(expire.value).toBe('');
     fireEvent.change(expire, { target: { value: '48' } });
-    expect(within(cb).getByText('Operator must give a reason')).toBeInTheDocument();
-    fireEvent.click(switches(cb)[0]);
-    expect(within(cb).getByText('Reason optional')).toBeInTheDocument();
+    // No "Require reason" switch any more (2026-12-01): a reason is always required.
+    expect(within(cb).getByText(/Always required: the operator gives a reason/)).toBeInTheDocument();
+    expect(switches(cb)).toHaveLength(0);
 
     // Stage interlock on -> approvers; a different approver is always required
     // (A-03, 2026-10-21: no longer a switch, so the only switch is the enable).
@@ -193,7 +193,7 @@ describe('Role Assignments page', () => {
     expect(body('replacement-schedule-approval')).toEqual({ workflowEnabled: false });
     expect(body('qnn-notifications')).toEqual({ visibleRoles: ['MANAGER'] });
     expect(body('guest-cleaning-requests')).toEqual({ recipientRoles: ['OPERATOR'] });
-    expect(body('block-change-approval')).toEqual({ mode: 'APPROVAL', approvalRole: 'QA', autoExpireHours: 48, requireReason: false });
+    expect(body('block-change-approval')).toEqual({ mode: 'APPROVAL', approvalRole: 'QA', autoExpireHours: 48 });
     expect(body('stage-interlock')).toEqual({ enabled: true, washOutApproverRole: 'QA', dryOutApproverRole: 'MANAGER' });
     expect(body('pm-schedule-settings')).toEqual({
       enabled: true, defaultToleranceDays: 7, taskVisibility: 'GLOBAL', showOverdueSeparately: false, overdueNotificationRoles: ['QA'],

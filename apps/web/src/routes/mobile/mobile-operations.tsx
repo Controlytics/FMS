@@ -53,6 +53,7 @@ import type { PendingChecklistBatchItem, LeftItem, PendingChecklist } from '@/li
 // authoritative. All dialog state lives in core.dialogState; all writes
 // go through core.dispatch / core.advance / core.startAndAdvance / core.submitChecklist.
 import { useFilterOperationsCore, type AdvanceOutcome } from '@/lib/filter-ops/use-core';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import { blockingInterlock, interlockBannerTitle, interlockBannerDetail, interlockRefusalLine, INTERLOCK_REFUSAL_CODES, type StageInterlockState } from './stage-interlock-notice';
 import { useTabletAccess } from './use-tablet-access';
 // Task 7 — AHU completion pre-flight (Remaining Filters dialog).
@@ -201,6 +202,12 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
     setSelectedQueueIds(prev => new Set([...prev, ...rows.map(r => r.filterId)]));
   };
   const [remarks, setRemarks] = useState('');
+  // The stage remark is mandatory (operator decision D1, 2026-12-01): one remark
+  // per submit, applied to every tag. Captured when Submit is pressed, so the
+  // dialogs that continue a submit (reason, readings, checklist) send the remark
+  // the operator typed even after the box is cleared — never a generated text.
+  const batchRemarksRef = useRef('');
+  const remarkOk = isRemarkValid(remarks);
   // ─── Dialog state — now owned by useFilterOperationsCore (D1/D2/D4 Day 3b) ──
   // Compat aliases: read-only views into core.dialogState.
   // All writes go through core.dispatch({ type: '...' }).
@@ -209,7 +216,13 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
   const [blockChangeSubmitting, setBlockChangeSubmitting] = useState(false);
   // 2026-06-09: block-change approval → operator self-confirm. Filters confirmed for
   // cross-block cleaning (start payload sends acknowledgeBlockChange=true).
-  const ackedBlockFiltersRef = useRef<Set<string>>(new Set());
+  // 2026-12-01: with the reason typed for it (mandatory), sent as blockChangeReason.
+  const ackedBlockFiltersRef = useRef<Map<string, string>>(new Map());
+  /** The start payload's block-change acknowledgement for this filter. */
+  const blockAckFields = (filterId: string): { acknowledgeBlockChange: boolean; blockChangeReason?: string } => {
+    const reason = ackedBlockFiltersRef.current.get(filterId);
+    return reason !== undefined ? { acknowledgeBlockChange: true, blockChangeReason: reason } : { acknowledgeBlockChange: false };
+  };
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -532,6 +545,12 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
       if (flushTimer) clearTimeout(flushTimer);
     };
   }, [view, scanQueue.length]);
+
+  // NOTE (2026-12-01): the web stage dialog redirects a reader burst typed into
+  // its (now mandatory) Remarks box to the scan (useScanBurstRedirect). The
+  // tablet deliberately does NOT: its hardware scans arrive through the native
+  // RfidPlugin, and keys typed into another field are left alone on purpose
+  // (the 2026-07-10 fix above — fast typing must never become a scan).
 
   // Data — always fetch when online, cache for offline
   const { data: instancesData } = useSWR(online ? '/api/assets/instances' : null, { refreshInterval: 30000 });
@@ -1093,10 +1112,25 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
     return 'its first checklist could not be loaded — go online to load its questions';
   };
 
-  const handleSubmitQueue = async () => {
+  /**
+   * `replay`: a re-run of the SAME submit the page fires itself (after the
+   * checklist it parked on, after the queue's readings, after a START checklist).
+   * It keeps the remark captured when the operator pressed Submit: by then the
+   * box may already be cleared, and its closure may predate the remark.
+   */
+  const handleSubmitQueue = async (opts: { replay?: boolean } = {}) => {
     // Dry In multi-select (2026-09-04): only the ticked rows are submitted.
     const batchQueue = scanQueue.filter(q => selectedQueueIds.has(q.filterId));
     if (batchQueue.length === 0 || !activeStage || loading) return;
+    // One remark per submit, applied to every filter (mandatory, 2026-12-01).
+    // The Submit button is disabled without it; this is the backstop.
+    if (!opts.replay) {
+      if (!isRemarkValid(remarks)) { setError('Enter the remarks (at least 3 characters) before submitting.'); return; }
+      batchRemarksRef.current = remarks.trim();
+    } else if (!isRemarkValid(batchRemarksRef.current)) {
+      setError('Enter the remarks (at least 3 characters) before submitting.');
+      return;
+    }
     setLoading(true); setError(''); setSuccess('');
     setInterlock(null);
     // OQ-02: the first filter of this submit held by the stage interlock — the
@@ -1579,7 +1613,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
                   cleaningAreaId: selectedBlock?.id,
                   dryerAction: 'SET_DURATION',
                   dryerDurationMinutes: dur,
-                  remarks: remarks || `Dryer started (${dur} min) - ${item.filterName}`,
+                  remarks: batchRemarksRef.current,
                   ...(typeof cachedState.tapeVersion === 'number' ? { tapeVersion: cachedState.tapeVersion } : {}),
                 },
               });
@@ -1606,7 +1640,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
                 cleaningAreaId: selectedBlock?.id,
                 dryerAction: 'SET_DURATION',
                 dryerDurationMinutes: dur,
-                remarks: remarks || `Dryer started (${dur} min) - ${item.filterName}`,
+                remarks: batchRemarksRef.current,
                 skipChecklistDispatch: true,
               });
               const dryerExec = dryerRes.executed;
@@ -1678,7 +1712,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
         const advancePayload = {
           targetState: activeStage.key,
           cleaningAreaId: selectedBlock?.id,
-          remarks: remarks || `${activeStage.label} - ${item.filterName}`,
+          remarks: batchRemarksRef.current,
           // Operator's A/B/All pick from the AHU pre-flight before this loop.
           // Only set when this advance completes the cycle; scopes the server
           // INTERLOCK gate to the roster the popup showed (mirrors the
@@ -2041,7 +2075,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
     ) {
       pendingBatchReplayRef.current = false;
       // Defer one tick so dialog close + SWR refresh land before replay.
-      setTimeout(() => { handleSubmitQueue(); }, 50);
+      setTimeout(() => { handleSubmitQueue({ replay: true }); }, 50);
     }
     // handleSubmitQueue intentionally omitted — the ref guards re-entry and
     // including a function from this same component would force a new
@@ -2191,7 +2225,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
         cyclePayload: { cleaningReasonKey: selectedReason, cleaningJustification: justificationToSend(), cleaningAreaId: selectedBlock?.id },
         batch: plan.ask.map(b => ({ filterId: b.filterId, filterName: b.filterName })),
         checklistProfileIds: [...new Set(plan.checklists.map((c: PendingChecklist) => c.checklistProfileId))],
-        remarks,
+        remarks: batchRemarksRef.current,
       };
       setPendingBatch(startChecklistRef.current.batch);
       setChecklistStage(null);
@@ -2211,8 +2245,8 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
     setLoading(true); setError('');
     const rd = await splitReasonBatchByStartChecklist(reasonDialog);
     if (!rd) { setLoading(false); return; }
-    const cyclePayload = { cleaningReasonKey: selectedReason, cleaningJustification: justificationToSend(), cleaningAreaId: selectedBlock?.id, acknowledgeBlockChange: ackedBlockFiltersRef.current.has(rd.filterId) };
-    const advancePayload = { targetState: rd.stage, cleaningAreaId: selectedBlock?.id, remarks: remarks || `${rd.stage.replace(/_/g, ' ')} - ${rd.filterName}`, ...dryerFieldsForStart(rd.stage, rd.filterId) };
+    const cyclePayload = { cleaningReasonKey: selectedReason, cleaningJustification: justificationToSend(), cleaningAreaId: selectedBlock?.id, ...blockAckFields(rd.filterId) };
+    const advancePayload = { targetState: rd.stage, cleaningAreaId: selectedBlock?.id, remarks: batchRemarksRef.current, ...dryerFieldsForStart(rd.stage, rd.filterId) };
 
     // Check for equipment groups BEFORE executing — works for both online and offline.
     // No API mutation yet, no reauth needed here.
@@ -2258,7 +2292,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
       const stageLabel = rd.stage.replace(/_/g, ' ');
       const nameById = new Map(allFilters.map(f => [f.filterId, f.filterName]));
       const cycleStartActions = new Map<string, any[]>();
-      const advanceFor = (fname: string, fid: string) => ({ targetState: rd.stage, cleaningAreaId: selectedBlock?.id, remarks: remarks || `${stageLabel} - ${fname}`, ...dryerFieldsForStart(rd.stage, fid) });
+      const advanceFor = (fname: string, fid: string) => ({ targetState: rd.stage, cleaningAreaId: selectedBlock?.id, remarks: batchRemarksRef.current, ...dryerFieldsForStart(rd.stage, fid) });
       try {
         if (online) {
           // ONE /bulk-operate covering every filter (no readings for a
@@ -2509,7 +2543,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
       queueReadingsRef.current = { stage: equipDialog.stage, equipmentGroupId: selectedEquipGroup.id, instrumentReadings: { ...readings } };
       core.dispatch({ type: 'close' });
       setSelectedEquipGroup(null); setReadings({});
-      setTimeout(() => { handleSubmitQueue(); }, 0);
+      setTimeout(() => { handleSubmitQueue({ replay: true }); }, 0);
       return;
     }
     setLoading(true); setError('');
@@ -2583,7 +2617,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
               equipmentGroupId: selectedEquipGroup.id,
               instrumentReadings: readings,
               ...(isDryerReadings ? { dryerAction: 'SUBMIT_READINGS' } : {}),
-              remarks: remarks || `${equipStage.replace(/_/g, ' ')} - ${f.filterName}`,
+              remarks: batchRemarksRef.current,
             },
           }));
           const startAction = withStageAction(['START_CLEANING_CYCLE'], batchTargetState(ops));
@@ -2662,7 +2696,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
                   equipmentGroupId: selectedEquipGroup.id,
                   instrumentReadings: readings,
                   ...(isDryerReadings ? { dryerAction: 'SUBMIT_READINGS' } : {}),
-                  remarks: remarks || `${equipStage.replace(/_/g, ' ')} - ${equipFiltName}`,
+                  remarks: batchRemarksRef.current,
                 },
                 targetState,
                 cleaningAreaId: selectedBlock?.id,
@@ -2726,7 +2760,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
           equipmentGroupId: selectedEquipGroup.id,
           instrumentReadings: readings,
           ...(isDryerReadings ? { dryerAction: 'SUBMIT_READINGS' } : {}),
-          remarks: remarks || `${equipStage.replace(/_/g, ' ')} - ${equipFiltName}`,
+          remarks: batchRemarksRef.current,
           // Dialog-first deferral would park this advance on the checklist
           // dialog and return — skipping the batch-continuation loop below.
           // Single-filter only.
@@ -2809,7 +2843,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
                   equipmentGroupId: equipGroupSnap.id,
                   instrumentReadings: readingsSnap,
                   ...(isDryerReadings ? { dryerAction: 'SUBMIT_READINGS' } : {}),
-                  remarks: remarks || `${equipStage.replace(/_/g, ' ')} - ${rest.filterName}`,
+                  remarks: batchRemarksRef.current,
                 },
                 targetState,
                 cleaningAreaId: selectedBlock?.id,
@@ -3088,7 +3122,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
           const out = await core.startWithStartChecklist({
             filterId: item.filterId,
             filterName: item.filterName,
-            cyclePayload: { ...ctx.cyclePayload, acknowledgeBlockChange: ackedBlockFiltersRef.current.has(item.filterId) },
+            cyclePayload: { ...ctx.cyclePayload, ...blockAckFields(item.filterId) },
             checklistPayload,
             checklistProfileIds: ctx.checklistProfileIds,
             cleaningAreaId: selectedBlock?.id ?? null,
@@ -3121,7 +3155,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
             filterName: item.filterName,
             targetState: ctx.stage,
             cleaningAreaId: selectedBlock?.id,
-            remarks: ctx.remarks || `${stageText} - ${item.filterName}`,
+            remarks: ctx.remarks,
             ...dryerFieldsForStart(ctx.stage, item.filterId),
             password,
             skipChecklistDispatch: true,
@@ -3471,6 +3505,8 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
   // filter acknowledged; the next start sends acknowledgeBlockChange=true.
   const handleBlockChangeRequest = async () => {
     if (!blockChangeDialog || blockChangeSubmitting) return;
+    // The reason is mandatory in both modes (2026-12-01); the button is disabled without it.
+    if (!isRemarkValid(blockChangeReason, 'remark', 500)) return;
     if (blockChangeMode === 'APPROVAL') {
       if (!online) { setError('Block change requests need an internet connection.'); return; }
       setBlockChangeSubmitting(true);
@@ -3479,7 +3515,8 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
         filterId: blockChangeDialog.filterId, filterName: blockChangeDialog.filterName,
         fromBlockId: blockChangeDialog.homeBlockId, fromBlockName: blockChangeDialog.homeBlockName,
         toBlockId: blockChangeDialog.requestedBlockId, toBlockName: blockChangeDialog.requestedBlockName,
-        reason: blockChangeReason.trim() || undefined,
+        // Required (2026-12-01): the button stays disabled without it.
+        reason: blockChangeReason.trim(),
       };
       await reauth.execute('REQUEST_BLOCK_CHANGE', async (password?) => {
         if (password) await apiClient.postWithReauth('/api/block-change-requests', body, password);
@@ -3496,7 +3533,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
       return;
     }
     // CONFIRM mode: self-confirm.
-    ackedBlockFiltersRef.current.add(blockChangeDialog.filterId);
+    ackedBlockFiltersRef.current.set(blockChangeDialog.filterId, blockChangeReason.trim());
     core.dispatch({ type: 'close' });
     setBlockChangeReason('');
     setSuccess(`Confirmed. Scan ${blockChangeDialog.filterName} again to clean it in this block.`);
@@ -3672,14 +3709,23 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
                   </div>
                 )}
 
-                <textarea value={remarks} onChange={e => setRemarks(e.target.value)} placeholder="Remarks (optional)" aria-label="Remarks" rows={2}
-                  className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-sm text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500" />
+                {/* Mandatory (2026-12-01): one remark per submit, applied to every
+                    filter in it. */}
+                <RemarksField
+                  value={remarks}
+                  onChange={setRemarks}
+                  label="Remarks"
+                  kind="remark"
+                  className="mt-0"
+                  testId="tablet-stage-remarks"
+                  hint="Applied to every filter in this submit. Recorded in the audit trail."
+                />
 
                 {/* 2026-05-20: tablet now ALWAYS queues on scan — no single-
                     scan auto-submit. Operator can scan multiple filters and
                     confirm the queue before submitting all. The "Submit"
                     button is disabled until at least one filter is queued. */}
-                <button onClick={handleSubmitQueue} disabled={loading || scanQueue.every(q => !selectedQueueIds.has(q.filterId))}
+                <button onClick={() => handleSubmitQueue()} disabled={loading || !remarkOk || scanQueue.every(q => !selectedQueueIds.has(q.filterId))}
                   className={`w-full py-4 bg-gradient-to-r ${activeStage.gradient} text-white rounded-2xl font-bold text-base disabled:opacity-40 active:opacity-90 flex items-center justify-center gap-2 shadow-lg`}>
                   {loading
                     ? <><div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" /><span>Submitting{scanQueue.length > 0 ? ` ${scanQueue.length} filter${scanQueue.length === 1 ? '' : 's'}` : ''}…</span></>
@@ -3783,8 +3829,18 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
                   {r.requiresJustification && <div className="text-[10px] text-amber-600">Requires justification</div>}
                 </button>
               ))}
+              {/* Asked only when the chosen reason needs one; then mandatory (>= 10). */}
               {cleaningReasons.find((r: any) => r.key === selectedReason)?.requiresJustification && (
-                <textarea className="w-full border border-slate-200 rounded-xl px-4 py-2 text-sm" rows={2} placeholder="Justification (min 10 chars)" aria-label="Justification" value={justification} onChange={e => setJustification(e.target.value)} />
+                <RemarksField
+                  value={justification}
+                  onChange={setJustification}
+                  label="Justification"
+                  kind="justification"
+                  className="mt-0"
+                  testId="tablet-cleaning-justification"
+                  placeholder="Justification (min 10 chars)"
+                  hint="Recorded on the cycle and in the audit trail."
+                />
               )}
             </div>
             {(() => {
@@ -3795,7 +3851,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
               // which use-core.ts then misclassified as "queued" (bug fix 5/25).
               const reason = cleaningReasons.find((r: any) => r.key === selectedReason);
               const needsJustification = !!reason?.requiresJustification;
-              const justificationOk = !needsJustification || justification.trim().length >= 10;
+              const justificationOk = !needsJustification || isRemarkValid(justification, 'justification');
               const submitDisabled = loading || !selectedReason || !justificationOk;
               return (
                 <div className="p-4 border-t border-slate-200 flex gap-3">
@@ -4065,24 +4121,30 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, overlayB
                   <div className="text-slate-500 mt-1">Cleaning in: <span className="font-semibold text-amber-700">{blockChangeDialog.requestedBlockName}</span></div>
                 </div>
                 {blockChangeMode === 'APPROVAL' ? (
-                  <div>
-                    <p className="text-sm text-slate-600 mb-2">Cleaning this filter in <span className="font-semibold text-amber-700">{blockChangeDialog.requestedBlockName}</span> needs approval. Submit a request below.</p>
-                    <textarea className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm text-slate-800 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-100 outline-none" rows={2}
-                      value={blockChangeReason} onChange={e => setBlockChangeReason(e.target.value)}
-                      placeholder="Why does this filter need to be cleaned in a different block?"
-                      aria-label="Reason for cleaning in a different block" />
-                  </div>
+                  <p className="text-sm text-slate-600">Cleaning this filter in <span className="font-semibold text-amber-700">{blockChangeDialog.requestedBlockName}</span> needs approval. Submit a request below.</p>
                 ) : (
                   <p className="text-sm text-slate-600">
                     This filter belongs to <span className="font-semibold">{blockChangeDialog.homeBlockName}</span>. You are cleaning it in{' '}
                     <span className="font-semibold text-amber-700">{blockChangeDialog.requestedBlockName}</span>. Continue with cleaning?
                   </p>
                 )}
+                {/* Mandatory in both modes (2026-12-01): APPROVAL sends it with the
+                    request; CONFIRM carries it on the cycle start (blockChangeReason). */}
+                <RemarksField
+                  value={blockChangeReason}
+                  onChange={setBlockChangeReason}
+                  label="Reason"
+                  kind="remark"
+                  max={500}
+                  className="mt-0"
+                  testId="tablet-block-change-reason"
+                  placeholder="Why does this filter need to be cleaned in a different block?"
+                />
               </div>
               <div className="flex gap-3">
                 <button onClick={() => { core.dispatch({ type: 'close' }); setScanValue(''); }}
                   className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-sm font-medium">Cancel</button>
-                <button onClick={handleBlockChangeRequest} disabled={blockChangeSubmitting || (blockChangeMode === 'APPROVAL' && !blockChangeReason.trim())}
+                <button onClick={handleBlockChangeRequest} disabled={blockChangeSubmitting || !isRemarkValid(blockChangeReason, 'remark', 500)}
                   className="flex-1 py-2.5 bg-gradient-to-r from-cyan-600 to-teal-600 text-white rounded-xl text-sm font-semibold disabled:opacity-50 shadow-lg shadow-cyan-500/25">
                   {blockChangeMode === 'APPROVAL' ? 'Request approval' : 'Continue with cleaning'}
                 </button>

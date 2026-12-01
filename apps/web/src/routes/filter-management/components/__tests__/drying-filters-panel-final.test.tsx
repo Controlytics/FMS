@@ -58,7 +58,16 @@ function setup(st: unknown, o: { routes?: MockRoute[]; reauthActions?: string[];
   renderPage(<DryingFiltersPanel filters={[{ id: 'f1', name: 'FLT-1' }]} online variant="desktop" {...props} />, { user: OPERATOR, api });
   return { ...props, api };
 }
-const submit = () => screen.getByRole('button', { name: /^Submit \(/ });
+/**
+ * The panel's Remarks are mandatory (2026-12-01): one remark per Submit, sent
+ * with every selected row. Typed before Submit, as an operator must.
+ */
+const PANEL_REMARK = 'Dryer temperature checked';
+const typeRemark = () => {
+  const box = screen.queryByTestId('drying-remarks') as HTMLTextAreaElement | null;
+  if (box && box.value === '') fireEvent.change(box, { target: { value: PANEL_REMARK } });
+};
+const submit = () => { typeRemark(); return screen.getByRole('button', { name: /^Submit \(/ }); };
 const ready = async () => {
   await waitFor(() => expect(screen.getByText('1 of 1 ready filter(s) selected')).toBeInTheDocument());
   await waitFor(() => expect(submit()).toBeEnabled());

@@ -114,4 +114,16 @@ describe('PmPendingTasksDialog', () => {
     expect(screen.getByRole('dialog', { name: 'Previous scheduled PM not carried out' })).toHaveAttribute('aria-modal', 'true');
     expectAllControlsNamed(container);
   });
+
+  // 2026-12-01: every reason box carries a visible label with the red asterisk.
+  it('each reason box has a visible "Reason not performed *" label, is required and capped at 2000', () => {
+    render(<PmPendingTasksDialog tasks={[task(), task({ entryId: 'e2', plannedDate: '2026-04-10' })]} formatDate={fmt} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    const labels = screen.getAllByText('Reason not performed');
+    expect(labels).toHaveLength(2);
+    for (const l of labels) expect(l.querySelector('.text-red-500')?.textContent).toBe('*');
+    for (const box of screen.getAllByRole('textbox')) {
+      expect(box).toHaveAttribute('aria-required', 'true');
+      expect(box).toHaveAttribute('maxLength', '2000');
+    }
+  });
 });

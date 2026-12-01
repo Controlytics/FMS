@@ -8,6 +8,7 @@ import type { Prisma } from '@prisma/client';
 import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
 import type { BatchReadCache } from './batch-cache.js';
 
 export type ResolvedFilter = {
@@ -100,13 +101,32 @@ export type BlockChangeClearance = {
   /** 2026-09-25: an offline replay of a CROSS-BLOCK start under a mode that
    * would have gated it online. The caller records it on the event. */
   replayExempt?: boolean;
+  /** 2026-12-01: CONFIRM mode cleared by the operator's acknowledgement — with
+   * the reason they typed. The caller records it on the CYCLE_STARTED event and
+   * audit row (it used to be recorded nowhere). */
+  confirmed?: { fromBlockName: string; toBlockName: string; reason: string };
 };
+
+/** Block-change reasons have always been capped at 500 (block-change-requests). */
+export const BLOCK_CHANGE_REASON_MAX = 500;
+
+/**
+ * The reason that must accompany a CONFIRM-mode acknowledgement (2026-12-01:
+ * every remark / reason is mandatory). ONE check, used by POST /:id/start-cycle
+ * and bulk-operate BEFORE the signature, and by validateBlockChange when it
+ * honours the acknowledgement. Returns the trimmed text.
+ */
+export function requireBlockChangeReason(raw: unknown): string {
+  return requireRemark(raw, { label: 'Block change reason', max: BLOCK_CHANGE_REASON_MAX });
+}
 
 export async function validateBlockChange(
   filterId: string,
   cleaningAreaId: string | undefined,
   ctx: RequestContext,
   acknowledged = false,
+  /** The reason typed with the acknowledgement (CONFIRM mode). */
+  acknowledgedReason?: unknown,
 ): Promise<BlockChangeClearance> {
   if (!cleaningAreaId) return {};
   const homeBlock = await getFilterHomeBlock(filterId);
@@ -154,8 +174,16 @@ export async function validateBlockChange(
       info);
   }
 
-  // CONFIRM mode: operator self-confirm.
-  if (acknowledged) return {};
+  // CONFIRM mode: operator self-confirm — with the reason they typed (2026-12-01).
+  if (acknowledged) {
+    return {
+      confirmed: {
+        fromBlockName: homeBlock.blockName,
+        toBlockName: targetBlock?.name ?? '',
+        reason: requireBlockChangeReason(acknowledgedReason),
+      },
+    };
+  }
   throw new AppError(409, 'BLOCK_CHANGE_CONFIRM',
     `This filter belongs to ${homeBlock.blockName}. You are cleaning it in ${targetBlock?.name ?? 'another block'}. Continue with cleaning?`,
     info);

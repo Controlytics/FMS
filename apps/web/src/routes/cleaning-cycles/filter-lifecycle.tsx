@@ -9,7 +9,7 @@ import { appendCycleDetailToReport } from './cycle-detail-pdf';
 import { exportToExcel } from '@/lib/excel-export';
 import { ExportMenu } from '@/components/ExportMenu';
 import { SendForReviewButton } from '@/components/SendForReviewButton';
-import { cycleEndInfo, effectiveCycleStatus, performerLabel } from '../../lib/cleaning-cycle-report';
+import { cycleEndInfo, effectiveCycleStatus, performerLabel, cycleRemarkSummary } from '../../lib/cleaning-cycle-report';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
 import { startOfDayIso, endOfDayIso } from '@/lib/datetime-input';
 import { fetchAllCycleSummaries, fetchManualChanges } from '@/lib/filter-lifecycle-reads';
@@ -68,6 +68,64 @@ function buildLifecycle(
 
 const humanizeState = (s: string | null | undefined) =>
   s ? s.split('_').map((w) => w.charAt(0) + w.slice(1).toLowerCase()).join(' ') : 'To Be Cleaned';
+
+/** Lifecycle Excel columns. `Reason` = the CLEANING reason; `Remarks` = the typed text. */
+export const LIFECYCLE_EXCEL_HEAD = ['Filter', 'S.No', 'Cycle', 'Start Time', 'End Time', 'By', 'Status', 'Reason', 'Remarks'] as const;
+
+const LIFECYCLE_EVENT_STATUS: Record<LifecycleEvent['kind'], string> = { created: 'Created', replaced: 'Replaced', retired: 'Retired' };
+
+/**
+ * One filter's rows of the lifecycle Excel (2026-12-01): its cycles (with their
+ * justification / termination reason), its manual status updates (with their
+ * remarks), and its retirement / replacement events (with their remarks) -
+ * which the sheet used to omit although the PDF has always printed them.
+ */
+export function lifecycleExcelRows(
+  filterName: string,
+  sums: any[],
+  manual: any[],
+  events: LifecycleEvent[],
+  formatDateTime: (s: string) => string,
+  fb: { replacedBy?: string | null; retiredBy?: string | null },
+): string[][] {
+  const rows: string[][] = [];
+  sums.forEach((s: any, i: number) => {
+    const eff = effectiveCycleStatus(s);
+    const info = cycleEndInfo(s, formatDateTime, fb);
+    rows.push([
+      filterName, String(i + 1), s.cycleCode ?? '-',
+      s.startedAt ? formatDateTime(s.startedAt) : '-',
+      info.endTimeText === '—' ? '-' : info.endTimeText,
+      info.by ?? '-',
+      STATUS_CONFIG[eff]?.label ?? eff,
+      s.cleaningReasonLabel ?? s.cleaningReasonKey ?? '-',
+      cycleRemarkSummary(s) || '-',
+    ]);
+  });
+  // Manual status updates mapped into the same columns (Cycle = the From→To
+  // change, Start Time = when, Status = "Manual Update").
+  manual.forEach((m: any) => {
+    rows.push([
+      filterName, '', `Manual: ${humanizeState(m.fromState)} → ${humanizeState(m.toState)}`,
+      m.performedAt ? formatDateTime(m.performedAt) : '-', '',
+      performerLabel(m),
+      'Manual Update',
+      m.attributes?.cleaningReasonLabel ?? m.attributes?.cleaningReasonKey ?? '-',
+      m.remarks?.trim() || '-',
+    ]);
+  });
+  events.forEach((e) => {
+    rows.push([
+      filterName, '', e.label,
+      e.at ? formatDateTime(e.at) : '-', '',
+      e.by ?? '-',
+      LIFECYCLE_EVENT_STATUS[e.kind],
+      '-',
+      e.remarks?.trim() || '-',
+    ]);
+  });
+  return rows;
+}
 
 /** Bounded-concurrency map that preserves input order in the output. */
 async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>, onProgress?: (done: number) => void): Promise<R[]> {
@@ -758,7 +816,9 @@ export function FilterLifecycleReportPage() {
                   info.endTimeText === '—' ? '-' : info.endTimeText,
                   info.by ?? '-',
                   STATUS_CONFIG[eff]?.label ?? eff,
-                  '-',
+                  // The cycle's justification / termination reason (2026-12-01);
+                  // it printed "-" for every cycle.
+                  cycleRemarkSummary(s) || '-',
                 ];
               }),
               // Measured with jsPDF metrics against the live values, then
@@ -817,7 +877,7 @@ export function FilterLifecycleReportPage() {
     setDownloading(true);
     setDownloadMsg(null);
     try {
-      const head = ['Filter', 'S.No', 'Cycle', 'Start Time', 'End Time', 'By', 'Status', 'Reason'];
+      const head = [...LIFECYCLE_EXCEL_HEAD];
       const rows: string[][] = [];
       for (const f of filtersInScope) {
         const [sums, manual] = await Promise.all([
@@ -825,31 +885,10 @@ export function FilterLifecycleReportPage() {
           fetchManualChanges(f.id, fromIso, toIso),
         ]);
         const fb = { replacedBy: replByOld.get(f.id)?.performedBy ?? null, retiredBy: retireMap.get(f.id)?.retiredBy ?? null };
-        sums.forEach((s: any, i: number) => {
-          const eff = effectiveCycleStatus(s);
-          const info = cycleEndInfo(s, formatDateTime, fb);
-          rows.push([
-            f.name, String(i + 1), s.cycleCode ?? '-',
-            s.startedAt ? formatDateTime(s.startedAt) : '-',
-            info.endTimeText === '—' ? '-' : info.endTimeText,
-            info.by ?? '-',
-            STATUS_CONFIG[eff]?.label ?? eff,
-            s.cleaningReasonLabel ?? s.cleaningReasonKey ?? '-',
-          ]);
-        });
-        // Manual status updates mapped into the same columns (Cycle = the
-        // From→To change, Start Time = when, Status = "Manual Update").
-        manual.forEach((m: any) => {
-          rows.push([
-            f.name, '', `Manual: ${humanizeState(m.fromState)} → ${humanizeState(m.toState)}`,
-            m.performedAt ? formatDateTime(m.performedAt) : '-', '',
-            performerLabel(m),
-            'Manual Update',
-            m.remarks ?? '-',
-          ]);
-        });
+        const events = buildLifecycle(f.id, retireMap, replByOld, replByNew, fromIso, toIso);
+        rows.push(...lifecycleExcelRows(f.name, sums, manual, events, formatDateTime, fb));
       }
-      if (rows.length === 0) { setDownloadMsg('No cleaning cycles or manual updates found for this selection and period.'); return; }
+      if (rows.length === 0) { setDownloadMsg('No cleaning cycles, manual updates or lifecycle events found for this selection and period.'); return; }
       if (rows.length > exportLimit.maxRecords) { setDownloadMsg(exportLimit.tooLargeMessage(rows.length)); return; }
       await requireExportReauth(reauth, { reportType: 'Cleaning Lifecycle', format: 'Excel', recordCount: rows.length, filters: exportFilters }, toast.warning);
       const safeScope = scopeLabel.replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '') || 'scope';

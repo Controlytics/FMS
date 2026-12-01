@@ -17,7 +17,7 @@ import type { RequestContext } from '../../types/context.js';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
-import { checkPmEnabled, readPmSettings } from './pm-shared.js';
+import { checkPmEnabled, readPmSettings, requirePmReason } from './pm-shared.js';
 import { getPmWorkflowConfig, assertPmRole, generateQnn, newQnnBatchRef, qnnBatchTag } from './pm-workflow.js';
 import { qnnDay, qnnNextStep } from './qnn-message.js';
 import { checkSeparation } from './pm-separation.js';
@@ -83,14 +83,15 @@ export async function evaluateGuards(
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
 // refused request costs no password and leaves no REAUTH_* row); the write
 // runs it again.
-export async function assertCanImport(ctx: RequestContext) {
+export async function assertCanImport(ctx: RequestContext, reason: unknown) {
   await checkPmEnabled();
   const wf = await getPmWorkflowConfig();
   assertPmRole(ctx.userRole, wf.uploadRole, 'upload');
-  return wf;
+  // An upload says why (2026-12-01, D2); the PM_SCHEDULE_IMPORTED row's `reason`.
+  return { wf, reason: requirePmReason(reason) };
 }
 
-export async function importSchedules(ctx: RequestContext, rows: Array<Record<string, any>>, lineNumbers?: number[]) {
+export async function importSchedules(ctx: RequestContext, rows: Array<Record<string, any>>, lineNumbers: number[] | undefined, reasonInput: unknown) {
   // Dates quoted back to the operator (skipped-row reasons) follow Config →
   // Date & Time, like the page they read them on. Read once, format per row.
   const dtCfg = await getDatetimeConfig();
@@ -103,7 +104,7 @@ export async function importSchedules(ctx: RequestContext, rows: Array<Record<st
   // even for SUPER_ADMIN) and must be reviewed + approved before generating tasks.
   // PM enabled + the configured upload role: assertCanImport (also run by the
   // route BEFORE the signature, D03-09).
-  const wf = await assertCanImport(ctx);
+  const { wf, reason } = await assertCanImport(ctx, reasonInput);
 
   // Enforce the configured uploadRole — step 1 of the SoD chain. Steps 2 and 3
   // assert their roles (pm-approval.ts: reviewRole, approvalRole), but
@@ -395,6 +396,7 @@ export async function importSchedules(ctx: RequestContext, rows: Array<Record<st
     userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_IMPORTED',
     targetType: 'pm_schedule', targetId: 'bulk',
     afterValue: { imported: imported.length, skipped: skipped.length, ahuNames: [...new Set(imported.map((i) => i.ahuName))], ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []) },
+    reason,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   });
 

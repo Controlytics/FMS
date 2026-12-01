@@ -8,6 +8,7 @@ import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { useCan } from '@/hooks/use-can';
 import { RejectionDetails } from './index';
 import { PageHeader } from '@/components/ui/page-header';
+import { DecisionRemarksDialog } from '@/components/decision-remarks-dialog';
 import { pmWindowPhase } from '@/lib/pm-window';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -59,13 +60,17 @@ export function PmScheduleDetailPage() {
 
   const [error, setError] = useState<string | null>(null);
   const reauth = useReauth();
+  // Start PM asks WHY first (2026-12-01: every reason is mandatory; the server
+  // refuses a missing / short one before the signature). The visit it is for.
+  const [startFor, setStartFor] = useState<{ id: string; label: string } | null>(null);
 
   // Audit 2026-05-09 fix: starting a PM creates the immutable PmExecution
   // row — comparable to start-cycle which IS reauth-gated. Backend mirror
   // in execution-routes.ts.
-  const startPm = (entryId: string) => {
+  const startPm = (entryId: string, reason: string) => {
     setStarting(entryId);
-    const body = { scheduleEntryId: entryId, entityId };
+    // The reason is captured here, before execute: its callback can run twice.
+    const body = { scheduleEntryId: entryId, entityId, reason };
     reauth.execute(
       'START_PM_TASK',
       async (password?: string) => {
@@ -73,9 +78,9 @@ export function PmScheduleDetailPage() {
         else await apiClient.post('/api/pm-executions', body);
       },
       {
-        onSuccess: () => { mutate(`/api/pm-schedules/${entityId}?year=${year}`); setStarting(null); },
-        onError: (e: any) => { setError(e.message || 'Failed to start PM'); setStarting(null); },
-        // A dismissed password prompt is not an error (D-OPS-8).
+        onSuccess: () => { mutate(`/api/pm-schedules/${entityId}?year=${year}`); setStarting(null); setStartFor(null); },
+        onError: (e: any) => { setError(e.message || 'Failed to start PM'); setStarting(null); setStartFor(null); },
+        // A dismissed password prompt is not an error (D-OPS-8): back to the reason dialog.
         onCancel: () => setStarting(null),
       },
     );
@@ -199,7 +204,7 @@ export function PmScheduleDetailPage() {
                     </div>
                   )}
                   {canStartPm && !exec && (isDue || isOverdue) && (
-                    <button onClick={() => startPm(entry.id)} disabled={starting === entry.id}
+                    <button onClick={() => setStartFor({ id: entry.id, label: formatDate(entry.plannedDate) })} disabled={starting === entry.id}
                       className="mt-3 w-full py-2 bg-cyan-600 text-white rounded-lg text-sm hover:bg-cyan-500 disabled:opacity-50">
                       {starting === entry.id ? 'Starting...' : 'Start PM'}
                     </button>
@@ -209,6 +214,18 @@ export function PmScheduleDetailPage() {
             })}
           </div>
         </>
+      )}
+
+      {startFor && (
+        <DecisionRemarksDialog
+          title="Start PM"
+          description={`PM visit planned for ${startFor.label}.`}
+          label="Reason"
+          placeholder="Why is this PM task being started? (recorded in the audit trail)"
+          confirmLabel={starting === startFor.id ? 'Starting...' : 'Confirm & start'}
+          busy={starting === startFor.id}
+          onCancel={() => setStartFor(null)}
+          onConfirm={(reason) => startPm(startFor.id, reason)} />
       )}
 
       <ReauthDialog

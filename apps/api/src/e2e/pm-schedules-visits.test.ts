@@ -44,8 +44,10 @@ const post = (url: string, k: string, payload: unknown, pw?: string) =>
     headers: { authorization: `Bearer ${tok[k]}`, ...(pw ? { 'x-reauth-password': pw } : {}) },
     payload: payload as any,
   });
+// Adding a visit says why (required since 2026-12-01).
+const VISIT_REASON = 'extra visit after shutdown';
 const visit = (entityId: string, plannedDate: string, toleranceDays?: number) =>
-  ({ entityId, plannedDate, ...(toleranceDays !== undefined ? { toleranceDays } : {}) });
+  ({ entityId, plannedDate, reason: VISIT_REASON, ...(toleranceDays !== undefined ? { toleranceDays } : {}) });
 const entriesOf = async (entityId: string) => {
   const s = await prisma.pmSchedule.findMany({ where: { entityId, year: YEAR }, include: { entries: { orderBy: { plannedDate: 'asc' } } } });
   return { schedules: s, entries: s.flatMap((x) => x.entries) };
@@ -246,7 +248,7 @@ describe('POST /visits — adding a visit', () => {
 describe('POST / (create) — the same approval fields as an upload (root cause of the Review skip)', () => {
   it('workflow ON: created entries go to PENDING_REVIEW with their submitter (they used to sit at PENDING, skipping Review)', async () => {
     cfg.set('pm-schedule-approval', { workflowEnabled: true, uploadRole: '', reviewRole: 'R', approvalRole: 'A' });
-    const res = await post('', 'upl', { entityId: ahuCreate, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05`, toleranceDays: 2 }] });
+    const res = await post('', 'upl', { reason: 'annual plan', entityId: ahuCreate, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05`, toleranceDays: 2 }] });
     expect(res.statusCode).toBe(201);
     const { entries } = await entriesOf(ahuCreate);
     expect(entries).toHaveLength(1);
@@ -254,7 +256,7 @@ describe('POST / (create) — the same approval fields as an upload (root cause 
   });
 
   it('workflow OFF + Super Admin: approved directly with the approver recorded, like an upload', async () => {
-    const res = await post('', 'sa', { entityId: ahuCreateSa, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05` }] });
+    const res = await post('', 'sa', { reason: 'annual plan', entityId: ahuCreateSa, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05` }] });
     expect(res.statusCode).toBe(201);
     const { entries } = await entriesOf(ahuCreateSa);
     expect(entries[0]).toMatchObject({ approvalStatus: 'APPROVED', submittedBy: u.sa.id, approvedBy: u.sa.id, approvedByName: u.sa.username });
@@ -268,12 +270,12 @@ describe('follow-ups: create() checks the upload role; a new schedule takes the 
 
   it('POST / refuses a PM_CREATE holder who is not the configured upload role (step 1 of the SoD chain), before any write', async () => {
     cfg.set('pm-schedule-approval', { workflowEnabled: true, uploadRole: [UPL], reviewRole: 'R', approvalRole: 'A' });
-    const res = await post('', 'oth', { entityId: ahuCreateRole, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05` }] });
+    const res = await post('', 'oth', { reason: 'annual plan', entityId: ahuCreateRole, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05` }] });
     expect(res.statusCode).toBe(403);
     expect(res.json().error).toBe('FORBIDDEN_ROLE');
     expect(await prisma.pmSchedule.count({ where: { entityId: ahuCreateRole } })).toBe(0);
     // The configured uploader may.
-    const ok = await post('', 'upl', { entityId: ahuCreateRole, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05` }] });
+    const ok = await post('', 'upl', { reason: 'annual plan', entityId: ahuCreateRole, year: YEAR, entries: [{ month: 5, plannedDate: `${YEAR}-05-05` }] });
     expect(ok.statusCode).toBe(201);
   });
 
@@ -283,7 +285,7 @@ describe('follow-ups: create() checks the upload role; a new schedule takes the 
   it('POST / only a live AHU can carry a schedule: an unknown id, a BLOCK and a deactivated AHU are each a 404, nothing written', async () => {
     const ghost = '00000000-0000-4000-8000-0000000000aa';
     for (const entityId of [ghost, blockId, ahuGone]) {
-      const res = await post('', 'sa', { entityId, year: YEAR, entries: [{ month: 6, plannedDate: `${YEAR}-06-06` }] });
+      const res = await post('', 'sa', { reason: 'annual plan', entityId, year: YEAR, entries: [{ month: 6, plannedDate: `${YEAR}-06-06` }] });
       expect([res.statusCode, res.json().error], entityId).toEqual([404, 'NOT_FOUND']);
     }
     expect(await prisma.pmSchedule.count({ where: { entityId: { in: [ghost, blockId, ahuGone] } } })).toBe(0);
@@ -291,7 +293,7 @@ describe('follow-ups: create() checks the upload role; a new schedule takes the 
 
   it('POST / and /visits accept only years 2000-2100 (400 VALIDATION_ERROR), nothing written', async () => {
     for (const year of [1, 1999, 2101]) {
-      const res = await post('', 'sa', { entityId: ahuCreateArch, year, entries: [{ month: 6, plannedDate: `${String(year).padStart(4, '0')}-06-06` }] });
+      const res = await post('', 'sa', { reason: 'annual plan', entityId: ahuCreateArch, year, entries: [{ month: 6, plannedDate: `${String(year).padStart(4, '0')}-06-06` }] });
       expect([res.statusCode, res.json().error], String(year)).toEqual([400, 'VALIDATION_ERROR']);
     }
     for (const plannedDate of ['0001-06-06', '1999-12-31', '2101-01-01']) {
@@ -302,7 +304,7 @@ describe('follow-ups: create() checks the upload role; a new schedule takes the 
   });
 
   it('POST / on an AHU-year that holds only an ARCHIVED version creates the next version (it used to collide on v1)', async () => {
-    const res = await post('', 'sa', { entityId: ahuCreateArch, year: YEAR, entries: [{ month: 8, plannedDate: `${YEAR}-08-08` }] });
+    const res = await post('', 'sa', { reason: 'annual plan', entityId: ahuCreateArch, year: YEAR, entries: [{ month: 8, plannedDate: `${YEAR}-08-08` }] });
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ version: 2, status: 'ACTIVE' });
     expect(await versions(ahuCreateArch)).toEqual([[1, 'ARCHIVED', 1], [2, 'ACTIVE', 1]]);
@@ -311,7 +313,7 @@ describe('follow-ups: create() checks the upload role; a new schedule takes the 
   it('the upload into an AHU-year that holds only an ARCHIVED version creates the next version (it used to fail the row)', async () => {
     const { payload, contentType } = multipartBody({ name: 'pm.csv', content: Buffer.from(`ahu_name,scheduled_date,tolerance_days
 ${fx.tag}-UPLOAD-ARCH,${YEAR}-08-08,2
-`, 'utf8') });
+`, 'utf8') }, { reason: 'annual PM plan' });
     const res = await app.inject({
       method: 'POST', url: '/api/pm-schedules/upload',
       headers: { authorization: `Bearer ${tok.sa}`, 'content-type': contentType },

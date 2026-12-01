@@ -285,14 +285,37 @@ describe('Notifications — selection + bulk actions', () => {
   });
 });
 
+// Operator 2026-12-01: a notification delete carries a reason (>= 5 chars, trimmed).
+const DEL_REASON = 'Duplicate alerts after the outage';
+const giveDeleteReason = (dlg: HTMLElement, text = DEL_REASON) =>
+  fireEvent.change(within(dlg).getByTestId('notification-delete-reason'), { target: { value: text } });
+
 describe('Notifications — bulk delete', () => {
-  async function selectTwoAndOpen() {
+  async function selectTwoAndOpen({ reason = true }: { reason?: boolean } = {}) {
     await screen.findByText('Account locked');
     fireEvent.click(rowBox('Account locked'));
     fireEvent.click(rowBox('User created'));
     fireEvent.click(await screen.findByRole('button', { name: /Delete Selected/ }));
-    return findDialog('Delete Notifications');
+    const dlg = await findDialog('Delete Notifications');
+    if (reason) giveDeleteReason(dlg);
+    return dlg;
   }
+
+  it('the delete stays disabled until a reason of 5+ characters is typed', async () => {
+    const api = page();
+    const dlg = await selectTwoAndOpen({ reason: false });
+    const btn = within(dlg).getByRole('button', { name: 'Delete 2 Notifications' });
+    expect(btn).toBeDisabled();
+    giveDeleteReason(dlg, '     ');
+    expect(btn).toBeDisabled();
+    giveDeleteReason(dlg, ' abcd ');
+    expect(btn).toBeDisabled();
+    expect(within(dlg).getByText('1 more character required')).toBeInTheDocument();
+    fireEvent.click(btn);
+    expect(api.calls('POST', '/api/notifications/bulk-delete')).toHaveLength(0);
+    giveDeleteReason(dlg);
+    expect(btn).toBeEnabled();
+  });
 
   it('asks for confirmation naming the count; Cancel closes without deleting', async () => {
     const api = page();
@@ -312,10 +335,11 @@ describe('Notifications — bulk delete', () => {
     const dlg = await findDialog('Delete Notifications');
     expect(dlg).toHaveTextContent('permanently delete 1 notification?');
     const before = api.calls('GET', '/api/notifications').length;
+    giveDeleteReason(dlg, '  ' + DEL_REASON + '  ');
     fireEvent.click(within(dlg).getByRole('button', { name: 'Delete 1 Notification' }));
     await waitFor(() => expect(api.calls('POST', '/api/notifications/bulk-delete')).toHaveLength(1));
     const sent = api.calls('POST', '/api/notifications/bulk-delete')[0];
-    expect(sent.json).toEqual({ ids: ['n1'] });
+    expect(sent.json).toEqual({ ids: ['n1'], reason: DEL_REASON });
     expect(sent.headers['x-reauth-password']).toBeUndefined();
     await waitFor(() => expect(screen.queryByText('Delete Notifications')).toBeNull());
     expect(screen.queryByText('1 selected')).toBeNull();
@@ -341,7 +365,7 @@ describe('Notifications — bulk delete', () => {
     await waitFor(() => expect(api.calls('POST', '/api/notifications/bulk-delete')).toHaveLength(1));
     const sent = api.calls('POST', '/api/notifications/bulk-delete')[0];
     expect(sent.headers['x-reauth-password']).toBe('Secret@1');
-    expect(sent.json).toEqual({ ids: ['n1', 'n2'], _currentPassword: 'Secret@1' });
+    expect(sent.json).toEqual({ ids: ['n1', 'n2'], reason: DEL_REASON, _currentPassword: 'Secret@1' });
     await waitFor(() => expect(screen.queryByText('Delete Notifications')).toBeNull());
   });
 
@@ -377,42 +401,73 @@ describe('Notifications — bulk delete', () => {
 });
 
 describe('Notifications — single delete', () => {
-  it('deletes one notification (DELETE with an empty JSON body) and drops it from the selection', async () => {
+  // The bin icon opens a confirm carrying the reason box (operator 2026-12-01).
+  async function confirmSingle(title: string, reason: string | null = DEL_REASON) {
+    fireEvent.click(rowDelete(title));
+    const dlg = await findDialog('Delete Notification');
+    if (reason !== null) giveDeleteReason(dlg, reason);
+    return dlg;
+  }
+
+  it('deletes one notification (DELETE with the reason in the body) and drops it from the selection', async () => {
     const api = page({ routes: [{ method: 'DELETE', path: '/api/notifications/n1', status: 204 }] });
     await screen.findByText('Account locked');
     fireEvent.click(rowBox('Account locked'));
     fireEvent.click(rowBox('User created'));
     expect(await screen.findByText('2 selected')).toBeInTheDocument();
-    fireEvent.click(rowDelete('Account locked'));
+    const dlg = await confirmSingle('Account locked', null);
+    expect(dlg).toHaveTextContent('permanently delete Account locked?');
+    const btn = within(dlg).getByRole('button', { name: 'Delete Notification' });
+    // Nothing is sent by opening the confirm, and Delete waits for a reason.
+    expect(api.calls('DELETE', '/api/notifications/n1')).toHaveLength(0);
+    expect(btn).toBeDisabled();
+    giveDeleteReason(dlg, 'abcd');
+    expect(btn).toBeDisabled();
+    giveDeleteReason(dlg, '  ' + DEL_REASON + ' ');
+    fireEvent.click(btn);
     await waitFor(() => expect(api.calls('DELETE', '/api/notifications/n1')).toHaveLength(1));
-    expect(api.calls('DELETE', '/api/notifications/n1')[0].json).toEqual({});
+    expect(api.calls('DELETE', '/api/notifications/n1')[0].json).toEqual({ reason: DEL_REASON });
     expect(await screen.findByText('1 selected')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Delete Notification')).toBeNull());
+  });
+
+  it('Cancel on the single-delete confirm deletes nothing', async () => {
+    const api = page();
+    await screen.findByText('Account locked');
+    const dlg = await confirmSingle('Account locked');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByText('Delete Notification')).toBeNull());
+    expect(api.calls('DELETE', '/api/notifications/n1')).toHaveLength(0);
   });
 
   it('with DELETE_NOTIFICATION gated: prompt, then DELETE carries the password', async () => {
     const api = page({ reauth: ['DELETE_NOTIFICATION'], routes: [{ method: 'DELETE', path: '/api/notifications/n3', status: 204 }] });
     await screen.findByText('PM overdue');
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    fireEvent.click(rowDelete('PM overdue'));
+    const dlg = await confirmSingle('PM overdue');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Notification' }));
     const pw = await findDialog('Confirm Your Identity');
     fireEvent.change(within(pw).getByPlaceholderText('Enter your password'), { target: { value: 'Pw#1' } });
     fireEvent.click(within(pw).getByRole('button', { name: /Confirm|Verify/ }));
     await waitFor(() => expect(api.calls('DELETE', '/api/notifications/n3')).toHaveLength(1));
     const sent = api.calls('DELETE', '/api/notifications/n3')[0];
     expect(sent.headers['x-reauth-password']).toBe('Pw#1');
-    expect(sent.json).toEqual({ _currentPassword: 'Pw#1' });
+    expect(sent.json).toEqual({ reason: DEL_REASON, _currentPassword: 'Pw#1' });
   });
 
   it('cancelling the prompt deletes nothing and is silent', async () => {
     const api = page({ reauth: ['DELETE_NOTIFICATION'] });
     await screen.findByText('PM overdue');
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    fireEvent.click(rowDelete('PM overdue'));
+    const dlg = await confirmSingle('PM overdue');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Notification' }));
     const pw = await findDialog('Confirm Your Identity');
     fireEvent.click(within(pw).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByText('Confirm Your Identity')).toBeNull());
     expect(api.calls('DELETE', '/api/notifications/n3')).toHaveLength(0);
-    expect(screen.getByText('PM overdue')).toBeInTheDocument();
+    // The row is still listed, and the confirm (with its reason) stays open.
+    expect(screen.getByText('PM overdue', { selector: 'h3' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete Notification' })).toBeEnabled();
     // a dismissed prompt is not a failure (D-OPS-8 pattern)
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByText('Failed to delete notification')).toBeNull();
@@ -426,7 +481,8 @@ describe('Notifications — single delete', () => {
       ],
     });
     await screen.findByText('Account locked');
-    fireEvent.click(rowDelete('Account locked'));
+    const dlg = await confirmSingle('Account locked');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Notification' }));
     const pw = await findDialog('Confirm Your Identity');
     fireEvent.change(within(pw).getByPlaceholderText('Enter your password'), { target: { value: 'Pw#2' } });
     fireEvent.click(within(pw).getByRole('button', { name: /Confirm|Verify/ }));
@@ -442,11 +498,17 @@ describe('Notifications — single delete', () => {
       ],
     });
     await screen.findByText('Account locked');
-    fireEvent.click(rowDelete('Account locked'));
+    let dlg = await confirmSingle('Account locked');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Notification' }));
     expect(await screen.findByText('Notification not found')).toBeInTheDocument();
     expect(screen.getByText('Failed to delete notification')).toBeInTheDocument();
     await ack();
-    fireEvent.click(rowDelete('User created'));
+    // A refused delete keeps the confirm (and the typed reason) open for a retry or Cancel.
+    dlg = await findDialog('Delete Notification');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByText('Delete Notification')).toBeNull());
+    dlg = await confirmSingle('User created');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Notification' }));
     expect(await screen.findByText('Operation failed')).toBeInTheDocument();
   });
 });

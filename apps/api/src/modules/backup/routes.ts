@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { buildContext } from '../../lib/build-context.js';
+import { requireRemark } from '../../lib/remarks.js';
 import * as backupService from './backup.service.js';
 
 // The backup upload limit (restore + validate), larger than MAX_FILE_SIZE on
@@ -109,7 +110,7 @@ export default async function backupRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Backup'],
       summary: 'Restore database from backup',
-      description: 'Upload a JSON or BAK backup file to restore the database. Validates checksum and audit-chain integrity before restoring; a chain anomaly returns 400 BACKUP_AUDIT_CHAIN_INVALID with a `chainReport` summary, which the operator can override by sending `force=true` (recorded as forced=true on the BACKUP_RESTORED audit row). Temporarily disables audit trail immutability triggers during restore.',
+      description: 'Upload a JSON or BAK backup file to restore the database. A `reason` form field (at least 5 characters, recorded on the BACKUP_RESTORED audit row) is required and must come BEFORE the file part, like `force`. Validates checksum and audit-chain integrity before restoring; a chain anomaly returns 400 BACKUP_AUDIT_CHAIN_INVALID with a `chainReport` summary, which the operator can override by sending `force=true` (recorded as forced=true on the BACKUP_RESTORED audit row). Temporarily disables audit trail immutability triggers during restore.',
       consumes: ['multipart/form-data'],
       response: {
         200: {
@@ -158,6 +159,14 @@ export default async function backupRoutes(app: FastifyInstance) {
         });
       }
 
+      // 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): a restore needs a typed
+      // reason (change reason, >= 5 after trimming), sent as a form field. Only
+      // fields that precede the file part are in `file.fields`, so the client
+      // appends it before the file (as it does `force`). Checked BEFORE the
+      // always-on signature (D03-09): a missing reason costs no password.
+      const reasonField = (file.fields as any)?.reason;
+      const reason = requireRemark(reasonField?.value, { kind: 'changeReason' });
+
       // OD-01 (2026-10-22): a restore rewrites every record — always signed, for
       // every caller incl. SUPER_ADMIN. The password rides in x-reauth-password
       // (a multipart body has no `_currentPassword`).
@@ -179,10 +188,10 @@ export default async function backupRoutes(app: FastifyInstance) {
       // triggers). Detected by content rather than filename so a renamed file
       // still routes correctly.
       if (rawBuffer.subarray(0, 5).toString('latin1') === 'PGDMP') {
-        return await backupService.restoreDump(rawBuffer, ctx);
+        return await backupService.restoreDump(rawBuffer, ctx, { reason });
       }
 
-      const result = await backupService.restore(rawBuffer, ctx, { force });
+      const result = await backupService.restore(rawBuffer, ctx, { force, reason });
       return result;
     } catch (err: any) {
       // Structured errors from the service carry a code property. These are all

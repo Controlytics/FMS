@@ -152,7 +152,7 @@ describe('configService', () => {
       mockConfigRepo.upsertRoleConfig.mockResolvedValue({ role: 'QA', sidebarItems: ['users'], homeWidgets: [], permissions: {} });
       mockPrisma.role.findFirst.mockResolvedValue({ permissions: ['ASSET_READ'] }); // pre-existing unrelated perm
 
-      await configService.updateRoleConfig('QA', { sidebarItems: ['users'] }, ctx as any);
+      await configService.updateRoleConfig('QA', { sidebarItems: ['users'] }, ctx as any, 'Test change reason');
 
       // role.permissions must now include the primary perms for 'users' (USER_CREATE/USER_READ)
       // while preserving the unrelated ASSET_READ.
@@ -166,7 +166,7 @@ describe('configService', () => {
       mockPrisma.role.findFirst.mockResolvedValue({ permissions: ['USER_READ', 'CONFIG_READ'] });
 
       // Disabling all sidebar items (empty list) must not strip the role's perms.
-      await configService.updateRoleConfig('QA', { sidebarItems: [] }, ctx as any);
+      await configService.updateRoleConfig('QA', { sidebarItems: [] }, ctx as any, 'Test change reason');
 
       const written = mockPrisma.role.updateMany.mock.calls.at(-1)?.[0].data.permissions as string[];
       expect(written).toEqual(expect.arrayContaining(['USER_READ', 'CONFIG_READ']));

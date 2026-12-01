@@ -16,7 +16,7 @@ import type { MockRequest } from '@/test-utils/page-harness';
 import { useMobileLifecycle, flush, cachedValue, queuedOps, passReauth, cancelReauth, seedCache, OPERATOR } from './support/mobile-kit';
 import {
   renderOps, scanTag, inQueue, state, adv, setDryer, terminate, graph, bulkOk, bulkItems, submitButton, message, dismissAll,
-  F1, OPS_INSTANCES,
+  F1, OPS_INSTANCES, TABLET_REMARK,
 } from './support/ops-harness';
 import { rfid } from './support/fakes';
 
@@ -182,7 +182,7 @@ describe('keyboard-wedge readers', () => {
 
   it('typing in the remarks box is never captured as a scan', async () => {
     await renderOps({ stage: 'WASH_OUT' });
-    const remarks = await screen.findByPlaceholderText('Remarks (optional)');
+    const remarks = await screen.findByTestId('tablet-stage-remarks');
     fireEvent.keyDown(document.body, { key: 'E' }); // stale wedge state…
     for (const k of 'fast typing') fireEvent.keyDown(remarks, { key: k });
     fireEvent.keyDown(remarks, { key: 'Enter' });
@@ -201,7 +201,7 @@ describe('submitting the queue — online (one /bulk-operate)', () => {
     });
     await scanTag('E1'); await inQueue('F-001');
     await scanTag('E2'); await inQueue('F-002');
-    fireEvent.change(screen.getByPlaceholderText('Remarks (optional)'), { target: { value: 'shift A' } });
+    fireEvent.change(screen.getByTestId('tablet-stage-remarks'), { target: { value: 'shift A' } });
     fireEvent.click(submitButton());
     expect(await message('2 filter(s) → Wash Out')).toBeInTheDocument();
     const items = bulkItems(api);
@@ -213,7 +213,7 @@ describe('submitting the queue — online (one /bulk-operate)', () => {
     expect(new Set(items.map((i: any) => i.clientOpId)).size).toBe(2);
     await dismissAll();
     expect(screen.queryByText(/Queue \(/)).toBeNull();
-    expect(screen.getByPlaceholderText('Remarks (optional)')).toHaveValue('');
+    expect(screen.getByTestId('tablet-stage-remarks')).toHaveValue('');
     expect(screen.getByText('Submitted · 2')).toBeInTheDocument();
     expect(cachedValue('filter-state-f1')?.tapeVersion).toBe(8); // primed from the bulk snapshot
   });
@@ -520,7 +520,12 @@ describe('cross-block (online, CONFIRM mode)', () => {
     const dlg = screen.getByText('Cleaning in a different block').closest('div.p-6')! as HTMLElement;
     expect(dlg).toHaveTextContent('Belongs to: North');
     expect(dlg).toHaveTextContent('Cleaning in: South');
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Continue with cleaning' }));
+    // The reason is mandatory in CONFIRM mode too (2026-12-01).
+    const cont = within(dlg).getByRole('button', { name: 'Continue with cleaning' });
+    expect(cont).toBeDisabled();
+    fireEvent.change(within(dlg).getByTestId('tablet-block-change-reason'), { target: { value: 'North washer down' } });
+    expect(cont).toBeEnabled();
+    fireEvent.click(cont);
     expect(await message('Confirmed. Scan F-001 again to clean it in this block.')).toBeInTheDocument();
     await dismissAll();
     await scanTag('E1'); await inQueue('F-001');
@@ -625,8 +630,8 @@ describe('Dry In — the dryer is started for the whole selection', () => {
     fireEvent.click(submitButton());
     expect(await message('2 filter(s) → Dry In')).toBeInTheDocument();
     expect(bulkItems(api).map((i: any) => i.payload)).toEqual([
-      { targetState: 'DRY_IN', cleaningAreaId: 'b1', dryerAction: 'SET_DURATION', dryerDurationMinutes: 60, remarks: 'Dryer started (60 min) - F-001', tapeVersion: 7 },
-      { targetState: 'DRY_IN', cleaningAreaId: 'b1', dryerAction: 'SET_DURATION', dryerDurationMinutes: 60, remarks: 'Dryer started (60 min) - F-002', tapeVersion: 7 },
+      { targetState: 'DRY_IN', cleaningAreaId: 'b1', dryerAction: 'SET_DURATION', dryerDurationMinutes: 60, remarks: TABLET_REMARK, tapeVersion: 7 },
+      { targetState: 'DRY_IN', cleaningAreaId: 'b1', dryerAction: 'SET_DURATION', dryerDurationMinutes: 60, remarks: TABLET_REMARK, tapeVersion: 7 },
     ]);
   });
 
@@ -851,7 +856,8 @@ describe('submitting the queue — offline (the queue in IndexedDB)', () => {
     const ops = queuedOps();
     expect(ops).toHaveLength(1);
     expect(ops[0]).toMatchObject({ type: 'advance', filterId: 'f1', filterName: 'F-001', userId: OPERATOR.id, tapeVersion: 7, status: 'pending' });
-    expect(ops[0].payload).toMatchObject({ targetState: 'WASH_OUT', remarks: 'Wash Out - F-001' });
+    // The operator's remark rides in the queued payload (no generated text, 2026-12-01).
+    expect(ops[0].payload).toMatchObject({ targetState: 'WASH_OUT', remarks: TABLET_REMARK });
     expect(cachedValue('filter-state-f1')?.currentState).toBe('WASH_OUT');
     await dismissAll();
     expect(screen.getByText('Submitted · 1').parentElement).toHaveTextContent('⏳');

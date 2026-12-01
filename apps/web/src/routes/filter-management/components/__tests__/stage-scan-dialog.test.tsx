@@ -25,17 +25,22 @@ function setup(props: Props = {}, api: MockApi = mockApi()) {
   };
   function Host() {
     const [scanValue, setScanValue] = useState(props.scanValue ?? '');
+    // The stage remark is mandatory (2026-12-01); a valid one by default so the
+    // queue tests exercise Submit, overridden where the rule itself is tested.
+    const [remarks, setRemarks] = useState(props.remarks ?? 'Washed per SOP');
     const [stage, setStage] = useState<any>(props.activeStage === undefined ? WASH : props.activeStage);
     return (
       <>
         <button onClick={() => setStage(stage ? null : WASH)}>toggle-stage</button>
         <StageScanDialog
-          activeStage={stage} step="scan" blocks={[]} selectedBlock={null} remarks="" error="" loading={false} queue={[]} addingToQueue={false}
+          activeStage={stage} step="scan" blocks={[]} selectedBlock={null} error="" loading={false} queue={[]} addingToQueue={false}
           instances={INSTANCES}
           {...spies}
           {...props}
           scanValue={scanValue}
           onScanValueChange={(v) => { spies.onScanValueChange(v); setScanValue(v); }}
+          remarks={remarks}
+          onRemarksChange={(v) => { spies.onRemarksChange(v); setRemarks(v); }}
         />
       </>
     );
@@ -90,8 +95,10 @@ describe('StageScanDialog — scanning', () => {
     expect(screen.getByText('Tag Detected')).toBeInTheDocument();
     expect(await screen.findByText('FLT-001')).toBeInTheDocument();
     expect(screen.getByText('AHU-1')).toBeInTheDocument();
-    // remarks + manual add are hidden while a tag is held
-    expect(screen.queryByPlaceholderText('Remarks (optional)')).toBeNull();
+    // manual add is hidden while a tag is held; the (mandatory) remarks box stays
+    expect(screen.getAllByRole('button', { name: /Add to Queue/ })).toHaveLength(1); // Continue only
+    expect(screen.getByTestId('stage-remarks')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Scan tag or type filter name')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Add to Queue/ }));
     expect(s.onAddToQueue).toHaveBeenCalledWith('E200ABCD');
     expect(s.onScanValueChange).toHaveBeenLastCalledWith('');
@@ -193,7 +200,7 @@ describe('StageScanDialog — scanning', () => {
 
   it('remarks, error and the adding spinner are rendered from props', () => {
     const s = setup({ error: 'Filter not found', addingToQueue: true, scanValue: 'x' });
-    fireEvent.change(screen.getByPlaceholderText('Remarks (optional)'), { target: { value: 'dusty' } });
+    fireEvent.change(screen.getByTestId('stage-remarks'), { target: { value: 'dusty' } });
     expect(s.onRemarksChange).toHaveBeenCalledWith('dusty');
     expect(screen.getByText('Filter not found')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Add to Queue/ })).toBeNull();
@@ -349,5 +356,50 @@ describe('StageScanDialog — scan timer is disarmed', () => {
     const calls = s.onScanValueChange.mock.calls.length;
     await act(async () => { await new Promise((r) => setTimeout(r, 450)); });
     expect(s.onScanValueChange.mock.calls.length).toBe(calls);
+  });
+});
+
+// 2026-12-01 (operator decision D1): the stage remark is mandatory — one remark
+// per scan, applied to every filter in the batch.
+describe('StageScanDialog — the mandatory remark', () => {
+  const queue = [{ filterId: 'f1', filterName: 'FLT-001', tagId: 'T1' }];
+
+  it.each([['empty', ''], ['spaces', '     '], ['two characters once trimmed', '  ab  ']])('Submit stays disabled with a %s remark', (_l, remarks) => {
+    const s = setup({ queue, remarks });
+    const submit = screen.getByRole('button', { name: 'Submit All (1)' });
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveAttribute('title', 'Enter the remarks first');
+    fireEvent.click(submit);
+    expect(s.onSubmitBatch).not.toHaveBeenCalled();
+  });
+
+  it('the box is labelled required, counts down the characters, and Submit enables at 3', () => {
+    const s = setup({ queue, remarks: '' });
+    const box = screen.getByTestId('stage-remarks');
+    expect(box).toHaveAttribute('aria-required', 'true');
+    expect(document.querySelector(`label[for="${box.id}"]`)!.textContent).toBe('Remarks *');
+    fireEvent.change(box, { target: { value: 'ok' } });
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit All (1)' })).toBeDisabled();
+    fireEvent.change(box, { target: { value: 'ok!' } });
+    expect(screen.getByRole('button', { name: 'Submit All (1)' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit All (1)' }));
+    expect(s.onSubmitBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a reader burst typed while the remarks box has focus is scanned, not kept in the remark', async () => {
+    const api = mockApi([{ path: '/api/assets/identifiers/lookup/E2001122', body: { asset: { name: 'FLT-009', parent: { name: 'AHU-9' } } } }]);
+    const s = setup({ remarks: 'Washed' }, api);
+    const box = screen.getByTestId('stage-remarks');
+    let t = 1_000_000;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    try {
+      for (const k of 'E2001122') { t += 10; fireEvent.keyDown(box, { key: k }); }
+      fireEvent.keyDown(box, { key: 'Enter' });
+    } finally { now.mockRestore(); }
+    expect(await screen.findByText('E2001122')).toBeInTheDocument();
+    expect(screen.getByText('Tag Detected')).toBeInTheDocument();
+    expect(box).toHaveValue('Washed');
+    expect(s.onRemarksChange).not.toHaveBeenCalledWith(expect.stringContaining('E2'));
   });
 });

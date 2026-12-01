@@ -7,6 +7,8 @@ import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { ReasonConfirmDialog } from './reason-confirm-dialog';
 
 const QUESTION_TYPES = [
   { value: 'YES_NO',       label: 'Yes / No',       color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -67,6 +69,14 @@ export function ChecklistProfileDetailPage() {
   const [editProfileMode, setEditProfileMode] = useState(false);
   const [editProfileForm, setEditProfileForm] = useState({ name: '', description: '', isActive: true });
   const [savingProfile, setSavingProfile] = useState(false);
+  // Operator 2026-12-01: every change to a checklist carries a reason (>= 5
+  // characters after trimming), recorded on the audit row and as the version's
+  // change note: the profile edit, adding / editing a question, deleting one.
+  // (Reordering with the arrows - one request per click - sends none.)
+  const [profileReason, setProfileReason] = useState('');
+  const [questionReason, setQuestionReason] = useState('');
+  const [deletingQuestion, setDeletingQuestion] = useState<{ id: string; question: string } | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   const openEditProfile = () => {
     setEditProfileForm({
@@ -74,16 +84,20 @@ export function ChecklistProfileDetailPage() {
       description: profile?.description ?? '',
       isActive: profile?.isActive ?? true,
     });
+    setProfileReason('');
     setEditProfileMode(true);
   };
 
   const submitEditProfile = () => {
     if (!id || !editProfileForm.name.trim()) return;
+    const reason = profileReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     setSavingProfile(true);
     const body = {
       name: editProfileForm.name.trim(),
       description: editProfileForm.description.trim() || null,
       isActive: editProfileForm.isActive,
+      reason,
     };
     reauth.execute(
       'UPDATE_CHECKLIST_PROFILE',
@@ -103,7 +117,7 @@ export function ChecklistProfileDetailPage() {
   const questions = profile?.questions ?? [];
   const sections = [...new Set(questions.map((q: any) => q.section || 'General'))];
 
-  const openAdd = () => { setForm(emptyQuestion()); setEditingId(null); setShowAdd(true); };
+  const openAdd = () => { setForm(emptyQuestion()); setEditingId(null); setQuestionReason(''); setShowAdd(true); };
   const openEdit = (q: any) => {
     setForm({
       question: q.question, questionType: q.questionType, required: q.required,
@@ -111,7 +125,7 @@ export function ChecklistProfileDetailPage() {
       options: Array.isArray(q.options) ? q.options : [],
       validation: q.validation ?? {},
     });
-    setEditingId(q.id); setShowAdd(true);
+    setEditingId(q.id); setQuestionReason(''); setShowAdd(true);
   };
 
   // Failures are reported in onError, never inside the callback (2026-10-21,
@@ -121,10 +135,12 @@ export function ChecklistProfileDetailPage() {
   // onCancel, which stays silent.
   const saveQuestion = async () => {
     if (!form.question.trim()) return;
+    const reason = questionReason.trim();
+    if (!isRemarkValid(reason, 'changeReason')) return;
     setSaving(true);
     const action = editingId ? 'UPDATE_CHECKLIST_PROFILE' : 'CREATE_CHECKLIST_PROFILE';
     await reauth.execute(action, async (password?: string) => {
-      const body = { ...form, options: form.options, validation: form.validation };
+      const body = { ...form, options: form.options, validation: form.validation, reason };
       if (editingId) {
         if (password) await apiClient.putWithReauth(`/api/checklist-profiles/${id}/questions/${editingId}`, body, password);
         else await apiClient.put(`/api/checklist-profiles/${id}/questions/${editingId}`, body);
@@ -132,7 +148,7 @@ export function ChecklistProfileDetailPage() {
         if (password) await apiClient.postWithReauth(`/api/checklist-profiles/${id}/questions`, body, password);
         else await apiClient.post(`/api/checklist-profiles/${id}/questions`, body);
       }
-      mutate(swrKey); setShowAdd(false); setEditingId(null); setForm(emptyQuestion()); setError(null);
+      mutate(swrKey); setShowAdd(false); setEditingId(null); setForm(emptyQuestion()); setQuestionReason(''); setError(null);
     }, {
       onError: (e: any) => setError(e?.message || 'Failed to save question'),
       onCancel: () => {},
@@ -141,16 +157,21 @@ export function ChecklistProfileDetailPage() {
   };
 
   // Asks first, like deleting a whole checklist (D-OPS-12). The password prompt
-  // (when re-auth is on) signs the act; it is not a confirmation of intent.
-  const deleteQuestion = async (q: { id: string; question: string }) => {
-    if (!window.confirm(`Delete question "${q.question}"? This cannot be undone.`)) return;
+  // (when re-auth is on) signs the act; it is not a confirmation of intent. The
+  // confirm carries the reason box (operator 2026-12-01; was a window.confirm).
+  const deleteQuestion = (q: { id: string; question: string }) => setDeletingQuestion(q);
+  const confirmDeleteQuestion = async (reason: string) => {
+    const q = deletingQuestion;
+    if (!q) return;
+    setDeletingBusy(true);
     await reauth.execute('DELETE_CHECKLIST_PROFILE', async (password?: string) => {
-      if (password) await apiClient.deleteWithReauth(`/api/checklist-profiles/${id}/questions/${q.id}`, password);
-      else await apiClient.delete(`/api/checklist-profiles/${id}/questions/${q.id}`);
+      if (password) await apiClient.deleteWithReauth(`/api/checklist-profiles/${id}/questions/${q.id}`, password, { reason });
+      else await apiClient.delete(`/api/checklist-profiles/${id}/questions/${q.id}`, { reason });
       mutate(swrKey); setError(null);
     }, {
-      onError: (e: any) => setError(e?.message || 'Failed to delete question'),
-      onCancel: () => {},
+      onSuccess: () => { setDeletingQuestion(null); setDeletingBusy(false); },
+      onError: (e: any) => { setError(e?.message || 'Failed to delete question'); setDeletingQuestion(null); setDeletingBusy(false); },
+      onCancel: () => setDeletingBusy(false),
     });
   };
 
@@ -245,8 +266,10 @@ export function ChecklistProfileDetailPage() {
                              className="w-4 h-4 rounded border-slate-300 text-cyan-600 focus:ring-brand-600/15" />
                       Active (available for use in cleaning profiles)
                     </label>
+                    <RemarksField value={profileReason} onChange={setProfileReason} label="Reason" kind="changeReason"
+                      placeholder="Why is this checklist changing?" testId="checklist-profile-reason" className="mt-1" />
                     <div className="flex items-center gap-2 pt-1">
-                      <button onClick={submitEditProfile} disabled={savingProfile || !editProfileForm.name.trim()}
+                      <button onClick={submitEditProfile} disabled={savingProfile || !editProfileForm.name.trim() || !isRemarkValid(profileReason, 'changeReason')}
                               className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-semibold hover:bg-brand-700 disabled:opacity-50">
                         {savingProfile ? 'Saving…' : 'Save'}
                       </button>
@@ -526,10 +549,14 @@ export function ChecklistProfileDetailPage() {
                     value={form.validation.expression ?? ''} onChange={e => setForm({ ...form, validation: { ...form.validation, expression: e.target.value } })} placeholder="e.g. q_1 + q_2" />
                 </div>
               )}
+
+              <RemarksField value={questionReason} onChange={setQuestionReason} label="Reason" kind="changeReason"
+                placeholder={editingId ? 'Why is this question changing?' : 'Why is this question being added?'}
+                testId="checklist-question-reason" className="mt-0" />
             </div>
             <div className="p-4 border-t border-slate-100 flex gap-3">
               <button onClick={() => { setShowAdd(false); setEditingId(null); }} className="flex-1 h-10 bg-white border border-slate-300 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-50 transition-colors">Cancel</button>
-              <button onClick={saveQuestion} disabled={saving || !form.question.trim()}
+              <button onClick={saveQuestion} disabled={saving || !form.question.trim() || !isRemarkValid(questionReason, 'changeReason')}
                 className="flex-1 h-10 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold disabled:opacity-50 transition-colors shadow-xs">
                 {saving ? 'Saving...' : editingId ? 'Update Question' : 'Add Question'}
               </button>
@@ -537,6 +564,17 @@ export function ChecklistProfileDetailPage() {
           </div>
         </div>
       )}
+      <ReasonConfirmDialog
+        open={!!deletingQuestion}
+        title="Delete question"
+        message={`Delete question "${deletingQuestion?.question ?? ''}"? This cannot be undone.`}
+        confirmLabel="Delete question"
+        placeholder="Why is this question being deleted?"
+        danger
+        busy={deletingBusy}
+        onCancel={() => { setDeletingQuestion(null); setDeletingBusy(false); }}
+        onConfirm={confirmDeleteQuestion}
+      />
       <ReauthDialog open={reauth.isOpen} password={reauth.password} error={reauth.error} isVerifying={reauth.isVerifying}
         onPasswordChange={reauth.setPassword} onConfirm={reauth.confirm} onCancel={reauth.cancel} />
     </div>

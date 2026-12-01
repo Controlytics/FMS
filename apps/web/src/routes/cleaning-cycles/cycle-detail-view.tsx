@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { formatRecordedReading } from '@/lib/format-by-least-count';
-import { fmtMinutes, cycleEndInfo, effectiveCycleStatus, stageProgress, STAGE_ORDER, performerLabel, transitionEndpoints, phaseSuffix } from '../../lib/cleaning-cycle-report';
+import { fmtMinutes, cycleEndInfo, effectiveCycleStatus, stageProgress, STAGE_ORDER, performerLabel, transitionEndpoints, phaseSuffix, cycleTerminationText } from '../../lib/cleaning-cycle-report';
 
 // Presentational constants for a single cleaning-cycle's detail view. Shared by
 // the View detail page (timeline.tsx) and the Filter Lifecycle Report
@@ -106,6 +106,7 @@ export function CycleDetailView({ cycle, fallback }: {
   // the stage order — DRY_IN transitions twice by design, so transition COUNT
   // cannot be used as a stage index.
   const { reached: reachedStages, current: currentStage } = stageProgress(events, profileStages, eff);
+  const terminationText = cycleTerminationText(cycle);
 
   return (
     <div className="space-y-4">
@@ -168,18 +169,22 @@ export function CycleDetailView({ cycle, fallback }: {
           </div>
 
           {cycle.cleaningJustification && (
-            <div className="mt-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-700 italic">
-              {cycle.cleaningJustification}
+            <div className="mt-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-700 whitespace-pre-wrap break-words">
+              <span className="font-semibold">Justification: </span>
+              <span className="italic">{cycle.cleaningJustification}</span>
             </div>
           )}
 
           {/* The operator's stated reason for ending the cycle. Stored since
               terminate() was written and rendered on no detail surface until
               2026-09-04. 'RETIRED' / 'REPLACED' are not reasons — they are the
-              status, already on the badge and the stage bar's terminal chip. */}
-          {cycle.terminationReason && cycle.terminationReason !== 'RETIRED' && cycle.terminationReason !== 'REPLACED' && (
-            <div className="mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
-              <span className="font-semibold">Termination reason: </span>{cycle.terminationReason}
+              status, already on the badge and the stage bar's terminal chip.
+              cycleTerminationText (2026-12-01) also reads the CYCLE_TERMINATED
+              event, so an operator terminate from before the column was set,
+              and a retire / replace, show the text typed for them. */}
+          {terminationText && (
+            <div className="mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 whitespace-pre-wrap break-words">
+              <span className="font-semibold">Termination reason: </span>{terminationText}
             </div>
           )}
 

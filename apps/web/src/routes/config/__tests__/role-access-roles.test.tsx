@@ -37,6 +37,12 @@ function setup(opts: { user?: TestUser; extra?: MockRoute[]; reauth?: string[] }
 const rowOf = (displayName: string) => screen.getByText(displayName, { selector: 'span' }).closest('tr') as HTMLElement;
 const dialogOf = (title: string | RegExp) => screen.getByRole('heading', { name: title }).closest('div.relative') as HTMLElement;
 const inputs = (dlg: HTMLElement) => within(dlg).getAllByRole('textbox') as HTMLInputElement[];
+// Operator 2026-12-01: role create / edit / delete each carry a reason (>= 5, trimmed).
+const REASON = 'Per SOP-12 role review';
+const giveReason = (dlg: HTMLElement, text = REASON) =>
+  fireEvent.change(within(dlg).getByTestId('role-form-reason'), { target: { value: text } });
+const giveDeleteReason = (dlg: HTMLElement, text = REASON) =>
+  fireEvent.change(within(dlg).getByTestId('role-delete-reason'), { target: { value: text } });
 
 describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
   it('lists every role with hierarchy, permission count, type and status', async () => {
@@ -88,6 +94,12 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     await screen.findByText('QA Lead');
     fireEvent.click(screen.getByRole('button', { name: /Create Role/ }));
     const dlg = dialogOf('Create New Role');
+    // No reason yet: Create is disabled.
+    expect(within(dlg).getByRole('button', { name: 'Create Role' })).toBeDisabled();
+    giveReason(dlg, ' abcd ');
+    expect(within(dlg).getByRole('button', { name: 'Create Role' })).toBeDisabled();
+    expect(within(dlg).getByText('1 more character required')).toBeInTheDocument();
+    giveReason(dlg, '  ' + REASON + '  ');
     // Submit empty -> local validation, nothing sent.
     fireEvent.click(within(dlg).getByRole('button', { name: 'Create Role' }));
     expect(within(dlg).getByText('Name and Display Name are required')).toBeInTheDocument();
@@ -109,7 +121,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     await waitFor(() => expect(api.calls('POST', '/api/roles')).toHaveLength(1));
     expect(api.calls('POST', '/api/roles')[0].json).toEqual({
       name: 'LINE_LEAD', displayName: 'Line Lead', description: 'Runs a line', hierarchyLevel: 4,
-      color: 'bg-gradient-to-r from-emerald-500 to-green-500', permissions: [],
+      color: 'bg-gradient-to-r from-emerald-500 to-green-500', permissions: [], reason: REASON,
     });
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Create New Role' })).toBeNull());
     // The roles list is revalidated after a successful write.
@@ -132,6 +144,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     const dlg = dialogOf('Create New Role');
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., QUALITY_ASSURANCE'), { target: { value: 'LINE_LEAD' } });
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., Quality Assurance'), { target: { value: 'Line Lead' } });
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Create Role' })); });
     expect(await within(dlg).findByText('Role LINE_LEAD already exists')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Create New Role' })).toBeInTheDocument();
@@ -141,6 +154,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     fireEvent.click(screen.getByRole('button', { name: /Create Role/ }));
     const again = dialogOf('Create New Role');
     expect((within(again).getByPlaceholderText('e.g., QUALITY_ASSURANCE') as HTMLInputElement).value).toBe('');
+    expect(within(again).getByTestId('role-form-reason')).toHaveValue('');
     expect(within(again).queryByText('Role LINE_LEAD already exists')).toBeNull();
   });
 
@@ -152,6 +166,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     const dlg = dialogOf('Create New Role');
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., QUALITY_ASSURANCE'), { target: { value: 'NEW' } });
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., Quality Assurance'), { target: { value: 'New' } });
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Create Role' })); });
     expect(await screen.findByText(/Performing "Create Role" requires identity verification/)).toBeInTheDocument();
     expect(api.calls('POST', '/api/roles')).toHaveLength(0);
@@ -159,7 +174,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     await waitFor(() => expect(api.calls('POST', '/api/roles')).toHaveLength(1));
     const post = api.calls('POST', '/api/roles')[0];
     expect(post.headers['x-reauth-password']).toBe('s3cret');
-    expect(post.json).toMatchObject({ name: 'NEW', displayName: 'New', _currentPassword: 's3cret' });
+    expect(post.json).toMatchObject({ name: 'NEW', displayName: 'New', reason: REASON, _currentPassword: 's3cret' });
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Create New Role' })).toBeNull());
   });
 
@@ -177,24 +192,26 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     fireEvent.change(display, { target: { value: 'QA Leader' } });
     fireEvent.change(desc, { target: { value: 'Leads quality' } });
     fireEvent.click(within(dlg).getByTitle('Slate'));
-    // No hierarchy change -> no reason field, Save enabled.
-    expect(within(dlg).queryByText(/Reason for this change/)).toBeNull();
+    // Operator 2026-12-01: every save needs a reason, level changed or not.
+    expect(within(dlg).getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    giveReason(dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     expect(within(dlg).getByRole('button', { name: 'Saving...' })).toBeDisabled();
     await waitFor(() => expect(api.calls('PUT', '/api/roles/QA_LEAD')).toHaveLength(1));
     expect(api.calls('PUT', '/api/roles/QA_LEAD')[0].json).toEqual({
       displayName: 'QA Leader', description: 'Leads quality', color: 'bg-gradient-to-r from-slate-400 to-slate-500',
+      reason: REASON,
     });
     await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Role/ })).toBeNull());
   });
 
-  it('edit: changing the hierarchy level demands a reason, which is sent', async () => {
+  it('edit: changing the hierarchy level sends it with the reason', async () => {
     const api = setup({ extra: [{ method: 'PUT', path: '/api/roles/QA_LEAD', body: { ok: true } }] });
     await screen.findByText('QA Lead');
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[0]);
     const dlg = dialogOf('Edit Role: QA Lead');
     fireEvent.change(within(dlg).getByRole('spinbutton'), { target: { value: '4' } });
-    const reason = within(dlg).getByPlaceholderText("Why is this role's hierarchy level changing?");
+    const reason = within(dlg).getByPlaceholderText('Why is this role being changed?');
     const save = within(dlg).getByRole('button', { name: 'Save Changes' });
     expect(save).toBeDisabled();
     expect(within(dlg).getByText('5 more characters required')).toBeInTheDocument();
@@ -203,7 +220,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     expect(within(dlg).getByText('2 more characters required')).toBeInTheDocument();
     fireEvent.change(reason, { target: { value: '  Promoted per SOP-12  ' } });
     expect(save).not.toBeDisabled();
-    expect(within(dlg).getByText(/recorded on the audit trail/)).toBeInTheDocument();
+    expect(within(dlg).getByText(/recorded on the audit trail/i)).toBeInTheDocument();
     await act(async () => { fireEvent.click(save); });
     await waitFor(() => expect(api.calls('PUT', '/api/roles/QA_LEAD')).toHaveLength(1));
     expect(api.calls('PUT', '/api/roles/QA_LEAD')[0].json).toEqual({
@@ -231,6 +248,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     await screen.findByText('QA Lead');
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[0]);
     const dlg = dialogOf('Edit Role: QA Lead');
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' })); });
     expect(await within(dlg).findByText('Display name taken')).toBeInTheDocument();
   });
@@ -240,10 +258,13 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     await screen.findByText('QA Lead');
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[0]);
     const dlg = dialogOf('Edit Role: QA Lead');
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' })); });
     await signReauth('pw-edit');
     await waitFor(() => expect(api.calls('PUT', '/api/roles/QA_LEAD')).toHaveLength(2));
     expect(api.calls('PUT', '/api/roles/QA_LEAD')[1].headers['x-reauth-password']).toBe('pw-edit');
+    // The reason was read before the signed call, so the retry still carries it.
+    expect(api.calls('PUT', '/api/roles/QA_LEAD')[1].json).toMatchObject({ reason: REASON, _currentPassword: 'pw-edit' });
     await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Role/ })).toBeNull());
   });
 
@@ -253,9 +274,14 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[1]);
     const dlg = dialogOf('Delete Role');
     expect(dlg).toHaveTextContent('Are you sure you want to permanently delete the role QA Lead?');
+    expect(within(dlg).getByRole('button', { name: 'Delete Role' })).toBeDisabled();
+    giveDeleteReason(dlg, 'abc');
+    expect(within(dlg).getByRole('button', { name: 'Delete Role' })).toBeDisabled();
+    giveDeleteReason(dlg, '  ' + REASON + ' ');
     fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Role' }));
     expect(within(dlg).getByRole('button', { name: 'Deleting...' })).toBeDisabled();
     await waitFor(() => expect(api.calls('DELETE', '/api/roles/QA_LEAD')).toHaveLength(1));
+    expect(api.calls('DELETE', '/api/roles/QA_LEAD')[0].json).toEqual({ reason: REASON });
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Delete Role' })).toBeNull());
   });
 
@@ -264,6 +290,7 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     await screen.findByText('QA Lead');
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[1]);
     const dlg = dialogOf('Delete Role');
+    giveDeleteReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Role' })); });
     expect(await within(dlg).findByText('Role is assigned to 3 users')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/roles/QA_LEAD')).toHaveLength(1);
@@ -272,19 +299,21 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     // Reopening clears the previous error.
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[1]);
     expect(within(dialogOf('Delete Role')).queryByText('Role is assigned to 3 users')).toBeNull();
+    expect(within(dialogOf('Delete Role')).getByTestId('role-delete-reason')).toHaveValue('');
   });
 
   it('delete: server-demanded signature retries with the password in header and body', async () => {
     const api = setup({ extra: [reauthRequired('DELETE', '/api/roles/QA_LEAD'), { method: 'DELETE', path: '/api/roles/QA_LEAD', status: 204 }] });
     await screen.findByText('QA Lead');
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[1]);
+    giveDeleteReason(dialogOf('Delete Role'));
     await act(async () => { fireEvent.click(within(dialogOf('Delete Role')).getByRole('button', { name: 'Delete Role' })); });
     expect(await screen.findByText(/Performing "Delete Role" requires identity verification/)).toBeInTheDocument();
     await signReauth('pw-del');
     await waitFor(() => expect(api.calls('DELETE', '/api/roles/QA_LEAD')).toHaveLength(2));
     const retry = api.calls('DELETE', '/api/roles/QA_LEAD')[1];
     expect(retry.headers['x-reauth-password']).toBe('pw-del');
-    expect(retry.json).toEqual({ _currentPassword: 'pw-del' });
+    expect(retry.json).toEqual({ reason: REASON, _currentPassword: 'pw-del' });
   });
 
   it('a refusal without a message still tells the operator what failed (create / edit / delete)', async () => {
@@ -301,18 +330,21 @@ describe('Role & Access — Roles tab', { timeout: 30000 }, () => {
     let dlg = dialogOf('Create New Role');
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., QUALITY_ASSURANCE'), { target: { value: 'X' } });
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., Quality Assurance'), { target: { value: 'X' } });
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Create Role' })); });
     expect(await within(dlg).findByText('Failed to create role')).toBeInTheDocument();
     fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
 
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[0]);
     dlg = dialogOf('Edit Role: QA Lead');
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' })); });
     expect(await within(dlg).findByText('Failed to update role')).toBeInTheDocument();
     fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
 
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[1]);
     dlg = dialogOf('Delete Role');
+    giveDeleteReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Role' })); });
     expect(await within(dlg).findByText('Failed to delete role')).toBeInTheDocument();
   });
@@ -360,6 +392,7 @@ describe('Role & Access — Roles tab, cancelling the signature', { timeout: 300
     const dlg = dialogOf('Create New Role');
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., QUALITY_ASSURANCE'), { target: { value: 'NEW' } });
     fireEvent.change(within(dlg).getByPlaceholderText('e.g., Quality Assurance'), { target: { value: 'New' } });
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Create Role' })); });
     await cancelPrompt();
     expect(screen.queryByText(/Cancelled —/)).toBeNull();
@@ -374,6 +407,7 @@ describe('Role & Access — Roles tab, cancelling the signature', { timeout: 300
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[0]);
     const dlg = dialogOf('Edit Role: QA Lead');
     fireEvent.change(inputs(dlg)[1], { target: { value: 'QA Leader' } });
+    giveReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' })); });
     await cancelPrompt();
     expect(screen.queryByText(/Cancelled —/)).toBeNull();
@@ -386,6 +420,7 @@ describe('Role & Access — Roles tab, cancelling the signature', { timeout: 300
     await ready(api);
     fireEvent.click(within(rowOf('QA Lead')).getAllByRole('button')[1]);
     const dlg = dialogOf('Delete Role');
+    giveDeleteReason(dlg);
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Delete Role' })); });
     await cancelPrompt();
     expect(screen.queryByText(/Cancelled —/)).toBeNull();

@@ -44,11 +44,14 @@ export class PmScheduleService {
   // the re-auth gate (the write re-runs them).
   assertCanCreate(ctx: RequestContext, data: any) { return crud.assertCanCreate(ctx, data); }
   assertCanUpdate(ctx: RequestContext, id: string, data: any) { return crud.assertCanUpdate(ctx, id, data); }
-  assertCanDelete(id: string) { return crud.assertCanRemove(id); }
+  /** `reason` is required (2026-12-01): the delete's audit row records it. */
+  assertCanDelete(id: string, reason: unknown) { return crud.assertCanRemove(id, reason); }
   assertCanAddVisit(ctx: RequestContext, data: visits.AddVisitInput) { return visits.assertCanAddVisit(ctx, data); }
-  assertCanImport(ctx: RequestContext) { return importer.assertCanImport(ctx); }
-  assertCanResubmit(entryId: string, data: { plannedDate: string; toleranceDays?: number }) { return approval.assertCanResubmit(entryId, data); }
-  assertCanEditApproved(entryId: string, data: { plannedDate: string; toleranceDays?: number }) { return approval.assertCanEditApproved(entryId, data); }
+  /** `reason` is required (2026-12-01): the import's audit row records it. */
+  assertCanImport(ctx: RequestContext, reason: unknown) { return importer.assertCanImport(ctx, reason); }
+  assertCanResubmit(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) { return approval.assertCanResubmit(ctx, entryId, data); }
+  assertCanEditApproved(entryId: string, data: approval.PmEntryChange) { return approval.assertCanEditApproved(entryId, data); }
+  assertCanModifyReview(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) { return approval.assertCanModifyReview(ctx, entryId, data); }
   assertCanUpdateAhuFilterSetMode(ahuId: string) { return ahuConfig.assertCanUpdateAhuFilterSetMode(ahuId); }
   assertCanStartExecution(data: any) { return executions.assertCanStartExecution(data); }
 
@@ -65,8 +68,8 @@ export class PmScheduleService {
     return crud.update(ctx, id, data);
   }
 
-  delete(ctx: RequestContext, id: string) {
-    return crud.remove(ctx, id);
+  delete(ctx: RequestContext, id: string, reason: unknown) {
+    return crud.remove(ctx, id, reason);
   }
 
   getHistory(ctx: RequestContext, entityId: string) {
@@ -89,8 +92,8 @@ export class PmScheduleService {
   }
 
   // ─── CSV / XLSX bulk import ───────────────────────────────
-  importSchedules(ctx: RequestContext, rows: Array<Record<string, any>>, lineNumbers?: number[]) {
-    return importer.importSchedules(ctx, rows, lineNumbers);
+  importSchedules(ctx: RequestContext, rows: Array<Record<string, any>>, lineNumbers: number[] | undefined, reason: unknown) {
+    return importer.importSchedules(ctx, rows, lineNumbers, reason);
   }
 
   getTemplateCsv(): string {
@@ -115,7 +118,7 @@ export class PmScheduleService {
     return approval.reviewEntries(ctx, entryIds, action, remarks);
   }
 
-  modifyReviewEntry(ctx: RequestContext, entryId: string, data: { plannedDate: string; toleranceDays?: number }) {
+  modifyReviewEntry(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) {
     return approval.modifyReviewEntry(ctx, entryId, data);
   }
 
@@ -127,11 +130,11 @@ export class PmScheduleService {
     return approval.rejectEntries(ctx, entryIds, remarks);
   }
 
-  resubmitEntry(ctx: RequestContext, entryId: string, data: { plannedDate: string; toleranceDays?: number }) {
+  resubmitEntry(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) {
     return approval.resubmitEntry(ctx, entryId, data);
   }
 
-  editApprovedEntry(ctx: RequestContext, entryId: string, data: { plannedDate: string; toleranceDays?: number }) {
+  editApprovedEntry(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) {
     return approval.editApprovedEntry(ctx, entryId, data);
   }
 

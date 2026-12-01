@@ -22,8 +22,8 @@ import type { Prisma } from '@prisma/client';
 import type { RequestContext } from '../../../types/context.js';
 import { prisma } from '../../../lib/prisma.js';
 import { auditLog } from '../../../lib/audit.js';
-import { stripHtml } from '../../../lib/sanitize.js';
 import { AppError } from '../../../lib/errors.js';
+import { stageRemarkFor } from '../stage-remarks.js';
 import { findExistingByClientOpId, findExistingByClientOpIdInLatestCycle, withClientOpId } from '../../../lib/idempotency.js';
 import { validateOfflinePerformedAt, assertOfflineReplayPayload, latestEventAt } from '../../../lib/offline-time-window.js';
 import { loadLocalContext, throwIfFailed } from '../local-context.js';
@@ -86,6 +86,12 @@ export interface AdvancePlan {
    * list; the leave gate reads INTERLOCK_ENTRY from the entry event.
    */
   superAdminExemptGates: SuperAdminExemptGate[];
+  /**
+   * The operator's stage remark as stored (sanitised, trimmed). Null only on an
+   * offline replay that carried none. Written VERBATIM to the STATE_TRANSITION
+   * audit row's `reason` column (2026-12-01) — never the generated dryer text.
+   */
+  remarks: string | null;
 }
 
 export type AdvancePrep =
@@ -124,18 +130,18 @@ export async function prepareAdvance(
   // Dry In multi-select (2026-09-04): optional per-instrument provenance, validated to the three known values.
   const readingSources: Record<string, string> = data.readingSources && typeof data.readingSources === 'object' ? data.readingSources : {};
   const READING_SOURCES = new Set(['MANUAL', 'AUTO', 'AUTO_OVERRIDDEN']);
-  // Use the canonical `stripHtml` (sanitize-html under the hood) instead of
-  // hand-rolled `<` / `>` escapes. The hand-rolled version missed entity-
-  // encoded payloads, `javascript:` URIs, and event handlers. Other modules
-  // (admin-requests, auth, assets) already use this helper — bringing
-  // cycle-write into the same input-sanitization contract.
-  const remarks = typeof data.remarks === "string" ? stripHtml(data.remarks) : data.remarks;
   const clientOpId: string | null = data.clientOpId ?? null;
   // A request presenting the replay grant must look like a replay (2026-09-25).
   assertOfflineReplayPayload(ctx.isOfflineReplay === true, data);
   // Gates skipped because this is a replay — recorded, never silent.
   const replayExemptGates: string[] = [];
   if (ctx.isOfflineReplay) replayExemptGates.push('REAUTH');
+  // The stage remark is mandatory (D1, 2026-12-01; stage-remarks.ts): 400
+  // REMARKS_REQUIRED online, before anything is read or written; a replay
+  // without one is applied and records REMARKS in replayExemptGates. The
+  // stored text is sanitised with the canonical `stripHtml` (sanitize-html),
+  // the same input contract as admin-requests, auth and assets.
+  const remarks = stageRemarkFor(data.remarks, ctx.isOfflineReplay === true, replayExemptGates);
   // Gates a Super Admin's own online work skipped — recorded the same way.
   const superAdminExemptGates: SuperAdminExemptGate[] = [];
 
@@ -536,6 +542,9 @@ export async function prepareAdvance(
     cleaningAreaId: cleaningAreaId ?? null,
     equipmentId: equipmentId ?? null,
     attributes: eventAttributes,
+    // Online the operator's remark is always present (stageRemarkFor above).
+    // The generated dryer sentence remains ONLY for an offline replay that
+    // carried no remark, so the event still says what happened.
     remarks: dryerAction === 'SET_DURATION'
       ? (remarks ?? `Dryer started for ${dryerDurationMinutes} minute(s)`)
       : (remarks ?? null),
@@ -567,6 +576,7 @@ export async function prepareAdvance(
       completesCycle,
       replayExemptGates,
       superAdminExemptGates,
+      remarks,
     },
   };
 }
@@ -675,6 +685,9 @@ export async function executeAdvanceTx(tx: TxClient, plan: AdvancePlan): Promise
       ...(plan.replayExemptGates?.length ? { offlineReplay: true, replayExemptGates: plan.replayExemptGates } : {}),
       ...superAdminExemptionFields(plan.superAdminExemptGates ?? []),
     },
+    // The operator's stage remark (2026-12-01): until now a stage transition's
+    // audit row recorded no remark at all.
+    ...(plan.remarks ? { reason: plan.remarks } : {}),
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   }, tx);
 

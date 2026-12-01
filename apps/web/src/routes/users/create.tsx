@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { createUserSchema, type CreateUserInput, type PasswordPolicyConfig, type RoleData } from '@digilog/shared';
+import { createUserSchema, isDepartmentValid, DEPARTMENT_MAX, type CreateUserInput, type PasswordPolicyConfig, type RoleData } from '@digilog/shared';
 import { useAuth } from '@/hooks/use-auth';
 import { useReauth } from '@/hooks/use-reauth';
 import { useToast } from '@/hooks/use-toast';
@@ -40,10 +40,13 @@ export function CreateUserPage() {
   );
   const creatableRoles = creatableRolesData || [];
 
-  const { register, handleSubmit, setValue, formState: { errors, isSubmitting } } = useForm<CreateUserInput>({
+  const { register, handleSubmit, setValue, watch, formState: { errors, isSubmitting } } = useForm<CreateUserInput>({
     resolver: zodResolver(createUserSchema),
-    defaultValues: { status: 'ENABLED' },
+    defaultValues: { status: 'ENABLED', department: '' },
   });
+  // Department is mandatory (operator 2026-12-01): Create stays disabled until it
+  // holds 1-50 characters after trimming — the same rule the API applies.
+  const departmentOk = isDepartmentValid(watch('department'));
 
   // Generate password on mount and when policy changes
   useEffect(() => {
@@ -210,13 +213,25 @@ export function CreateUserPage() {
                 )}
               </div>
               <div className="space-y-2">
-                <label htmlFor="create-department" className="text-sm font-semibold text-slate-700">{userLabels.department}</label>
+                <label htmlFor="create-department" className="text-sm font-semibold text-slate-700">
+                  {userLabels.department} <span className="text-red-500">*</span>
+                </label>
                 <Input
                   id="create-department"
                   {...register('department')}
-                  placeholder={`Enter ${userLabels.department.toLowerCase()} (optional)`}
+                  aria-required="true"
+                  maxLength={DEPARTMENT_MAX}
+                  placeholder={`Enter ${userLabels.department.toLowerCase()}`}
                   className="h-12"
                 />
+                {errors.department && (
+                  <p className="text-sm text-red-500 flex items-center gap-1">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    {errors.department.message}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -342,7 +357,7 @@ export function CreateUserPage() {
                 Cancel
               </Button>
             </Link>
-            <Button type="submit" disabled={isSubmitting}>
+            <Button type="submit" disabled={isSubmitting || !departmentOk} title={departmentOk ? undefined : `${userLabels.department} is required`}>
               {isSubmitting ? 'Creating...' : 'Create User'}
             </Button>
           </div>

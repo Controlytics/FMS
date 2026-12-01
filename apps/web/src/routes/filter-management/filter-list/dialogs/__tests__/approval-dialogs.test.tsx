@@ -130,6 +130,10 @@ describe('FilterApprovalDialog — decisions', () => {
     expect(screen.getByLabelText(/^Remarks/)).toBeRequired();
     fireEvent.change(screen.getByPlaceholderText('Anything the approver should know'), { target: { value: '   ' } });
     expect(complete).toBeDisabled();
+    // THE remarks rule (2026-12-01): the API refuses fewer than 3 characters once trimmed.
+    fireEvent.change(screen.getByPlaceholderText('Anything the approver should know'), { target: { value: ' ok ' } });
+    expect(complete).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Anything the approver should know'), { target: { value: '  Checked against drawing  ' } });
     fireEvent.click(complete);
     expect(onComplete).toHaveBeenCalledWith('Checked against drawing');
@@ -145,6 +149,8 @@ describe('FilterApprovalDialog — decisions', () => {
     expect(confirm).toBeDisabled();
     const reason = screen.getByPlaceholderText(/Why this filter is being rejected/);
     fireEvent.change(reason, { target: { value: '   ' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(reason, { target: { value: 'no' } });
     expect(confirm).toBeDisabled();
     // Back leaves reject mode without closing the dialog
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
@@ -244,9 +250,12 @@ describe('FilterBulkApprovalDialog', () => {
     expect(screen.getByRole('checkbox', { name: 'Select FLT-004' })).toBeChecked();
     expect(screen.getByText(/waiting for review/)).toHaveTextContent('· 2 selected');
     expect(screen.getByRole('checkbox', { name: 'Select all' })).not.toBeChecked();
+    // THE remarks rule (2026-12-01): 2 characters are not remarks; 3 once trimmed are.
     fireEvent.change(screen.getByPlaceholderText('Anything the approver should know'), { target: { value: ' ok ' } });
+    expect(screen.getByRole('button', { name: 'Complete Review (2)' })).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText('Anything the approver should know'), { target: { value: ' sizes ok ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Complete Review (2)' }));
-    expect(onComplete).toHaveBeenCalledWith(['f2', 'f4'], 'ok');
+    expect(onComplete).toHaveBeenCalledWith(['f2', 'f4'], 'sizes ok');
   });
 
   it('Select all clears then restores the whole list; with nothing ticked the actions are disabled', async () => {
@@ -260,6 +269,8 @@ describe('FilterBulkApprovalDialog', () => {
     fireEvent.click(all);
     expect(screen.getByRole('button', { name: 'Complete Review (4)' })).toBeDisabled(); // no remarks yet
     fireEvent.change(screen.getByPlaceholderText('Anything the approver should know'), { target: { value: 'ok' } });
+    expect(screen.getByRole('button', { name: 'Complete Review (4)' })).toBeDisabled(); // 2 characters (2026-12-01)
+    fireEvent.change(screen.getByPlaceholderText('Anything the approver should know'), { target: { value: 'all ok' } });
     expect(screen.getByRole('button', { name: 'Complete Review (4)' })).toBeEnabled();
   });
 

@@ -491,7 +491,7 @@ describe('overdue deviations', () => {
     expect(ro.statusCode).toBe(403);
     expect(ro.json().requiredPermission).toBe('PM_EXECUTE');
     // No action-reauth row is configured — the gate is intrinsic.
-    const noPw = await call('POST', `/deviations/${dev!.id}/acknowledge`, 'exe');
+    const noPw = await call('POST', `/deviations/${dev!.id}/acknowledge`, 'exe', { reason: 'shutdown overran' });
     expect(noPw.statusCode).toBe(401);
     expect(noPw.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'ACKNOWLEDGE_PM_OVERDUE' });
     const missing = await call('POST', `/deviations/${randomUUID()}/acknowledge`, 'exe', undefined, fx.password);
@@ -501,7 +501,7 @@ describe('overdue deviations', () => {
 
   it('acknowledging records who confirmed, with the password verified, and audits it as a signature', async () => {
     const dev = await myDeviation('ODUE');
-    const res = await call('POST', `/deviations/${dev!.id}/acknowledge`, 'exe', undefined, fx.password);
+    const res = await call('POST', `/deviations/${dev!.id}/acknowledge`, 'exe', { reason: 'shutdown overran' }, fx.password);
     expect(res.statusCode).toBe(200);
     expect(await myDeviation('ODUE')).toMatchObject({
       status: 'ACKNOWLEDGED', acknowledgedBy: u.exe.id, acknowledgedByName: u.exe.username,
@@ -560,7 +560,7 @@ describe('overdue deviations', () => {
 
   it('a closed deviation cannot be acknowledged', async () => {
     const dev = await myDeviation('ODUE');
-    const res = await call('POST', `/deviations/${dev!.id}/acknowledge`, 'exe', undefined, fx.password);
+    const res = await call('POST', `/deviations/${dev!.id}/acknowledge`, 'exe', { reason: 'shutdown overran' }, fx.password);
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ error: 'CONFLICT' });
   });

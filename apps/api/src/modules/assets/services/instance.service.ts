@@ -23,6 +23,8 @@ import { mintFilterQnns, filterSubmissionNote } from '../filter-qnn.js';
 import { resolveManualCycleReason, breakActiveCycleTx, startManualCycleTx } from '../../filter-operations/manual-cycle.js';
 import { filterInstanceWhere } from '../../filter-operations/filter-resolver.js';
 import { validateAndBuildFilterAttributes, FILTER_ATTRIBUTE_FIELDS, type FilterFieldInput } from './filter-fields.service.js';
+import { requireRemark } from '../../../lib/remarks.js';
+import { requireMasterDataReason, withSystemSentence } from '../master-data-reason.js';
 // uns / device-credential / connectivity provisioning removed with data-ingestion removal.
 
 async function validateParent(parentId: string, childTemplateId: string, childId?: string) {
@@ -297,13 +299,20 @@ export const instanceService = {
     return instance;
   },
 
-  async update(id: string, data: Record<string, any>, ctx: RequestContext) {
+  /**
+   * update()'s record-level refusals (blank status / name, unknown record, a
+   * filter's lifecycle-owned status, a retired / deactivated filter), no write.
+   * D03-09 / F-42 (2026-12-01): PUT /instances/:id runs it BEFORE the re-auth
+   * gate — these used to be refused only after the signature; update() runs it
+   * again. Returns the normalised data with the record and its template.
+   */
+  async assertCanUpdate(id: string, rawData: Record<string, any>) {
     // D4 / D9 (2026-10-21): the lifecycle guard and the duplicate-name check
     // compare TRIMMED values, so the row must store trimmed values too —
     // `{status: " Active "}` on a filter passed the guard, stored " Active ",
     // and from then on the correct "Active" was refused as a status edit.
     // Same rule as PATCH /status (changeStatus): trimmed, never blank.
-    data = { ...data };
+    const data = { ...rawData };
     if (data.status !== undefined) data.status = normalizeStatus(data.status);
     if (data.name !== undefined) data.name = normalizeName(data.name);
 
@@ -320,6 +329,15 @@ export const instanceService = {
         'FILTER_INACTIVE',
       );
     }
+    return { data, existing, template, isFilterKind };
+  },
+
+  async update(id: string, rawData: Record<string, any>, ctx: RequestContext, opts: { reason: unknown }) {
+    // 2026-12-01 (D2): an edit to master data says why — at least 5 characters
+    // once trimmed. The route refused a short one before the signature; this is
+    // the same rule for any other caller. The typed text heads every audit row.
+    const why = requireMasterDataReason(opts.reason);
+    const { data, existing, template, isFilterKind } = await instanceService.assertCanUpdate(id, rawData);
 
     if (data.attributes) {
       if (template) {
@@ -456,7 +474,7 @@ export const instanceService = {
           targetType: 'asset_relationship', targetId: id,
           beforeValue: { sourceAssetId: existing.parentId, targetAssetId: id, relationshipType: 'CONTAINS', sourceName: oldParent?.name || existing.parentId, sourceKind: oldParent?.template?.templateKind, name: existing.name, targetKind: selfKind },
           afterValue: { deleted: true },
-          reason: `Parent changed: "${existing.name}" removed from under "${oldParent?.name || existing.parentId}"`,
+          reason: withSystemSentence(why, `Parent changed: "${existing.name}" removed from under "${oldParent?.name || existing.parentId}"`),
           signatureMeaning: `"${existing.name}" removed from under parent "${oldParent?.name || existing.parentId}"`,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         });
@@ -469,7 +487,7 @@ export const instanceService = {
           action: 'ASSET_RELATIONSHIP_CREATED',
           targetType: 'asset_relationship', targetId: newContains.id,
           afterValue: { sourceName: newParent?.name || data.parentId, sourceKind: newParent?.template?.templateKind, name: instance.name, targetKind: selfKind, relationshipType: 'CONTAINS', relationship: newContains, inverse: newContainedIn },
-          reason: `Parent changed: "${instance.name}" now placed under "${newParent?.name || data.parentId}"`,
+          reason: withSystemSentence(why, `Parent changed: "${instance.name}" now placed under "${newParent?.name || data.parentId}"`),
           signatureMeaning: `"${instance.name}" now placed under parent "${newParent?.name || data.parentId}"`,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         });
@@ -483,7 +501,7 @@ export const instanceService = {
       action: 'ASSET_UPDATED',
       targetType: 'asset_instance', targetId: id,
       beforeValue, afterValue: { ...instance, templateKind: selfKind },
-      reason: instanceChanges.length > 0 ? instanceChanges.join('; ') : `${selfKind ?? 'Record'} updated`,
+      reason: withSystemSentence(why, instanceChanges.length > 0 ? instanceChanges.join('; ') : `${selfKind ?? 'Record'} updated`),
       signatureMeaning: `${selfKind ?? 'Record'} "${instance.name}" updated: ${instanceChanges.length > 0 ? instanceChanges.join(', ') : 'updated'}`,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
@@ -506,7 +524,10 @@ export const instanceService = {
     return { status, existing, existingKind };
   },
 
-  async changeStatus(id: string, rawStatus: string, ctx: RequestContext, remarks?: string) {
+  async changeStatus(id: string, rawStatus: string, ctx: RequestContext, remarks: unknown) {
+    // Remarks are mandatory (2026-12-01; were optional): at least 3 characters
+    // once trimmed. The route checked them before the signature; same rule here.
+    const why = requireRemark(remarks, { label: 'Remarks' });
     const { status, existing, existingKind } = await instanceService.assertCanChangeStatus(id, rawStatus);
 
     const instance = await instanceRepository.update(id, {
@@ -521,8 +542,9 @@ export const instanceService = {
       action: 'ASSET_STATUS_CHANGED',
       targetType: 'asset_instance', targetId: id,
       beforeValue: { status: existing.status },
-      afterValue: { status: instance.status, templateKind: kind },
-      reason: `Status: "${existing.status}" → "${instance.status}"${remarks ? ` — ${remarks}` : ''}`,
+      afterValue: { status: instance.status, templateKind: kind, remarks: why },
+      // The typed text first, then what changed (2026-12-01; was the reverse).
+      reason: withSystemSentence(why, `Status: "${existing.status}" → "${instance.status}"`),
       signatureMeaning: `${kind ?? 'Record'} "${instance.name}" status changed from "${existing.status}" to "${instance.status}"`,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
@@ -589,9 +611,13 @@ export const instanceService = {
     id: string,
     lifecycleState: string,
     ctx: RequestContext,
-    remarks: string,
+    rawRemarks: unknown,
     cycleOpts: { cleaningReasonKey?: string | null; cleaningJustification?: string | null } = {},
   ) {
+    // THE remarks rule (2026-12-01): at least 3 characters once trimmed — a lone
+    // space used to pass (schema minLength 1). The TRIMMED text is what is stored
+    // on the events and written to the audit row (it audited the raw body).
+    const remarks = requireRemark(rawRemarks, { label: 'Remarks' });
     const { existing, beforeState, newState, stageRules, willStartCycle, resolvedReason } =
       await instanceService.assertCanChangeLifecycleState(id, lifecycleState, cycleOpts);
 
@@ -675,7 +701,7 @@ export const instanceService = {
           const completeEvent = {
             filterId: id, cycleId: activeCycle.id, eventType: 'CYCLE_COMPLETED' as const,
             performedBy: ctx.userSub,
-            attributes: { sequenceNumber: activeCycle.sequenceNumber, manualForceComplete: true, remarks: remarks?.trim() ?? '' },
+            attributes: { sequenceNumber: activeCycle.sequenceNumber, manualForceComplete: true, remarks },
           };
           await tx.filterEvent.create({
             data: { ...completeEvent, performedAt: changedAt, checksum: computeChecksum(completeEvent), ipAddress: ctx.ipAddress, telemetrySnapshot: {} },
@@ -698,13 +724,13 @@ export const instanceService = {
         filterId: id, cycleId: eventCycleId, eventType: 'STATE_TRANSITION' as const,
         fromState: beforeState, toState: newState,
         performedBy: ctx.userSub,
-        attributes: { manual: true, source: 'MANUAL', remarks: remarks?.trim() ?? '' },
+        attributes: { manual: true, source: 'MANUAL', remarks },
       };
       await tx.filterEvent.create({
         data: {
           ...manualEvent,
           performedAt: changedAt,
-          remarks: remarks?.trim() || null,
+          remarks,
           checksum: computeChecksum(manualEvent),
           ipAddress: ctx.ipAddress,
           telemetrySnapshot: {},
@@ -726,8 +752,13 @@ export const instanceService = {
           ...(forceCompletedCycle ? { cycleForceCompleted: true } : {}),
           ...(restartedCycle ? { cycleBrokenAndRestarted: true } : {}),
           ...(resolvedReason ? { newCycleReason: resolvedReason.key } : {}),
+          // 2026-12-01: the justification the new cycle was started with (only a
+          // reason configured to need one carries it — resolveManualCycleReason).
+          ...(resolvedReason?.justification ? { cleaningJustification: resolvedReason.justification } : {}),
+          remarks,
         },
-        reason: `Lifecycle state: "${beforeState ?? 'None'}" → "${newState}"${forceCompletedCycle ? ' (active cleaning cycle force-completed)' : ''}${restartedCycle ? ' (active cleaning cycle interrupted/broken; new cycle started)' : resolvedReason ? ' (new cleaning cycle started)' : ''} — ${remarks}`,
+        // The typed text first, then what changed (2026-12-01; was the reverse).
+        reason: withSystemSentence(remarks, `Lifecycle state: "${beforeState ?? 'None'}" → "${newState}"${forceCompletedCycle ? ' (active cleaning cycle force-completed)' : ''}${restartedCycle ? ' (active cleaning cycle interrupted/broken; new cycle started)' : resolvedReason ? ' (new cleaning cycle started)' : ''}`),
         signatureMeaning: `Filter "${(existing as any)?.name}" lifecycle state manually changed from "${beforeState ?? 'None'}" to "${newState}"${forceCompletedCycle ? ' and its active cleaning cycle was force-completed' : ''}${restartedCycle ? ' — its in-progress cleaning cycle was interrupted (broken) and a new cycle was started' : resolvedReason ? ' — a new cleaning cycle was started' : ''}`,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
@@ -737,14 +768,15 @@ export const instanceService = {
     return instance;
   },
 
-  async delete(id: string, ctx: RequestContext) {
+  /**
+   * delete()'s refusals (unknown record, a cleaning cycle still in progress
+   * anywhere in the cascade), no write. D03-09 / F-42 (2026-12-01): the route
+   * runs it BEFORE the always-on delete signature — it used to sign first;
+   * delete() runs it again.
+   */
+  async assertCanDelete(id: string) {
     const existing = await instanceRepository.findByIdSimple(id);
     if (!existing) throw new NotFoundError('Entity instance not found');
-
-    // Kind (Block / Area / AHU / Filter) for audit readability.
-    const delKind = existing.templateId
-      ? ((await templateRepository.findById(existing.templateId)) as any)?.templateKind
-      : undefined;
 
     const descendantIds = await collectDescendantIds(id);
     const allIds = [id, ...descendantIds];
@@ -777,6 +809,19 @@ export const instanceService = {
         { cycles: inProgress.map((c) => ({ filterName: cascadeNames.get(c.filterId) ?? null, cycleCode: c.cycleCode })) },
       );
     }
+    return { existing, descendantIds, allIds, cascadeNames };
+  },
+
+  async delete(id: string, ctx: RequestContext, opts: { reason: unknown }) {
+    // 2026-12-01 (D2): a delete says why — at least 5 characters once trimmed.
+    // The typed text is the ASSET_DELETED row's reason and heads each cascade row.
+    const why = requireMasterDataReason(opts.reason);
+    const { existing, descendantIds, allIds, cascadeNames } = await instanceService.assertCanDelete(id);
+
+    // Kind (Block / Area / AHU / Filter) for audit readability.
+    const delKind = existing.templateId
+      ? ((await templateRepository.findById(existing.templateId)) as any)?.templateKind
+      : undefined;
 
     // All deletes in one atomic transaction
     await prisma.$transaction(async (tx) => {
@@ -808,7 +853,7 @@ export const instanceService = {
             filterName: cascadeNames.get(ident.assetId) ?? null,
           },
           afterValue: { deleted: true },
-          reason: `Cascade: ${delKind ?? 'record'} "${existing.name}" deleted`,
+          reason: withSystemSentence(why, `Cascade: ${delKind ?? 'record'} "${existing.name}" deleted`),
           signatureMeaning: `Identifier "${ident.identifierValue}" removed from "${cascadeNames.get(ident.assetId) ?? ident.assetId}" by cascade delete`,
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         }, tx);
@@ -839,6 +884,7 @@ export const instanceService = {
           isActive: false, cascadeDeactivated: descendantIds.length, templateKind: delKind,
           ...(groups.count > 0 ? { equipmentGroupsDeactivated: groups.count } : {}),
         },
+        reason: why,
         signatureMeaning: `${delKind ?? 'Record'} "${existing.name}" and ${descendantIds.length} under it deactivated`,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);

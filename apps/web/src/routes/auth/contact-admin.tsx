@@ -3,6 +3,12 @@ import { AuthShell, AuthError, AuthSuccess } from '@/components/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { apiUrl } from '@/lib/url-utils';
+import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { isDepartmentValid, DEPARTMENT_MAX } from '@digilog/shared';
+
+/** The request's reason: >= 3 characters after trimming, at most 500 - the rule
+ *  POST /api/admin-requests applies (operator 2026-12-01). */
+const REASON_MAX = 500;
 
 const REQUEST_TYPES = [
   { value: 'CREATE_USER', label: 'Create User Account' },
@@ -104,7 +110,7 @@ export function ContactAdminPage() {
   const buildRequestData = () => {
     switch (requestType) {
       case 'CREATE_USER':
-        return { username: newUserId.trim(), fullName, department, email, requestedRole };
+        return { username: newUserId.trim(), fullName, department: department.trim(), email, requestedRole };
       case 'MODIFY_USER':
         return { username: lookupUser?.username ?? username, modifyField: 'role', newValue: newRole };
       case 'UNLOCK':
@@ -139,6 +145,9 @@ export function ContactAdminPage() {
       if (!newUserId.trim()) missing.push('User ID');
       else if (newUserId.trim().length < 6) missing.push('User ID (min 6 characters)');
       if (!fullName.trim()) missing.push('Full name');
+      // Department is mandatory for every account (operator 2026-12-01); the API
+      // refuses a new-account request without one (400 DEPARTMENT_REQUIRED).
+      if (!isDepartmentValid(department)) missing.push('Department');
       if (!requestedRole) missing.push('Role');
     }
     if (requestType === 'MODIFY_USER') {
@@ -152,7 +161,7 @@ export function ContactAdminPage() {
     if (requestType === 'FORGOT_PASSWORD') {
       if (!lookupUser) missing.push('Employee ID of the account (use Find)');
     }
-    if (requestType && !remarks.trim()) missing.push('Reason');
+    if (requestType && !isRemarkValid(remarks, 'remark', REASON_MAX)) missing.push('Reason');
     return missing;
   };
 
@@ -260,8 +269,9 @@ export function ContactAdminPage() {
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label htmlFor="ca-dept" className={label}>Department</label>
-                <Input id="ca-dept" value={department} onChange={e => setDepartment(e.target.value)} placeholder="Engineering" className="h-11" />
+                <label htmlFor="ca-dept" className={label}>Department {required}</label>
+                <Input id="ca-dept" value={department} onChange={e => setDepartment(e.target.value)} placeholder="Engineering"
+                  aria-required="true" maxLength={DEPARTMENT_MAX} className="h-11" />
               </div>
               <div>
                 <label htmlFor="ca-email" className={label}>Email <span className="font-normal text-slate-500">(optional)</span></label>
@@ -344,16 +354,24 @@ export function ContactAdminPage() {
         )}
 
         {requestType && (
-          <div>
-            <label htmlFor="ca-remarks" className={label}>Reason {required}</label>
-            <textarea id="ca-remarks" value={remarks} onChange={e => setRemarks(e.target.value)}
-              placeholder="Why is this needed?"
-              rows={3}
-              className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 hover:border-slate-400 focus:outline-none focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15" />
-          </div>
+          <RemarksField
+            value={remarks}
+            onChange={setRemarks}
+            label="Reason"
+            kind="remark"
+            max={REASON_MAX}
+            rows={3}
+            placeholder="Why is this needed?"
+            hint="Sent to the administrator and recorded in the audit trail."
+            testId="ca-remarks"
+            className="mt-0"
+          />
         )}
 
-        <Button onClick={handleSubmit} disabled={submitting} className="h-11 w-full">
+        {/* Once a request type is chosen the reason box is shown, and Send waits
+            for a reason of 3+ characters (no toast-only check). Before that, Send
+            lists what is still needed. */}
+        <Button onClick={handleSubmit} disabled={submitting || (!!requestType && !isRemarkValid(remarks, 'remark', REASON_MAX))} className="h-11 w-full">
           {submitting ? 'Sending…' : 'Send request'}
         </Button>
       </div>

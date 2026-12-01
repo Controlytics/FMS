@@ -90,11 +90,10 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     // P4-10 (2026-10-21): a permission change needs a reason - checked BEFORE the
-    // re-auth so a refused save does not leave a signature row for nothing. A
-    // Sidebar save counts: enabling a menu item GRANTS that page's primary
-    // permission (updateRoleConfig's sidebar <-> permission link).
-    const { permissions: permissionsIn, sidebarItems: sidebarIn } = req.body as { permissions?: Record<string, boolean>; sidebarItems?: string[] };
-    const reason = permissionsIn !== undefined || sidebarIn !== undefined ? requireChangeReason(req.body) : undefined;
+    // re-auth so a refused save does not leave a signature row for nothing.
+    // 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): EVERY save needs one — a
+    // home-widget-only save included, not only permission / sidebar saves.
+    const reason = requireChangeReason(req.body);
     const { ok } = await enforceReauthAlways('UPDATE_ROLE_CONFIG', req, reply);
     if (!ok) return;
 
@@ -169,7 +168,10 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
-    const reason = (req.body as { permissions?: unknown }).permissions !== undefined ? requireChangeReason(req.body) : undefined;
+    // 2026-12-01: every save of a user's overrides needs a reason (it was asked
+    // only when permissions changed) — a sidebar save and "Reset to role
+    // default" (an empty sidebar list) included. Checked before the signature.
+    const reason = requireChangeReason(req.body);
     // OD-01 (2026-10-22): per-user permission overrides are permission changes —
     // always signed, for every caller incl. SUPER_ADMIN.
     const { ok } = await enforceReauthAlways('UPDATE_USER_CONFIG', req, reply);

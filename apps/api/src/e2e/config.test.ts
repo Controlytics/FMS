@@ -599,6 +599,7 @@ describe('Config endpoints', () => {
         // Update
         // OD-01 (2026-10-22): per-user overrides always take the password.
         const putRes = await authPut(app, `/api/config/users/${userId}`, adminToken, {
+          reason: 'Config e2e test reason',
           sidebarItems: ['dashboard', 'audit'],
           homeWidgets: [],
         }, ADMIN_PASSWORD);
@@ -608,6 +609,7 @@ describe('Config endpoints', () => {
 
         // Restore original
         const restoreRes = await authPut(app, `/api/config/users/${userId}`, adminToken, {
+          reason: 'Config e2e test reason',
           sidebarItems: original.sidebarItems ?? [],
           homeWidgets: original.homeWidgets ?? [],
         }, ADMIN_PASSWORD);

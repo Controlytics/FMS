@@ -22,6 +22,7 @@ import { useFilterOperationsOfflineCache } from './hooks/use-filter-operations-o
 import { useRecentSubmissions } from './hooks/use-recent-submissions';
 import { CLEANING_STAGES_OPS } from '../../lib/filter-constants';
 import { ErrorPopup } from '../../components/ui/error-popup';
+import { isRemarkValid } from '../../components/ui/remarks-field';
 import { useOffline } from '../../hooks/use-offline';
 import { onSyncEvent } from '../../lib/sync-engine';
 import type { FilterInstance, PaginatedResponse } from '../../types/filter';
@@ -335,7 +336,14 @@ export function FilterOperationsPage() {
   // 2026-06-09: block-change approval replaced by an operator self-confirm. Filters
   // the operator confirmed for cross-block cleaning (start payload sends
   // acknowledgeBlockChange=true so the backend lets the cycle start in that block).
-  const ackedBlockFiltersRef = useRef<Set<string>>(new Set());
+  // 2026-12-01: with the reason the operator typed for it (every reason is
+  // mandatory); it rides on the start as blockChangeReason and is audited.
+  const ackedBlockFiltersRef = useRef<Map<string, string>>(new Map());
+  /** The start payload's block-change acknowledgement for this filter. */
+  const blockAckFields = (filterId: string): { acknowledgeBlockChange: boolean; blockChangeReason?: string } => {
+    const reason = ackedBlockFiltersRef.current.get(filterId);
+    return reason !== undefined ? { acknowledgeBlockChange: true, blockChangeReason: reason } : { acknowledgeBlockChange: false };
+  };
   // 2026-06-09: cross-block mode is configurable (config block-change-approval.mode):
   // CONFIRM = operator self-confirm; APPROVAL = submit a request an approver approves.
   // Reads the authenticated-only /current mirror — the SUPER_ADMIN-gated
@@ -655,7 +663,9 @@ export function FilterOperationsPage() {
         const { executed } = await executeOrQueue('advance', item.filterId, item.filterName, {
           targetState: overrideTargetState ?? activeStage.key,
           cleaningAreaId: blockId,
-          remarks: remarks || `${stageLabel} - Batch - ${item.filterName}`,
+          // The remark typed for this submit (mandatory, 2026-12-01) — never a
+          // generated text; the scan screen's field may already be cleared.
+          remarks: batchRemarksRef.current,
           // Operator's A/B/All pick from the AHU pre-flight above. Only set when
           // this advance completes the cycle; scopes the server INTERLOCK gate to
           // the same roster the popup showed (mirrors submit-checklist).
@@ -749,8 +759,11 @@ export function FilterOperationsPage() {
     // Dry In multi-select (2026-09-04): only the ticked rows are submitted.
     const batchQueue = scanQueue.filter(q => selectedQueueIds.has(q.filterId));
     if (batchQueue.length === 0 || !activeStage || submitting) return;
+    // One remark per submit, applied to every filter (mandatory, 2026-12-01).
+    // The Submit button is disabled without it; this is the backstop.
+    if (!isRemarkValid(remarks)) { setError('Enter the remarks (at least 3 characters) before submitting.'); return; }
     setLoading(true); setSubmitting(true); setError('');
-    batchRemarksRef.current = remarks;
+    batchRemarksRef.current = remarks.trim();
     setCycleNotices(null);
     try {
       // Try to inspect first filter's state to decide which dialog to show.
@@ -1110,7 +1123,7 @@ export function FilterOperationsPage() {
           targetState: 'DRY_IN',
           dryerAction: 'SUBMIT_READINGS',
           cleaningAreaId: selectedBlock?.id,
-          ...(remarks ? { remarks } : {}),
+          remarks: batchRemarksRef.current,
         }, stateOf, (plain, opts) => advanceBatch(plain, { dryerAction: 'SUBMIT_READINGS' }, 'DRY_IN', opts));
         if (outcome !== 'stopped') {
           clearScanState();
@@ -1169,7 +1182,7 @@ export function FilterOperationsPage() {
       const { outcome, left } = await advanceIntoStage(batch, activeStage.key, {
         targetState: activeStage.key,
         cleaningAreaId: selectedBlock?.id,
-        ...(remarks ? { remarks } : {}),
+        remarks: batchRemarksRef.current,
       }, stateOf, (plain, opts) => advanceBatch(plain, {}, undefined, opts));
       // Nothing written (AHU pre-flight or signature declined): the queue stays for a retry.
       if (outcome !== 'stopped') {
@@ -1270,7 +1283,7 @@ export function FilterOperationsPage() {
         parkAfter = { carry: plan.carry, checklists: plan.checklists };
       }
     }
-    const parkedAdvance = { targetState: stage.key, cleaningAreaId: blockId, ...(typedRemarks ? { remarks: typedRemarks } : {}), ...startDryer };
+    const parkedAdvance = { targetState: stage.key, cleaningAreaId: blockId, remarks: typedRemarks, ...startDryer };
     // One dialog after the plain starts: a START checklist group waits for its
     // own submit when a final-stage checklist group already takes the dialog.
     if (askStart && parkAfter) {
@@ -1307,7 +1320,7 @@ export function FilterOperationsPage() {
         try {
           const startPayload = {
             ...startBody,
-            acknowledgeBlockChange: ackedBlockFiltersRef.current.has(item.filterId),
+            ...blockAckFields(item.filterId),
             // Carried forward once the operator has answered for this AHU, so
             // the remaining tags in the batch do not re-prompt.
             ...(pmSkipsForBatch.current.length > 0 ? { pmSkips: pmSkipsForBatch.current } : {}),
@@ -1391,7 +1404,7 @@ export function FilterOperationsPage() {
           const { executed } = await executeOrQueue('advance', item.filterId, item.filterName, {
             targetState: stage.key,
             cleaningAreaId: blockId,
-            remarks: typedRemarks || `${stage.label} - Batch - ${item.filterName}`,
+            remarks: typedRemarks,
             // See advanceBatch: scopes the server INTERLOCK gate to the roster
             // the AHU pre-flight showed. Absent when the pre-flight didn't run.
             ...(ahuSetChoiceRef.current ? { filterSet: ahuSetChoiceRef.current } : {}),
@@ -1502,7 +1515,8 @@ export function FilterOperationsPage() {
             cleaningAreaId: blockId,
             dryerAction: 'SET_DURATION',
             dryerDurationMinutes: minutes,
-            remarks: remarks || `Dryer started (${minutes} min) - Batch`,
+            // The operator's remark (mandatory, 2026-12-01), not a generated text.
+            remarks: batchRemarksRef.current,
           }, 'DRY_IN', sig.password);
           success++;
           newSubs.push({ stage: 'Dryer Started' + (executed ? '' : ' (queued)'), filter: item.filterName, block: blockName, time: formatTime(new Date()) });
@@ -1547,7 +1561,7 @@ export function FilterOperationsPage() {
         cleaningAreaId: blockId,
         dryerAction: 'SET_DURATION',
         dryerDurationMinutes: minutes,
-        remarks: remarks || `Dryer started (${minutes} min) - ${dryerDialog.filterName}`,
+        remarks: batchRemarksRef.current,
       }, 'DRY_IN', sig.password);
       recordSubmission({ stage: 'Dryer Started' + (executed ? '' : ' (queued)'), filter: dryerDialog.filterName, block: blockName, time: formatTime(new Date()) });
       refreshFilters();
@@ -1637,7 +1651,7 @@ export function FilterOperationsPage() {
             equipmentGroupId: groupId,
             instrumentReadings: readings,
             ...(isDryerReadings ? { dryerAction: 'SUBMIT_READINGS' } : {}),
-            remarks: typedRemarks || `${stage.label} - Batch - ${item.filterName}`,
+            remarks: typedRemarks,
           };
           const { executed } = await executeOrQueue('advance', item.filterId, item.filterName, advPayload, isDryerReadings ? 'DRY_IN' : stage.key, sig.password);
           success++;
@@ -1701,7 +1715,7 @@ export function FilterOperationsPage() {
       cleaningAreaId: blockId,
       equipmentGroupId: groupId,
       instrumentReadings: readings,
-      ...(typedRemarks ? { remarks: typedRemarks } : {}),
+      remarks: typedRemarks,
     }, await cachedStatesOf(batch), sendReadings);
     keepQueued(left);
     setEquipmentLoading(false);
@@ -1939,7 +1953,7 @@ export function FilterOperationsPage() {
       setEquipmentError('');
       return;
     }
-    const remarkBody = ctx.typedRemarks ? { remarks: ctx.typedRemarks } : {};
+    const remarkBody = { remarks: ctx.typedRemarks };
     const { left } = await advanceIntoStage(ready, ctx.stage.key, {
       targetState: ctx.stage.key,
       cleaningAreaId: ctx.blockId,
@@ -2030,7 +2044,7 @@ export function FilterOperationsPage() {
             const out = await core.startWithStartChecklist({
               filterId: item.filterId,
               filterName: item.filterName,
-              cyclePayload: { ...startCl.startBody, acknowledgeBlockChange: ackedBlockFiltersRef.current.has(item.filterId) },
+              cyclePayload: { ...startCl.startBody, ...blockAckFields(item.filterId) },
               checklistPayload: submitPayload,
               checklistProfileIds,
               cleaningAreaId: startCl.blockId ?? null,
@@ -2087,12 +2101,11 @@ export function FilterOperationsPage() {
           executeOrQueue('start-and-advance-with-checklist', item.filterId, item.filterName, {
             cyclePayload: {
               ...parked!.cyclePayload,
-              acknowledgeBlockChange: ackedBlockFiltersRef.current.has(item.filterId),
+              ...blockAckFields(item.filterId),
               ...(pmSkips.length > 0 ? { pmSkips } : {}),
             },
             advancePayload: {
               ...parked!.payload,
-              remarks: (parked!.payload.remarks as string | undefined) || `${parkedLabel} - Batch - ${item.filterName}`,
               ...submitPayload,
             },
           } as any, parked!.targetState, password);
@@ -2116,7 +2129,6 @@ export function FilterOperationsPage() {
               : parked
               ? await executeOrQueue('advance-with-checklist', item.filterId, item.filterName, {
                   ...parked.payload,
-                  remarks: (parked.payload.remarks as string | undefined) || `${parkedLabel} - Batch - ${item.filterName}`,
                   ...submitPayload,
                 }, parked.targetState, password)
               : await executeOrQueue('submit-checklist', item.filterId, item.filterName, submitPayload, undefined, password);
@@ -2213,6 +2225,8 @@ export function FilterOperationsPage() {
   // that filter sends acknowledgeBlockChange=true so the cycle starts in that block.
   const handleBlockChangeRequest = async () => {
     if (!blockChangeDialog || blockChangeSubmitting) return;
+    // The reason is mandatory in both modes (2026-12-01); the button is disabled without it.
+    if (!isRemarkValid(blockChangeReason, 'remark', 500)) return;
     if (blockChangeMode === 'APPROVAL') {
       // Submit a block-change request for an approver to approve.
       if (!online) { setPopupError('Block change requests need an internet connection. Connect and try again.'); return; }
@@ -2225,7 +2239,8 @@ export function FilterOperationsPage() {
         fromBlockName: blockChangeDialog.homeBlockName,
         toBlockId: blockChangeDialog.requestedBlockId,
         toBlockName: blockChangeDialog.requestedBlockName,
-        reason: blockChangeReason.trim() || undefined,
+        // Required (2026-12-01): the dialog's button stays disabled without it.
+        reason: blockChangeReason.trim(),
       };
       await reauth.execute('REQUEST_BLOCK_CHANGE', async (password?) => {
         if (password) await apiClient.postWithReauth('/api/block-change-requests', body, password);
@@ -2243,7 +2258,7 @@ export function FilterOperationsPage() {
       return;
     }
     // CONFIRM mode: operator self-confirm — mark acknowledged + re-submit.
-    ackedBlockFiltersRef.current.add(blockChangeDialog.filterId);
+    ackedBlockFiltersRef.current.set(blockChangeDialog.filterId, blockChangeReason.trim());
     core.dispatch({ type: 'close' });
     setBlockChangeReason('');
     setToast({ type: 'success', message: `Confirmed. Scan ${blockChangeDialog.filterName} again to clean it in this block.` });

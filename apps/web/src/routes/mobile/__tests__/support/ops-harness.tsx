@@ -168,7 +168,18 @@ export async function scanTag(epc: string) {
 export async function inQueue(name: string) {
   return screen.findByText((_, el) => el?.tagName === 'SPAN' && !!el.textContent?.startsWith(name) && el.className.includes('text-sm'));
 }
-export const submitButton = () => screen.getByRole('button', { name: /Submit/ });
+/** The remark typed before a submit when the box is empty (mandatory since 2026-12-01). */
+export const TABLET_REMARK = 'Tablet stage remark';
+/**
+ * The queue's Submit button — with the mandatory stage remark typed first when
+ * the box is empty, as an operator must (2026-12-01). A test that checks the
+ * remark itself types its own before calling this.
+ */
+export const submitButton = () => {
+  const box = screen.queryByTestId('tablet-stage-remarks') as HTMLTextAreaElement | null;
+  if (box && box.value === '') fireEvent.change(box, { target: { value: TABLET_REMARK } });
+  return screen.getByRole('button', { name: /Submit/ });
+};
 /** The acknowledgement modal used for every success / error on this page. */
 export async function message(text: string | RegExp) {
   return screen.findByText(text, { selector: 'p' });

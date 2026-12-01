@@ -16,19 +16,21 @@ afterAll(async () => { await app.close(); });
 
 describe('VAPT-5 — Prisma errors do not leak internals', () => {
   it('maps a post-sanitization column overflow to 400 VALUE_TOO_LONG, no source path', async () => {
-    // department column is VARCHAR(50); this is 39 chars raw (passes Zod max(50))
-    // but escapes to 51 chars, overflowing the column.
+    // full_name is VARCHAR(100); this is 90 chars raw (passes Zod max(100)) but
+    // `&` escapes to `&amp;` (210 chars), overflowing the column. (It used to be
+    // the department; since 2026-12-01 the department is mandatory and its length
+    // is checked after sanitising, a clean 400 DEPARTMENT_TOO_LONG before the DB.)
     const res = await app.inject({
       method: 'POST',
       url: '/api/users',
       headers: { authorization: `Bearer ${token}` },
       payload: {
         username: 'VAPTP5',
-        fullName: 'Bob',
+        fullName: '&'.repeat(30) + 'x'.repeat(60),
         role: 'TEST_READONLY',
         password: 'Pentest@12345',
         confirmPassword: 'Pentest@12345',
-        department: '<script>alert(document.cookie)</script>',
+        department: 'Security',
       },
     });
     expect(res.statusCode).toBe(400);

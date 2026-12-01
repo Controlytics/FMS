@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 
 // The panel signs its submit through the re-auth hook; nothing is submitted here.
 vi.mock('@/hooks/use-reauth', () => ({ useReauth: () => ({}) }));
@@ -38,12 +38,21 @@ function renderPanel(filters: Array<{ id: string; name: string }>) {
 }
 
 describe('DryingFiltersPanel — selection', () => {
-  it('one ready filter is ticked automatically and Submit is enabled', async () => {
+  it('one ready filter is ticked automatically; Submit is enabled once the (mandatory) remark is typed', async () => {
     renderPanel([{ id: 'f1', name: 'CWH/RDU/21-00' }]);
     // 5 s: the first test of a cold worker under a parallel run needs more than the 1 s default
     await waitFor(() => expect(screen.getByText('1 of 1 ready filter(s) selected')).toBeTruthy(), { timeout: 5000 });
-    expect((screen.getByRole('button', { name: /Submit/ }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByTitle('Select for submission') as HTMLInputElement).checked).toBe(true);
+    // 2026-12-01: the panel's remark is mandatory (>= 3 once trimmed).
+    const submit = screen.getByRole('button', { name: /Submit/ }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(submit.title).toBe('Enter the remarks first');
+    const box = screen.getByTestId('drying-remarks');
+    expect(box).toHaveAttribute('aria-required', 'true');
+    fireEvent.change(box, { target: { value: '   ab   ' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(box, { target: { value: 'Dryer at 62' } });
+    expect(submit.disabled).toBe(false);
   });
 
   it('two ready filters: nothing is pre-ticked, the operator chooses', async () => {

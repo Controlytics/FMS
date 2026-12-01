@@ -28,7 +28,7 @@ import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { getDatetimeConfig, formatDateWith } from '../../lib/format-datetime.js';
-import { checkPmEnabled, readPmSettings, assertLiveAhu, assertPmYear } from './pm-shared.js';
+import { checkPmEnabled, readPmSettings, assertLiveAhu, assertPmYear, requirePmReason } from './pm-shared.js';
 import { getPmWorkflowConfig, assertPmRole, generateQnn } from './pm-workflow.js';
 import { qnnDay, qnnNextStep } from './qnn-message.js';
 import { assertSeparation } from './pm-separation-guard.js';
@@ -44,6 +44,8 @@ export interface AddVisitInput {
   plannedDate: string;
   /** Defaults to the PM settings' defaultToleranceDays, as an upload row without one does. */
   toleranceDays?: number;
+  /** Why the visit is added (2026-12-01, D2): required, the audit row's `reason`. */
+  reason?: string;
 }
 
 /**
@@ -96,11 +98,12 @@ export async function assertCanAddVisit(ctx: RequestContext, data: AddVisitInput
   const dtCfg = await getDatetimeConfig();
   const shown = formatDateWith(dtCfg, plannedDate);
   await visitSlot(prisma, ahu, { year, plannedDate, toleranceDays, shown });
-  return { wf, ahu, plannedDate, year, month: m, toleranceDays, shown };
+  const reason = requirePmReason(data.reason);
+  return { wf, ahu, plannedDate, year, month: m, toleranceDays, shown, reason };
 }
 
 export async function addVisit(ctx: RequestContext, data: AddVisitInput) {
-  const { wf, ahu, plannedDate, year, month, toleranceDays, shown } = await assertCanAddVisit(ctx, data);
+  const { wf, ahu, plannedDate, year, month, toleranceDays, shown, reason } = await assertCanAddVisit(ctx, data);
   const windowStart = new Date(plannedDate.getTime() - toleranceDays * DAY_MS);
   const windowEnd = new Date(plannedDate.getTime() + toleranceDays * DAY_MS);
   const approvalFields = submissionApprovalFields(ctx, wf);
@@ -151,6 +154,7 @@ export async function addVisit(ctx: RequestContext, data: AddVisitInput) {
         approvalStatus: created.approvalStatus, scheduleCreated: !existing,
         ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []),
       },
+      reason,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     }, tx);
 

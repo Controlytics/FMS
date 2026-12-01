@@ -36,7 +36,9 @@ export function useBlockChangeApproval() {
     reauth.execute(
       reauthAction,
       async (password?: string) => {
-        const body = { comment: comment || undefined };
+        // Required (2026-12-01): the API refuses a blank comment before the
+        // signature, so it is always sent — trimmed, never dropped.
+        const body = { comment: (comment ?? '').trim() };
         if (password) {
           await api.postWithReauth(`/api/block-change-requests/${id}/${action}`, body, password);
         } else {

@@ -55,11 +55,28 @@ describe('Contact admin — validation', () => {
     page();
     setRequester('EMP-1');
     setType('CREATE_USER');
+    // Operator 2026-12-01: with a type chosen, Send waits for a reason of 3+
+    // characters (trimmed) - disabled, not a message after the click.
+    const sendBtn = screen.getByRole('button', { name: 'Send request' });
+    expect(sendBtn).toBeDisabled();
+    setReason('  ab  ');
+    expect(sendBtn).toBeDisabled();
+    expect(screen.getByText('1 more character required')).toBeInTheDocument();
+    setReason('New joiner');
+    expect(sendBtn).toBeEnabled();
     send();
-    expect(await screen.findByText('Still needed: User ID, Full name, Role, Reason.')).toBeInTheDocument();
+    // Department is mandatory for a new account (operator 2026-12-01).
+    expect(await screen.findByText('Still needed: User ID, Full name, Department, Role.')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/^User ID/), { target: { value: 'abc' } });
+    fireEvent.change(screen.getByLabelText(/^Department/), { target: { value: '    ' } });
     send();
-    expect(await screen.findByText('Still needed: User ID (min 6 characters), Full name, Role, Reason.')).toBeInTheDocument();
+    expect(await screen.findByText('Still needed: User ID (min 6 characters), Full name, Department, Role.')).toBeInTheDocument();
+    const dept = screen.getByLabelText(/^Department/);
+    expect(dept).toHaveAttribute('aria-required', 'true');
+    expect(dept).toHaveAttribute('maxLength', '50');
+    fireEvent.change(dept, { target: { value: 'Stores' } });
+    send();
+    expect(await screen.findByText('Still needed: User ID (min 6 characters), Full name, Role.')).toBeInTheDocument();
   });
 });
 
@@ -135,8 +152,10 @@ describe('Contact admin — MODIFY_USER (role change only)', () => {
     expect(screen.getByText('Account to change')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Find' })).toBeDisabled();
 
+    expect(screen.getByRole('button', { name: 'Send request' })).toBeDisabled();
+    setReason('Promoted');
     send();
-    expect(await screen.findByText('Still needed: Employee ID of the account (use Find), Reason.')).toBeInTheDocument();
+    expect(await screen.findByText('Still needed: Employee ID of the account (use Find).')).toBeInTheDocument();
 
     fireEvent.change(target(), { target: { value: ' asha01 ' } });
     const hold = holdRequests(/user-lookup/);
@@ -293,6 +312,7 @@ describe('Contact admin — submit failures', () => {
     await within(role).findByRole('option', { name: 'Operator' });
     fireEvent.change(screen.getByLabelText(/^User ID/), { target: { value: 'jdoe01' } });
     fireEvent.change(screen.getByLabelText(/^Full name/), { target: { value: 'Jane' } });
+    fireEvent.change(screen.getByLabelText(/^Department/), { target: { value: 'Production' } });
     fireEvent.change(role, { target: { value: 'OPERATOR' } });
     setReason('Need access');
   }

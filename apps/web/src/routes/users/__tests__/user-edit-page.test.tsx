@@ -58,6 +58,12 @@ let con: ConsoleCapture;
 beforeEach(() => { con = captureConsole(); });
 afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); con.restore(); vi.unstubAllGlobals(); });
 
+// Operator 2026-12-01: every user edit / password reset carries a reason (>= 5, trimmed).
+const EDIT_REASON = 'Moved to the QA team';
+const RESET_REASON = 'User forgot the password';
+const giveEditReason = (text = EDIT_REASON) => fireEvent.change(screen.getByTestId('user-edit-reason'), { target: { value: text } });
+const giveResetReason = (text = RESET_REASON) => fireEvent.change(screen.getByTestId('user-reset-password-reason'), { target: { value: text } });
+
 describe('Edit User — loaded page', () => {
   it('shows the user, read-only User ID, form values and account activity', async () => {
     const api = mockApi(routes());
@@ -111,6 +117,7 @@ describe('Edit User — loaded page', () => {
     expect((screen.getByRole('option', { name: 'Operator' }) as HTMLOptionElement).selected).toBe(true);
     // The first role in the list is a real choice, not what is already shown.
     fireEvent.change(role, { target: { value: 'ADMIN' } });
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(api.calls('PUT', '/api/users/u-1')).toHaveLength(1));
     expect(api.calls('PUT', '/api/users/u-1')[0].json).toMatchObject({ role: 'ADMIN' });
@@ -151,9 +158,18 @@ describe('Edit User — save', () => {
     fireEvent.change(byValue('jane@x.io'), { target: { value: 'jane.doe@x.io' } });
     fireEvent.change(byValue('QC'), { target: { value: 'QA Lab' } });
     fireEvent.change(screen.getByDisplayValue('Operator'), { target: { value: 'QA' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    // Save waits for a reason: none, blank or under 5 characters keeps it disabled.
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    expect(save).toBeDisabled();
+    giveEditReason('    ');
+    expect(save).toBeDisabled();
+    giveEditReason('abcd');
+    expect(save).toBeDisabled();
+    giveEditReason('  ' + EDIT_REASON + '  ');
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
     await waitFor(() => expect(api.calls('PUT', '/api/users/u-1')).toHaveLength(1));
-    expect(api.calls('PUT', '/api/users/u-1')[0].json).toEqual({ fullName: 'Jane Doe', email: 'jane.doe@x.io', department: 'QA Lab', role: 'QA' });
+    expect(api.calls('PUT', '/api/users/u-1')[0].json).toEqual({ fullName: 'Jane Doe', email: 'jane.doe@x.io', department: 'QA Lab', role: 'QA', reason: EDIT_REASON });
     expect(await screen.findByText('The user’s details were updated successfully.')).toBeInTheDocument();
     // React Router 7 runs navigate() in a transition, which commits AFTER the toast's
     // urgent update: on a busy CPU the toast can be on screen while /users is not yet.
@@ -161,12 +177,45 @@ describe('Edit User — save', () => {
   });
 
   it('an emailless user saves with email "" (schema accepts it)', async () => {
-    const api = mockApi(routes({ user: { email: null, department: null }, extra: [{ method: 'PUT', path: '/api/users/u-1', body: { ok: true } }] }));
+    const api = mockApi(routes({ user: { email: null }, extra: [{ method: 'PUT', path: '/api/users/u-1', body: { ok: true } }] }));
     open(api);
     await waitFor(() => expect(byValue('Jane Doe')).toBeInTheDocument());
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(api.calls('PUT', '/api/users/u-1')).toHaveLength(1));
-    expect(api.calls('PUT', '/api/users/u-1')[0].json).toMatchObject({ email: '', department: '' });
+    expect(api.calls('PUT', '/api/users/u-1')[0].json).toMatchObject({ email: '', department: 'QC' });
+  });
+
+  // Operator 2026-12-01: department is mandatory on every edit.
+  it('a user with NO department on record: Save stays disabled until one is entered, and the PUT carries it trimmed', async () => {
+    const api = mockApi(routes({ user: { department: null }, extra: [{ method: 'PUT', path: '/api/users/u-1', body: { ok: true } }] }));
+    open(api);
+    await waitFor(() => expect(byValue('Jane Doe')).toBeInTheDocument());
+    expect(screen.getByTestId('edit-department-missing')).toHaveTextContent('has no department on record');
+    giveEditReason();
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    expect(save).toBeDisabled();
+    const dept = document.getElementById('edit-department') as HTMLInputElement;
+    expect(dept).toHaveAttribute('aria-required', 'true');
+    fireEvent.change(dept, { target: { value: '    ' } });
+    expect(save).toBeDisabled();
+    fireEvent.change(dept, { target: { value: '  Stores  ' } });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(api.calls('PUT', '/api/users/u-1')).toHaveLength(1));
+    expect(api.calls('PUT', '/api/users/u-1')[0].json).toMatchObject({ department: 'Stores' });
+  });
+
+  it('blanking a department on record disables Save', async () => {
+    const api = mockApi(routes());
+    open(api);
+    await waitFor(() => expect(byValue('QC')).toBeEnabled());
+    giveEditReason();
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    expect(save).toBeEnabled();
+    fireEvent.change(byValue('QC'), { target: { value: '' } });
+    expect(save).toBeDisabled();
+    expect(api.calls('PUT', '/api/users/u-1')).toHaveLength(0);
   });
 
   it('client-side validation refuses a bad email and an empty name, sending nothing', async () => {
@@ -175,6 +224,7 @@ describe('Edit User — save', () => {
     await waitFor(() => expect(byValue('Jane Doe')).toBeInTheDocument());
     fireEvent.change(byValue('jane@x.io'), { target: { value: 'a@b' } });
     fireEvent.change(byValue('Jane Doe'), { target: { value: '' } });
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText('Invalid email address')).toBeInTheDocument();
     expect(screen.getByText(/at least 1 character/)).toBeInTheDocument();
@@ -185,6 +235,7 @@ describe('Edit User — save', () => {
     const api = mockApi(routes({ extra: [{ method: 'PUT', path: '/api/users/u-1', status: 409, body: { error: 'EMAIL_TAKEN', message: 'Email already in use' } }] }));
     open(api);
     await waitFor(() => expect(byValue('Jane Doe')).toBeInTheDocument());
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText('User update failed')).toBeInTheDocument();
     expect(screen.getAllByText('Email already in use')).toHaveLength(2);
@@ -197,6 +248,7 @@ describe('Edit User — save', () => {
     open(api);
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     await waitFor(() => expect(byValue('Jane Doe')).toBeInTheDocument());
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText('Confirm Your Identity')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Enter your password'), { target: { value: 'sig' } });
@@ -204,7 +256,7 @@ describe('Edit User — save', () => {
     await waitFor(() => expect(api.calls('PUT', '/api/users/u-1')).toHaveLength(1));
     const put = api.calls('PUT', '/api/users/u-1')[0];
     expect(put.headers['x-reauth-password']).toBe('sig');
-    expect(put.json).toMatchObject({ fullName: 'Jane Doe', _currentPassword: 'sig' });
+    expect(put.json).toMatchObject({ fullName: 'Jane Doe', reason: EDIT_REASON, _currentPassword: 'sig' });
     expect(await screen.findByText('users-list-page')).toBeInTheDocument();
   });
 
@@ -213,6 +265,7 @@ describe('Edit User — save', () => {
     open(api);
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     await waitFor(() => expect(byValue('Jane Doe')).toBeInTheDocument());
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await screen.findByText('Confirm Your Identity');
     fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' }).slice(-1)[0]);
@@ -248,6 +301,23 @@ describe('Edit User — permissions', () => {
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Generate Temporary Password/ })).toBeInTheDocument();
   });
+
+  it('ADMIN editing a user with NO department on record gets the field (the API would refuse the save without it)', async () => {
+    const api = mockApi(routes({ user: { department: null }, extra: [{ method: 'PUT', path: '/api/users/u-1', body: { ok: true } }] }));
+    open(api, { role: 'ADMIN', permissions: ['USER_READ', 'USER_UPDATE'] });
+    await waitFor(() => expect(byValue('Jane Doe')).toBeDisabled());
+    const dept = document.getElementById('edit-department') as HTMLInputElement;
+    expect(dept).toBeEnabled();
+    expect(screen.getAllByText('(User can edit)')).toHaveLength(1); // name only
+    giveEditReason();
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    expect(save).toBeDisabled();
+    fireEvent.change(dept, { target: { value: 'Production' } });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(api.calls('PUT', '/api/users/u-1')).toHaveLength(1));
+    expect(api.calls('PUT', '/api/users/u-1')[0].json).toMatchObject({ department: 'Production' });
+  });
 });
 
 describe('Edit User — temporary password', () => {
@@ -262,6 +332,12 @@ describe('Edit User — temporary password', () => {
     await new Promise((r) => setTimeout(r, 20));
     fireEvent.click(screen.getByRole('button', { name: /Generate Temporary Password/ }));
     await screen.findByText(/A temporary password has been generated/);
+    // The reset carries its own reason; Confirm waits for it.
+    expect(screen.getByRole('button', { name: /Confirm & Set Password/ })).toBeDisabled();
+    giveResetReason('abc');
+    expect(screen.getByRole('button', { name: /Confirm & Set Password/ })).toBeDisabled();
+    giveResetReason();
+    expect(screen.getByRole('button', { name: /Confirm & Set Password/ })).toBeEnabled();
   }
 
   it('generates a policy-length password; show/hide, copy, regenerate, cancel', async () => {
@@ -319,7 +395,7 @@ describe('Edit User — temporary password', () => {
     expect(await screen.findByRole('button', { name: /Setting Password/ })).toBeDisabled();
     hold.release();
     await waitFor(() => expect(api.calls('POST', '/api/users/u-1/reset-password')).toHaveLength(1));
-    expect(api.calls('POST', '/api/users/u-1/reset-password')[0].json).toEqual({ newPassword: pw });
+    expect(api.calls('POST', '/api/users/u-1/reset-password')[0].json).toEqual({ newPassword: pw, reason: RESET_REASON });
     await waitFor(() => expect(screen.queryByText(/A temporary password has been generated/)).toBeNull());
     // E-2: a successful reset is acknowledged, like unlock on the Users list
     expect(await screen.findByText('Password reset')).toBeInTheDocument();
@@ -363,7 +439,7 @@ describe('Edit User — temporary password', () => {
     fireEvent.click(screen.getByRole('button', { name: /^(Confirm|Verify)/ }));
     await waitFor(() => expect(api.calls('POST', '/api/users/u-1/reset-password')).toHaveLength(1));
     const sent = api.calls('POST', '/api/users/u-1/reset-password')[0];
-    expect(sent.json).toEqual({ newPassword: pw, _currentPassword: 'adm' });
+    expect(sent.json).toEqual({ newPassword: pw, reason: RESET_REASON, _currentPassword: 'adm' });
     expect(sent.headers['x-reauth-password']).toBe('adm');
   });
 });

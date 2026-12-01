@@ -11,10 +11,13 @@ import { RetireReplacePanel } from '../RetireReplacePanel';
 
 usePageTestLifecycle();
 
+/** A change reason that meets the rule (≥ 5 characters once trimmed, 2026-12-01). */
+const GOOD = 'duplicate entry';
+
 describe('DeleteBlockDialog', () => {
   it('names the block, warns about children, and confirms / cancels', () => {
     const onCancel = vi.fn(); const onConfirm = vi.fn();
-    render(<DeleteBlockDialog name="Block A" deleting={false} onCancel={onCancel} onConfirm={onConfirm} />);
+    render(<DeleteBlockDialog name="Block A" deleting={false} reason={GOOD} onReasonChange={vi.fn()} onCancel={onCancel} onConfirm={onConfirm} />);
     expect(screen.getByRole('heading', { name: 'Delete Block' })).toBeInTheDocument();
     expect(screen.getByText('Block A').tagName).toBe('STRONG');
     expect(screen.getByText(/All child areas, AHUs, and filters under this block will also be removed/)).toBeInTheDocument();
@@ -26,7 +29,7 @@ describe('DeleteBlockDialog', () => {
 
   it('a click on the backdrop cancels; a click inside the card does not', () => {
     const onCancel = vi.fn();
-    const { container } = render(<DeleteBlockDialog name="Block A" deleting={false} onCancel={onCancel} onConfirm={vi.fn()} />);
+    const { container } = render(<DeleteBlockDialog name="Block A" deleting={false} reason="" onReasonChange={vi.fn()} onCancel={onCancel} onConfirm={vi.fn()} />);
     fireEvent.click(screen.getByText(/This action cannot be undone/));
     expect(onCancel).not.toHaveBeenCalled();
     fireEvent.click(container.firstChild as HTMLElement);
@@ -35,7 +38,7 @@ describe('DeleteBlockDialog', () => {
 
   it('while deleting the confirm button is disabled and says so', () => {
     const onConfirm = vi.fn();
-    render(<DeleteBlockDialog name="Block A" deleting onCancel={vi.fn()} onConfirm={onConfirm} />);
+    render(<DeleteBlockDialog name="Block A" deleting reason={GOOD} onReasonChange={vi.fn()} onCancel={vi.fn()} onConfirm={onConfirm} />);
     const btn = screen.getByRole('button', { name: 'Deleting...' });
     expect(btn).toBeDisabled();
     fireEvent.click(btn);
@@ -46,7 +49,7 @@ describe('DeleteBlockDialog', () => {
 describe('DeleteFilterDialog', () => {
   it('quotes the filter name; submit and cancel reach their callbacks', () => {
     const onClose = vi.fn(); const onSubmit = vi.fn();
-    render(<DeleteFilterDialog name="FLT-001" submitting={false} onClose={onClose} onSubmit={onSubmit} />);
+    render(<DeleteFilterDialog name="FLT-001" submitting={false} reason={GOOD} onReasonChange={vi.fn()} onClose={onClose} onSubmit={onSubmit} />);
     expect(screen.getByText('"FLT-001"')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Delete Filter' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -55,7 +58,7 @@ describe('DeleteFilterDialog', () => {
   });
 
   it('submitting disables the delete button', () => {
-    render(<DeleteFilterDialog name="FLT-001" submitting onClose={vi.fn()} onSubmit={vi.fn()} />);
+    render(<DeleteFilterDialog name="FLT-001" submitting reason={GOOD} onReasonChange={vi.fn()} onClose={vi.fn()} onSubmit={vi.fn()} />);
     expect(screen.getByRole('button', { name: 'Deleting...' })).toBeDisabled();
   });
 });
@@ -63,7 +66,7 @@ describe('DeleteFilterDialog', () => {
 describe('HierarchyDeleteDialog', () => {
   it('titles itself by entity type and quotes the node name', () => {
     const onSubmit = vi.fn(); const onClose = vi.fn();
-    render(<HierarchyDeleteDialog node={{ id: 'a1', name: 'AHU-01', entityType: 'AHU' }} submitting={false} onClose={onClose} onSubmit={onSubmit} />);
+    render(<HierarchyDeleteDialog node={{ id: 'a1', name: 'AHU-01', entityType: 'AHU' }} submitting={false} reason={GOOD} onReasonChange={vi.fn()} onClose={onClose} onSubmit={onSubmit} />);
     expect(screen.getByRole('heading', { name: 'Delete AHU' })).toBeInTheDocument();
     expect(screen.getByText('"AHU-01"')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Delete AHU' }));
@@ -73,16 +76,17 @@ describe('HierarchyDeleteDialog', () => {
   });
 
   it('submitting disables the delete button', () => {
-    render(<HierarchyDeleteDialog node={{ id: 'ar', name: 'Area 1', entityType: 'Area' }} submitting onClose={vi.fn()} onSubmit={vi.fn()} />);
+    render(<HierarchyDeleteDialog node={{ id: 'ar', name: 'Area 1', entityType: 'Area' }} submitting reason={GOOD} onReasonChange={vi.fn()} onClose={vi.fn()} onSubmit={vi.fn()} />);
     expect(screen.getByRole('button', { name: 'Deleting...' })).toBeDisabled();
   });
 });
 
 describe('HierarchyEditDialog', () => {
-  function Harness({ initial = 'Area 1', error = '', submitting = false, onSubmit = vi.fn(), onClose = vi.fn() }) {
+  function Harness({ initial = 'Area 1', error = '', submitting = false, onSubmit = vi.fn(), onClose = vi.fn(), initialReason = GOOD }) {
     const [name, setName] = useState(initial);
+    const [reason, setReason] = useState(initialReason);
     return <HierarchyEditDialog node={{ id: 'ar', name: 'Area 1', entityType: 'Area' }} name={name} error={error} submitting={submitting}
-      onNameChange={setName} onClose={onClose} onSubmit={onSubmit} />;
+      reason={reason} onNameChange={setName} onReasonChange={setReason} onClose={onClose} onSubmit={onSubmit} />;
   }
 
   it('renames: typing updates the field; Save calls onSubmit', () => {
@@ -195,5 +199,65 @@ describe('RetireReplacePanel — interaction', () => {
     fireEvent.click(screen.getAllByRole('button')[0]);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalledTimes(3);
+  });
+});
+
+// 2026-12-01 (operator, D2): every edit / delete of a Block, Area, AHU or filter
+// says why — at least 5 characters once trimmed, the API's rule. The button
+// stays disabled until the reason meets it; a toast-only check is not enough.
+describe('change reason gates every delete and the hierarchy edit', () => {
+  function DeleteHarness({ kind, onSubmit }: { kind: 'block' | 'filter' | 'node'; onSubmit: () => void }) {
+    const [reason, setReason] = useState('');
+    if (kind === 'block') return <DeleteBlockDialog name="Block A" deleting={false} reason={reason} onReasonChange={setReason} onCancel={vi.fn()} onConfirm={onSubmit} />;
+    if (kind === 'filter') return <DeleteFilterDialog name="FLT-001" submitting={false} reason={reason} onReasonChange={setReason} onClose={vi.fn()} onSubmit={onSubmit} />;
+    return <HierarchyDeleteDialog node={{ id: 'a1', name: 'AHU-01', entityType: 'AHU' }} submitting={false} reason={reason} onReasonChange={setReason} onClose={vi.fn()} onSubmit={onSubmit} />;
+  }
+
+  for (const [kind, button] of [['block', 'Delete'], ['filter', 'Delete Filter'], ['node', 'Delete AHU']] as const) {
+    it(`${kind}: blank, spaces and 4 characters keep Delete disabled; 5 characters enable it`, () => {
+      const onSubmit = vi.fn();
+      render(<DeleteHarness kind={kind} onSubmit={onSubmit} />);
+      const box = screen.getByLabelText(/Reason for deleting/);
+      expect(box).toHaveAttribute('aria-required', 'true');
+      const del = screen.getByRole('button', { name: button });
+      expect(del).toBeDisabled();
+      fireEvent.change(box, { target: { value: '        ' } });
+      expect(del).toBeDisabled();
+      fireEvent.change(box, { target: { value: ' dupe ' } });
+      expect(del).toBeDisabled();
+      expect(screen.getByText('1 more character required')).toBeInTheDocument();
+      fireEvent.change(box, { target: { value: 'duplicate' } });
+      expect(del).toBeEnabled();
+      fireEvent.click(del);
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('hierarchy edit: a name alone cannot be saved without a reason', () => {
+    function Harness() {
+      const [name, setName] = useState('Area 1');
+      const [reason, setReason] = useState('');
+      return <HierarchyEditDialog node={{ id: 'ar', name: 'Area 1', entityType: 'Area' }} name={name} error="" submitting={false}
+        reason={reason} onNameChange={setName} onReasonChange={setReason} onClose={vi.fn()} onSubmit={vi.fn()} />;
+    }
+    render(<Harness />);
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Reason for this change/), { target: { value: 'area renumbered' } });
+    expect(save).toBeEnabled();
+  });
+
+  it('retire / replace: 2 characters are not remarks (the API needs 3 once trimmed)', () => {
+    function Harness() {
+      const [remarks, setRemarks] = useState('');
+      return <RetireReplacePanel filter={{ id: 'f1', name: 'FLT-001' }} action="retire" remarks={remarks} submitting={false}
+        onActionChange={vi.fn()} onRemarksChange={setRemarks} onClose={vi.fn()} onSubmit={vi.fn()} />;
+    }
+    render(<Harness />);
+    const submit = screen.getByRole('button', { name: 'Retire Filter' });
+    fireEvent.change(screen.getByLabelText(/Remarks/), { target: { value: ' ok ' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Remarks/), { target: { value: 'torn' } });
+    expect(submit).toBeEnabled();
   });
 });

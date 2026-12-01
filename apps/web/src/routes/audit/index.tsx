@@ -14,7 +14,7 @@ import { useToast } from '@/hooks/use-toast';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { getDefaultTemplates } from '@digilog/shared';
 import { ReportPageWrapper } from '@/components/report-page-wrapper';
-import { ACTION_COLORS, getAuditStatus, getAuditSummary, friendlyTargetType, isRedacted, redactionNote, canRedactRecord } from './audit-helpers';
+import { ACTION_COLORS, getAuditStatus, getAuditSummary, canRedactRecord, auditExportRow, AUDIT_EXPORT_COLS } from './audit-helpers';
 import { AuditFilters } from './components/audit-filters';
 import { AuditTable } from './components/audit-table';
 import { AuditDetailModal } from './components/audit-detail-modal';
@@ -31,7 +31,6 @@ import { downloadName } from '@/lib/download-name';
 import { ALL_ROWS } from '@/lib/page-size';
 import { SuperAdminRecordEditDialog, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
 
-const AUDIT_COLS = ['timestamp', 'action', 'user', 'role', 'targetType', 'description', 'ipAddress'];
 
 export function AuditTrailPage() {
   const { user } = useAuth();
@@ -43,7 +42,7 @@ export function AuditTrailPage() {
   const { options: paginationOptions } = usePaginationDefaults();
   const { labelsFor } = useReportLabels();
   const auditL = labelsFor('audit-trail');
-  const auditHead = AUDIT_COLS.map((k) => auditL.columns[k]);
+  const auditHead = AUDIT_EXPORT_COLS.map((k) => auditL.columns[k]);
   // audit.export gate: ['AUDIT_EXPORT'] → SUPER_ADMIN || AUDIT_EXPORT (same as prior check).
   const canExport = can('audit.export');
   // Destructive affordances. Redact (audit.redact) preserves the hash chain and is
@@ -320,19 +319,14 @@ export function AuditTrailPage() {
       : 'All Time';
 
   // The export is what an inspector actually receives, so a redacted record must
-  // announce itself here too — not only on screen. The note leads the description
-  // so it survives the truncation below.
-  const exportDescription = (r: any): string => {
-    const summary = getAuditSummary(r, templates);
-    const text = isRedacted(r) ? `${redactionNote(r)} ${summary}`.trim() : summary;
-    return text.substring(0, 80);
-  };
-
+  // announce itself here too — not only on screen (auditExportRow leads the
+  // description with the note). The description is no longer cut to 80
+  // characters, and the row's reason column is its own column (2026-12-01).
   const mapAuditRows = (records: any[]): string[][] =>
-    records.map((r: any) => [
-      formatDateTime(r.timestamp), r.action?.replace(/_/g, ' ') ?? '-', r.userId ?? '-',
-      r.userRole ?? '-', friendlyTargetType(r), exportDescription(r), r.ipAddress ?? '-',
-    ]);
+    records.map((r: any) => auditExportRow(r, templates, formatDateTime));
+  // Timestamp 30 | Description 62 | Reason 48 of the 267mm landscape width; the
+  // five short columns share the rest and wrap.
+  const auditColumnStyles = { 0: { cellWidth: 30 }, 5: { cellWidth: 62 }, 6: { cellWidth: 48 } };
 
   // Fetch ALL records matching the active filters (not just the visible page).
   // The list API caps each request at 200, so page through until exhausted.
@@ -390,7 +384,7 @@ export function AuditTrailPage() {
         orientation: 'landscape',
         formatDateTime,
       });
-      report.addTable({ head: auditHead, body: mapAuditRows(records), columnStyles: { 0: { cellWidth: 35 }, 5: { cellWidth: 65 } } });
+      report.addTable({ head: auditHead, body: mapAuditRows(records), columnStyles: auditColumnStyles });
       // Fail-closed: if the export can't be recorded, cancel the download.
       try {
         await logExport('PDF', records.length);
@@ -416,7 +410,7 @@ export function AuditTrailPage() {
       orientation: 'landscape',
       formatDateTime,
     });
-    report.addTable({ head: auditHead, body: mapAuditRows(records), columnStyles: { 0: { cellWidth: 35 }, 5: { cellWidth: 65 } } });
+    report.addTable({ head: auditHead, body: mapAuditRows(records), columnStyles: auditColumnStyles });
     return report.getSnapshot();
   };
 

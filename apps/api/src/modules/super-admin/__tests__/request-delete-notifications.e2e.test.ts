@@ -86,7 +86,7 @@ describe('DELETE /api/super-admin/data/admin-requests/:id', () => {
     const submit = await app.inject({
       method: 'POST',
       url: '/api/admin-requests',
-      payload: { requestType: 'UNLOCK', requesterName: `cvn ${S}`, requesterEmployeeId: `CVN${S}`, requestData: { username: `cvn_u_${S}` } },
+      payload: { requestType: 'UNLOCK', requesterName: `cvn ${S}`, requesterEmployeeId: `CVN${S}`, requestData: { username: `cvn_u_${S}` }, remarks: 'Locked out of the tablet' },
     });
     expect(submit.statusCode).toBe(201);
     const requestId = submit.json().requestId as string;

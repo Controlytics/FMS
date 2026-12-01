@@ -295,8 +295,12 @@ function isReauthOrRecompute(e: unknown): boolean {
 /**
  * Build the advance payload that executeOrQueue forwards to /advance. Drops
  * undefined keys so the server schema validator doesn't see e.g.
- * `dryerAction: undefined`. The default remarks string matches what
- * mobile-operations.tsx and filter-operations.tsx emit today.
+ * `dryerAction: undefined`.
+ *
+ * The remark is the operator's, never generated (2026-12-01, operator decision
+ * D1: stage remarks are mandatory). The default "<STAGE> - <filter>" text that
+ * used to fill an empty remark is gone; a call without one is refused online
+ * (400 REMARKS_REQUIRED) and the pages disable Submit until one is typed.
  */
 function buildAdvancePayload(args: AdvanceArgs): Record<string, any> {
   const payload: Record<string, any> = {
@@ -307,7 +311,7 @@ function buildAdvancePayload(args: AdvanceArgs): Record<string, any> {
   if (args.instrumentReadings !== undefined) payload.instrumentReadings = args.instrumentReadings;
   if (args.dryerAction !== undefined) payload.dryerAction = args.dryerAction;
   if (args.dryerDurationMinutes !== undefined) payload.dryerDurationMinutes = args.dryerDurationMinutes;
-  payload.remarks = args.remarks ?? `${args.targetState} - ${args.filterName}`;
+  if (args.remarks !== undefined) payload.remarks = args.remarks;
   return payload;
 }
 

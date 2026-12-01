@@ -21,7 +21,7 @@ import { usePageTestLifecycle, passReauth, expectSigned, reauthOnce, allowConsol
 import { LocationProbe } from '../../cleaning-cycles/__tests__/cycles-fixtures';
 import { PmScheduleListPage } from '../index';
 import {
-  pmApi, entry, day, shown, okDialog, rowWith, Y,
+  pmApi, entry, day, shown, okDialog, rowWith, giveReason, Y,
   WF_ON, WF_OFF, VIEWER, REVIEWER, APPROVER, EDITOR, SA, type PmRouteOpts,
 } from './pm-kit';
 
@@ -45,6 +45,9 @@ const decide = (remarks = REMARKS) => {
   fireEvent.click(within(dlg).getByRole('button', { name: /^(Send for approval|Approve)$/ }));
 };
 const rejectDlg = () => screen.getByRole('heading', { name: /^Reject \d+ Entry\(s\)$/ }).closest('.max-w-md') as HTMLElement;
+// 2026-12-01: an inline Edit / Resubmit / Modify says why; Save waits for 3+ characters (trimmed).
+const EDIT_REASON = 'date moved';
+const giveEditReason = (text = EDIT_REASON) => giveReason('pm-edit-reason', text);
 
 describe('PM list — what is shown', () => {
   it('groups rows by AHU with serials, dates, window, status, approver, and summary tiles; reads nothing unmocked', async () => {
@@ -252,9 +255,11 @@ describe('PM list — review step (workflow ON)', () => {
     expect(row.querySelector('input[type="date"]')).toHaveValue(shown(19));
     expect(within(row).getByPlaceholderText('5')).toHaveValue(3);
     fireEvent.change(row.querySelector('input[type="date"]')!, { target: { value: shown(17) } });
+    giveEditReason(`  ${EDIT_REASON}  `);
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     await okDialog('Modified', 'Schedule updated (still awaiting review approval)');
-    expect(api.calls('PUT', '/api/pm-schedules/entries/r1/review-edit')[0].json).toEqual({ plannedDate: shown(17), toleranceDays: 3 });
+    // 2026-12-01: the body carries the reason, trimmed.
+    expect(api.calls('PUT', '/api/pm-schedules/entries/r1/review-edit')[0].json).toEqual({ plannedDate: shown(17), toleranceDays: 3, reason: EDIT_REASON });
   });
 
   it('Modify on a fresh entry starts from its own date; a blank tolerance is not sent; a blank date disables Save', async () => {
@@ -266,13 +271,17 @@ describe('PM list — review step (workflow ON)', () => {
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
     const date = row.querySelector('input[type="date"]') as HTMLInputElement;
     expect(date).toHaveValue(shown(15));
+    // A valid reason first, so the disabled Save below is down to the blank date alone.
+    giveEditReason();
+    expect(within(row).getByRole('button', { name: 'Save' })).toBeEnabled();
     fireEvent.change(within(row).getByPlaceholderText('5'), { target: { value: '' } });
     fireEvent.change(date, { target: { value: '' } });
     expect(within(row).getByRole('button', { name: 'Save' })).toBeDisabled();
     fireEvent.change(date, { target: { value: shown(16) } });
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     await okDialog('Error', 'Overlaps the previous visit');
-    expect(api.calls('PUT', '/api/pm-schedules/entries/r1/review-edit')[0].json).toEqual({ plannedDate: shown(16) });
+    // 2026-12-01: the reason rides along; a blank tolerance is still not sent.
+    expect(api.calls('PUT', '/api/pm-schedules/entries/r1/review-edit')[0].json).toEqual({ plannedDate: shown(16), reason: EDIT_REASON });
     // Still editing after a refusal; Cancel leaves edit mode.
     fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
     expect(screen.getByRole('button', { name: 'Modify' })).toBeInTheDocument();
@@ -452,10 +461,39 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
     fireEvent.change(row.querySelector('input[type="date"]')!, { target: { value: shown(16) } });
     fireEvent.change(within(row).getByPlaceholderText('5'), { target: { value: '7' } });
+    giveEditReason();
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     await okDialog('Edit Submitted', 'Change sent for review by MANAGER. The current date stays active until the change is approved.');
-    expect(api.calls('PUT', '/api/pm-schedules/entries/e1/edit')[0].json).toEqual({ plannedDate: shown(16), toleranceDays: 7 });
+    // 2026-12-01: the body carries the reason.
+    expect(api.calls('PUT', '/api/pm-schedules/entries/e1/edit')[0].json).toEqual({ plannedDate: shown(16), toleranceDays: 7, reason: EDIT_REASON });
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  it('2026-12-01: Save stays disabled until the reason has 3+ characters after trimming; reopening starts empty', async () => {
+    const api = open(EDITOR, { entries: [entry('e1')], extra: [{ method: 'PUT', path: '/api/pm-schedules/entries/e1/edit', body: { ok: true } }] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    let row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
+    const reason = within(row).getByTestId('pm-edit-reason');
+    expect(reason).toHaveValue('');
+    expect(reason).toHaveAttribute('aria-required', 'true');
+    // The date is filled in already: only the missing reason holds Save.
+    expect(within(row).getByRole('button', { name: 'Save' })).toBeDisabled();
+    giveEditReason('  ab  ');
+    expect(within(row).getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(row).toHaveTextContent('1 more character required');
+    giveEditReason('abc');
+    expect(within(row).getByRole('button', { name: 'Save' })).toBeEnabled();
+    // Cancel and Edit again: the reason box starts empty, Save disabled.
+    fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
+    expect(within(row).getByTestId('pm-edit-reason')).toHaveValue('');
+    expect(within(row).getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(api.calls('PUT', /\/edit$/)).toHaveLength(0);
+    giveEditReason('  abc  ');
+    fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
+    await okDialog('Edit Submitted');
+    expect(api.calls('PUT', '/api/pm-schedules/entries/e1/edit')[0].json).toEqual({ plannedDate: shown(15), toleranceDays: 5, reason: 'abc' });
   });
 
   it('an approved entry that already has a change pending offers no second Edit', async () => {
@@ -474,6 +512,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    giveEditReason(); // kept through the refusal for the retry
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await passReauth();
     await okDialog('Error', 'Overlaps');
@@ -483,6 +522,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     const puts = api.calls('PUT', '/api/pm-schedules/entries/e1/edit');
     expect(puts).toHaveLength(2);
     expectSigned(puts[1]);
+    expect(puts[1].json.reason).toBe(EDIT_REASON);
   });
 
   it('Resubmit a rejected entry: POST resubmit with the corrected date; workflow ON says who reviews it', async () => {
@@ -497,12 +537,15 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Resubmit' }));
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
     fireEvent.change(row.querySelector('input[type="date"]')!, { target: { value: shown(17) } });
+    giveEditReason('  corrected date  ');
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     // The server asked for a password the config had not (stale) -> retroactive prompt.
     await passReauth();
     await okDialog('Re-submitted', 'Entry sent for review by MANAGER.');
     const posts = api.calls('POST', '/api/pm-schedules/entries/x1/resubmit');
-    expect(posts[1].json).toMatchObject({ plannedDate: shown(17), toleranceDays: 5 });
+    // 2026-12-01: the resubmit says why (trimmed), on the first try and the signed retry alike.
+    expect(posts[1].json).toMatchObject({ plannedDate: shown(17), toleranceDays: 5, reason: 'corrected date' });
+    expect(posts[0].json).toEqual({ plannedDate: shown(17), toleranceDays: 5, reason: 'corrected date' });
     expectSigned(posts[1]);
   });
 
@@ -512,6 +555,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
       extra: [{ method: 'POST', path: '/api/pm-schedules/entries/x1/resubmit', status: 400, body: { error: 'BAD', message: 'Date in the past' } }],
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Resubmit' }));
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await okDialog('Error', 'Date in the past');
   });
@@ -520,6 +564,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     const api = open(EDITOR, { entries: [entry('e1')], reauthActions: ['EDIT_PM_SCHEDULE'] });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByPlaceholderText('Enter your password');
     const box = screen.getByText('Confirm Your Identity').closest('.relative') as HTMLElement;
@@ -530,6 +575,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     expect(screen.queryByRole('button', { name: 'OK' })).toBeNull();
     expect(api.calls('PUT', /\/edit$/)).toHaveLength(0);
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    expect(screen.getByTestId('pm-edit-reason')).toHaveValue(EDIT_REASON); // the reason is kept for the retry
   });
 });
 
@@ -556,6 +602,7 @@ describe('PM list — every decision is signed when its re-auth row is on', () =
     await passReauth();
     await okDialog('Rejected');
     fireEvent.click(screen.getByRole('button', { name: 'Modify' }));
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await passReauth();
     await okDialog('Modified');
@@ -563,6 +610,7 @@ describe('PM list — every decision is signed when its re-auth row is on', () =
     expect(reviews.map((r) => r.json.action)).toEqual(['approve', 'reject']);
     reviews.forEach((r) => expectSigned(r));
     expectSigned(api.calls('PUT', '/api/pm-schedules/entries/r1/review-edit')[0]);
+    expect(api.calls('PUT', '/api/pm-schedules/entries/r1/review-edit')[0].json.reason).toBe(EDIT_REASON);
   });
 
   it('reject at approval signs with REJECT_PM_SCHEDULE', async () => {
@@ -580,10 +628,13 @@ describe('PM list — every decision is signed when its re-auth row is on', () =
   it('Super Admin delete signs with DELETE_PM_SCHEDULE', async () => {
     const api = await signedOpen(SA, [entry('e1')], ['DELETE_PM_SCHEDULE'], [{ method: 'DELETE', path: '/api/pm-schedules/s1', status: 204 }]);
     fireEvent.click(screen.getByRole('button', { name: 'Delete schedule for AHU-01' }));
+    giveReason('pm-delete-reason', 'duplicate schedule'); // required since 2026-12-01
     fireEvent.click(screen.getByRole('button', { name: 'Delete schedule' }));
     await passReauth();
     await okDialog('Deleted');
     expectSigned(api.calls('DELETE', '/api/pm-schedules/s1')[0]);
+    // 2026-12-01: the signed DELETE carries the reason beside the password.
+    expect(api.calls('DELETE', '/api/pm-schedules/s1')[0].json).toEqual({ reason: 'duplicate schedule', _currentPassword: 'Secret@123' });
   });
 });
 
@@ -594,6 +645,7 @@ describe('PM list — wording when the workflow names no role', () => {
     expect(screen.getByText(/CSV or XLSX • max 5 MB • entries go to review, then approval$/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await okDialog('Edit Submitted', 'Change sent for review. The current date stays active until the change is approved.');
   });

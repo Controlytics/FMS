@@ -15,9 +15,40 @@ function withStageAction(actions: string[], body: unknown): string[] {
   return stage ? [...actions, stage] : actions;
 }
 import { getFilterStageRules, buildStageOptions } from './stage-rules.js';
-import { getCleaningReasons } from './filter-resolver.js';
+import { getCleaningReasons, requireBlockChangeReason, BLOCK_CHANGE_REASON_MAX } from './filter-resolver.js';
 import { computeAhuCompletionStatus, computeAhuBatchStatus, computeAhuSetAvailability, findProfilesWithoutFinalChecklist } from './ahu-completion-gate.js';
 import { reauthActionsForItems, type BulkOpItem } from './cycle-write/bulk-operate.js';
+import { stageRemarkFor, stageRemarkPayloads } from './stage-remarks.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+
+/**
+ * Missed-PM write-off answers (2026-08-27) — read by start-cycle.ts from the
+ * body and retried there, but never declared. Declared loosely on purpose: no
+ * `required`, no uuid format, no additionalProperties:false — the service
+ * validates each answer (MIN_SKIP_REASON) and ignores ones no longer pending.
+ */
+const PM_SKIPS_SCHEMA = {
+  type: 'array',
+  // No `type` on the items on purpose: a null / malformed answer is skipped by
+  // the service (it re-asks), as before this was declared. Only the free text is
+  // bounded, like every other text that reaches the audit trail.
+  items: {
+    properties: {
+      entryId: { type: 'string' },
+      reason: { type: 'string', maxLength: 2000 },
+    },
+  },
+} as const;
+
+/**
+ * A start that acknowledges a CONFIRM-mode block change carries the reason the
+ * operator typed (2026-12-01). Checked before the signature (D03-09);
+ * validateBlockChange checks it again where the acknowledgement is honoured.
+ */
+function assertAckReason(body: unknown, isOfflineReplay: boolean): void {
+  const b = body as { acknowledgeBlockChange?: unknown; blockChangeReason?: unknown } | undefined;
+  if (!isOfflineReplay && b?.acknowledgeBlockChange === true) requireBlockChangeReason(b.blockChangeReason);
+}
 
 // Input bounds (2026-07-09 QA — "unbounded free-text / object" finding): cap every
 // free-text and open-object field at the schema edge so an oversized payload is
@@ -52,12 +83,16 @@ const STATE_KEY_PATTERN = '^[A-Z][A-Z0-9_]{0,63}$';
 const BULK_PAYLOAD_PROPERTIES = {
   // shared with /:id/advance and /:id/bypass
   targetState: { type: 'string', pattern: STATE_KEY_PATTERN },
-  // shared with /:id/advance, /:id/bypass, /:id/terminate-cycle
-  remarks: { type: 'string', maxLength: MAX_TEXT_LEN },
+  // shared with /:id/advance, /:id/bypass, /:id/terminate-cycle. The stage
+  // remark is mandatory (2026-12-01) — checked trimmed by stageRemarkFor before
+  // the signature, so the schema carries only the max (AJV counts spaces).
+  remarks: remarkSchemaProp('Stage remark (required on every stage write; one remark per batch)', MAX_TEXT_LEN),
   justification: { type: 'string', minLength: 10, maxLength: MAX_TEXT_LEN },
   // /:id/start-cycle
   cleaningReasonKey: { type: 'string', maxLength: MAX_TEXT_LEN },
   cleaningJustification: { type: 'string', maxLength: MAX_TEXT_LEN },
+  blockChangeReason: remarkSchemaProp('Reason for cleaning in a different block (CONFIRM mode)', BLOCK_CHANGE_REASON_MAX),
+  pmSkips: PM_SKIPS_SCHEMA,
   cleaningAreaId: { type: 'string', format: 'uuid' },
   equipmentGroupId: { type: 'string', format: 'uuid' },
   acknowledgeBlockChange: { type: 'boolean' },
@@ -311,6 +346,8 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
           offlinePerformedAt: { type: 'string', format: 'date-time' },
           clientOpId: { type: 'string', description: 'Client-generated UUID for idempotent replay' },
           acknowledgeBlockChange: { type: 'boolean', description: 'Operator confirmed cleaning in a different block (Continue with cleaning)' },
+          blockChangeReason: remarkSchemaProp('Why the filter is cleaned in a different block — required (>= 3 characters) with acknowledgeBlockChange online (CONFIRM mode)', BLOCK_CHANGE_REASON_MAX),
+          pmSkips: { ...PM_SKIPS_SCHEMA, description: 'Per-visit reasons for earlier PM visits not carried out (answer to 409 PM_PREVIOUS_TASK_PENDING)' },
         },
       },
       response: {
@@ -329,6 +366,10 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    // D03-09 (2026-12-01): a CONFIRM-mode acknowledgement carries its reason;
+    // checked before the signature. Offline replay is not gated by the block
+    // check at all (validateBlockChange), so not here either.
+    assertAckReason(req.body, req.offlineReplayVerified === true);
     const { ok } = await enforceReauth('START_CLEANING_CYCLE', req, reply);
     if (!ok) return;
 
@@ -352,7 +393,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
           parameters: { type: 'object', maxProperties: MAX_OBJECT_PROPS },
           equipmentId: { type: 'string', format: 'uuid' },
           cleaningAreaId: { type: 'string', format: 'uuid' },
-          remarks: { type: 'string', maxLength: MAX_TEXT_LEN },
+          remarks: remarkSchemaProp('Operator stage remark: required (>= 3 characters once trimmed) online; an offline replay without one is applied and recorded (replayExemptGates REMARKS)', MAX_TEXT_LEN),
           checklistData: { type: 'object', maxProperties: MAX_OBJECT_PROPS },
           equipmentGroupId: { type: 'string', format: 'uuid' },
           instrumentReadings: { type: 'object', additionalProperties: { type: 'number' }, maxProperties: MAX_OBJECT_PROPS },
@@ -409,6 +450,10 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    // The stage remark (2026-12-01) BEFORE the signature (D03-09): a scan that
+    // will be refused for a missing remark costs no password and writes no
+    // REAUTH_* row. The same check runs again in prepareAdvance.
+    stageRemarkFor((req.body as { remarks?: unknown }).remarks, req.offlineReplayVerified === true);
     // Generic row + the station row for the target stage (2026-09-24): the
     // operator may require a signature on one station only.
     const { ok } = await enforceReauth(withStageAction(['ADVANCE_FILTER_STAGE'], req.body), req, reply);
@@ -448,7 +493,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
           parameters: { type: 'object', maxProperties: MAX_OBJECT_PROPS },
           equipmentId: { type: 'string', format: 'uuid' },
           cleaningAreaId: { type: 'string', format: 'uuid' },
-          remarks: { type: 'string', maxLength: MAX_TEXT_LEN },
+          remarks: remarkSchemaProp('Operator stage remark: required (>= 3 characters once trimmed) online, as on /advance', MAX_TEXT_LEN),
           equipmentGroupId: { type: 'string', format: 'uuid' },
           instrumentReadings: { type: 'object', additionalProperties: { type: 'number' }, maxProperties: MAX_OBJECT_PROPS },
           // Dry In multi-select (2026-09-04): per-instrument provenance of the reading. AUTO = fetched from the
@@ -506,6 +551,8 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    // The stage remark before the signature (2026-12-01, D03-09), as on /advance.
+    stageRemarkFor((req.body as { remarks?: unknown }).remarks, req.offlineReplayVerified === true);
     // Both actions — this op performs both writes, so it must clear both gates
     // (+ the station row for the target stage, 2026-09-24).
     const { ok } = await enforceReauth(withStageAction(['ADVANCE_FILTER_STAGE', 'SUBMIT_CHECKLIST_WITH_SIGNATURE'], req.body), req, reply);
@@ -710,6 +757,13 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     const { items } = req.body as { items: BulkOpItem[] };
+    // Every stage-entering item carries the stage remark (2026-12-01; one remark
+    // per batch, applied to every tag). Checked for the WHOLE batch before the
+    // signature (D03-09): a batch the server will refuse costs no password.
+    // bulk-operate is never an offline replay route, so the remark is always
+    // required here; prepareAdvance checks each item again.
+    for (const remark of stageRemarkPayloads(items)) stageRemarkFor(remark, false);
+    for (const it of items) if (it.kind === 'start-and-advance') assertAckReason(it.cyclePayload, false);
     const { ok } = await enforceReauth(reauthActionsForItems(items), req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
@@ -725,10 +779,12 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       tags: ['Filter Operations'],
       summary: 'Retire a filter permanently',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      // The minimum is the trimmed rule (requireRemark, >= 3), checked below —
+      // minLength:1 let a single space through (2026-12-01). No `required`: a
+      // missing remark answers the same 400 REMARKS_REQUIRED as a blank one.
       body: {
         type: 'object',
-        required: ['remarks'],
-        properties: { remarks: { type: 'string', minLength: 1, maxLength: MAX_TEXT_LEN } },
+        properties: { remarks: remarkSchemaProp('Why the filter is retired (required, >= 3 characters once trimmed)', MAX_TEXT_LEN) },
       },
       response: {
         200: {
@@ -741,7 +797,8 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
-    const { remarks } = req.body as { remarks: string };
+    // D03-09: the remark and the refusals run before the signature.
+    const remarks = requireRemark((req.body as { remarks?: unknown } | undefined)?.remarks, { label: 'Remarks' });
     await service.assertCanRetire(ctx, id); // D03-09 / F-42: before the signature
     const { ok } = await enforceReauth('RETIRE_FILTER', req, reply);
     if (!ok) return;
@@ -756,10 +813,10 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       tags: ['Filter Operations'],
       summary: 'Replace a filter (retire old + create new)',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      // Trimmed rule (requireRemark, >= 3) below, as on /retire (2026-12-01).
       body: {
         type: 'object',
-        required: ['remarks'],
-        properties: { remarks: { type: 'string', minLength: 1, maxLength: MAX_TEXT_LEN } },
+        properties: { remarks: remarkSchemaProp('Why the filter is replaced (required, >= 3 characters once trimmed)', MAX_TEXT_LEN) },
       },
       response: {
         200: {
@@ -778,7 +835,8 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
-    const { remarks } = req.body as { remarks: string };
+    // D03-09: the remark and the refusals run before the signature.
+    const remarks = requireRemark((req.body as { remarks?: unknown } | undefined)?.remarks, { label: 'Remarks' });
     await service.assertCanReplace(ctx, id); // D03-09 / F-42: before the signature
     const { ok } = await enforceReauth('REPLACE_FILTER', req, reply);
     if (!ok) return;
@@ -796,7 +854,25 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       tags: ['Filter Operations'],
       summary: 'List all retired filters',
       response: {
-        200: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        200: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: true,
+            // Declared 2026-12-01 (the Retirement List shows them); every other
+            // field still passes through additionalProperties.
+            properties: {
+              remarks: { type: 'string', nullable: true },
+              retiredBy: { type: 'string', nullable: true, description: 'Username of the person who retired it' },
+              retiredByName: { type: 'string', nullable: true, description: 'Full name of the person who retired it (username for a deleted user)' },
+              retiredAt: { type: 'string', format: 'date-time' },
+              terminationReason: {
+                type: 'string', nullable: true,
+                description: 'RETIRED = retired; REPLACED = retired by a replacement; null = recorded before the field existed',
+              },
+            },
+          },
+        },
         ...errorResponses,
       },
     },

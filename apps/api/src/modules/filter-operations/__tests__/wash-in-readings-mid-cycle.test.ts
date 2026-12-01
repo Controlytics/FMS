@@ -57,7 +57,7 @@ describe('Wash In reached mid-cycle — equipment readings rule', () => {
   const advance = async (targetState: string, extra: Record<string, unknown> = {}) =>
     app.inject({
       method: 'POST', url: `/api/filters/${filterId}/advance`, headers,
-      payload: { targetState, cleaningAreaId: blockId, tapeVersion: await tape(), _currentPassword: PASSWORD, ...extra },
+      payload: { remarks: 'Test stage remark', targetState, cleaningAreaId: blockId, tapeVersion: await tape(), _currentPassword: PASSWORD, ...extra },
     });
 
   /** Fresh cycle parked at S1 — the next step is a MID-CYCLE Wash In. */

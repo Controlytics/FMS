@@ -47,6 +47,7 @@ describe('Filters page — every control is named', () => {
 describe('RFID tag panel', () => {
   const props = () => ({
     filter: { id: 'f1', name: 'PF-001' } as any, tags: [], tagValue: '', submitting: false, replaceConfirm: null,
+    reason: '', onReasonChange: vi.fn(),
     onTagValueChange: vi.fn(), onClose: vi.fn(), onAssign: vi.fn(), onConfirmReplace: vi.fn(), onCancelReplace: vi.fn(), onUnassign: vi.fn(),
   });
 

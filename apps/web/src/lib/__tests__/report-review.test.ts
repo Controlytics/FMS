@@ -52,15 +52,23 @@ describe('submitForReview', () => {
 
   it('assigns to a user when a userId is given (role ignored)', async () => {
     const m = mockApi([{ method: 'POST', path: '/api/report-reviews', body: (req: MockRequest) => ({ id: 'rr9', status: 'PENDING_REVIEW', got: req.json }) }]);
-    const res: any = await submitForReview(snap, { userId: 'u-7', role: 'QA' });
+    const res: any = await submitForReview(snap, { userId: 'u-7', role: 'QA' }, '  monthly QA sign-off  ');
     expect(res.id).toBe('rr9');
-    expect(m.requests[0].json).toEqual({ reportType: 'audit', title: 'Audit Trail', subtitle: 'Oct', dataSnapshot: snap, assigneeUserId: 'u-7' });
+    // The reason is sent trimmed (required since 2026-12-01).
+    expect(m.requests[0].json).toEqual({ reportType: 'audit', title: 'Audit Trail', subtitle: 'Oct', dataSnapshot: snap, assigneeUserId: 'u-7', reason: 'monthly QA sign-off' });
   });
 
   it('assigns to a role when only a role is given; reportType defaults to ""', async () => {
     const m = mockApi([{ method: 'POST', path: '/api/report-reviews', body: { id: 'rr1', status: 'PENDING_REVIEW' } }]);
-    await submitForReview({ title: 'T', sections: [] } as any, { role: 'QA' });
-    expect(m.requests[0].json).toEqual({ reportType: '', title: 'T', dataSnapshot: { title: 'T', sections: [] }, assigneeRole: 'QA' });
+    await submitForReview({ title: 'T', sections: [] } as any, { role: 'QA' }, 'for QA');
+    expect(m.requests[0].json).toEqual({ reportType: '', title: 'T', dataSnapshot: { title: 'T', sections: [] }, assigneeRole: 'QA', reason: 'for QA' });
+  });
+
+  it('signs the request with the password when one is given (x-reauth-password + _currentPassword)', async () => {
+    const m = mockApi([{ method: 'POST', path: '/api/report-reviews', body: { id: 'rr2', status: 'PENDING_REVIEW' } }]);
+    await submitForReview({ title: 'T', sections: [] } as any, { role: 'QA' }, 'for QA', 'Secret@1');
+    expect(m.requests[0].headers['x-reauth-password']).toBe('Secret@1');
+    expect(m.requests[0].json).toMatchObject({ reason: 'for QA', _currentPassword: 'Secret@1' });
   });
 });
 

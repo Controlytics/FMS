@@ -22,6 +22,39 @@ import { StatCard } from '@/components/ui/stat-card';
 import { Input } from '@/components/ui/input';
 import { usePageSize } from '@/hooks/use-pagination-config';
 
+/**
+ * Retired vs Replaced, from the row's `terminationReason` (2026-12-01). A
+ * replaced filter is retired too (its successor took its place), and the page
+ * used to print "Retired" for both. A row without the field reads Retired.
+ */
+export function retirementStatus(r: { terminationReason?: string | null }): 'Retired' | 'Replaced' {
+  return r?.terminationReason === 'REPLACED' ? 'Replaced' : 'Retired';
+}
+
+/** Who retired / replaced the filter: the performer's name, else the login id. */
+export function retiredByLabel(r: { retiredByName?: string | null; retiredBy?: string | null }): string {
+  return r?.retiredByName || r?.retiredBy || '-';
+}
+
+/** PDF + Excel columns, in order (report-labels 'retirement-list' keys; headers from Config -> Report Labels). */
+export const RETIREMENT_REPORT_COLS = ['sNo', 'ahu', 'filter', 'set', 'retiredOn', 'retiredBy', 'status', 'remarks'] as const;
+
+const setLabel = (s: string | null | undefined) => s === 'SET_A' ? 'Set A' : s === 'SET_B' ? 'Set B' : (s ?? '-');
+
+/** One export row per retirement, in RETIREMENT_REPORT_COLS order. Remarks in full. */
+export function retirementReportRows(rows: any[], formatDate: (d: string) => string): string[][] {
+  return rows.map((r: any, i: number) => [
+    String(i + 1),
+    r.ahuName ? `${r.ahuName}${r.blockName ? ` / ${r.blockName}` : ''}` : '-',
+    r.name ?? '-',
+    setLabel(r.filterSet),
+    (r.retiredAt ?? r.updatedAt) ? formatDate(r.retiredAt ?? r.updatedAt) : '-',
+    retiredByLabel(r),
+    retirementStatus(r),
+    r.remarks?.trim() ? r.remarks.trim() : '-',
+  ]);
+}
+
 export function RetirementListPage() {
   const { formatDate } = useDatetimeFormat();
   const { toast } = useToast();
@@ -80,6 +113,8 @@ export function RetirementListPage() {
       (r.ahuName ?? '').toLowerCase().includes(q) ||
       (r.blockName ?? '').toLowerCase().includes(q) ||
       (r.retiredBy ?? '').toLowerCase().includes(q) ||
+      (r.retiredByName ?? '').toLowerCase().includes(q) ||
+      retirementStatus(r).toLowerCase().includes(q) ||
       (r.remarks ?? '').toLowerCase().includes(q)
     );
   }, [scoped, search]);
@@ -112,22 +147,13 @@ export function RetirementListPage() {
   // head/rows builder so they never drift, and cover the full filtered set. ───
   const { labelsFor } = useReportLabels();
   const reportL = labelsFor('retirement-list');
-  const REPORT_COLS = ['sNo', 'filter', 'set', 'retiredOn', 'retiredBy', 'remarks'];
-  const reportHead = REPORT_COLS.map(k => reportL.columns[k]);
+  const reportHead = RETIREMENT_REPORT_COLS.map(k => reportL.columns[k]);
   const reportSubtitle = reportL.subtitle || `Total: ${filtered.length} retired filter${filtered.length === 1 ? '' : 's'}${scope.scopeLabel ? ` — ${scope.scopeLabel}` : ''}${search.trim() ? ` (filtered by "${search.trim()}")` : ''}`;
   // Phase 5C: retirement_list.export gate = ['RETIREMENT_LIST_EXPORT'] — SAME as old isSuperAdmin||RETIREMENT_LIST_EXPORT.
   const canExport = can('retirement_list.export');
 
   const [exporting, setExporting] = useState(false);
-  const setLabel = (s: string | null | undefined) => s === 'SET_A' ? 'Set A' : s === 'SET_B' ? 'Set B' : (s ?? '-');
-  const reportRows = (): string[][] => filtered.map((r: any, i: number) => [
-    String(i + 1),
-    r.name ?? '-',
-    setLabel(r.filterSet),
-    (r.retiredAt ?? r.updatedAt) ? formatDate(r.retiredAt ?? r.updatedAt) : '-',
-    r.retiredBy ?? '-',
-    r.remarks ?? '-',
-  ]);
+  const reportRows = (): string[][] => retirementReportRows(filtered, formatDate);
 
   const downloadReport = async () => {
     if (filtered.length === 0) { toast.error('Nothing to export', 'No retirements to include'); return; }
@@ -141,7 +167,7 @@ export function RetirementListPage() {
         orientation: 'landscape',
         formatDateTime: (d: string) => formatDate(d),
       });
-      report.addTable({ head: reportHead, body: reportRows(), columnStyles: { 0: { halign: 'center', cellWidth: 14 } } });
+      report.addTable({ head: reportHead, body: reportRows(), columnStyles: { 0: { halign: 'center', cellWidth: 14 }, 7: { cellWidth: 70 } } }); // Remarks gets the room: it is printed in full
       await requireExportReauth(reauth, { reportType: 'Retirement List', format: 'PDF', recordCount: filtered.length, search: search.trim() || undefined, filters: { ...scope.exportFilters, Search: search.trim() } }, toast.warning);
       report.save(`${downloadName('retirement-list')}.pdf`);
     } catch (e: any) {
@@ -252,6 +278,7 @@ export function RetirementListPage() {
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Filter</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Set</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Retired On</th>
+                  <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Retired By</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Remarks</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Status</th>
                   {isSuperAdmin && <th className="text-right h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Edit</th>}
@@ -290,16 +317,28 @@ export function RetirementListPage() {
                       ) : <span className="text-xs text-slate-300">—</span>}
                     </td>
                     <td className="px-4 py-2.5 text-sm text-slate-600">{(r.retiredAt ?? r.updatedAt) ? formatDate(r.retiredAt ?? r.updatedAt) : '—'}</td>
-                    <td className="px-4 py-2.5 text-sm text-slate-600 max-w-xs">
+                    {/* Was hover-only (the Remarks tooltip); a tablet has no hover. */}
+                    <td className="px-4 py-2.5 text-sm text-slate-700 whitespace-nowrap" data-testid="retired-by">{retiredByLabel(r)}</td>
+                    {/* In full, wrapped: a truncated remark with a title was unreachable on a tablet. */}
+                    <td className="px-4 py-2.5 text-sm text-slate-600 min-w-[12rem] max-w-md">
                       {r.remarks
-                        ? <span className="block truncate" title={`${r.remarks}${r.retiredBy ? ` — by ${r.retiredBy}` : ''}`}>{r.remarks}</span>
+                        ? <span className="block whitespace-pre-wrap break-words">{r.remarks}</span>
                         : <span className="text-slate-300">—</span>}
                     </td>
                     <td className="px-4 py-2.5">
-                      <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-semibold bg-rose-50 text-rose-700 border border-rose-100">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                        Retired
-                      </span>
+                      {/* Retired vs Replaced from terminationReason (2026-12-01); it read
+                          "Retired" for every row. Purple = REPLACED, as everywhere. */}
+                      {retirementStatus(r) === 'Replaced' ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-semibold bg-purple-50 text-purple-700 border border-purple-100">
+                          <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
+                          Replaced
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-semibold bg-rose-50 text-rose-700 border border-rose-100">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                          Retired
+                        </span>
+                      )}
                     </td>
                     {isSuperAdmin && (
                       <td className="px-4 py-2.5 text-right">

@@ -13,6 +13,7 @@ import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { refuseWithoutDecisionRemarks } from '../../lib/decision-remarks.js';
+import { remarkSchemaProp } from '../../lib/remarks.js';
 import { prisma } from '../../lib/prisma.js';
 import { MAX_UPLOAD_FILE_SIZE } from '../../lib/upload-limits.js';
 
@@ -94,6 +95,17 @@ async function parseUploadRows(buffer: Buffer, isCsv: boolean): Promise<{ line: 
   });
   return rows;
 }
+
+/**
+ * The `reason` body field of the PM writes that ask for one (2026-12-01, D2):
+ * resubmit, edit, reviewer change, add visit, delete, acknowledge (and the
+ * upload's multipart field). Max length only: the minimum is THE remarks rule,
+ * checked on the trimmed text by requirePmReason inside each assertCan* hook,
+ * before the re-auth gate.
+ */
+const REASON_PROP = remarkSchemaProp('Why (required, at least 3 characters once trimmed). Recorded as the audit row\'s reason.');
+/** A deletion's reason is a change reason (>= 5), like every other delete. */
+const DELETE_REASON_PROP = remarkSchemaProp('Why (required, at least 5 characters once trimmed). Recorded as the audit row\'s reason.');
 
 export default async function pmScheduleRoutes(app: FastifyInstance) {
   const service = new PmScheduleService();
@@ -210,7 +222,8 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
       tags: ['PM Schedules'],
       summary: 'Bulk upload PM schedule entries from a CSV or XLSX file',
       description:
-        'Accepts multipart/form-data with a single `.csv` or `.xlsx` file. Expected columns: ahu_name, scheduled_date, tolerance_days (optional). Returns per-row imported/skipped counts.',
+        'Accepts multipart/form-data with a single `.csv` or `.xlsx` file. Expected columns: ahu_name, scheduled_date, tolerance_days (optional). Returns per-row imported/skipped counts. '
+        + 'A `reason` text field is required (at least 3 characters once trimmed, at most 2000) and must come BEFORE the file part; it is recorded as the PM_SCHEDULE_IMPORTED audit row\'s reason (400 REMARKS_REQUIRED, checked before the re-auth gate).',
       consumes: ['multipart/form-data'],
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
@@ -285,11 +298,17 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: 'NO_ROWS', message: 'File has no data rows' });
       }
 
+      // The upload's reason (2026-12-01, D2): a text field sent BEFORE the file
+      // part (req.file() parses only the fields that precede the file). Checked
+      // after the file itself, still before the signature (assertCanImport).
+      const reasonField = (data.fields as Record<string, any> | undefined)?.reason;
+      const reason = reasonField && typeof reasonField === 'object' && 'value' in reasonField ? reasonField.value : undefined;
+
       const ctx = buildContext(req);
-      await service.assertCanImport(ctx);
+      await service.assertCanImport(ctx, reason);
       const { ok } = await enforceReauth('UPLOAD_PM_SCHEDULES', req, reply);
       if (!ok) return;
-      const result = await service.importSchedules(ctx, rows.map(r => r.data), rows.map(r => r.line));
+      const result = await service.importSchedules(ctx, rows.map(r => r.data), rows.map(r => r.line), reason);
       return result;
     } catch (err: any) {
       app.log.error({ err }, 'PM schedule upload failed');
@@ -424,7 +443,8 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         properties: {
           entryIds: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
           action: { type: 'string', enum: ['approve', 'reject'] },
-          remarks: { type: 'string' },
+          // maxLength only (2026-12-01): the minimum is the trimmed check below.
+          remarks: remarkSchemaProp(),
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
@@ -449,7 +469,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         required: ['entryIds'],
         properties: {
           entryIds: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
-          comment: { type: 'string' },
+          comment: remarkSchemaProp(),
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
@@ -473,7 +493,9 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         required: ['entryIds', 'remarks'],
         properties: {
           entryIds: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
-          remarks: { type: 'string', minLength: 3 },
+          // No minLength (2026-12-01): AJV counts spaces, so "   " passed it; the
+          // trimmed check below is the one rule and the one error code.
+          remarks: remarkSchemaProp(),
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
@@ -492,6 +514,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Re-submit a rejected entry with corrected data',
+      description: 'Only the configured upload role (403 FORBIDDEN_ROLE; a Super Admin passes). `reason` is required (400 REMARKS_REQUIRED). Both are refused before the re-auth gate; the reason is recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
         type: 'object',
@@ -499,6 +522,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         properties: {
           plannedDate: { type: 'string' },
           toleranceDays: { type: 'integer', minimum: 0, maximum: 365 },
+          reason: REASON_PROP,
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
@@ -509,9 +533,9 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     // transitions on a PM entry are challengeable.
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
-    const body = req.body as { plannedDate: string; toleranceDays?: number };
+    const body = req.body as { plannedDate: string; toleranceDays?: number; reason?: string };
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
-    await service.assertCanResubmit(id, body);
+    await service.assertCanResubmit(ctx, id, body);
     const { ok } = await enforceReauth('RESUBMIT_PM_ENTRY', req, reply);
     if (!ok) return;
     return service.resubmitEntry(ctx, id, body);
@@ -522,6 +546,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Edit an approved entry (creates pending change for QA review)',
+      description: '`reason` is required (400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
         type: 'object',
@@ -529,6 +554,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         properties: {
           plannedDate: { type: 'string' },
           toleranceDays: { type: 'integer', minimum: 0, maximum: 365 },
+          reason: REASON_PROP,
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
@@ -536,7 +562,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
-    const body = req.body as { plannedDate: string; toleranceDays?: number };
+    const body = req.body as { plannedDate: string; toleranceDays?: number; reason?: string };
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
     await service.assertCanEditApproved(id, body);
     const { ok } = await enforceReauth('EDIT_PM_SCHEDULE', req, reply);
@@ -551,6 +577,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Reviewer modifies a schedule entry awaiting review',
+      description: '`reason` is required (400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
         type: 'object',
@@ -558,16 +585,21 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         properties: {
           plannedDate: { type: 'string' },
           toleranceDays: { type: 'integer', minimum: 0, maximum: 365 },
+          reason: REASON_PROP,
         },
       },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
-    const { ok } = await enforceReauth('REVIEW_PM_SCHEDULE', req, reply);
-    if (!ok) return;
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
-    const body = req.body as { plannedDate: string; toleranceDays?: number };
+    const body = req.body as { plannedDate: string; toleranceDays?: number; reason?: string };
+    // D03-09 (2026-12-01): this route took the signature FIRST and refused after
+    // it. The refusals (role, entry, status, date, separation, reason) now run
+    // before the gate; the write runs them again.
+    await service.assertCanModifyReview(ctx, id, body);
+    const { ok } = await enforceReauth('REVIEW_PM_SCHEDULE', req, reply);
+    if (!ok) return;
     return service.modifyReviewEntry(ctx, id, body);
   });
 
@@ -614,18 +646,24 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Acknowledge an overdue task before completing it (password re-auth)',
+      description: '`reason` is required (400 REMARKS_REQUIRED before the password is checked) and recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      // null allowed: a body-less request reaches the handler and is refused there
+      // as REMARKS_REQUIRED, the one answer for a missing reason.
+      body: { type: ['object', 'null'], properties: { reason: REASON_PROP, _currentPassword: { type: 'string' } } },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
     // ALWAYS require the password — confirming an overdue task before completion
     // is a compliance gate, not an admin-toggleable reauth policy.
     const { id } = req.params as { id: string };
+    // Read before the gate strips the body's password; a callback can run twice.
+    const reason = (req.body as { reason?: unknown } | undefined)?.reason;
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
-    await assertCanAcknowledgeDeviation(id);
+    await assertCanAcknowledgeDeviation(id, reason);
     const { ok } = await enforceReauthAlways('ACKNOWLEDGE_PM_OVERDUE', req, reply);
     if (!ok) return;
-    return acknowledgeDeviation(buildContext(req), id);
+    return acknowledgeDeviation(buildContext(req), id, reason);
   });
 
   // ─── My Tasks: list due entries ───
@@ -697,10 +735,12 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Create PM schedule',
+      description: '`reason` is required (2026-12-01: every door that creates visits asks why; 400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
       body: {
         type: 'object',
         required: ['entityId', 'year', 'entries'],
         properties: {
+          reason: REASON_PROP,
           entityId: { type: 'string', format: 'uuid' },
           year: { type: 'integer', minimum: PM_YEAR_MIN, maximum: PM_YEAR_MAX },
           entries: {
@@ -740,7 +780,8 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
       summary: 'Add one PM visit on a date',
       description: 'Adds ONE visit to the ACTIVE schedule of the AHU for the year of `plannedDate`, creating the schedule when there is none. '
         + 'Existing visits are never changed. The visit enters the approval workflow like an uploaded row. '
-        + '409 `PM_VISIT_EXISTS` when the date is already scheduled; 409 `PM_VISIT_OVERLAP` when its tolerance window overlaps that of another visit.',
+        + '409 `PM_VISIT_EXISTS` when the date is already scheduled; 409 `PM_VISIT_OVERLAP` when its tolerance window overlaps that of another visit. '
+        + '`reason` is required (400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
       body: {
         type: 'object',
         required: ['entityId', 'plannedDate'],
@@ -748,17 +789,19 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
           entityId: { type: 'string', format: 'uuid' },
           plannedDate: { type: 'string', format: 'date' },
           toleranceDays: { type: 'integer', minimum: 0, maximum: 365 },
+          reason: REASON_PROP,
         },
       },
       response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
     const ctx = buildContext(req);
+    const body = req.body as { entityId: string; plannedDate: string; toleranceDays?: number; reason?: string };
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
-    await service.assertCanAddVisit(ctx, req.body as { entityId: string; plannedDate: string; toleranceDays?: number });
+    await service.assertCanAddVisit(ctx, body);
     const { ok } = await enforceReauth('CREATE_PM_SCHEDULE', req, reply);
     if (!ok) return;
-    const result = await service.addVisit(ctx, req.body as { entityId: string; plannedDate: string; toleranceDays?: number });
+    const result = await service.addVisit(ctx, body);
     return reply.code(201).send(result);
   });
 
@@ -767,11 +810,13 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Update PM schedule (new version)',
+      description: '`reason` is required (2026-12-01; 400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
         type: 'object',
         required: ['entries'],
         properties: {
+          reason: REASON_PROP,
           entries: {
             type: 'array',
             minItems: 1,
@@ -805,8 +850,11 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Delete PM schedule',
-      description: 'Deletes a PM schedule and its entries. Fails if executions are in progress.',
+      description: 'Deletes a PM schedule and its entries. Fails if executions are in progress. '
+        + '`reason` (body or `?reason=`) is required: a change reason, at least 5 characters once trimmed (400 REMARKS_REQUIRED before the re-auth gate), recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+      querystring: { type: 'object', properties: { reason: DELETE_REASON_PROP } },
+      body: { type: ['object', 'null'], properties: { reason: DELETE_REASON_PROP, _currentPassword: { type: 'string' } } },
       response: {
         200: { type: 'object', properties: { success: { type: 'boolean' } } },
         ...errorResponses,
@@ -815,11 +863,12 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const ctx = buildContext(req);
     const { id } = req.params as { id: string };
+    const reason = (req.body as { reason?: unknown } | null | undefined)?.reason ?? (req.query as { reason?: unknown }).reason;
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
-    await service.assertCanDelete(id);
+    await service.assertCanDelete(id, reason);
     const { ok } = await enforceReauth('DELETE_PM_SCHEDULE', req, reply);
     if (!ok) return;
-    return service.delete(ctx, id);
+    return service.delete(ctx, id, reason);
   });
 
   app.get('/:entityId/history', {

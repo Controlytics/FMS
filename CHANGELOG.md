@@ -6,6 +6,127 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-01 - Every remark / reason mandatory (web + tablet), in the audit trail and the reports; edit-and-resubmit; Department mandatory
+
+Operator: "in entire application wherever remarks and reason was there, all should be mandatory in tab and web,
+all these should come in audit trail also, and reports, replacement list, retirement list, and also where ever
+its there add there".
+
+Operator decisions:
+- D1: cleaning stage remarks are mandatory too. One remark per scan; a batch's remark applies to every tag. The
+  auto-generated fallback text is gone. This reverses the 2026-04-13 "stage remarks stay optional" rule.
+- D2: actions that had no reason box get one.
+- D3: Super Admin record-data fields stay optional, because every console edit already requires `_changeReason`.
+
+Plan and decision log: `tasks/REMARKS-MANDATORY-PLAN.md`.
+
+**One rule** (`packages/shared/src/remarks.ts`). Length is measured after trimming; a lone space is not a remark.
+- remark ≥ 3;
+- change reason ≥ 5: users, roles, permissions, config, master data, backups, notification deletes, deletes;
+- justification ≥ 10;
+- maximum 2000, or 500 where a field was always capped at 500.
+
+Where the rule is applied:
+- **API:** `lib/remarks.ts` `requireRemark` runs BEFORE every re-auth gate (D03-09). A refused request costs no
+  password and writes no `REAUTH_*` row. Several routes that used to sign first now validate first: stage
+  single reject, block-change approve/reject, RFID unassign, replacement resubmit / review-edit, PM
+  review-edit, report send-for-review, the profile save, and instance edit/delete.
+- **Web:** `components/ui/remarks-field.tsx`. Every box has a red `*` and a counter, and the button stays disabled
+  until the rule is met; toast-only checks were replaced. The typed text goes VERBATIM into the audit row's
+  `reason` column, which every role can see. Where a row already wrote a system sentence there, it follows
+  after " — ".
+- **Offline replay:** exempt from a newly required remark, recorded as `replayExemptGates: REMARKS`. The
+  offline-sync files are untouched.
+
+**Newly mandatory or newly audited:**
+- **Stage scans:** `/advance`, `/advance-with-checklist` and bulk-operate. STATE_TRANSITION now records the
+  remark; before, it recorded none. Every page applies this: the web stage-scan dialog (shown even while a tag
+  is read), the tablet, and the drying panel (new box).
+- **Cycle actions:**
+  - CYCLE_STARTED records the cleaning justification.
+  - BYPASS and CYCLE_TERMINATED put the justification in `reason`.
+  - An operator terminate now sets `CleaningCycle.terminationReason`.
+- **Retire / Replace:** ≥ 3 trimmed (a space passed before). The replacement-schedule execute path requires
+  remarks too (it accepted none).
+- **Block change:**
+  - The request reason is required in every mode.
+  - A CONFIRM-mode reason travels as `blockChangeReason` on start-cycle.
+  - The approve/reject comment is required.
+  - The dead "Require reason" toggle was removed from Role Assignments.
+- **Filters:**
+  - Status and lifecycle moves.
+  - Review / approve / reject (the UI accepted 1-2 characters).
+  - New reason on resubmit, filter / Block / Area / AHU edit and delete, and RFID assign / re-tag / unassign.
+  - The tablet RFID reason is typed once per session of scans.
+- **Stage approvals, PM / Replacement Schedule decisions, report reviews:** typed text in `reason`, maxLength 2000.
+  - New reason on PM resubmit / edit / review-edit / add visit / delete (≥ 5) / create / replace / start PM task /
+    overdue acknowledge / upload.
+  - New reason on replacement resubmit / review-edit / upload, and report send-for-review.
+  - "Upload Another" clears the reason.
+- **Users:** edit (incl. role), delete, bulk delete, enable / disable, unlock, reset password.
+- **Password-reset requests:** notes ≥ 3, also audited on approve.
+- **Roles:** create, delete, every role / permission / sidebar / per-user save.
+- **Admin requests:** the requester's remarks are now enforced on the server too; decision remarks ≥ 3.
+- **Other:** backup restore (asked before the password), notification delete, and cleaning-profile / checklist /
+  equipment-group writes. Checklist question reorder is exempt (it saves per click).
+
+**Shown everywhere:**
+- **Audit Trail:**
+  - a Reason column in the table, PDF and Excel;
+  - the description is no longer cut to 80 characters;
+  - search matches `reason`;
+  - the CYCLE_TERMINATED / FILTER_REJECTED templates no longer render a blank reason, and about 25 templates
+    show it.
+- **Retirement List:** Retired vs Replaced (it was always "Retired"), Retired by, AHU / Block.
+- **Replacement List:** full remarks, plus AHU / Block in the export.
+- **Cleaning Record (screen / PDF / Excel):** Justification, Termination reason and Stage remarks. The
+  manual-status table is now rendered.
+- **Cycle detail, lifecycle report and traceability:** justification and termination. The lifecycle Excel gains
+  the retire / replace events.
+- **PM and Replacement Schedule:** review and approval remarks shown separately (approval used to hide review),
+  plus the skip and execution remarks.
+- **Other pages:**
+  - Stage Approvals: approved rows too.
+  - Report Reviews: every row.
+  - Deviations: a Reason column.
+  - Admin Requests: table columns.
+  - Filter Data Management: tabs.
+  - The Filters export gains the workflow remarks.
+- **Report labels:** the new columns are in `report-labels.ts`, so Config → Report Labels can rename them.
+
+**Edit and resubmit (same day):**
+- A rejected **filter's** Resubmit opens the Edit Filter form pre-filled. The correction and the resubmit are one
+  call, one signature and one transaction: ASSET_UPDATED + FILTER_RESUBMITTED, both with the reason. The edit
+  rules are shared via `filterService.prepareUpdate` / `applyUpdateTx`.
+- The **Replacement Schedule** gains a Resubmit dialog for rejected rows: date, tolerance, qty and reason. The
+  API already supported it.
+- **PM** already opened date, tolerance and reason.
+- PM and replacement resubmits now check the configured UPLOAD role, as every other door into the workflow does.
+- Replacement `qty` is capped at Int max: it used to return a bare 500.
+
+**Department mandatory (same day):**
+- Required on user create, every user edit and My Profile. It may be omitted but never blanked. A user with
+  none on record must be given one on the next save.
+- Required on a Contact Admin new-account request.
+- LDAP just-in-time provisioning is EXEMPT: a directory without a department must not block sign-in.
+
+**Also fixed along the way:**
+- A long PM / replacement rejection overflowed the 1000-character QNN column after the entry was already
+  decided, leaving no audit row. Messages are now clipped.
+- User create / edit checks escaped `&` twice.
+- The VAPT-5 leak probe moved to fullName.
+
+**Tablets need the new APK:**
+- An old build cannot assign or remove RFID tags (it sends no reason).
+- It cannot start a cross-block cleaning in CONFIRM mode.
+- It cannot acknowledge an overdue PM.
+- Old builds still pass stage scans, because they send their generated text. So the mandatory stage remark only
+  takes effect on tablets once the new APK is installed.
+
+Tests: new API e2e files `stage-remarks-mandatory`, `remarks-mandatory` (assets), `remarks-admin-area`,
+`pm-remarks-mandatory`, `audit-reason-trim`, `decision-audit-reason`, `filter-resubmit-edit` and
+`department-mandatory`, plus web tests for every disabled rule.
+
 ### 2026-11-17 (evening) - F-01: My Tasks `/api/pm-schedules/due` no longer reads its data twice (operator: "fix the pm due endpoint first")
 
 The first fix from the 2026-11-17 performance audit (`docs/production-readiness/2026-11-17-delta/README.md`

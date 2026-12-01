@@ -330,15 +330,20 @@ describe('auth routes', () => {
       tok = await freshLogin(u);
     });
 
-    it('updates name, email and department; blank department is stored as NULL; audited with before/after', async () => {
+    it('updates name, email and department (stored trimmed); a blank department is refused; audited with before/after', async () => {
       const email = `cva.prof.${S.toLowerCase()}@example.com`;
       await prisma.user.update({ where: { username: u }, data: { department: 'Old' } });
-      const res = await authPut(app, '/api/auth/profile', tok, { fullName: 'Prof Name', email, department: '' });
+      // Department is mandatory since 2026-12-01: it may no longer be blanked.
+      const blank = await authPut(app, '/api/auth/profile', tok, { fullName: 'Prof Name', email, department: '' });
+      expect(blank.statusCode).toBe(400);
+      expect(blank.json().error).toBe('DEPARTMENT_REQUIRED');
+      expect((await userRow(u))?.department).toBe('Old');
+      const res = await authPut(app, '/api/auth/profile', tok, { fullName: 'Prof Name', email, department: '  New Dept  ' });
       expect(res.statusCode).toBe(200);
-      expect(res.json()).toMatchObject({ username: u, fullName: 'Prof Name', email, department: null });
+      expect(res.json()).toMatchObject({ username: u, fullName: 'Prof Name', email, department: 'New Dept' });
       const audit = await auditFor('PROFILE_UPDATED', users[u]);
       expect(audit?.beforeValue).toMatchObject({ department: 'Old', fullName: `Cov profile` });
-      expect(audit?.afterValue).toMatchObject({ email, department: null });
+      expect(audit?.afterValue).toMatchObject({ email, department: 'New Dept' });
     });
 
     it('re-checks the name length after sanitising (trim shortens, escaping lengthens)', async () => {

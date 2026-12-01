@@ -11,9 +11,12 @@ const RFID = { id: 'i1', identifierType: 'RFID', identifierValue: 'E200001722110
 const BARCODE = { id: 'i2', identifierType: 'BARCODE', identifierValue: 'BC-0001', label: 'Frame sticker' };
 const QR = { id: 'i3', identifierType: 'QR', identifierValue: 'QR-77' };
 
-function Harness({ tags = [] as any[], replaceConfirm = null as string | null, submitting = false, cb = {} as Record<string, any> }) {
+// A reason that meets the rule (≥ 3 once trimmed, 2026-12-01); `initialReason: ''` starts blank.
+function Harness({ tags = [] as any[], replaceConfirm = null as string | null, submitting = false, cb = {} as Record<string, any>, initialReason = 'tag damaged' }) {
   const [tagValue, setTagValue] = useState('');
+  const [reason, setReason] = useState(initialReason);
   return <RfidTagPanel filter={FILTER} tags={tags} tagValue={tagValue} submitting={submitting} replaceConfirm={replaceConfirm}
+    reason={reason} onReasonChange={setReason}
     onTagValueChange={(v) => { setTagValue(v); cb.onTagValueChange?.(v); }}
     onClose={cb.onClose ?? vi.fn()} onAssign={cb.onAssign ?? vi.fn()} onConfirmReplace={cb.onConfirmReplace ?? vi.fn()}
     onCancelReplace={cb.onCancelReplace ?? vi.fn()} onUnassign={cb.onUnassign ?? vi.fn()} />;
@@ -90,5 +93,44 @@ describe('RfidTagPanel', () => {
     fireEvent.click(container.firstChild as HTMLElement);
     fireEvent.click(screen.getAllByRole('button')[0]);
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+// 2026-12-01 (operator, D2): assigning, re-tagging and removing a tag says why —
+// at least 3 characters once trimmed, one box for every action on the panel.
+describe('RfidTagPanel — the reason gates every action', () => {
+  it('blank, spaces and 2 characters keep Assign, Unassign, Remove and Replace disabled; 3 enable them', () => {
+    const onUnassign = vi.fn(); const onConfirmReplace = vi.fn();
+    render(<Harness tags={[RFID, BARCODE]} replaceConfirm="E200NEW" initialReason="" cb={{ onUnassign, onConfirmReplace }} />);
+    const reason = screen.getByLabelText(/^Reason/);
+    expect(reason).toHaveAttribute('aria-required', 'true');
+    expect(reason).not.toHaveAttribute('data-rfid'); // the RFID guard keeps scans out of it
+    const card = screen.getByTestId('rfid-replace-confirm');
+    const gated = () => [
+      screen.getByRole('button', { name: 'Unassign' }),
+      screen.getByRole('button', { name: 'Remove' }),
+      within(card).getByRole('button', { name: 'Replace Tag' }),
+    ];
+    for (const value of ['', '     ', ' ok ']) {
+      fireEvent.change(reason, { target: { value } });
+      for (const b of gated()) expect(b).toBeDisabled();
+    }
+    // Cancel never needs a reason.
+    expect(within(card).getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    fireEvent.change(reason, { target: { value: 'tag lost' } });
+    for (const b of gated()) expect(b).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Unassign' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Replace Tag' }));
+    expect(onUnassign).toHaveBeenCalledWith('i1');
+    expect(onConfirmReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it('Assign needs both a tag value and the reason', () => {
+    render(<Harness initialReason="" />);
+    fireEvent.change(screen.getByPlaceholderText('Scan RFID tag or type tag ID...'), { target: { value: 'E200AAA' } });
+    const assign = screen.getByRole('button', { name: 'Assign Tag' });
+    expect(assign).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: 'initial tagging' } });
+    expect(assign).toBeEnabled();
   });
 });

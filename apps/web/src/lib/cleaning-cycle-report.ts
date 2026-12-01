@@ -156,6 +156,111 @@ export function effectiveCycleStatus(cycle: any): string {
   return cycle?.status;
 }
 
+/**
+ * The typed text on one cleaning cycle (2026-12-01, operator: every remark and
+ * reason must appear in the reports): why it was started (the justification a
+ * cleaning reason can require), why it was ended, and the operator's remark on
+ * each stage.
+ *
+ * NOT part of CC_COL_KEYS on purpose: those 14 columns are the Cleaning Record
+ * PDF's measured 7pt landscape grid (cleaning-cycle-columns.test.ts), and three
+ * free-text columns do not fit it. The screen and the Excel append these; the
+ * PDF prints them as a second table keyed by the same S.No. Their headers are the
+ * report-labels 'cleaning-cycles' entries of the same keys.
+ */
+export const CC_REMARK_KEYS = ['justification', 'terminationReason', 'stageRemarks'] as const;
+export type CycleRemarkKey = (typeof CC_REMARK_KEYS)[number];
+
+const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
+const STAGE_TITLES: Record<string, string> = {
+  WASH_IN: 'Wash In', WASH_OUT: 'Wash Out', DRY_IN: 'Dry In', DRY_OUT: 'Dry Out',
+  STORAGE_IN: 'Storage In', STORAGE_OUT: 'Storage Out',
+};
+const stageTitle = (s: string | null | undefined): string =>
+  s ? (STAGE_TITLES[s] ?? s.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())) : '';
+
+/**
+ * Why the cycle ended, or '' when it did not end early.
+ *  - the cycle's terminationReason column: an operator terminate stores the
+ *    justification there (2026-12-01). RETIRED / REPLACED there are the status,
+ *    not a reason, so they are skipped;
+ *  - otherwise the CYCLE_TERMINATED event's typed text: an operator terminate
+ *    before 2026-12-01 (attributes.justification), a retire / replace (its
+ *    remarks), or a manual "broken" cycle (attributes.reason).
+ */
+export function cycleTerminationText(cycle: any): string {
+  const col = text(cycle?.terminationReason);
+  if (col && col !== 'RETIRED' && col !== 'REPLACED') return col;
+  const ev = [...(cycle?.events ?? [])].reverse().find((e: any) => e?.eventType === 'CYCLE_TERMINATED');
+  if (!ev) return '';
+  return text(ev.attributes?.justification) || text(ev.attributes?.reason) || text(ev.remarks);
+}
+
+/** The justification typed when the cycle was started, or ''. */
+export function cycleJustificationText(cycle: any): string {
+  return text(cycle?.cleaningJustification);
+}
+
+/**
+ * Every stage remark of the cycle, oldest first: "Wash In: remark; Dry Out: remark".
+ * Read from the STATE_TRANSITION / BYPASS_DEVIATION events the cycle response
+ * already carries. A stage done twice (a rejected approval) lists both remarks.
+ */
+export function cycleStageRemarks(events: any[]): string {
+  return [...(events ?? [])]
+    .filter((e: any) => (e?.eventType === 'STATE_TRANSITION' || e?.eventType === 'BYPASS_DEVIATION') && text(e?.remarks))
+    .sort((a: any, b: any) => new Date(a.performedAt).getTime() - new Date(b.performedAt).getTime())
+    .map((e: any) => {
+      const stage = stageTitle(e.toState) || 'Stage';
+      return `${stage}${e.eventType === 'BYPASS_DEVIATION' ? ' (bypass)' : ''}: ${text(e.remarks)}`;
+    })
+    .join('; ');
+}
+
+/** The three remark cells of one cycle, in CC_REMARK_KEYS order ('-' when empty). */
+export function cycleRemarkCells(cycle: any): [string, string, string] {
+  return [
+    cycleJustificationText(cycle) || '-',
+    cycleTerminationText(cycle) || '-',
+    cycleStageRemarks(cycle?.events ?? []) || '-',
+  ];
+}
+
+/**
+ * The same typed text as ONE cell, for tables with a single free-text column
+ * (the Filter Lifecycle Report's Details / Remarks): "Justification: …;
+ * Terminated: …; Stage remarks: …", or '' when the cycle has none. A cycle
+ * SUMMARY carries no events, so its stage remarks are simply absent there.
+ */
+export function cycleRemarkSummary(cycle: any): string {
+  const j = cycleJustificationText(cycle);
+  const t = cycleTerminationText(cycle);
+  const s = cycleStageRemarks(cycle?.events ?? []);
+  return [j && `Justification: ${j}`, t && `Terminated: ${t}`, s && `Stage remarks: ${s}`].filter(Boolean).join('; ');
+}
+
+/**
+ * Manual status updates table (report-labels 'manual-status-updates': S.No,
+ * Filter, Status Change, Date & Time, Updated By, Remarks). The Cleaning Record
+ * defined these columns and never rendered them, so a manual update's remarks
+ * were on no export (2026-12-01). `->` not an arrow: jsPDF's WinAnsi fonts have
+ * no U+2192.
+ */
+export const MSU_COL_KEYS = ['sNo', 'filter', 'statusChange', 'dateTime', 'updatedBy', 'remarks'] as const;
+export function manualStatusUpdateRows(rows: any[], formatDateTime: (s: string) => string): string[][] {
+  const state = (s: string | null | undefined) =>
+    s === 'CLEANING_CYCLE_COMPLETED' ? 'Cleaning Cycle Completed' : (stageTitle(s) || 'To Be Cleaned');
+  return rows.map((m: any, i: number) => [
+    String(i + 1),
+    m?.filterName ?? '-',
+    `${state(m?.fromState)} -> ${state(m?.toState)}`,
+    m?.performedAt ? formatDateTime(m.performedAt) : '-',
+    performerLabel(m),
+    text(m?.remarks) || '-',
+  ]);
+}
+
 /** Cleaning stages in pipeline order — the stage-progress bar's fixed axis. */
 export const STAGE_ORDER = ['WASH_IN', 'WASH_OUT', 'DRY_IN', 'DRY_OUT', 'STORAGE_IN', 'STORAGE_OUT'] as const;
 

@@ -87,7 +87,9 @@ export function UserListPage() {
   const isTopAdmin = currentUser?.role === 'SUPER_ADMIN' || currentUser?.role === 'ADMIN';
   const data = rawData ?? null;
 
-  const handleAction = async () => {
+  // `reason` is captured here, BEFORE reauth.execute: DELETE_USER is always-on
+  // (OD-01), so its callback can run twice and must not read dialog state.
+  const handleAction = async (reason: string) => {
     if (!actionDialog) return;
     const actionMap: Record<string, string> = {
       delete: 'DELETE_USER',
@@ -106,11 +108,11 @@ export function UserListPage() {
 
     await reauth.execute(reauthAction, async (password?) => {
       if (type === 'delete') {
-        if (password) await apiClient.deleteWithReauth(`${apiBase}/users/${userId}`, password);
-        else await apiClient.delete(`${apiBase}/users/${userId}`);
+        if (password) await apiClient.deleteWithReauth(`${apiBase}/users/${userId}`, password, { reason });
+        else await apiClient.delete(`${apiBase}/users/${userId}`, { reason });
       } else {
-        if (password) await apiClient.postWithReauth(`${apiBase}/users/${userId}/${type}`, {}, password);
-        else await apiClient.post(`${apiBase}/users/${userId}/${type}`, {});
+        if (password) await apiClient.postWithReauth(`${apiBase}/users/${userId}/${type}`, { reason }, password);
+        else await apiClient.post(`${apiBase}/users/${userId}/${type}`, { reason });
       }
       mutate();
       mutateStats();
@@ -174,13 +176,13 @@ export function UserListPage() {
     });
   }, []);
 
-  const handleBulkDelete = async () => {
+  const handleBulkDelete = async (reason: string) => {
     const ids = Array.from(selectedIds);
     setBulkDeleteDialog(false);
 
     await reauth.execute('BULK_DELETE_USERS', async (password?) => {
-      if (password) await apiClient.postWithReauth(`${apiBase}/users/bulk-delete`, { userIds: ids }, password);
-      else await apiClient.post(`${apiBase}/users/bulk-delete`, { userIds: ids });
+      if (password) await apiClient.postWithReauth(`${apiBase}/users/bulk-delete`, { userIds: ids, reason }, password);
+      else await apiClient.post(`${apiBase}/users/bulk-delete`, { userIds: ids, reason });
       setSelectedIds(new Set());
       mutate();
       mutateStats();
@@ -206,7 +208,7 @@ export function UserListPage() {
     setUnlockDialog({ userId, username });
   }, [policy, resetUnlockCopied]);
 
-  const handleUnlockConfirm = useCallback(async () => {
+  const handleUnlockConfirm = useCallback(async (reason: string) => {
     if (!unlockDialog) return;
     const { userId, username } = unlockDialog;
     const pwd = unlockPassword;
@@ -218,8 +220,8 @@ export function UserListPage() {
     // exactly like success — the admin would hand out a temp password for an
     // account that was still locked.
     await reauth.execute('UNLOCK_USER', async (password?) => {
-      if (password) await apiClient.postWithReauth(`/api/users/${userId}/unlock`, { newPassword: pwd }, password);
-      else await apiClient.post(`/api/users/${userId}/unlock`, { newPassword: pwd });
+      if (password) await apiClient.postWithReauth(`/api/users/${userId}/unlock`, { newPassword: pwd, reason }, password);
+      else await apiClient.post(`/api/users/${userId}/unlock`, { newPassword: pwd, reason });
       setUnlockPassword('');
       mutate();
       mutateStats();

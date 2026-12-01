@@ -13,6 +13,7 @@ import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui
 import { getPhotoUrl } from '../../lib/url-utils';
 import { getApiBase } from '@/lib/api-base';
 import { useRoleColors } from '@/hooks/use-role-colors';
+import { isDepartmentValid, DEPARTMENT_MAX } from '@digilog/shared';
 
 export function ProfilePage() {
   const { user, mutate } = useAuth();
@@ -37,6 +38,11 @@ export function ProfilePage() {
   const [edits, setEdits] = useState<Partial<ProfileForm>>({});
   const formData: ProfileForm = { ...seed, ...edits };
   const setField = (name: keyof ProfileForm, value: string) => setEdits((prev) => ({ ...prev, [name]: value }));
+  // Department is mandatory (operator 2026-12-01), the same rule as Edit User:
+  // never blank, at most 50 characters; an account with none on record must enter
+  // one before ANY profile save (the API refuses it, 400 DEPARTMENT_REQUIRED).
+  const departmentOnRecord = typeof user?.department === 'string' && user.department.trim() !== '';
+  const departmentOk = isDepartmentValid(formData.department);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -275,7 +281,9 @@ export function ProfilePage() {
             </div>
 
             <div className="space-y-2">
-              <label htmlFor="profile-department" className="text-sm font-medium">Department</label>
+              <label htmlFor="profile-department" className="text-sm font-medium">
+                Department <span className="text-red-500">*</span>
+              </label>
               <Input
                 id="profile-department"
                 name="department"
@@ -285,8 +293,17 @@ export function ProfilePage() {
                   const clean = e.target.value.replace(/<[^>]*>/g, '');
                   setField('department', clean);
                 }}
+                aria-required="true"
+                maxLength={DEPARTMENT_MAX}
                 placeholder="e.g., Engineering, Quality Assurance"
               />
+              {!departmentOnRecord && !departmentOk ? (
+                <p className="text-xs text-amber-700" data-testid="profile-department-missing">
+                  Your account has no department on record. Enter one to save any change.
+                </p>
+              ) : !departmentOk ? (
+                <p className="text-xs text-red-500">Department is required.</p>
+              ) : null}
             </div>
 
             <div className="space-y-2">
@@ -357,7 +374,7 @@ export function ProfilePage() {
             <Button variant="outline" onClick={() => window.history.back()}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isSubmitting}>
+            <Button type="submit" disabled={isSubmitting || !departmentOk}>
               {isSubmitting ? 'Saving...' : 'Save Changes'}
             </Button>
           </CardFooter>

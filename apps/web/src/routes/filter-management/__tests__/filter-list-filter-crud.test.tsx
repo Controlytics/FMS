@@ -3,11 +3,31 @@ import { screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { usePageTestLifecycle, SA, role, passReauth, expectSigned, reauthOnce } from './fm-test-kit';
 import {
   setupApi, renderFilters, openBlock, openFiltersTab, row, field, card, cancelReauth, waitForReauthConfig, ADMIN_ALL, makeTree, F,
+  giveReason, REASON,
 } from './filter-list-fixtures';
 
 usePageTestLifecycle();
 
 const EDITOR = role('SUPERVISOR', ['ASSET_READ', 'FILTER_CREATE', 'FILTER_EDIT', 'FILTER_DELETE']);
+
+/**
+ * Resubmit (2026-12-01): the row button opens the Edit Filter form in resubmit
+ * mode — the filter's details prefilled, its rejection on top, a reason (>= 3)
+ * and "Save & resubmit". `edit` runs on the open form before the reason is typed.
+ */
+async function resubmitWithReason(rowName: string, reason = 'micron size corrected', edit?: (dlg: HTMLElement) => void) {
+  fireEvent.click(within(row(rowName)).getByRole('button', { name: 'Resubmit' }));
+  const dlg = await screen.findByTestId('resubmit-filter-dialog');
+  const send = within(dlg).getByRole('button', { name: 'Save & resubmit' });
+  expect(send).toBeDisabled();
+  edit?.(dlg);
+  fireEvent.change(within(dlg).getByLabelText(/Reason for resubmitting/), { target: { value: ' ' + reason + ' ' } });
+  expect(send).toBeEnabled();
+  fireEvent.click(send);
+  return dlg;
+}
+/** What PF-005 (fixture) re-sends unchanged: the FILTER_EDIT dialog's body. */
+const PF5_FIELDS = { name: 'PF-005', filterSet: 'A', ahuType: '', filterType: '', micronSize: '', filterSize: '', lastCleaningDate: 'NA' };
 
 describe('Filters page — Create Filter', () => {
   it('POSTs the typed body: name, AHU, set, chosen field options, last-cleaning date', async () => {
@@ -123,10 +143,16 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     fireEvent.change(field('Filter Type', dlg), { target: { value: '' } });
     fireEvent.change(field('Last Cleaning Date', dlg), { target: { value: '' } });
     fireEvent.click(within(dlg).getByRole('button', { name: 'Set B' }));
+    // 2026-12-01 (D2): Save waits for a reason of at least 5 characters.
+    expect(within(dlg).getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    giveReason(' dupe ', dlg);
+    expect(within(dlg).getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    giveReason('  label misprinted  ', dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText('"PF-001" saved')).toBeInTheDocument();
     expect(api.calls('PUT', '/api/hierarchy/filters/f1')[0].json).toEqual({
       name: 'PF-001', filterSet: 'B', ahuType: 'Process', filterType: '', micronSize: '10', filterSize: '610x610', lastCleaningDate: '',
+      reason: 'label misprinted',
     });
   });
 
@@ -141,6 +167,7 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     expect(within(dlg).getByRole('button', { name: 'Save Changes' })).toBeDisabled();
     fireEvent.change(name, { target: { value: 'HF-007' } });
     fireEvent.click(within(dlg).getByRole('checkbox')); // NA
+    giveReason(REASON, dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     await screen.findByText('Filter Updated');
     const body = api.calls('PUT', '/api/hierarchy/filters/f7')[0].json;
@@ -158,6 +185,7 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     await openFiltersTab();
     fireEvent.click(within(row('PF-002')).getByTitle('Edit Filter'));
     let dlg = card('Edit Filter');
+    giveReason(REASON, dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     await cancelReauth();
     await waitFor(() => expect(within(dlg).getByRole('button', { name: 'Save Changes' })).toBeEnabled());
@@ -285,9 +313,13 @@ describe('Filters page — Delete Filter', () => {
     fireEvent.click(within(card('Delete Filter')).getByRole('button', { name: 'Cancel' }));
     expect(api.calls('DELETE', '/api/hierarchy/filters/f2')).toHaveLength(0);
     fireEvent.click(within(row('PF-002')).getByTitle('Delete Filter'));
+    // 2026-12-01 (D2): Delete waits for a 5-character reason, sent in the body.
+    expect(within(card('Delete Filter')).getByRole('button', { name: 'Delete Filter' })).toBeDisabled();
+    giveReason('  created in error  ', card('Delete Filter'));
     fireEvent.click(within(card('Delete Filter')).getByRole('button', { name: 'Delete Filter' }));
     expect(await screen.findByText('"PF-002" removed')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/hierarchy/filters/f2')).toHaveLength(1);
+    expect(api.calls('DELETE', '/api/hierarchy/filters/f2')[0].json).toEqual({ reason: 'created in error' });
   });
 
   it('a refused delete toasts the reason; a cancelled prompt is silent and re-enables the button', async () => {
@@ -299,6 +331,7 @@ describe('Filters page — Delete Filter', () => {
     await waitForReauthConfig(api);
     await openFiltersTab();
     fireEvent.click(within(row('PF-001')).getByTitle('Delete Filter'));
+    giveReason(REASON, card('Delete Filter'));
     fireEvent.click(within(card('Delete Filter')).getByRole('button', { name: 'Delete Filter' }));
     await cancelReauth();
     await waitFor(() => expect(within(card('Delete Filter')).getByRole('button', { name: 'Delete Filter' })).toBeEnabled());
@@ -319,10 +352,11 @@ describe('Filters page — a REJECTED filter', () => {
     expect(within(r5).getByTitle('Correct this rejected filter')).toBeInTheDocument();
     expect(within(r5).getByTitle('Delete Filter')).toBeInTheDocument();
     expect(within(r5).queryByTitle('Update Status')).toBeNull();
-    fireEvent.click(within(r5).getByRole('button', { name: 'Resubmit' }));
+    await resubmitWithReason('PF-005');
     expect(await screen.findByText('PF-005 resubmitted')).toBeInTheDocument();
     expect(screen.getByText('It is back in Pending Review.')).toBeInTheDocument();
-    expect(api.calls('POST', '/api/assets/instances/f5/resubmit')[0].json).toEqual({});
+    expect(api.calls('POST', '/api/assets/instances/f5/resubmit')[0].json).toEqual({ reason: 'micron size corrected', ...PF5_FIELDS });
+    expect(screen.queryByTestId('resubmit-filter-dialog')).toBeNull();
   });
 
   // 2026-10-24: a Super Admin's own resubmission is approved at once; the API says so.
@@ -330,10 +364,37 @@ describe('Filters page — a REJECTED filter', () => {
     const api = setupApi({ extra: [{ method: 'POST', path: '/api/assets/instances/f5/resubmit', body: { resubmitted: 'PF-005', approvalStatus: 'APPROVED' } }] });
     renderFilters(EDITOR, api);
     await openFiltersTab();
-    fireEvent.click(within(row('PF-005')).getByRole('button', { name: 'Resubmit' }));
+    await resubmitWithReason('PF-005');
     expect(await screen.findByText('PF-005 resubmitted')).toBeInTheDocument();
     expect(screen.getByText('It is approved: a resubmission by the Super Admin needs no review.')).toBeInTheDocument();
     expect(screen.queryByText('It is back in Pending Review.')).toBeNull();
+  });
+
+  // Operator 2026-12-01: correct the details and resubmit in ONE step.
+  it('Resubmit opens the prefilled form with the rejection on top; corrected fields and the reason go in ONE request', async () => {
+    const api = setupApi({ extra: [{ method: 'POST', path: '/api/assets/instances/f5/resubmit', body: { resubmitted: 'PF-005A', approvalStatus: 'PENDING_REVIEW' } }] });
+    renderFilters(EDITOR, api);
+    await openFiltersTab();
+    const dlg = await resubmitWithReason('PF-005', 'name fixed to site list', (d) => {
+      expect(within(d).getByRole('heading', { name: 'Resubmit Filter' })).toBeInTheDocument();
+      expect(within(d).getByTestId('resubmit-rejection')).toHaveTextContent('Rejected by qa1: “wrong micron size”');
+      expect(within(d).queryByText(/Correct its details with Edit first/)).toBeNull();
+      // prefilled from the row, editable like Edit Filter
+      expect(within(d).getByDisplayValue('PF-005')).toBeInTheDocument();
+      expect(within(d).getByRole('checkbox')).toBeChecked(); // NA last-cleaning
+      fireEvent.change(within(d).getByDisplayValue('PF-005'), { target: { value: ' PF-005A ' } });
+      fireEvent.click(within(d).getByRole('button', { name: 'Set B' }));
+      // 2 characters are not a reason
+      fireEvent.change(within(d).getByLabelText(/Reason for resubmitting/), { target: { value: 'ok' } });
+      expect(within(d).getByRole('button', { name: 'Save & resubmit' })).toBeDisabled();
+    });
+    expect(await screen.findByText('PF-005A resubmitted')).toBeInTheDocument();
+    const calls = api.calls('POST', '/api/assets/instances/f5/resubmit');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].json).toEqual({ ...PF5_FIELDS, name: 'PF-005A', filterSet: 'B', reason: 'name fixed to site list' });
+    // no separate edit request
+    expect(api.calls('PUT', '/api/hierarchy/filters/f5')).toHaveLength(0);
+    expect(dlg).not.toBeInTheDocument();
   });
 
   it('Correct opens the edit dialog prefilled; NA last-cleaning decodes to the NA box', async () => {
@@ -356,11 +417,12 @@ describe('Filters page — a REJECTED filter', () => {
     ] });
     renderFilters(ADMIN_ALL, api);
     await openFiltersTab();
-    fireEvent.click(within(row('PF-005')).getByRole('button', { name: 'Resubmit' }));
+    const dlg = await resubmitWithReason('PF-005');
     expect(await screen.findByText('Resubmit failed')).toBeInTheDocument();
     expect(screen.getByText('Filter is not rejected')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
-    fireEvent.click(within(row('PF-005')).getByRole('button', { name: 'Resubmit' }));
+    // A refusal keeps the dialog open with the reason typed, unlocked.
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save & resubmit' }));
     await passReauth();
     expect(await screen.findByText('PF-005 resubmitted')).toBeInTheDocument();
     expectSigned(api.calls('POST', '/api/assets/instances/f5/resubmit')[2]);
@@ -371,9 +433,10 @@ describe('Filters page — a REJECTED filter', () => {
     renderFilters(ADMIN_ALL, api);
     await waitForReauthConfig(api);
     await openFiltersTab();
-    fireEvent.click(within(row('PF-005')).getByRole('button', { name: 'Resubmit' }));
+    const dlg = await resubmitWithReason('PF-005');
     await cancelReauth();
     expect(screen.queryByText('Resubmit failed')).toBeNull();
+    await waitFor(() => expect(within(dlg).getByRole('button', { name: 'Save & resubmit' })).toBeEnabled());
     expect(api.calls('POST', '/api/assets/instances/f5/resubmit')).toHaveLength(0);
   });
 });
@@ -386,6 +449,7 @@ describe('Filters page — success toasts name the saved (trimmed) filter', () =
     fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
     const dlg = card('Edit Filter');
     fireEvent.change(within(dlg).getByDisplayValue('PF-001'), { target: { value: '  PF-001X ' } });
+    giveReason(REASON, dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText('"PF-001X" saved')).toBeInTheDocument();
     expect(api.calls('PUT', '/api/hierarchy/filters/f1')[0].json.name).toBe('PF-001X');

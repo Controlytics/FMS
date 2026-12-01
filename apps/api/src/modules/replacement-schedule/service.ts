@@ -11,6 +11,7 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { stripHtml } from '../../lib/sanitize.js';
 import { AppError } from '../../lib/errors.js';
+import { requireRemark } from '../../lib/remarks.js';
 import { toDateColumnDay, dateColumnDayStart, dateColumnDayEnd } from '../../lib/date-range-guard.js';
 import { FilterOperationsService } from '../filter-operations/filter-operations.service.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
@@ -160,7 +161,8 @@ export async function processUpload(
   buffer: Buffer,
   fileName: string | undefined,
   ctx: RequestContext,
-  opts: { validateOnly?: boolean } = {},
+  /** `reason` is required for the write (2026-12-01, D2); the dry run does not ask for one. */
+  opts: { validateOnly?: boolean; reason?: unknown } = {},
 ): Promise<UploadOutcome> {
   // Enforce the configured uploadRole — step 1 of the segregation-of-duties
   // chain. Steps 2 and 3 assert their roles (workflow.ts: reviewRole,
@@ -284,6 +286,9 @@ export async function processUpload(
     results.sort((a, b) => a.row - b.row);
     return { results, created: 0, failed: results.filter((x) => x.status === 'error').length };
   }
+  // The upload says why (2026-12-01, D2): the route checked it before the
+  // signature; checked again for any other caller. Goes to the audit `reason`.
+  const reason = requireRemark(opts.reason, { label: 'A reason' });
 
   // Workflow ON → uploads land in PENDING_REVIEW (review + approval required
   // before they become due tasks). OFF → APPROVED immediately (current behaviour).
@@ -331,7 +336,8 @@ export async function processUpload(
       ahus: toCreate.map((c) => `AHU: ${c.ahuName}${c.filterSize ? ` · Size: ${c.filterSize}` : ''}${c.filterMicron ? ` · Micron: ${c.filterMicron}µ` : ''} · Qty: ${c.qty}`),
       ...superAdminExemptionFields(reviewSkipped ? ['REPLACEMENT_REVIEW'] : []),
     },
-    reason: `Uploaded replacement schedule with ${toCreate.length} entr${toCreate.length === 1 ? 'y' : 'ies'}`,
+    // The typed reason first, verbatim; the system sentence kept after it (remarks plan rule 2).
+    reason: `${reason} — Uploaded replacement schedule with ${toCreate.length} entr${toCreate.length === 1 ? 'y' : 'ies'}`,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
   });
 
@@ -349,10 +355,29 @@ export async function processUpload(
   return { results, created: toCreate.length, failed: 0, scheduleId: schedule.id };
 }
 
+/** The execution fields the list page and the export show: who replaced which filter, when, and why. */
+export const EXECUTION_SELECT = {
+  id: true, oldFilterId: true, newFilterId: true, performedByName: true, performedAt: true, isWithinWindow: true, remarks: true,
+} as const;
+
+/**
+ * Each execution with the name of the filter it replaced (`oldFilterName`), so
+ * the remarks read against a filter, not an id. A deleted filter keeps `null`.
+ */
+export async function withExecutionFilterNames<E extends { oldFilterId: string }>(executions: E[]): Promise<(E & { oldFilterName: string | null })[]> {
+  const ids = [...new Set(executions.map((x) => x.oldFilterId))];
+  const named = ids.length
+    ? await prisma.assetInstance.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })
+    : [];
+  const nameById = new Map(named.map((f) => [f.id, f.name]));
+  return executions.map((x) => ({ ...x, oldFilterName: nameById.get(x.oldFilterId) ?? null }));
+}
+
 /**
  * Every schedule with its entries, each entry carrying the task rule's status
  * and the AHU filters it has replaced (`replacements`: filter in place today,
- * when, by whom), which the page's expanded AHU list shows per filter.
+ * when, by whom), which the page's expanded AHU list shows per filter, and
+ * `executions` (2026-12-01): each replacement done against it, with remarks.
  *
  * 2026-10-24: the status here came from `qtyReplaced >= qty` (a counter), while
  * the tablet and the cleaning block use the AHU-filter rule — the page showed
@@ -363,15 +388,25 @@ export async function processUpload(
 export async function listSchedules() {
   const schedules = await prisma.replacementSchedule.findMany({
     orderBy: { createdAt: 'desc' },
-    include: { entries: { orderBy: [{ scheduleDate: 'asc' }, { slNo: 'asc' }] } },
+    include: {
+      entries: {
+        orderBy: [{ scheduleDate: 'asc' }, { slNo: 'asc' }],
+        // Each replacement carried out against the row, with the operator's
+        // remarks (2026-12-01: ReplacementExecution.remarks was shown nowhere).
+        include: { executions: { orderBy: { performedAt: 'asc' }, select: EXECUTION_SELECT } },
+      },
+    },
   });
   const progress = await evaluateEntries(schedules.flatMap((s) => s.entries));
+  const named = await withExecutionFilterNames(schedules.flatMap((s) => s.entries.flatMap((e) => e.executions)));
+  const namedById = new Map(named.map((x) => [x.id, x]));
   return schedules.map((s) => ({
     ...s,
     entries: s.entries.map((e) => {
       const p = progress.get(e.id)!;
       return {
         ...e,
+        executions: e.executions.map((x) => namedById.get(x.id) ?? { ...x, oldFilterName: null }),
         computedStatus: p.computedStatus,
         currentQty: p.currentQty,
         total: p.currentQty,
@@ -450,8 +485,11 @@ export async function assertCanExecuteReplacement(entryId: string, oldFilterId: 
   return { entry, oldFilter };
 }
 
-export async function executeReplacement(entryId: string, oldFilterId: string, remarks: string, ctx: RequestContext) {
+export async function executeReplacement(entryId: string, oldFilterId: string, remarksInput: string, ctx: RequestContext) {
   const { entry } = await assertCanExecuteReplacement(entryId, oldFilterId);
+  // Required (2026-12-01): the route checked it before the signature; checked
+  // again here, after the task checks, for any other caller.
+  const remarks = requireRemark(remarksInput);
 
   // The actual retire-old + create-new (RFID carries over) — existing, unchanged action.
   const result = await filterOps.replace(ctx, oldFilterId, remarks);
@@ -465,7 +503,7 @@ export async function executeReplacement(entryId: string, oldFilterId: string, r
     data: {
       entryId, oldFilterId, newFilterId: (result as any).newFilterId ?? null,
       performedBy: ctx.userSub, performedByName: ctx.userId, isWithinWindow,
-      remarks: remarks ? stripHtml(remarks).trim() : null,
+      remarks: stripHtml(remarks).trim() || null,
     },
   });
 

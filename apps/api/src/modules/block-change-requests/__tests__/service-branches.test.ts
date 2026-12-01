@@ -56,7 +56,8 @@ describe('getAutoExpireHours', () => {
 });
 
 describe('a failed notification never fails the write', () => {
-  const data = { filterId: 'f', filterName: 'F', fromBlockId: 'b1', fromBlockName: 'B1', toBlockId: 'b2', toBlockName: 'B2' };
+  // The reason is required (2026-12-01).
+  const data = { filterId: 'f', filterName: 'F', fromBlockId: 'b1', fromBlockName: 'B1', toBlockId: 'b2', toBlockName: 'B2', reason: 'home bay closed' };
 
   it('create(): the request and its audit row stand when notifying approvers throws', async () => {
     mockPrisma.blockChangeRequest.findFirst.mockResolvedValue(null);
@@ -65,7 +66,7 @@ describe('a failed notification never fails the write', () => {
     notify.mockRejectedValue(new Error('notification store down'));
     const r = await blockChangeService.create(ctx, data);
     expect(r).toMatchObject({ id: 'req-1', status: 'PENDING' });
-    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BLOCK_CHANGE_REQUESTED', targetId: 'req-1' }), mockPrisma);
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BLOCK_CHANGE_REQUESTED', targetId: 'req-1', reason: 'home bay closed' }), mockPrisma);
     expect(notify).toHaveBeenCalledTimes(1); // threw on the first, never reached SUPER_ADMIN
   });
 
@@ -75,9 +76,10 @@ describe('a failed notification never fails the write', () => {
       .mockResolvedValueOnce({ id: 'req-2', status: 'REJECTED' });
     mockPrisma.blockChangeRequest.updateMany.mockResolvedValue({ count: 1 });
     notify.mockRejectedValue(new Error('notification store down'));
-    const r = await blockChangeService.process(ctx, 'req-2', 'reject', 'no');
+    // Decision remarks are required (>= 3, 2026-12-01).
+    const r = await blockChangeService.process(ctx, 'req-2', 'reject', 'not needed');
     expect(r).toMatchObject({ status: 'REJECTED' });
-    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BLOCK_CHANGE_REJECTED', afterValue: { status: 'REJECTED', comment: 'no' } }));
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BLOCK_CHANGE_REJECTED', afterValue: { status: 'REJECTED', comment: 'not needed' }, reason: 'not needed' }));
   });
 });
 

@@ -48,6 +48,17 @@ const reauthReady = (api: ReturnType<typeof mockApi>) =>
 /** The reorder arrows of a question card, by their accessible names (3d). */
 const upOf = (text: string) => within(qCard(text)).getByRole('button', { name: /^Move question \d+ up$/ }) as HTMLButtonElement;
 const downOf = (text: string) => within(qCard(text)).getByRole('button', { name: /^Move question \d+ down$/ }) as HTMLButtonElement;
+// Operator 2026-12-01: profile edit, question add / edit / delete carry a reason (>= 5, trimmed).
+const REASON = 'Aligned with SOP-12 rev 4';
+const giveProfileReason = (text = REASON) => fireEvent.change(screen.getByTestId('checklist-profile-reason'), { target: { value: text } });
+const giveQuestionReason = (text = REASON) => fireEvent.change(within(modal()).getByTestId('checklist-question-reason'), { target: { value: text } });
+/** Delete a question: the bin opens a confirm; type the reason and confirm. */
+const deleteWithReason = (text: string, reason = REASON) => {
+  fireEvent.click(within(qCard(text)).getByRole('button', { name: 'Delete' }));
+  const dlg = screen.getByRole('dialog', { name: 'Delete question' });
+  fireEvent.change(within(dlg).getByTestId('checklist-reason'), { target: { value: reason } });
+  fireEvent.click(within(dlg).getByRole('button', { name: 'Delete question' }));
+};
 
 describe('Checklist detail — what is shown', () => {
   it('header, stats and every question with its type, required flag, section, options and help text', async () => {
@@ -123,15 +134,21 @@ describe('Checklist detail — edit the profile', () => {
     fireEvent.change(name, { target: { value: '  Pre-wash v2 ' } });
     fireEvent.change(screen.getByPlaceholderText('Description (optional)'), { target: { value: '   ' } });
     fireEvent.click(active);
+    // Save waits for a reason of 5+ characters (trimmed).
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    giveProfileReason('abcd');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    giveProfileReason('  ' + REASON + ' ');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByPlaceholderText('Profile name')).toBeNull());
-    expect(api.calls('PUT', KEY)[0].json).toEqual({ name: 'Pre-wash v2', description: null, isActive: false });
+    expect(api.calls('PUT', KEY)[0].json).toEqual({ name: 'Pre-wash v2', description: null, isActive: false, reason: REASON });
     await waitFor(() => expect(api.calls('GET', KEY).length).toBeGreaterThan(1));
   });
 
   it('a refused save shows the reason in a dismissible banner; Cancel leaves edit mode', async () => {
     open(EDITOR, PROFILE, [{ method: 'PUT', path: KEY, status: 409, body: { error: 'CHECKLIST_IN_USE', message: 'In use by DRY STORAGE' } }]);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit profile metadata' }));
+    giveProfileReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('In use by DRY STORAGE')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
@@ -147,6 +164,7 @@ describe('Checklist detail — edit the profile', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit profile metadata' }));
     expect(screen.getByPlaceholderText('Description (optional)')).toHaveValue('');
     expect(screen.getByRole('checkbox', { name: /Active/ })).not.toBeChecked();
+    giveProfileReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await passReauth();
     await waitFor(() => expect(api.calls('PUT', KEY)).toHaveLength(1));
@@ -187,11 +205,15 @@ describe('Checklist detail — questions', () => {
     expect(within(m).getByText('Silicone')).toBeInTheDocument();
     fireEvent.click(within(m).getByRole('button', { name: 'Remove option Viton' }));
     expect(within(m).queryByText('Viton')).toBeNull();
+    // A question alone is not enough: the reason is required too.
+    expect(save).toBeDisabled();
+    giveQuestionReason('  ' + REASON + ' ');
+    expect(save).toBeEnabled();
     fireEvent.click(save);
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Add Question' })).toBeNull());
     expect(api.calls('POST', `${KEY}/questions`)[0].json).toEqual({
       question: 'Which gasket?', questionType: 'DROPDOWN', required: true, section: 'Seals', description: 'Pick one',
-      options: ['Silicone', 'EPDM'], validation: {},
+      options: ['Silicone', 'EPDM'], validation: {}, reason: REASON,
     });
     await waitFor(() => expect(api.calls('GET', KEY).length).toBeGreaterThan(1));
   });
@@ -216,6 +238,7 @@ describe('Checklist detail — questions', () => {
     fireEvent.change(max, { target: { value: '6' } });
     fireEvent.change(within(m).getByPlaceholderText('e.g. degC'), { target: { value: 'bar' } });
     expect(within(m).queryByPlaceholderText('e.g. q_1 + q_2')).toBeNull();
+    giveQuestionReason();
     fireEvent.click(within(m).getByRole('button', { name: 'Add Question' }));
     await waitFor(() => expect(api.calls('POST', `${KEY}/questions`)).toHaveLength(1));
     expect(api.calls('POST', `${KEY}/questions`)[0].json).toMatchObject({ questionType: 'NUMERIC', options: [], validation: { min: 1, max: 6, unit: 'bar' } });
@@ -225,6 +248,9 @@ describe('Checklist detail — questions', () => {
     fireEvent.change(within(m2).getByPlaceholderText('Enter your question...'), { target: { value: 'Delta' } });
     fireEvent.change(within(m2).getByRole('combobox'), { target: { value: 'CALCULATED' } });
     fireEvent.change(within(m2).getByPlaceholderText('e.g. q_1 + q_2'), { target: { value: 'q_1 - q_2' } });
+    // A new modal starts with an empty reason.
+    expect(within(m2).getByTestId('checklist-question-reason')).toHaveValue('');
+    giveQuestionReason();
     fireEvent.click(within(m2).getByRole('button', { name: 'Add Question' }));
     await waitFor(() => expect(api.calls('POST', `${KEY}/questions`)).toHaveLength(2));
     expect(api.calls('POST', `${KEY}/questions`)[1].json).toMatchObject({ questionType: 'CALCULATED', validation: { expression: 'q_1 - q_2' } });
@@ -244,12 +270,13 @@ describe('Checklist detail — questions', () => {
     const [min] = Array.from(m.querySelectorAll('input[type="number"]')) as HTMLInputElement[];
     expect(min).toHaveValue(20);
     fireEvent.change(min, { target: { value: '25' } });
+    giveQuestionReason();
     fireEvent.click(within(m).getByRole('button', { name: 'Update Question' }));
     expect(await screen.findByText('Min must be below Max')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Edit Question' })).toBeInTheDocument();
     fireEvent.click(within(modal()).getByRole('button', { name: 'Update Question' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Edit Question' })).toBeNull());
-    expect(api.calls('PUT', `${KEY}/questions/q2`)[1].json).toMatchObject({ question: 'Water temperature', questionType: 'NUMERIC', validation: { min: 25, max: 40, unit: 'degC' } });
+    expect(api.calls('PUT', `${KEY}/questions/q2`)[1].json).toMatchObject({ question: 'Water temperature', questionType: 'NUMERIC', validation: { min: 25, max: 40, unit: 'degC' }, reason: REASON });
     // The banner from the refusal is cleared by the successful save.
     expect(screen.queryByText('Min must be below Max')).toBeNull();
   });
@@ -272,31 +299,34 @@ describe('Checklist detail — questions', () => {
     expect(screen.queryByRole('heading', { name: 'Edit Question' })).toBeNull();
   });
 
-  it('with re-auth off, Delete asks first, then removes the question unsigned and the checklist re-reads', async () => {
+  it('with re-auth off, Delete asks first (with a reason), then removes the question unsigned and the checklist re-reads', async () => {
     await clearGlobalSwrCache();
     const api = open(EDITOR, PROFILE, [{ method: 'DELETE', path: `${KEY}/questions/q2`, status: 204 }], [], true);
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     await screen.findByRole('heading', { name: 'Pre-wash checks' });
     fireEvent.click(within(qCard('Water temperature')).getByRole('button', { name: 'Delete' }));
+    const dlg = screen.getByRole('dialog', { name: 'Delete question' });
+    expect(dlg).toHaveTextContent('Delete question "Water temperature"? This cannot be undone.');
+    expect(within(dlg).getByRole('button', { name: 'Delete question' })).toBeDisabled();
+    fireEvent.change(within(dlg).getByTestId('checklist-reason'), { target: { value: REASON } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Delete question' }));
     await waitFor(() => expect(api.calls('DELETE', `${KEY}/questions/q2`)).toHaveLength(1));
     expect(api.calls('DELETE', `${KEY}/questions/q2`)[0].headers['x-reauth-password']).toBeUndefined();
-    expect(confirm).toHaveBeenCalledWith('Delete question "Water temperature"? This cannot be undone.');
+    expect(api.calls('DELETE', `${KEY}/questions/q2`)[0].json).toEqual({ reason: REASON });
     expect(screen.queryByPlaceholderText('Enter your password')).toBeNull();
     await waitFor(() => expect(api.calls('GET', KEY).length).toBeGreaterThan(1));
   });
 
   it('Delete (once confirmed) removes a question; a refused delete is shown; with the row on it is signed', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = open(EDITOR, PROFILE, [
       { method: 'DELETE', path: `${KEY}/questions/q4`, status: 409, times: 1, body: { error: 'IN_USE', message: 'Answered in 12 cycles' } },
       { method: 'DELETE', path: `${KEY}/questions/q4`, status: 204 },
     ], ['DELETE_CHECKLIST_PROFILE']);
     await reauthReady(api);
     await screen.findByRole('heading', { name: 'Pre-wash checks' });
-    fireEvent.click(within(qCard('Legacy question')).getByRole('button', { name: 'Delete' }));
+    deleteWithReason('Legacy question');
     await passReauth();
     expect(await screen.findByText('Answered in 12 cycles')).toBeInTheDocument();
-    fireEvent.click(within(qCard('Legacy question')).getByRole('button', { name: 'Delete' }));
+    deleteWithReason('Legacy question');
     await passReauth();
     await waitFor(() => expect(api.calls('DELETE', `${KEY}/questions/q4`)).toHaveLength(2));
     expectSigned(api.calls('DELETE', `${KEY}/questions/q4`)[1]);
@@ -309,12 +339,14 @@ describe('Checklist detail — questions', () => {
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Add Question' }));
     fireEvent.change(within(modal()).getByPlaceholderText('Enter your question...'), { target: { value: 'Signed?' } });
+    giveQuestionReason();
     fireEvent.click(within(modal()).getByRole('button', { name: 'Add Question' }));
     await passReauth();
     await waitFor(() => expect(api.calls('POST', `${KEY}/questions`)).toHaveLength(1));
     expectSigned(api.calls('POST', `${KEY}/questions`)[0]);
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Add Question' })).toBeNull());
     fireEvent.click(within(qCard('Is the filter frame intact?')).getByRole('button', { name: 'Edit' }));
+    giveQuestionReason();
     fireEvent.click(within(modal()).getByRole('button', { name: 'Update Question' }));
     await passReauth();
     await waitFor(() => expect(api.calls('PUT', `${KEY}/questions/q1`)).toHaveLength(1));
@@ -324,7 +356,6 @@ describe('Checklist detail — questions', () => {
 
 describe('Checklist detail — refusals without a message', () => {
   it('question save / delete / profile save each fall back to a plain explanation', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     open(EDITOR, { id: 'cl1', questions: [Q[0]] }, [
       { method: 'POST', path: `${KEY}/questions`, status: 400, body: { message: '' } },
       { method: 'DELETE', path: `${KEY}/questions/q1`, status: 409, body: { message: '' } },
@@ -336,15 +367,17 @@ describe('Checklist detail — refusals without a message', () => {
     expect(screen.getByPlaceholderText('Profile name')).toHaveValue('');
     expect(screen.getByRole('checkbox', { name: /Active/ })).toBeChecked();
     fireEvent.change(screen.getByPlaceholderText('Profile name'), { target: { value: 'Named' } });
+    giveProfileReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Request failed: 400')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add Question' }));
     fireEvent.change(within(modal()).getByPlaceholderText('Enter your question...'), { target: { value: 'Q' } });
+    giveQuestionReason();
     fireEvent.click(within(modal()).getByRole('button', { name: 'Add Question' }));
     expect(await screen.findByText('Failed to save question')).toBeInTheDocument();
     fireEvent.click(within(modal()).getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(within(qCard('Is the filter frame intact?')).getByRole('button', { name: 'Delete' }));
+    deleteWithReason('Is the filter frame intact?');
     expect(await screen.findByText('Failed to delete question')).toBeInTheDocument();
   });
 });

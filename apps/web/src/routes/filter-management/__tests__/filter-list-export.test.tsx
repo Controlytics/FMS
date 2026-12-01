@@ -33,10 +33,15 @@ describe('Filters page — export', () => {
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.filename).toBe('Block-Alpha-filters');
     expect(arg.sheetName).toBe('Filters');
-    expect(arg.head).toEqual(['S.No', 'Area', 'AHU', 'AHU Type', 'Filter', 'Filter Type', 'Micron Size', 'Filter Dimensions', 'Set', 'Last Cleaned', 'Status', 'RFID']);
+    // 2026-12-01: the creation-workflow decisions ride along ("remark (by user)").
+    expect(arg.head).toEqual(['S.No', 'Area', 'AHU', 'AHU Type', 'Filter', 'Filter Type', 'Micron Size', 'Filter Dimensions', 'Set', 'Last Cleaned', 'Status', 'RFID',
+      'Approval Status', 'Review Remarks', 'Approval Remarks', 'Rejection Remarks']);
     const byName = Object.fromEntries(arg.rows.map((r) => [r[4], r]));
-    expect(byName['PF-001']).toEqual([expect.any(Number), 'Area North', 'AHU-01', 'Process', 'PF-001', 'Pre', '10', '610x610', 'Set A', expect.not.stringMatching(/^NA$/), 'Wash In', 'E200AA']);
-    expect(byName['PF-002'].slice(8)).toEqual(['Set B', 'NA', 'To Be Cleaned', '']);
+    expect(byName['PF-001']).toEqual([expect.any(Number), 'Area North', 'AHU-01', 'Process', 'PF-001', 'Pre', '10', '610x610', 'Set A', expect.not.stringMatching(/^NA$/), 'Wash In', 'E200AA',
+      'Approved', '', '', '']);
+    expect(byName['PF-002'].slice(8)).toEqual(['Set B', 'NA', 'To Be Cleaned', '', 'Approved', '', '', '']);
+    expect(byName['PF-004'].slice(12)).toEqual(['Pending Approval', 'sizes checked (mgr1)', '', '']);
+    expect(byName['PF-005'].slice(12)).toEqual(['Rejected', '', '', 'wrong micron size (qa1)']);
     expect(byName['HF-007'].slice(1, 4)).toEqual(['', 'AHU-02', '']);
     expect(byName['HF-007'][8]).toBe('');
     expect(byName['HF-007'][10]).toBe('CUSTOM STATE');

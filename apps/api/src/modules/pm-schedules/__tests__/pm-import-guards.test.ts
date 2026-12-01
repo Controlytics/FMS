@@ -79,7 +79,7 @@ describe('importSchedules — the upload never destroys existing visits', () => 
       .mockResolvedValueOnce([entry('e1', '2026-01-10')])          // existing
       .mockResolvedValueOnce([entry('e1', '2026-01-10'), entry('e2', '2026-04-12')]); // read-back
 
-    const r = await importSchedules(ctx, [ROW]);
+    const r = await importSchedules(ctx, [ROW], undefined, 'annual plan');
 
     expect(r.imported).toBe(1);
     expect(P.pmScheduleEntry.deleteMany).not.toHaveBeenCalled();
@@ -97,7 +97,7 @@ describe('importSchedules — the upload never destroys existing visits', () => 
       .mockResolvedValueOnce([entry('a1', '2026-01-10')])
       .mockResolvedValueOnce([entry('a1', '2026-01-10'), entry('a2', '2026-04-12')]);
 
-    const r = await importSchedules(ctx, [ROW]);
+    const r = await importSchedules(ctx, [ROW], undefined, 'annual plan');
 
     expect(r.imported).toBe(1);
     expect(P.pmScheduleEntry.deleteMany).not.toHaveBeenCalled();
@@ -111,7 +111,7 @@ describe('importSchedules — the upload never destroys existing visits', () => 
       .mockResolvedValueOnce([entry('x1', '2026-01-10')])
       .mockResolvedValueOnce([entry('x1', '2026-01-10'), entry('x2', '2026-04-12')]);
 
-    const r = await importSchedules(ctx, [ROW]);
+    const r = await importSchedules(ctx, [ROW], undefined, 'annual plan');
 
     expect(r.imported).toBe(1);
     expect(P.pmExecution.deleteMany).not.toHaveBeenCalled();
@@ -125,7 +125,7 @@ describe('importSchedules — re-uploading the same dates', () => {
     // changed, and must not duplicate them.
     P.pmScheduleEntry.findMany.mockResolvedValue([entry('e1', '2026-04-12')]);
 
-    const r = await importSchedules(ctx, [ROW]);
+    const r = await importSchedules(ctx, [ROW], undefined, 'annual plan');
 
     expect(r.imported).toBe(0);
     expect(r.skipped).toBe(1);
@@ -138,7 +138,7 @@ describe('importSchedules — re-uploading the same dates', () => {
       .mockResolvedValueOnce([entry('e1', '2026-04-12')])
       .mockResolvedValueOnce([entry('e1', '2026-04-12'), entry('e2', '2026-06-20')]);
 
-    const r = await importSchedules(ctx, [ROW, { ...ROW, scheduled_date: '2026-06-20' }]);
+    const r = await importSchedules(ctx, [ROW, { ...ROW, scheduled_date: '2026-06-20' }], undefined, 'annual plan');
 
     expect(r.imported).toBe(1);
     expect(r.skipped).toBe(1);
@@ -153,7 +153,7 @@ describe('importSchedules — separation against EXISTING visits', () => {
     // 2026-04-10 ±3 closes 13 Apr.
     P.pmScheduleEntry.findMany.mockResolvedValue([entry('e1', '2026-04-10', 3)]);
 
-    const r = await importSchedules(ctx, [ROW]);
+    const r = await importSchedules(ctx, [ROW], undefined, 'annual plan');
 
     expect(r.imported).toBe(0);
     expect(r.details.skipped[0].reason).toMatch(/would satisfy both visits/);
@@ -165,7 +165,7 @@ describe('importSchedules — separation against EXISTING visits', () => {
       .mockResolvedValueOnce([entry('e1', '2026-01-10', 3)])
       .mockResolvedValueOnce([entry('e1', '2026-01-10', 3), entry('e2', '2026-04-12', 3)]);
 
-    const r = await importSchedules(ctx, [ROW]);
+    const r = await importSchedules(ctx, [ROW], undefined, 'annual plan');
 
     expect(r.imported).toBe(1);
   });
@@ -177,7 +177,7 @@ describe('importSchedules — per-schedule atomicity', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([entry('e4', '2026-04-12'), entry('e5', '2026-05-12')]);
 
-    await importSchedules(ctx, [ROW, { ...ROW, scheduled_date: '2026-05-12' }]);
+    await importSchedules(ctx, [ROW, { ...ROW, scheduled_date: '2026-05-12' }], undefined, 'annual plan');
 
     expect(P.$transaction).toHaveBeenCalledTimes(1);
     expect(P.pmScheduleEntry.createMany).toHaveBeenCalledTimes(1);
@@ -187,7 +187,7 @@ describe('importSchedules — per-schedule atomicity', () => {
   it('rolls a failed schedule back and reports every one of its rows as skipped', async () => {
     P.$transaction.mockRejectedValue(new Error('deadlock detected'));
 
-    const r = await importSchedules(ctx, [ROW, { ...ROW, scheduled_date: '2026-05-12' }]);
+    const r = await importSchedules(ctx, [ROW, { ...ROW, scheduled_date: '2026-05-12' }], undefined, 'annual plan');
 
     expect(r.imported).toBe(0);
     expect(r.skipped).toBe(2);
@@ -208,7 +208,7 @@ describe('importSchedules — per-schedule atomicity', () => {
       args.where.scheduleId === 'sched-1' ? [entry('e1', '2026-04-12')] : [entry('e2', '2026-04-12')],
     );
 
-    const r = await importSchedules(ctx, [ROW, { ...ROW, ahu_name: 'AHU-02' }]);
+    const r = await importSchedules(ctx, [ROW, { ...ROW, ahu_name: 'AHU-02' }], undefined, 'annual plan');
 
     // Both AHUs already hold the date — each is reported independently.
     expect(r.skipped).toBe(2);
@@ -239,7 +239,7 @@ describe('importSchedules — year and month come from the UTC date, whatever th
     P.pmSchedule.create.mockResolvedValue({ id: 'sched-new' });
     P.pmScheduleEntry.findMany.mockResolvedValue([]);
 
-    const r = await importSchedules(ctx, [{ ...ROW, scheduled_date: '2027-01-01' }]);
+    const r = await importSchedules(ctx, [{ ...ROW, scheduled_date: '2027-01-01' }], undefined, 'annual plan');
 
     expect(r.imported).toBe(1);
     const yearsLookedUp = P.pmSchedule.findFirst.mock.calls.map((c: any[]) => c[0].where.year);

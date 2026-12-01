@@ -36,6 +36,19 @@ import { AppError } from '../../lib/errors.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 import { cappedCount, cappedTotalPages, type CappedTotal } from '../../lib/capped-count.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
+import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
+
+/**
+ * The reason an audit row is edited, redacted or deleted (2026-12-01): a change
+ * reason, at least 5 characters AFTER trimming, at most 500. The schema keeps
+ * only the upper bound - AJV counts spaces, so five spaces used to pass a
+ * `minLength: 5` - and `auditChangeReason` is the one rule, applied before the
+ * row lookup and the re-auth gate (D03-09), giving one error code.
+ */
+const AUDIT_REASON_MAX = 500;
+const AUDIT_REASON_SCHEMA = remarkSchemaProp('Why the audit row is changed. At least 5 characters after trimming.', AUDIT_REASON_MAX);
+const auditChangeReason = (value: unknown): string =>
+  requireRemark(value, { kind: 'changeReason', label: 'A reason', max: AUDIT_REASON_MAX });
 import { entryLabel as replacementEntryLabel } from '../replacement-schedule/workflow.js';
 import { canSeeQnn } from '../pm-schedules/qnn.js';
 
@@ -305,6 +318,9 @@ export default async function auditRoutes(app: FastifyInstance) {
         { targetType: { contains: term, mode: 'insensitive' } },
         { targetId: { contains: term, mode: 'insensitive' } },
         { userRole: { contains: term, mode: 'insensitive' } },
+        // The typed reason / remarks (2026-12-01): every one the app asks for is
+        // written to this column, and the Audit Trail shows it as its own column.
+        { reason: { contains: term, mode: 'insensitive' } },
         // Names in the stored payload (see payloadSearchIds).
         ...(payloadIds.length > 0 ? [{ id: { in: payloadIds } }] : []),
       ];
@@ -732,7 +748,7 @@ export default async function auditRoutes(app: FastifyInstance) {
       body: {
         type: 'object',
         required: ['reason'],
-        properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } },
+        properties: { reason: AUDIT_REASON_SCHEMA },
       },
       response: {
         200: { type: 'object', properties: { success: { type: 'boolean' }, redactedAt: { type: 'string' } } },
@@ -741,7 +757,9 @@ export default async function auditRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const { reason } = req.body as { reason: string };
+    // Trimmed: the SAME string goes to redaction_reason, the redaction record's
+    // snapshot and the meta row, which verifyRedactedRow compares field by field.
+    const reason = auditChangeReason((req.body as { reason?: unknown }).reason);
 
     // D03-09 / F-42 (2026-10-22): every refusal BEFORE the signature — a refused
     // request costs no password and leaves no REAUTH_* row.
@@ -812,7 +830,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         required: ['ids', 'reason'],
         properties: {
           ids: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
-          reason: { type: 'string', minLength: 5, maxLength: 500 },
+          reason: AUDIT_REASON_SCHEMA,
         },
       },
       response: {
@@ -821,7 +839,9 @@ export default async function auditRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
-    const { ids, reason } = req.body as { ids: string[]; reason: string };
+    const { ids } = req.body as { ids: string[] };
+    // Trimmed, and the same string everywhere it is written (see the single redact).
+    const reason = auditChangeReason((req.body as { reason?: unknown }).reason);
     // D03-09 / F-42 (2026-10-22): every refusal BEFORE the signature — a refused
     // request costs no password and leaves no REAUTH_* row.
     // Same rule as on the LOCKED rows inside the transaction.
@@ -928,7 +948,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         type: 'object',
         required: ['reason'],
         properties: {
-          reason: { type: 'string', minLength: 5, maxLength: 500 },
+          reason: AUDIT_REASON_SCHEMA,
           timestamp: { type: 'string' },
           userName: { type: 'string', maxLength: 100 },
           userRole: { type: 'string', maxLength: 50 },
@@ -948,9 +968,10 @@ export default async function auditRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = req.body as Record<string, unknown>;
-    const reason = String(body.reason);
     // D03-09 / F-42 (2026-10-22): every refusal BEFORE the signature — a refused
-    // request costs no password and leaves no REAUTH_* row.
+    // request costs no password and leaves no REAUTH_* row. The reason first:
+    // trimmed, at least 5 characters (2026-12-01; five spaces used to pass).
+    const reason = auditChangeReason(body.reason);
 
     const record = await prisma.auditTrail.findFirst({ where: { id } });
     if (!record) return reply.code(404).send({ error: 'Audit record not found' });
@@ -1038,7 +1059,7 @@ export default async function auditRoutes(app: FastifyInstance) {
       body: {
         type: 'object',
         required: ['reason'],
-        properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } },
+        properties: { reason: AUDIT_REASON_SCHEMA },
       },
       response: {
         200: { type: 'object', properties: { success: { type: 'boolean' } } },
@@ -1047,9 +1068,10 @@ export default async function auditRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const { reason } = req.body as { reason: string };
     // D03-09 / F-42 (2026-10-22): every refusal BEFORE the signature — a refused
-    // request costs no password and leaves no REAUTH_* row.
+    // request costs no password and leaves no REAUTH_* row. The reason first:
+    // trimmed, at least 5 characters (2026-12-01; five spaces used to pass).
+    const reason = auditChangeReason((req.body as { reason?: unknown }).reason);
 
     // Scope the lookup exactly like the list/detail reads: a non-SUPER_ADMIN must
     // not be able to destroy accountability records it isn't even allowed to SEE.
@@ -1105,7 +1127,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         required: ['ids', 'reason'],
         properties: {
           ids: { type: 'array', items: { type: 'string', format: 'uuid' }, minItems: 1 },
-          reason: { type: 'string', minLength: 5, maxLength: 500 },
+          reason: AUDIT_REASON_SCHEMA,
         },
       },
       response: {
@@ -1114,9 +1136,11 @@ export default async function auditRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
-    const { ids, reason } = req.body as { ids: string[]; reason: string };
+    const { ids } = req.body as { ids: string[] };
     // D03-09 / F-42 (2026-10-22): every refusal BEFORE the signature — a refused
-    // request costs no password and leaves no REAUTH_* row.
+    // request costs no password and leaves no REAUTH_* row. The reason first:
+    // trimmed, at least 5 characters (2026-12-01; five spaces used to pass).
+    const reason = auditChangeReason((req.body as { reason?: unknown }).reason);
 
     // Same role scoping as the single delete above — ids the caller may not read
     // simply don't match, so they are neither deleted nor echoed back.

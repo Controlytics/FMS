@@ -342,14 +342,14 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('is refused for anyone but a Super Admin, before anything is touched', async () => {
     wireDump();
-    await expect(restoreDump(archive, { ...sa, userRole: 'ADMIN' })).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
+    await expect(restoreDump(archive, { ...sa, userRole: 'ADMIN' }, { reason: 'Unit test restore reason' })).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
     expect(m.runPgDump).not.toHaveBeenCalled();
     expect(m.prisma.$executeRawUnsafe).not.toHaveBeenCalled();
   });
 
   it('success: safety dump → park the audit trail → reset → load → bring rows back → drop the park → audit', async () => {
     wireDump();
-    const res = await restoreDump(archive, sa);
+    const res = await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
     expect(res).toMatchObject({ success: true, message: 'Database restored successfully from pg_dump archive.', backupVersion: 'pg_dump' });
     expect(park).toMatch(/^digilog_keep_[0-9a-f]{16}$/);
     expect(order).toEqual([
@@ -375,7 +375,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('a failed load is rolled back from the safety dump → RESTORE_FAILED, temp dir removed, nothing audited', async () => {
     wireDump({ restoreFails: 1 });
-    const err = await restoreDump(archive, sa).catch(e => e);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
     expect(err.message).toBe('pg_restore: error: could not execute query The database was rolled back to its pre-restore state.');
     // ...then the parked audit trail is dropped (D-DB-10).
@@ -386,7 +386,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('a failure while bringing audit rows back is also rolled back — and its raw text never reaches the client', async () => {
     wireDump({ preserveFails: true });
-    const err = await restoreDump(archive, sa).catch(e => e);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
     expect(err.message).toBe('An internal error stopped the restore (details are in the server log). The database was rolled back to its pre-restore state.');
     expect(err.message).not.toMatch(/Invalid `|backup\.repository\.ts/);
@@ -412,7 +412,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       $executeRawUnsafe: vi.fn(async () => 0),
     };
     m.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tx); });
-    await restoreDump(archive, sa);
+    await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
     const first = park;
     // the rows are brought back from THIS run's park, which no archive can name
     expect(keepQueries).toEqual([[first, 'audit_trail']]);
@@ -424,7 +424,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     ].sort());
     expect(schemas.size).toBe(0);
     wireDump();
-    await restoreDump(archive, sa);
+    await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
     expect(park).not.toBe(first);
   });
 
@@ -453,7 +453,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     const keepQueries: unknown[][] = [];
     const deletionChecks: string[] = [];
     m.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tracingTx(keepQueries, deletionChecks)); });
-    await restoreDump(archive, sa);
+    await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
 
     // renamed after the safety dump and before anything destructive, to names no archive holds
     const renames = order.map(s => /^ALTER SCHEMA "(\w+)" RENAME TO (digilog_keep_[0-9a-f]{16})$/.exec(s)).filter(Boolean) as RegExpExecArray[];
@@ -481,7 +481,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('when that carry-over fails, the earlier park is kept and the error names it; the archive\'s park and this run\'s are dropped', async () => {
     wireDump({ liveParks: ['digilog_keep_00000000000000aa'], archiveParks: ['digilog_keep'], preserveFails: true });
-    const err = await restoreDump(archive, sa).catch(e => e);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
     const renamedTo = [...schemas];
     expect(renamedTo).toHaveLength(1);
@@ -508,7 +508,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       $executeRawUnsafe: vi.fn(async (q: string) => { sql.push(q); return 0; }),
     };
     m.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
-    const res = await restoreDump(archive, sa);
+    const res = await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
     expect(res.success).toBe(true);
     const insertAt = sql.findIndex(s => s.startsWith('INSERT INTO "audit_trail"'));
     const setvalAt = sql.findIndex(s => s.includes("setval('audit_trail_chain_position_seq'"));
@@ -520,7 +520,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('when the rollback fails too → RESTORE_FAILED_NO_ROLLBACK, and the safety copy is KEPT on disk', async () => {
     wireDump({ restoreFails: 1, rollbackFails: true });
-    const err = await restoreDump(archive, sa).catch(e => e);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err.code).toBe('RESTORE_FAILED_NO_ROLLBACK');
     const safety = m.runPgDump.mock.calls[0][0] as string;
     expect(err.message).toBe(
@@ -536,7 +536,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
   // a full, mutable, unchained copy of audit_trail that every later backup carried.
   it('a failed load drops the parked audit trail (digilog_keep) after the rollback', async () => {
     wireDump({ restoreFails: 1 });
-    const err = await restoreDump(archive, sa).catch(e => e);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
     expect(order.slice(-4)).toEqual([
       'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety',
@@ -552,7 +552,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       if (sql.startsWith(`CREATE TABLE ${park}.audit_trail`)) throw new Error('could not extend file: No space left on device');
       return 0;
     });
-    await expect(restoreDump(archive, sa)).rejects.toThrow('No space left on device');
+    await expect(restoreDump(archive, sa, { reason: 'Unit test restore reason' })).rejects.toThrow('No space left on device');
     expect(order).toEqual([
       'pg_dump safety',
       `CREATE SCHEMA ${park}`,
@@ -564,7 +564,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('when the rollback fails too, the parked audit trail is KEPT with the safety dump (it may be the only other copy)', async () => {
     wireDump({ restoreFails: 1, rollbackFails: true });
-    const err = await restoreDump(archive, sa).catch(e => e);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err.code).toBe('RESTORE_FAILED_NO_ROLLBACK');
     expect(order.at(-1)).toBe('pg_restore safety');
     expect(err.message.endsWith(`The audit trail as it was before the restore is also kept in schema ${park}.`)).toBe(true);
@@ -573,7 +573,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('a pg_dump that cannot run stops before anything destructive; the temp dir is removed', async () => {
     wireDump({ dumpFails: true });
-    const err = await restoreDump(archive, sa).catch(e => e);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toBeInstanceOf(PgToolError);
     expect(order).toEqual(['pg_dump safety']);
     expect(m.runPgRestore).not.toHaveBeenCalled();

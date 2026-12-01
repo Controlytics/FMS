@@ -6,7 +6,7 @@ import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
-import { checkPmEnabled, isPmEntryInForce, assertLiveAhu, assertPmYear } from './pm-shared.js';
+import { checkPmEnabled, isPmEntryInForce, assertLiveAhu, assertPmYear, requirePmReason } from './pm-shared.js';
 import { assertSetSeparation } from './pm-separation-guard.js';
 import { getPmWorkflowConfig, assertPmRole } from './pm-workflow.js';
 import { nextScheduleVersion } from './pm-schedule-version.js';
@@ -77,11 +77,14 @@ export async function assertCanCreate(ctx: RequestContext, data: any) {
     })),
     `The ${year} schedule`,
   );
-  return wf;
+  // Creating visits says why, as the upload and /visits do (2026-12-01): every
+  // door that creates visits applies the same rules. Checked last, before the
+  // signature; the audit row's reason.
+  return { wf, reason: requirePmReason(data?.reason) };
 }
 
 export async function create(ctx: RequestContext, data: any) {
-  const wf = await assertCanCreate(ctx, data);
+  const { wf, reason } = await assertCanCreate(ctx, data);
   const { entityId, year, entries } = data;
 
   // The entries enter the approval workflow exactly as uploaded rows do
@@ -126,6 +129,7 @@ export async function create(ctx: RequestContext, data: any) {
     userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
     targetType: 'pm_schedule', targetId: schedule.id,
     afterValue: { entityId, year, entryCount: entries.length, ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []) },
+    reason,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   });
 
@@ -180,11 +184,12 @@ export async function assertCanUpdate(ctx: RequestContext, id: string, data: any
     })),
     `The ${existing.year} schedule`,
   );
-  return existing;
+  // A new version of the visits says why (2026-12-01), like every visit write.
+  return { existing, reason: requirePmReason(data?.reason) };
 }
 
 export async function update(ctx: RequestContext, id: string, data: any) {
-  const existing = await assertCanUpdate(ctx, id, data);
+  const { existing, reason } = await assertCanUpdate(ctx, id, data);
   const entries = data.entries;
   const existingByDay = new Map(existing.entries.map((e) => [dayKey(e.plannedDate), e]));
   const carry = (e: (typeof existing.entries)[number] | undefined) => e ? {
@@ -243,6 +248,7 @@ export async function update(ctx: RequestContext, id: string, data: any) {
     targetType: 'pm_schedule', targetId: newSchedule.id,
     beforeValue: { version: existing.version },
     afterValue: { version: newSchedule.version },
+    reason,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   });
 
@@ -252,7 +258,7 @@ export async function update(ctx: RequestContext, id: string, data: any) {
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
 // refused request costs no password and leaves no REAUTH_* row); the write
 // runs it again.
-export async function assertCanRemove(id: string) {
+export async function assertCanRemove(id: string, reason: unknown) {
   await checkPmEnabled();
   const existing = await prisma.pmSchedule.findUnique({
     where: { id },
@@ -265,11 +271,13 @@ export async function assertCanRemove(id: string) {
   if (inProgress) {
     throw new AppError(400, 'VALIDATION_ERROR', 'Cannot delete: schedule has executions in progress');
   }
-  return existing;
+  // A deletion says why (2026-12-01, D2): a change reason (>= 5), like every
+  // other delete (users, roles, filters, master data). The audit row's `reason`.
+  return { existing, reason: requirePmReason(reason, 'changeReason') };
 }
 
-export async function remove(ctx: RequestContext, id: string) {
-  const existing = await assertCanRemove(id);
+export async function remove(ctx: RequestContext, id: string, reasonInput: unknown) {
+  const { existing, reason } = await assertCanRemove(id, reasonInput);
 
   // Delete executions, entries, then schedule
   await prisma.$transaction([
@@ -282,6 +290,7 @@ export async function remove(ctx: RequestContext, id: string) {
     userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
     targetType: 'pm_schedule', targetId: id,
     beforeValue: { entityId: existing.entityId, year: existing.year, version: existing.version },
+    reason,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   });
 
