@@ -6,6 +6,61 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-01 (later) - The configured date & time format everywhere: date boxes, server messages, reports, tablet
+
+Operator: "what ever format was there or changed then that format should come in all pages, where date and time
+was not taking as per date & time configuration … check in the tab application also". Plan and decision log:
+`tasks/DATETIME-FORMAT-EVERYWHERE-PLAN.md`.
+
+- **Date boxes follow the configuration.** The 43 native `<input type=date|datetime-local|time>` fields always
+  showed the DEVICE format, which the configuration cannot reach. They are replaced by one component,
+  `components/ui/date-input.tsx` (`DateInput` / `DateTimeInput` / `TimeInput`, with pure helpers in
+  `lib/date-input-format.ts`):
+  - It shows and accepts the configured dateFormat (all 5) and the 12/24-hour clock. A pasted ISO value is
+    accepted, and 12-hour mode refuses a time without AM/PM rather than guessing.
+  - The value contract is unchanged (`yyyy-mm-dd` / `yyyy-mm-ddThh:mm` / `hh:mm`), so call sites and request
+    bodies are unchanged.
+  - Calendar popover: keyboard, touch at 44 px, Today / Clear / Done.
+  - A value commits only when it is complete, valid and in range: typing "2026-12-1" never fires. min / max are
+    refused, never corrected.
+  - It tolerates a missing configuration (falls back to the defaults).
+  - Android back closes an open calendar first (`closeOpenDatePopover`, mobile-wrapper back handler).
+  - Used by:
+    - `DateRangeFilter` (about 10 list pages, Debug, Cleaning Record, both tablet ranges);
+    - Audit Trail filters;
+    - Filter Data Management (26);
+    - the Super Admin edit dialogs;
+    - PM (row edit / resubmit / modify and New Schedule);
+    - the Replacement Schedule resubmit dialog;
+    - Create Block / Area / AHU;
+    - the filter Last Cleaning Date (Create / Edit / Resubmit).
+- **Server text in the configured format** (`formatDateWith` / `formatDateTimeWith`):
+  - PM_VISIT_OVERLAP and the same-date text: every caller, including the upload's skipped-row reasons;
+  - PM_ENTRY_HAS_EVIDENCE;
+  - ALREADY_REPLACED_FOR_TASK (it was the UTC ISO day);
+  - the deployment-check "Locked until" message (it was JavaScript's default `Date` string).
+
+  QNN, the deviation "Moved from … to …" text, notification timestamps and the PM / replacement .xlsx exports
+  were already configured and are now tested in a non-default format. Wire values, JSON before/after, filenames
+  and an echoed user input stay ISO.
+- **Screens and client exports:**
+  - Audit Trail values inside before/after (table, detail, full record) printed the stored ISO; they are now
+    formatted. A DATE column (UTC midnight) prints as a date, not "05:30 AM".
+  - "Printed Date & Time" on the Retirement List, Replacement List, Replacement Schedule and re-downloaded
+    report-review PDFs showed the date only.
+  - The PDF "Period:" line on QNN and RFID invented times; on Deviations and Lifecycle it showed the previous
+    day west of UTC. All four now use the new hook helper `formatInputDate(day)`.
+  - Excel filenames for Audit, Deviations, QNN, RFID, Cleaning Record and Cycle detail were dated on the UTC
+    day (yesterday before 05:30 IST); they now use `downloadName()`.
+  - Admin Requests showed "214d ago" forever; it now shows the configured date after 7 days.
+  - Tablet replacement-task filter dates and the filter-details popup's template date fields printed raw ISO.
+- Browser check (throwaway clone, web + tablet) in DD/MM/YYYY 24-hour AND in MMM DD, YYYY 12-hour: every
+  date box, calendar and displayed date followed the setting, and the longest text fits at tablet width. No
+  console errors.
+- **Known limit, not changed:** a DATE column (PM planned date, window dates, deviation scheduled date) is
+  stored at UTC midnight. With a configured timezone WEST of UTC it would print one day early, in both the web
+  hook and the server library. It is correct for Asia/Kolkata and every zone east of UTC.
+
 ### 2026-12-01 - Every remark / reason mandatory (web + tablet), in the audit trail and the reports; edit-and-resubmit; Department mandatory
 
 Operator: "in entire application wherever remarks and reason was there, all should be mandatory in tab and web,

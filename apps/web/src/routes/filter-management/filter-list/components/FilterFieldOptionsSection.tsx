@@ -2,6 +2,7 @@ import { useId } from 'react';
 import type { LastCleaningDateState } from '../lib/lastCleaningDateState';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { DateInput } from '@/components/ui/date-input';
 
 export type FilterFieldOptions = {
   ahuType: string[];
@@ -66,10 +67,12 @@ export function FilterFieldOptionsSection({
       <div>
         <label htmlFor={`${id}-lastCleaning`} className="block text-sm font-medium text-slate-700 mb-1">Last Cleaning Date</label>
         <div className="flex items-center gap-3">
-          <Input id={`${id}-lastCleaning`} type="date"
+          {/* The configured date format (2026-12-01), not the device's; the value stays yyyy-mm-dd. */}
+          <DateInput id={`${id}-lastCleaning`}
             value={lastCleaning.date}
             disabled={lastCleaning.na}
-            onChange={e => onLastCleaningChange({ ...lastCleaning, date: e.target.value })} className="flex-1" />
+            onChange={v => onLastCleaningChange({ ...lastCleaning, date: v })}
+            containerClassName="flex-1" className="w-full" />
           <label className="flex items-center gap-1.5 text-sm text-slate-600 cursor-pointer select-none">
             <input type="checkbox"
               checked={lastCleaning.na}

@@ -53,6 +53,14 @@ export interface SeparationViolation {
 
 const DAY_MS = 86_400_000;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
+
+/**
+ * How a date is written in a violation's message. The default is ISO, so this
+ * module stays pure; every caller that shows the message to a person passes the
+ * configured Date/Time format (2026-12-01: `formatDateWith(getDatetimeConfig())`,
+ * see pm-separation-guard.ts and pm-import.ts).
+ */
+export type SeparationDateFormatter = (d: Date) => string;
 const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
 
 /** `plannedDate ± toleranceDays`, matching how entries are stored. */
@@ -72,7 +80,7 @@ export function windowOf(entry: SeparationInput): { start: Date; end: Date } {
  *
  * Input order does not matter — the list is sorted here.
  */
-export function checkSeparation(entries: SeparationInput[]): SeparationViolation[] {
+export function checkSeparation(entries: SeparationInput[], fmt: SeparationDateFormatter = iso): SeparationViolation[] {
   if (entries.length < 2) return [];
 
   const sorted = [...entries].sort((a, b) => {
@@ -94,7 +102,7 @@ export function checkSeparation(entries: SeparationInput[]): SeparationViolation
         later: next,
         overlapStart: next.plannedDate,
         overlapEnd: next.plannedDate,
-        message: `Two visits are scheduled on the same date (${iso(next.plannedDate)}).`,
+        message: `Two visits are scheduled on the same date (${fmt(next.plannedDate)}).`,
       });
       continue;
     }
@@ -113,9 +121,9 @@ export function checkSeparation(entries: SeparationInput[]): SeparationViolation
         // from the old sentence which dates were the problem. Both windows are
         // named in full, then what to do.
         message:
-          `The visit on ${iso(next.plannedDate)} (± ${days(next.toleranceDays)}: ${iso(nextWindow.start)} to ${iso(nextWindow.end)}) ` +
-          `overlaps the visit on ${iso(prev.plannedDate)} (± ${days(prev.toleranceDays)}: ${iso(prevWindow.start)} to ${iso(prevWindow.end)}). ` +
-          `One cleaning between ${iso(nextWindow.start)} and ${iso(prevWindow.end)} would satisfy both visits. ` +
+          `The visit on ${fmt(next.plannedDate)} (± ${days(next.toleranceDays)}: ${fmt(nextWindow.start)} to ${fmt(nextWindow.end)}) ` +
+          `overlaps the visit on ${fmt(prev.plannedDate)} (± ${days(prev.toleranceDays)}: ${fmt(prevWindow.start)} to ${fmt(prevWindow.end)}). ` +
+          `One cleaning between ${fmt(nextWindow.start)} and ${fmt(prevWindow.end)} would satisfy both visits. ` +
           `Choose a date whose window does not touch another visit's window.`,
       });
     }

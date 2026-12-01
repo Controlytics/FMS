@@ -1,4 +1,5 @@
 import useSWR from 'swr';
+import { startOfDayIso } from '@/lib/datetime-input';
 
 interface DatetimeConfig {
   dateFormat: string;
@@ -134,5 +135,16 @@ export function useDatetimeFormat() {
     return full ? stripYear(full, config.dateFormat) : '';
   };
 
-  return { formatDate, formatTime, formatDateTime, formatIfDate, formatDayMonth, config };
+  // A date-input DAY (`yyyy-mm-dd`: what a date box or a From/To filter holds)
+  // in the configured format, read at the start of that day in the configured
+  // zone (lib/datetime-input.ts) — the same reading the list queries use for
+  // their bounds. `formatDate(day)` reads it as UTC midnight, the previous day
+  // west of UTC, and `formatDateTime(day)` added a time nobody chose ("05:30
+  // AM" in the QNN / RFID PDF periods). '' for an empty or invalid value.
+  const formatInputDate = (day: string): string => {
+    const iso = startOfDayIso(day, config.timezone);
+    return iso ? formatDate(iso) : '';
+  };
+
+  return { formatDate, formatTime, formatDateTime, formatIfDate, formatDayMonth, formatInputDate, config };
 }

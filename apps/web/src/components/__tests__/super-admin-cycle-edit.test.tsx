@@ -93,10 +93,10 @@ describe('rendering', () => {
     expect(field('Status')).toHaveValue('IN_PROGRESS');
     expect([...field('Status').options].map((o) => o.textContent)).toEqual(['IN PROGRESS', 'COMPLETED', 'TERMINATED']);
     expect(field('Cleaning reason')).toHaveValue('PM');
-    expect(field('Started at')).toHaveValue('2026-09-05T08:00');
+    expect(field('Started at')).toHaveAttribute('data-value', '2026-09-05T08:00');
     expect(field('Completed at')).toHaveValue('');
     expect(field('Dryer duration (min)')).toHaveValue(90);
-    expect(field('Dryer started at')).toHaveValue('2026-09-05T09:00');
+    expect(field('Dryer started at')).toHaveAttribute('data-value', '2026-09-05T09:00');
     expect(screen.getByText('Nothing changed yet')).toBeInTheDocument();
     expect(save()).toBeDisabled();
   });

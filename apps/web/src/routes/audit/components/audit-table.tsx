@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
-import { formatActionLabel, diffAuditValues, isRedacted, redactionDetail, canRedactRecord, AUDIT_META_ACTIONS } from '../audit-helpers';
+import { formatActionLabel, diffAuditValues, isRedacted, redactionDetail, canRedactRecord, AUDIT_META_ACTIONS, type AuditValueFormat } from '../audit-helpers';
 
 type SortField = 'timestamp' | 'action' | 'userId' | 'userRole';
 
@@ -38,6 +38,8 @@ interface AuditTableProps {
   toggleSort: (field: SortField) => void;
   formatDate: (value: string) => string;
   formatTime: (value: string) => string;
+  /** Dates inside the inline old -> new changes, in the configured format (auditDateFormatter). */
+  formatValue?: AuditValueFormat;
   getAuditSummary: (record: any, templates: Record<string, string>) => string;
   getAuditStatus: (action: string) => 'Success' | 'Fail';
   templates: Record<string, string>;
@@ -67,6 +69,7 @@ export function AuditTable({
   toggleSort,
   formatDate,
   formatTime,
+  formatValue,
   getAuditSummary,
   getAuditStatus,
   templates,
@@ -204,7 +207,7 @@ export function AuditTable({
                         // without opening the detail popup. Only when both before
                         // and after exist (a real edit) — creates/deletes skip it.
                         const changes = FIELD_DIFF_ACTIONS.has(record.action) && record.beforeValue && record.afterValue
-                          ? diffAuditValues(record.beforeValue, record.afterValue)
+                          ? diffAuditValues(record.beforeValue, record.afterValue, formatValue)
                           : [];
                         // AHU context for records that don't name a record in the
                         // summary (e.g. PM schedule review/approve/upload) — surface

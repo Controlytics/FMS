@@ -22,7 +22,7 @@ describe('FilterApprovalDialog — view mode', () => {
   it('paints the row data, then the full record: status, other fields with units, RFID from identifiers, workflow attribution', async () => {
     const api = mockApi([{ path: '/api/assets/instances/f1', body: {
       approvalStatus: 'APPROVED',
-      attributes: { filterType: 'HEPA', airFlow: 1200, gasket: { material: 'PU' }, strayKey: 'x', emptyOne: '', snake_case_key: 'v' },
+      attributes: { filterType: 'HEPA', airFlow: 1200, gasket: { material: 'PU' }, strayKey: 'x', emptyOne: '', snake_case_key: 'v', installDate: '2026-08-15', checkedAt: '2026-08-16T09:30:00Z' },
       template: { attributeSchema: [{ fieldName: 'airFlow', unit: 'CFM' }, { fieldName: 'pressureDrop', unit: 'Pa' }, { fieldName: 'filterType' }] },
       identifiers: [{ identifierType: 'BARCODE', identifierValue: 'BC-1' }, { identifierType: 'RFID', identifierValue: 'E200FROMDETAIL' }],
       submittedByName: 'Op One', submittedAt: '2026-09-01T00:00:00Z',
@@ -31,7 +31,7 @@ describe('FilterApprovalDialog — view mode', () => {
       rejectedByName: null, rejectedAt: null,
     } }]);
     const onClose = vi.fn();
-    renderPage(<FilterApprovalDialog filter={F1} mode="view" canReject submitting={false} formatDateTime={fmt} onClose={onClose} onComplete={vi.fn()} onReject={vi.fn()} />, { api });
+    renderPage(<FilterApprovalDialog filter={F1} mode="view" canReject submitting={false} formatDateTime={fmt} formatDate={(d) => `date(${String(d)})`} onClose={onClose} onComplete={vi.fn()} onReject={vi.fn()} />, { api });
 
     expect(screen.getByRole('heading', { name: 'Filter Details' })).toBeInTheDocument();
     expect(screen.getByText('Loading…')).toBeInTheDocument();
@@ -54,6 +54,9 @@ describe('FilterApprovalDialog — view mode', () => {
     expect(rowValue('Stray Key')).toHaveTextContent('x');
     expect(rowValue('Empty One')).toHaveTextContent('--');
     expect(rowValue('Snake case key')).toHaveTextContent('v');
+    // 2026-12-01: a date-valued field reads in the configured format, never raw ISO
+    expect(rowValue('Install Date')).toHaveTextContent('date(2026-08-15)');
+    expect(rowValue('Checked At')).toHaveTextContent('fmt(2026-08-16T09:30:00Z)');
     expect(screen.getAllByText('Filter Type')).toHaveLength(1); // a SHOWN attribute is not repeated under Other Fields
     // Workflow attribution
     const submitted = screen.getByText('Submitted by').parentElement!;

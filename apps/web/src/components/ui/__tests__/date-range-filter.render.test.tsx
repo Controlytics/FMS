@@ -51,21 +51,22 @@ function Host(props: { initialFrom?: string; initialTo?: string; onFrom?: (v: st
 }
 
 describe('DateRangeFilter', () => {
-  it('renders two named date inputs with the native bounds tied to each other', () => {
+  it('renders two named date boxes in the configured format, with the bounds tied to each other', () => {
     setup({ from: '2026-01-01', to: '2026-01-31' });
-    // type="date" has no implicit ARIA role in jsdom, so query by accessible name.
+    // 2026-12-01: the app's DateInput (configured format; no config loaded here =
+    // the default DD/MM/YYYY), not a native type="date". The value is unchanged.
     const from = screen.getByLabelText('From date') as HTMLInputElement;
     const to = screen.getByLabelText('To date') as HTMLInputElement;
-    expect(from.type).toBe('date');
-    expect(from.value).toBe('2026-01-01');
-    expect(from).toHaveAttribute('max', '2026-01-31');
-    expect(to).toHaveAttribute('min', '2026-01-01');
+    expect(from.value).toBe('01/01/2026');
+    expect(from).toHaveAttribute('data-value', '2026-01-01');
+    expect(from).toHaveAttribute('data-max', '2026-01-31');
+    expect(to).toHaveAttribute('data-min', '2026-01-01');
   });
 
   it('omits the native bound when the other end is open', () => {
     setup();
-    expect(screen.getByLabelText('From date')).not.toHaveAttribute('max');
-    expect(screen.getByLabelText('To date')).not.toHaveAttribute('min');
+    expect(screen.getByLabelText('From date')).not.toHaveAttribute('data-max');
+    expect(screen.getByLabelText('To date')).not.toHaveAttribute('data-min');
   });
 
   it('a valid From edit calls ONLY onFromChange', () => {
@@ -104,7 +105,7 @@ describe('DateRangeFilter', () => {
   it('says "date and time" for datetime-local ranges', () => {
     setup({ type: 'datetime-local', from: '2026-01-15T08:00', to: '2026-01-15T17:00' });
     const to = screen.getByLabelText('To date') as HTMLInputElement;
-    expect(to.type).toBe('datetime-local');
+    expect(to.value).toBe('15/01/2026 05:00 PM');
     fireEvent.change(to, { target: { value: '2026-01-15T07:00' } });
     expect(screen.getByRole('alert')).toHaveTextContent(`End date and time can't be before the start`);
   });
@@ -116,7 +117,7 @@ describe('DateRangeFilter', () => {
     fireEvent.change(screen.getByLabelText('To date'), { target: { value: '2026-01-25' } });
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByLabelText('To date')).not.toHaveAttribute('aria-describedby');
-    expect((screen.getByLabelText('To date') as HTMLInputElement).value).toBe('2026-01-25');
+    expect(screen.getByLabelText('To date')).toHaveAttribute('data-value', '2026-01-25');
   });
 
   it('the hint disappears on its own after 4 seconds', () => {

@@ -618,6 +618,17 @@ describe('Replacement tasks — performing one', () => {
     expect(screen.getByText('1 of 3 filters still to replace')).toBeInTheDocument();
   });
 
+  // 2026-12-01: a filter's date attributes read in the configured date format
+  // (DD/MM/YYYY here), never raw yyyy-mm-dd.
+  it("a candidate's date attribute is shown in the configured date format", async () => {
+    const F108 = { id: 'f108', name: 'F-108', templateId: 'tpl-filter', parentId: 'h1', attributes: { lastCleaningDate: '2026-01-05', micronSize: '0.3' } };
+    await openTasks({ instances: [...INSTANCES, F108] });
+    fireEvent.click(taskButton('AHU-01'));
+    const cand = (await screen.findByText('F-108', { selector: 'div.font-display' })).closest('button')! as HTMLElement;
+    expect(cand).toHaveTextContent('Last Cleaned: 05/01/2026');
+    expect(cand).not.toHaveTextContent('2026-01-05');
+  });
+
   it('search narrows the candidates; an AHU with nothing left says so', async () => {
     await openTasks();
     fireEvent.click(taskButton('AHU-01'));

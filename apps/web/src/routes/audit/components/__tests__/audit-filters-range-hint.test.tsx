@@ -19,7 +19,10 @@ function setup(fromDateTime: string, toDateTime: string) {
     hasFilters: false, clearFilters: vi.fn(),
   };
   const view = render(<AuditFilters {...props} />);
-  const [fromInput, toInput] = view.container.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+  void view;
+  // The app's DateTimeInput since 2026-12-01: found by label, not by type.
+  const fromInput = screen.getByLabelText('From Date & Time') as HTMLInputElement;
+  const toInput = screen.getByLabelText('To Date & Time') as HTMLInputElement;
   return { props, fromInput, toInput };
 }
 

@@ -249,11 +249,11 @@ describe('Cleaning Cycles tab — edit a cycle', () => {
     expect(field(dlg, 'Status').value).toBe('COMPLETED');
     expect(field(dlg, 'Cleaning Reason').value).toBe('PM');
     expect(field(dlg, 'Sequence Number').value).toBe('3');
-    expect(field(dlg, 'Started At').value).toBe('2026-07-01T08:00');
-    expect(field(dlg, 'Completed At').value).toBe('2026-07-01T09:30');
+    expect(field(dlg, 'Started At').dataset.value).toBe('2026-07-01T08:00');
+    expect(field(dlg, 'Completed At').dataset.value).toBe('2026-07-01T09:30');
     expect(field(dlg, 'Terminated At').value).toBe('');
     expect(field(dlg, 'Dryer Duration (min)').value).toBe('45');
-    expect(field(dlg, 'Dryer Started At').value).toBe('2026-07-01T08:40');
+    expect(field(dlg, 'Dryer Started At').dataset.value).toBe('2026-07-01T08:40');
     // Readings: WASH_IN group (two) then DRY_IN group (one), values only.
     expect(dlg).toHaveTextContent('Instrument readings');
     expect(field(dlg, 'RO Water Pressure (bar)').value).toBe('2.5');

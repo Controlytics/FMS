@@ -138,7 +138,8 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     expect(within(dlg).getByDisplayValue('PF-001')).toBeInTheDocument();
     expect((field('AHU Type', dlg) as HTMLSelectElement).value).toBe('Process');
     expect((field('Filter Type', dlg) as HTMLSelectElement).value).toBe('Pre');
-    expect((field('Last Cleaning Date', dlg) as HTMLInputElement).value).toBe('2026-09-01');
+    // The box shows the configured format (2026-12-01); the committed value stays yyyy-mm-dd.
+    expect(field('Last Cleaning Date', dlg)).toHaveAttribute('data-value', '2026-09-01');
     expect(within(dlg).queryByText('Status')).toBeNull(); // no SA extension
     fireEvent.change(field('Filter Type', dlg), { target: { value: '' } });
     fireEvent.change(field('Last Cleaning Date', dlg), { target: { value: '' } });
@@ -154,6 +155,27 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
       name: 'PF-001', filterSet: 'B', ahuType: 'Process', filterType: '', micronSize: '10', filterSize: '610x610', lastCleaningDate: '',
       reason: 'label misprinted',
     });
+  });
+
+  // Operator 2026-12-01: the date box follows Config → Date & Time, not the device.
+  it('the Last Cleaning Date box shows and takes the configured format; the request carries yyyy-mm-dd', async () => {
+    const api = setupApi({ extra: [
+      { path: '/api/config/datetime/current', body: { dateFormat: 'MM/DD/YYYY', timeFormat: 'HH:mm', timezone: 'UTC' } },
+      { method: 'PUT', path: '/api/hierarchy/filters/f1', body: {} },
+    ] });
+    renderFilters(EDITOR, api);
+    await openFiltersTab();
+    fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    const dlg = card('Edit Filter');
+    const box = field('Last Cleaning Date', dlg) as HTMLInputElement;
+    await waitFor(() => expect(box).toHaveValue('09/01/2026'));
+    fireEvent.change(box, { target: { value: '10/15/2026' } });
+    fireEvent.blur(box);
+    expect(box).toHaveAttribute('data-value', '2026-10-15');
+    giveReason(REASON, dlg);
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
+    expect(await screen.findByText('"PF-001" saved')).toBeInTheDocument();
+    expect(api.calls('PUT', '/api/hierarchy/filters/f1')[0].json).toMatchObject({ lastCleaningDate: '2026-10-15' });
   });
 
   it('a set-less filter is NOT assigned Set A on save; NA date round-trips; empty name is refused inline', async () => {

@@ -7,6 +7,7 @@ import { prisma } from '../../lib/prisma.js';
 import { UPLOADS_ROOT } from '../../lib/uploads-dir.js';
 import { getReauthHealth } from '../../lib/reauth-check.js';
 import { getLogger } from '../../lib/logger.js';
+import { getDatetimeConfig, formatDateTimeWith } from '../../lib/format-datetime.js';
 // TimescaleDB + MQTT checks removed with data-ingestion removal.
 
 const deployLog = getLogger('deployment-check', 'application');
@@ -219,7 +220,8 @@ async function checkAuth(): Promise<SubCheck[]> {
   checks.push(
     !isLocked
       ? { name: 'not_locked', status: 'PASS' }
-      : { name: 'not_locked', status: 'FAIL', message: `Locked until ${admin.lockoutUntil}` },
+      // In the configured Date/Time format (2026-12-01: it printed the Date's JavaScript default string).
+      : { name: 'not_locked', status: 'FAIL', message: `Locked until ${formatDateTimeWith(await getDatetimeConfig(), admin.lockoutUntil)}` },
   );
 
   checks.push(

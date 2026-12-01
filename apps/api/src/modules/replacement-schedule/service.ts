@@ -19,6 +19,7 @@ import { loadFilterSlots, settleMembers, type SlotFilter } from '../assets/filte
 import { getReplacementWorkflowConfig, assertPmRole, generateQnn } from '../pm-schedules/pm-workflow.js';
 import { qnnCount, qnnNextStep } from '../pm-schedules/qnn-message.js';
 import { isSuperAdminOwnWork, superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
+import { getDatetimeConfig, formatDateTimeWith } from '../../lib/format-datetime.js';
 
 export interface RowError { row: number; column?: string; value?: string; error: string; }
 export interface UploadOutcome {
@@ -464,8 +465,10 @@ export async function assertCanExecuteReplacement(entryId: string, oldFilterId: 
   const credit = p.credits.get(oldFilterId);
   if (credit) {
     const by = credit.performedByName ? ` by ${credit.performedByName}` : '';
+    // When, in the configured Date/Time format (2026-12-01: it was the UTC ISO day).
+    const when = formatDateTimeWith(await getDatetimeConfig(), credit.performedAt);
     throw new AppError(409, 'ALREADY_REPLACED_FOR_TASK',
-      `Filter "${oldFilter.name}" was already replaced for this task (${credit.performedAt.toISOString().slice(0, 10)}${by}).`);
+      `Filter "${oldFilter.name}" was already replaced for this task (${when}${by}).`);
   }
   if (!p.toReplaceFilterIds.includes(oldFilterId)) {
     const filterMicron = String((oldFilter.attributes as any)?.micronSize ?? '').trim();

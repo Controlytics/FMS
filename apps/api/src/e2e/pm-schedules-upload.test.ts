@@ -284,13 +284,19 @@ describe('CSV import (workflow OFF, SUPER_ADMIN auto-approves)', () => {
 });
 
 describe('separation against existing visits and within the file', () => {
+  // 2026-12-01: the skipped-row reasons name their dates in the configured
+  // Date/Time format (they were ISO). A format that is neither ISO nor the
+  // default, so the assertions prove the config was read.
+  beforeEach(() => cfg.set('datetime', { dateFormat: 'DD-MMM-YYYY', timeFormat: '24-hour', timezone: 'Asia/Kolkata' }));
+  afterAll(() => cfg.passthrough('datetime'));
+
   it('a new visit overlapping an EXISTING one is refused, and the AHU\'s other new rows are held back with it', async () => {
     // A has 10 Jan ±3 (7–13 Jan). 12 Jan ±2 opens 10 Jan → overlap.
     const res = await upload('sa', csv(`ahu_name,scheduled_date,tolerance_days\n${A},${YEAR}-01-12,2\n${A},${YEAR}-05-01,2\n`));
     const r = res.json();
     expect(r.imported).toBe(0);
     const reasons = Object.fromEntries(r.details.skipped.map((s: any) => [s.row, s.reason]));
-    expect(reasons[2]).toMatch(new RegExp(`^AHU "${A}": The visit on ${YEAR}-01-12 \\(± 2 days: ${YEAR}-01-10 to ${YEAR}-01-14\\) overlaps the visit on ${YEAR}-01-10`));
+    expect(reasons[2]).toMatch(new RegExp(`^AHU "${A}": The visit on 12-Jan-${YEAR} \\(± 2 days: 10-Jan-${YEAR} to 14-Jan-${YEAR}\\) overlaps the visit on 10-Jan-${YEAR} \\(± 3 days: 07-Jan-${YEAR} to 13-Jan-${YEAR}\\)\\. One cleaning between 10-Jan-${YEAR} and 13-Jan-${YEAR} would satisfy both visits\\.`));
     expect(reasons[3]).toBe(`AHU "${A}": not added — another new visit for this AHU overlaps, and an AHU's rows are added together. Fix the flagged row(s) and re-upload.`);
     expect(await entriesOf(aId)).toHaveLength(2);
   });
@@ -300,14 +306,14 @@ describe('separation against existing visits and within the file', () => {
     const res = await upload('sa', csv(`ahu_name,scheduled_date,tolerance_days\n${B},${YEAR}-06-07,2\n`));
     const [s] = res.json().details.skipped;
     expect(s.row).toBe(2);
-    expect(s.reason).toContain(`AHU "${B}": The visit on ${YEAR}-06-10 (± 2 days: ${YEAR}-06-08 to ${YEAR}-06-12) overlaps the visit on ${YEAR}-06-07`);
+    expect(s.reason).toContain(`AHU "${B}": The visit on 10-Jun-${YEAR} (± 2 days: 08-Jun-${YEAR} to 12-Jun-${YEAR}) overlaps the visit on 07-Jun-${YEAR}`);
     expect(await entriesOf(bId)).toHaveLength(2);
   });
 
   it('two new rows that overlap each other: the later row is blamed, nothing is written for the AHU', async () => {
     const res = await upload('sa', csv(`ahu_name,scheduled_date,tolerance_days\n${C},${YEAR}-02-01,5\n${C},${YEAR}-02-05,5\n`));
     const reasons = Object.fromEntries(res.json().details.skipped.map((s: any) => [s.row, s.reason]));
-    expect(reasons[3]).toContain(`The visit on ${YEAR}-02-05 (± 5 days:`);
+    expect(reasons[3]).toContain(`The visit on 05-Feb-${YEAR} (± 5 days:`);
     expect(reasons[2]).toMatch(/not added — another new visit/);
     expect(await entriesOf(cId)).toHaveLength(0);
     expect(await prisma.pmSchedule.count({ where: { entityId: cId } })).toBe(0);
@@ -317,7 +323,7 @@ describe('separation against existing visits and within the file', () => {
     const res = await upload('sa', csv(`ahu_name,scheduled_date,tolerance_days\n${C},${YEAR}-04-04,0\n${C},04-04-${YEAR},0\n`));
     const r = res.json();
     expect(r.imported).toBe(0);
-    expect(r.details.skipped.some((s: any) => s.reason.includes(`Two visits are scheduled on the same date (${YEAR}-04-04)`))).toBe(true);
+    expect(r.details.skipped.some((s: any) => s.reason.includes(`Two visits are scheduled on the same date (04-Apr-${YEAR})`))).toBe(true);
   });
 });
 

@@ -527,6 +527,20 @@ describe('Android back button', () => {
     await flush();
   });
 
+  it('closes an open date calendar first, then leaves the view (2026-12-01)', async () => {
+    renderWrapper();
+    fireEvent.click(await screen.findByRole('button', { name: /Filter Cleaning Record/ }));
+    expect(await screen.findByRole('heading', { name: 'Filter Cleaning Record' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open calendar' })[0]);
+    expect(await screen.findByRole('dialog', { name: 'Choose a date and time' })).toBeInTheDocument();
+    await pressBack();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose a date and time' })).toBeNull());
+    expect(screen.getByRole('heading', { name: 'Filter Cleaning Record' })).toBeInTheDocument();
+    await pressBack();
+    expect(await screen.findByText('Scan stations')).toBeInTheDocument();
+    await flush();
+  });
+
   it('closes the Scan RFID lookup before leaving the view', async () => {
     renderWrapper();
     fireEvent.click(await screen.findByRole('button', { name: /Status/ }));

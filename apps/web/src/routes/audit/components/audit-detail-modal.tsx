@@ -1,6 +1,6 @@
 import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useAuth } from '@/hooks/use-auth';
-import { diffAuditValues, maskAuditValue, prettyFieldName, isRedacted, redactionDetail, isIdKey } from '../audit-helpers';
+import { diffAuditValues, maskAuditValue, prettyFieldName, isRedacted, redactionDetail, isIdKey, type AuditValueFormat } from '../audit-helpers';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -33,6 +33,8 @@ interface AuditDetailModalProps {
   selectedRecord: any;
   onClose: () => void;
   formatDateTime: (value: string) => string;
+  /** Dates inside the change list and the full record, in the configured format (auditDateFormatter). */
+  formatValue?: AuditValueFormat;
   getAuditSummary: (record: any, templates: Record<string, string>) => string;
   getAuditStatus: (action: string) => 'Success' | 'Fail';
   templates: Record<string, string>;
@@ -65,6 +67,7 @@ export function AuditDetailModal({
   selectedRecord,
   onClose,
   formatDateTime,
+  formatValue,
   getAuditSummary,
   getAuditStatus,
   templates,
@@ -90,7 +93,7 @@ export function AuditDetailModal({
       </DialogHeader>
       {selectedRecord && (() => {
         const detailStatus = getAuditStatus(selectedRecord.action);
-        const changes = diffAuditValues(selectedRecord.beforeValue, selectedRecord.afterValue);
+        const changes = diffAuditValues(selectedRecord.beforeValue, selectedRecord.afterValue, formatValue);
         const beforeEntries = pruneUuids(selectedRecord.beforeValue);
         const afterEntries = pruneUuids(selectedRecord.afterValue);
         const hasFullRecord = beforeEntries.length > 0 || afterEntries.length > 0;
@@ -258,7 +261,7 @@ export function AuditDetailModal({
                   {beforeEntries.length === 0 ? <p className="text-sm text-slate-400">—</p> : beforeEntries.map(([key, value]) => (
                     <div key={key} className="py-1 text-sm">
                       <span className="text-xs font-semibold text-slate-500 mr-2">{prettyFieldName(key)}</span>
-                      <span className="text-slate-800 break-all">{maskAuditValue(key, value)}</span>
+                      <span className="text-slate-800 break-all">{maskAuditValue(key, value, formatValue)}</span>
                     </div>
                   ))}
                 </div>
@@ -267,7 +270,7 @@ export function AuditDetailModal({
                   {afterEntries.length === 0 ? <p className="text-sm text-slate-400">—</p> : afterEntries.map(([key, value]) => (
                     <div key={key} className="py-1 text-sm">
                       <span className="text-xs font-semibold text-slate-500 mr-2">{prettyFieldName(key)}</span>
-                      <span className="text-slate-800 break-all">{maskAuditValue(key, value)}</span>
+                      <span className="text-slate-800 break-all">{maskAuditValue(key, value, formatValue)}</span>
                     </div>
                   ))}
                 </div>

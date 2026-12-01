@@ -41,6 +41,9 @@ afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); con.r
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** The From / To boxes (the app's DateTimeInput since 2026-12-01; by label, not type). */
+const dateBoxes = () => [screen.getByLabelText('From Date & Time'), screen.getByLabelText('To Date & Time')] as HTMLInputElement[];
+
 describe('Audit Trail — read-only viewer (AUDIT_READ only)', () => {
   it('lists records with summary, inline diff, AHUs, redaction note and Fail status; no destructive or export controls', async () => {
     const api = mockApi(routes());
@@ -145,7 +148,7 @@ describe('Audit Trail — sorting, search, date range, paging', () => {
     await waitFor(() => expect(lastList(api).query.get('search')).toBe('login'));
     expect(screen.getByText('Search: login')).toBeInTheDocument();
 
-    const [fromInput, toInput] = document.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+    const [fromInput, toInput] = dateBoxes();
     fireEvent.change(fromInput, { target: { value: '2026-10-01T08:00' } });
     fireEvent.change(toInput, { target: { value: '2026-10-05T18:00' } });
     await waitFor(() => {
@@ -271,7 +274,7 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     await myActionsLoaded(api);
     // the search + date filters travel into both the fetch and the log
     fireEvent.change(screen.getByPlaceholderText('Search by user, action, target...'), { target: { value: 'user' } });
-    const [fromInput, toInput] = document.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+    const [fromInput, toInput] = dateBoxes();
     fireEvent.change(fromInput, { target: { value: '2026-10-01T08:00' } });
     fireEvent.change(toInput, { target: { value: '2026-10-05T18:00' } });
     await waitFor(() => expect(lastList(api).query.get('search')).toBe('user'));
@@ -279,7 +282,8 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
 
     await waitFor(() => expect(xls.calls).toHaveLength(1));
     expect(xls.calls[0]).toMatchObject({ sheetName: 'Audit Trail', head: ['Timestamp', 'Action', 'User', 'Role', 'Target Type', 'Description', 'Reason', 'IP Address'] });
-    expect(xls.calls[0].filename).toMatch(/^audit-trail-\d{4}-\d{2}-\d{2}$/);
+    // The local-time stamp of lib/download-name.ts, as the PDF (2026-12-01).
+    expect(xls.calls[0].filename).toMatch(/^audit-trail_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     expect(xls.calls[0].rows).toHaveLength(5);
     const exportFetch = api.calls('GET', '/api/audit').find((r) => r.query.get('limit') === '200')!;
     expect(exportFetch.query.get('search')).toBe('user');
@@ -414,7 +418,7 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     // page header + report wrapper both carry the configured title
     expect((await screen.findAllByRole('heading', { name: 'GxP Activity Log' })).length).toBeGreaterThan(0);
     fireEvent.change(screen.getByPlaceholderText('Search by user, action, target...'), { target: { value: 'ahu' } });
-    const [fromInput] = document.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+    const [fromInput] = dateBoxes();
     fireEvent.change(fromInput, { target: { value: '2026-10-01T08:00' } });
     await waitFor(() => expect(lastList(api).query.get('search')).toBe('ahu'));
     await openExport('PDF');
@@ -437,7 +441,7 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     await myActionsLoaded(api);
     await screen.findByText('User "101020" updated by 101010');
     fireEvent.change(screen.getByPlaceholderText('Search by user, action, target...'), { target: { value: 'pm' } });
-    const [, toInput] = document.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+    const [, toInput] = dateBoxes();
     fireEvent.change(toInput, { target: { value: '2026-10-05T18:00' } });
     await waitFor(() => expect(lastList(api).query.get('search')).toBe('pm'));
     await openExport('PDF');

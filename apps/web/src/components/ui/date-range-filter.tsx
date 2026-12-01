@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { cn } from '@/lib/cn';
+import { DateInput, DateTimeInput } from '@/components/ui/date-input';
 
 /**
  * The one From/To date-range control for the whole app (2026-08-27).
@@ -30,11 +31,17 @@ import { cn } from '@/lib/cn';
  *
  * ## Two layers of enforcement, because `min`/`max` alone is not enough
  *
- * `max` on From and `min` on To grey out the invalid days in the native picker.
- * But a browser still lets you TYPE an out-of-range value — the input goes
- * `:invalid` while `value` updates anyway. So every change is re-checked in JS
- * and dropped if it inverts the range. The native attributes are the good UX;
- * the JS check is the actual guarantee.
+ * `max` on From and `min` on To grey out the invalid days in the calendar, and a
+ * typed value past them is handed back through `onRejected`, which runs the SAME
+ * check (checkRangeEdge) and shows this component's hint. Every accepted change
+ * is re-checked too, so the rule has one implementation.
+ *
+ * ## The configured format (2026-12-01)
+ *
+ * The two boxes are the app's DateInput / DateTimeInput (components/ui/date-input),
+ * which show and accept Config -> Date & Time's format. A native date input showed
+ * the device's format, which the configuration could not reach. The VALUE contract
+ * (`yyyy-mm-dd` / `yyyy-mm-ddTHH:mm`) is unchanged, so no call site changes.
  *
  * ## Same-day ranges stay legal
  *
@@ -95,10 +102,13 @@ export type DateRangeFilterProps = {
   toAriaLabel?: string;
 };
 
+// No horizontal padding here: the box keeps its own, which leaves room for its
+// calendar button. Widths fit the longest configured text ("Sep 05, 2026",
+// "Sep 05, 2026 09:07 PM").
 const SIZES = {
-  sm: { field: 'h-8 text-[12px] px-2', gap: 'gap-1.5', icon: 'w-3.5 h-3.5', pad: 'px-2 py-1' },
-  md: { field: 'h-9 text-[13px] px-2.5', gap: 'gap-2', icon: 'w-4 h-4', pad: 'px-2.5 py-1.5' },
-  lg: { field: 'h-11 text-sm px-3', gap: 'gap-2', icon: 'w-4 h-4', pad: 'px-3 py-2' },
+  sm: { field: 'h-8 text-[12px] pl-2', gap: 'gap-1.5', icon: 'w-3.5 h-3.5', pad: 'px-2 py-1', date: 'w-[9.5rem]', datetime: 'w-[12.5rem]' },
+  md: { field: 'h-9 text-[13px] pl-2.5', gap: 'gap-2', icon: 'w-4 h-4', pad: 'px-2.5 py-1.5', date: 'w-[10.5rem]', datetime: 'w-[13.5rem]' },
+  lg: { field: 'h-11 text-sm pl-3', gap: 'gap-2', icon: 'w-4 h-4', pad: 'px-3 py-2', date: 'w-[11.5rem]', datetime: 'w-[15rem]' },
 } as const;
 
 export function DateRangeFilter({
@@ -146,9 +156,11 @@ export function DateRangeFilter({
     'rounded-lg border border-slate-200 bg-slate-50 text-slate-700',
     'focus:bg-white focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15 focus:outline-none',
     'hover:border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:border-slate-200',
-    'transition-all [color-scheme:light]',
+    'transition-all',
     s.field,
+    type === 'date' ? s.date : s.datetime,
   );
+  const Box = type === 'date' ? DateInput : DateTimeInput;
 
   const showClear = clearable && !disabled && (!!from || !!to);
 
@@ -180,29 +192,29 @@ export function DateRangeFilter({
           />
         </svg>
 
-        <input
-          type={type}
+        <Box
           value={from}
           disabled={disabled}
           aria-label={fromAriaLabel}
           aria-describedby={hint ? hintId : undefined}
-          // Greys out the invalid days in the native picker. The JS check in
-          // handleFrom is what actually enforces it — this is UX, not the guard.
+          // Greys out the invalid days in the calendar; a typed value past it
+          // comes back through onRejected into the same check (handleFrom).
           max={to || undefined}
-          onChange={(e) => handleFrom(e.target.value)}
+          onRejected={(v) => handleFrom(v)}
+          onChange={(v) => handleFrom(v)}
           className={fieldCls}
         />
 
         <span className="shrink-0 select-none text-[11px] font-medium text-slate-400">to</span>
 
-        <input
-          type={type}
+        <Box
           value={to}
           disabled={disabled}
           aria-label={toAriaLabel}
           aria-describedby={hint ? hintId : undefined}
           min={from || undefined}
-          onChange={(e) => handleTo(e.target.value)}
+          onRejected={(v) => handleTo(v)}
+          onChange={(v) => handleTo(v)}
           className={fieldCls}
         />
 

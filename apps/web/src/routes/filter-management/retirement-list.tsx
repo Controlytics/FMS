@@ -56,7 +56,7 @@ export function retirementReportRows(rows: any[], formatDate: (d: string) => str
 }
 
 export function RetirementListPage() {
-  const { formatDate } = useDatetimeFormat();
+  const { formatDate, formatDateTime } = useDatetimeFormat();
   const { toast } = useToast();
 
   // Report exports are re-auth gated per report (Config → Action Re-auth → Reports), 2026-09-24.
@@ -165,7 +165,8 @@ export function RetirementListPage() {
         title: reportL.title,
         subtitle: reportSubtitle,
         orientation: 'landscape',
-        formatDateTime: (d: string) => formatDate(d),
+        // The footer reads "Printed Date & Time": the time too (2026-12-01).
+        formatDateTime,
       });
       report.addTable({ head: reportHead, body: reportRows(), columnStyles: { 0: { halign: 'center', cellWidth: 14 }, 7: { cellWidth: 70 } } }); // Remarks gets the room: it is printed in full
       await requireExportReauth(reauth, { reportType: 'Retirement List', format: 'PDF', recordCount: filtered.length, search: search.trim() || undefined, filters: { ...scope.exportFilters, Search: search.trim() } }, toast.warning);

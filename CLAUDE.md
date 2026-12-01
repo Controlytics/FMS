@@ -275,6 +275,11 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   only brake on guessing the SUPER_ADMIN password (SA is exempt from lockout) — don't remove
   them without asking. Locked by `lib/__tests__/rate-limit-policy.test.ts`.
 - Capacitor APK uses **HTTPS** baked at build via `VITE_API_URL` (cert install required on tablet)
+- 🔴 **Dates/times: never a native `<input type=date|datetime-local|time>` (2026-12-01).** It shows the DEVICE
+  format, which the Date & Time config cannot reach. Use `components/ui/date-input.tsx` (`DateInput` /
+  `DateTimeInput` / `TimeInput`: same value contract, configured format, calendar popover, touch). Display via
+  `useDatetimeFormat()` (`formatInputDate` for a bare `yyyy-mm-dd`); server text via `formatDateWith` /
+  `formatDateTimeWith`. Plan: `tasks/DATETIME-FORMAT-EVERYWHERE-PLAN.md`.
 - Light theme only — `bg-white`, `bg-slate-50`, `border-slate-200`, gradient dialog headers OK
 - **Design system = `apps/web/src/app.css`** (UI redesign 2026-10-01): IBM Plex Sans/Mono
   self-hosted, `brand-*` / `accent-*` scales derived from the selected theme (`cyan-*` /

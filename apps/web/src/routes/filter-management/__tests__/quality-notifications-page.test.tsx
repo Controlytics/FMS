@@ -102,6 +102,8 @@ describe('Quality Notifications page', () => {
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Quality Notifications', format: 'Excel', recordCount: 2, filters: {} });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.sheetName).toBe('QNN');
+    // The local-time stamp of lib/download-name.ts, as the PDF (2026-12-01).
+    expect(arg.filename).toMatch(/^quality-notifications_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     expect(arg.head).toEqual(['S.No', 'QNN', 'Action', 'AHU', 'Message', 'By', 'Date & Time']);
     expect(arg.rows[0].slice(0, 6)).toEqual(['1', 'QN-2026-000131', 'Approved', 'AHU-1', 'PM visit for AHU-1 in October approved.', 'qa1']);
     expect(arg.rows[1].slice(0, 6)).toEqual(['2', 'QN-2026-000132', 'LEGACY_X', '-', '-', '-']);
@@ -121,14 +123,16 @@ describe('Quality Notifications page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(createReport).mock.calls[1][0].subtitle).toMatch(/ to Now {2}\| {2}Total: 2/);
+    // Whole days in the configured format (default DD/MM/YYYY), no time: it
+    // printed "01/10/2026 05:30 AM", UTC midnight in India (2026-12-01).
+    expect(vi.mocked(createReport).mock.calls[1][0].subtitle).toMatch(/^Period: 01\/10\/2026 to Now {2}\| {2}Total: 2/);
     fireEvent.change(screen.getByLabelText('Quality notifications from date'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('Quality notifications to date'), { target: { value: '2026-10-04' } });
     await waitFor(() => expect(lastList(api).query.get('to')).toBe('2026-10-04'));
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(3));
-    expect(vi.mocked(createReport).mock.calls[2][0].subtitle).toMatch(/^Period: Start to /);
+    expect(vi.mocked(createReport).mock.calls[2][0].subtitle).toMatch(/^Period: Start to 04\/10\/2026 {2}\| {2}Total: 2/);
   });
 
   it('oversize exports are refused in both formats; a PDF build failure is reported', async () => {

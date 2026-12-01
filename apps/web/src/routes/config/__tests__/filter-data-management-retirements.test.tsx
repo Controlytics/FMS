@@ -132,7 +132,7 @@ describe('Filter Data Management — edit a retirement record', () => {
     const r = await startEdit();
     fireEvent.change(within(r).getByDisplayValue('FLT-001'), { target: { value: 'FLT-001-B' } });
     fireEvent.change(within(r).getByDisplayValue('Set A'), { target: { value: 'SET_B' } });
-    fireEvent.change(within(r).getByDisplayValue('2026-07-15T09:30'), { target: { value: '2026-07-16T10:00' } });
+    fireEvent.change(within(r).getByLabelText('Retired at'), { target: { value: '2026-07-16T10:00' } });
     await click(within(r).getByRole('button', { name: /Save/ }));
     const dlg = modal('Edit retirement record');
     expect(within(dlg).getByText('FLT-001')).toBeInTheDocument();
@@ -460,7 +460,7 @@ describe('Filter Data Management — replacements tab', () => {
     await click(within(row('FLT-OLD')).getByRole('button', { name: /Edit/ }));
     const r = screen.getByDisplayValue('FLT-OLD').closest('tr') as HTMLElement;
     fireEvent.change(within(r).getByDisplayValue('damaged'), { target: { value: 'seal failure' } });
-    fireEvent.change(within(r).getByDisplayValue('2026-07-20T08:00'), { target: { value: '2026-07-21T09:45' } });
+    fireEvent.change(within(r).getByLabelText('Replaced at'), { target: { value: '2026-07-21T09:45' } });
     fireEvent.change(within(r).getByDisplayValue('jdoe'), { target: { value: 'jdoe2' } });
     fireEvent.change(within(r).getByDisplayValue('FLT-NEW'), { target: { value: 'FLT-NEW2' } });
     fireEvent.change(within(r).getByDisplayValue('new-uuid-7654321'), { target: { value: 'new-uuid-x' } });

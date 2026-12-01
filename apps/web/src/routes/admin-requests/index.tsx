@@ -68,7 +68,7 @@ export function AdminRequestsPage() {
   const can = useCan();
   const canApprove = can('admin_requests.approve');
   const canReject = can('admin_requests.reject');
-  const { formatDateTime } = useDatetimeFormat();
+  const { formatDate, formatDateTime } = useDatetimeFormat();
   const { toast } = useToast();
   const reauth = useReauth();
   const [statusFilter, setStatusFilter] = useState('');
@@ -239,7 +239,10 @@ export function AdminRequestsPage() {
     const hrs = Math.floor(mins / 60);
     if (hrs < 24) return `${hrs}h ago`;
     const days = Math.floor(hrs / 24);
-    return `${days}d ago`;
+    // A week or older: the configured date, as the Notifications page does
+    // (2026-12-01). "214d ago" was the only date an old request showed.
+    if (days < 7) return `${days}d ago`;
+    return formatDate(date);
   };
 
   const renderRequestDetails = (req: any) => {

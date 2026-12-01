@@ -113,7 +113,7 @@ export function DeviationsPage() {
   // Report exports are re-auth gated per report (Config → Action Re-auth → Reports), 2026-09-24.
   const reauth = useReauth();
   const exportLimit = useExportLimit();
-  const { formatDate, formatDateTime, formatDayMonth } = useDatetimeFormat();
+  const { formatDate, formatDateTime, formatDayMonth, formatInputDate } = useDatetimeFormat();
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(1);
   // The configured page size until the operator picks one (Config → Pagination).
@@ -243,7 +243,8 @@ export function DeviationsPage() {
     if (filtered.length > exportLimit.maxRecords) { setDownloadMsg(exportLimit.tooLargeMessage(filtered.length)); return null; }
 
     const period = fromDate || toDate
-      ? `${fromDate ? formatDate(fromDate) : 'Start'} to ${toDate ? formatDate(toDate) : 'Now'}`
+      // Whole days in the configured format and zone (formatInputDate), not UTC midnight.
+      ? `${fromDate ? formatInputDate(fromDate) : 'Start'} to ${toDate ? formatInputDate(toDate) : 'Now'}`
       : 'All Time';
     // The cells both formats share; who completed it and when stay apart here.
     const cells = (d: DeviationRow) => {
@@ -360,7 +361,8 @@ export function DeviationsPage() {
       const r = await buildDeviationsExport();
       if (!r) return;
       await requireExportReauth(reauth, { reportType: 'Deviations', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
-      exportToExcel({ filename: `deviations-${new Date().toISOString().slice(0, 10)}`, sheetName: 'Deviations', head: HEAD_XLSX, rows: r.xlsxBody });
+      // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
+      exportToExcel({ filename: downloadName('deviations'), sheetName: 'Deviations', head: HEAD_XLSX, rows: r.xlsxBody });
     } catch (e: any) {
       if (isReauthCancelled(e)) return; // operator dismissed the password dialog — no export
       setDownloadMsg(e?.message ?? 'Failed to generate the report.');

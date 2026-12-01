@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import { AuditDetailModal } from '../audit-detail-modal';
+import { auditDateFormatter } from '../../audit-helpers';
 
 // Mutable so each test can pick the viewing role. `vi.hoisted` because vi.mock
 // factories are hoisted above ordinary top-level consts.
@@ -132,6 +133,48 @@ describe('AuditDetailModal', () => {
       // `username` is excluded from the change list but is still part of the
       // stored payload, so it must remain visible where the payload is shown.
       expect(screen.getByText('101020')).toBeInTheDocument();
+    });
+  });
+
+  // 2026-12-01: dates inside the change list and the full record follow the
+  // configured format (they printed `2026-10-08T00:00:00.000Z` as stored).
+  describe('dates inside the values', () => {
+    const PM_EDIT = {
+      ...RECORD,
+      action: 'PM_SCHEDULE_EDIT_REQUESTED',
+      targetType: 'pm_schedule_entry',
+      beforeValue: { plannedDate: '2026-10-08T00:00:00.000Z', status: 'APPROVED' },
+      afterValue: { plannedDate: '2026-10-21T00:00:00.000Z', status: 'APPROVED', requestedAt: '2026-10-02T09:14:03.120Z' },
+    };
+    const formatValue = auditDateFormatter((v) => `D:${v.slice(0, 10)}`, (v) => `DT:${v}`);
+    const renderWith = (record: any) => render(
+      <AuditDetailModal
+        selectedRecord={record}
+        onClose={() => {}}
+        formatDateTime={(v: string) => `fmt:${v}`}
+        formatValue={formatValue}
+        getAuditSummary={() => 'PM visit date change requested'}
+        getAuditStatus={() => 'Success'}
+        templates={{}}
+        ACTION_COLORS={{}}
+        ROLE_COLORS={{}}
+      />,
+    );
+
+    it('the change list shows a DATE column as a date, never the stored ISO', () => {
+      renderWith(PM_EDIT);
+      expect(screen.getByText('Planned Date')).toBeInTheDocument();
+      expect(screen.getAllByText('D:2026-10-08').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('D:2026-10-21').length).toBeGreaterThan(0);
+      expect(screen.queryByText('2026-10-08T00:00:00.000Z')).not.toBeInTheDocument();
+    });
+
+    it('the Super Admin full record formats both sides, and an instant gets its time', () => {
+      auth.role = 'SUPER_ADMIN';
+      renderWith(PM_EDIT);
+      expect(screen.getByText('DT:2026-10-02T09:14:03.120Z')).toBeInTheDocument();
+      expect(screen.queryByText('2026-10-02T09:14:03.120Z')).not.toBeInTheDocument();
+      expect(screen.queryByText('2026-10-21T00:00:00.000Z')).not.toBeInTheDocument();
     });
   });
 });

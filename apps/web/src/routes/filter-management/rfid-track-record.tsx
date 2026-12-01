@@ -49,7 +49,7 @@ export function RfidTrackRecordPage() {
 
   const reauth = useReauth();
   const exportLimit = useExportLimit();
-  const { formatDateTime } = useDatetimeFormat();
+  const { formatDateTime, formatInputDate } = useDatetimeFormat();
   const { labelsFor } = useReportLabels();
   const L = labelsFor('rfid-track-record');
   const headLabels = RFID_COLS.map((k) => L.columns[k]);
@@ -133,8 +133,11 @@ export function RfidTrackRecordPage() {
 
   const buildRfidExport = async (): Promise<{ body: string[][]; period: string; total: number }> => {
     const all = await api.get<Resp>(`/api/assets/identifiers/track-record?${buildQs(500, 1)}`);
+    // The From/To boxes hold whole DAYS (the query bounds them as local days):
+    // shown as days in the configured format (formatInputDate). formatDateTime
+    // on a bare day printed "05:30 AM" (UTC midnight) and a 23:59 nobody chose.
     const period = from || to
-      ? `${from ? formatDateTime(from) : 'Start'} to ${to ? formatDateTime(`${to}T23:59:59`) : 'Now'}`
+      ? `${from ? formatInputDate(from) : 'Start'} to ${to ? formatInputDate(to) : 'Now'}`
       : 'All Time';
     const body = all.data.map((r, i) => [
       String(i + 1), formatDateTime(r.timestamp), r.event === 'ASSIGN' ? 'Assigned' : 'Removed',
@@ -227,7 +230,8 @@ export function RfidTrackRecordPage() {
       const r = await buildRfidExport();
       if (r.body.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(r.body.length)); return; }
       await requireExportReauth(reauth, { reportType: 'RFID Track Record', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
-      exportToExcel({ filename: `rfid-track-record-${new Date().toISOString().slice(0, 10)}`, sheetName: 'RFID Track Record', head: headLabels, rows: r.body });
+      // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
+      exportToExcel({ filename: downloadName('rfid-track-record'), sheetName: 'RFID Track Record', head: headLabels, rows: r.body });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

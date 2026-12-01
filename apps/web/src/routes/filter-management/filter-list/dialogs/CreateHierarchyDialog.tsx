@@ -2,6 +2,7 @@ import { themeButton } from '@/lib/theme-styles';
 import type { CreateDialogState, TemplateField } from '../types';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { DateInput } from '@/components/ui/date-input';
 
 type Props = {
   dialog: CreateDialogState;
@@ -69,10 +70,13 @@ export function CreateHierarchyDialog({
                     <option value="false">No</option>
                   </Select>
                 ) : field.dataType === 'DATE' ? (
-                  <Input
-                    type="date"
+                  // The configured date format (2026-12-01), not the device's; the value stays yyyy-mm-dd.
+                  <DateInput
                     value={attrs[field.fieldName] ?? ''}
-                    onChange={e => onAttrChange(p => ({ ...p, [field.fieldName]: e.target.value }))}
+                    onChange={v => onAttrChange(p => ({ ...p, [field.fieldName]: v }))}
+                    aria-label={field.fieldName.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ').trim()}
+                    containerClassName="w-full"
+                    className="w-full"
                   />
                 ) : (
                   <Input

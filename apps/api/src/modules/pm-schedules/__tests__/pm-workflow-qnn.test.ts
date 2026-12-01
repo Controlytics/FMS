@@ -192,8 +192,18 @@ describe('assertSeparation — single-entry guard', () => {
   });
 
   it('checks a brand-new candidate (no entry id) against every sibling', async () => {
-    await expect(assertSeparation(sid, { plannedDate: d('2096-03-13'), toleranceDays: 1 }, 'New visit'))
-      .rejects.toMatchObject({ statusCode: 409, code: 'PM_VISIT_OVERLAP', message: expect.stringMatching(/^New visit cannot be scheduled here\. The visit on 2096-03-13 \(± 1 day: 2096-03-12 to 2096-03-14\) overlaps the visit on /) });
+    // 2026-12-01: the refusal names its dates in the configured Date/Time format
+    // (they were ISO). MM/DD/YYYY is neither ISO nor the default.
+    cfg.set('datetime', { dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'Asia/Kolkata' });
+    try {
+      await expect(assertSeparation(sid, { plannedDate: d('2096-03-13'), toleranceDays: 1 }, 'New visit'))
+        .rejects.toMatchObject({ statusCode: 409, code: 'PM_VISIT_OVERLAP', message:
+          'New visit cannot be scheduled here. The visit on 03/13/2096 (± 1 day: 03/12/2096 to 03/14/2096) overlaps the visit on 03/10/2096 '
+          + '(± 2 days: 03/08/2096 to 03/12/2096). One cleaning between 03/12/2096 and 03/12/2096 would satisfy both visits. '
+          + "Choose a date whose window does not touch another visit's window." });
+    } finally {
+      cfg.passthrough('datetime');
+    }
     await expect(assertSeparation(sid, { plannedDate: d('2096-06-01'), toleranceDays: 3 })).resolves.toBeUndefined();
   });
 

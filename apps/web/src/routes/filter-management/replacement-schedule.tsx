@@ -4,6 +4,7 @@ import { useReplacementFiltersEnabled } from '@/hooks/use-replacement-filters-en
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
+import { DateInput } from '@/components/ui/date-input';
 import { useReauth } from '@/hooks/use-reauth';
 import { DecisionRemarksDialog } from '@/components/decision-remarks-dialog';
 import { ReauthDialog } from '@/components/reauth-dialog';
@@ -170,7 +171,7 @@ export function ReplacementSchedulePage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const exportLimit = useExportLimit();
-  const { formatDate } = useDatetimeFormat();
+  const { formatDate, formatDateTime } = useDatetimeFormat();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const perms = user?.permissions ?? [];
   const canUpload = isSuperAdmin || perms.includes('REPLACEMENT_SCHEDULE_UPLOAD');
@@ -330,7 +331,7 @@ export function ReplacementSchedulePage() {
     const all = schedules.flatMap((s: any) => (s.entries ?? []));
     if (all.length === 0) { toast.error('Nothing to export', 'No replacement entries'); return null; }
     if (all.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(all.length)); return null; }
-    const report = await createReport({ reportKey: 'replacement-schedule', title: 'Replacement Schedule', subtitle: `Total: ${all.length} entr${all.length === 1 ? 'y' : 'ies'}`, orientation: 'landscape', formatDateTime: (d: string) => formatDate(d) });
+    const report = await createReport({ reportKey: 'replacement-schedule', title: 'Replacement Schedule', subtitle: `Total: ${all.length} entr${all.length === 1 ? 'y' : 'ies'}`, orientation: 'landscape', formatDateTime });
     // Remarks columns (2026-12-01: the PDF carried none): review, approval or
     // rejection, and the remarks of each replacement done against the row.
     report.addTable({
@@ -757,7 +758,8 @@ export function ReplacementSchedulePage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <label className="block">
                   <span className="block text-xs font-bold text-slate-500 mb-1.5">Schedule date <span className="text-red-500">*</span></span>
-                  <input type="date" value={rsDate} onChange={ev => setRsDate(ev.target.value)} aria-invalid={!rsDateOk} className={field(rsDateOk)} />
+                  {/* The configured date format (2026-12-01), not the device's; the value stays yyyy-mm-dd. */}
+                  <DateInput value={rsDate} onChange={setRsDate} aria-label="Schedule date" aria-invalid={!rsDateOk} className={field(rsDateOk)} containerClassName="w-full" />
                 </label>
                 <label className="block">
                   <span className="block text-xs font-bold text-slate-500 mb-1.5">Tolerance days <span className="text-red-500">*</span></span>

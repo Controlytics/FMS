@@ -33,7 +33,7 @@ vi.mock('@/hooks/use-reauth', () => ({
 }));
 vi.mock('@/components/reauth-dialog', () => ({ ReauthDialog: () => null }));
 vi.mock('@/hooks/use-datetime-format', () => ({
-  useDatetimeFormat: () => ({ formatDateTime: () => '15 Jul 2026 10:00' }),
+  useDatetimeFormat: () => ({ formatDate: () => '15 Jul 2026', formatDateTime: () => '15 Jul 2026 10:00' }),
 }));
 const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));

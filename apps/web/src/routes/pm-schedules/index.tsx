@@ -26,6 +26,7 @@ import { downloadName } from '@/lib/download-name';
 import { yearSpan } from '@/lib/report-range';
 import { PageHeader } from '@/components/ui/page-header';
 import { Input } from '@/components/ui/input';
+import { DateInput } from '@/components/ui/date-input';
 import { Select } from '@/components/ui/select';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 
@@ -1128,9 +1129,10 @@ export function PmScheduleListPage() {
                           </td>
                           <td className="px-4 py-2.5">
                             {isEditing ? (
-                              <Input type="date" value={editDate} onChange={e => setEditDate(e.target.value)}
+                              // The configured date format, not the device's (2026-12-01); value stays yyyy-mm-dd.
+                              <DateInput value={editDate} onChange={setEditDate}
                                 aria-label={`Planned date for ${group.ahuName}`}
-                                className="h-8 w-40" />
+                                className="h-8" containerClassName="w-44" />
                             ) : (
                               <div>
                                 <span className="text-sm font-medium text-slate-700 tabular-nums">{formatDate(entry.plannedDate)}</span>
@@ -1455,9 +1457,10 @@ export function PmScheduleListPage() {
               </div>
               <div>
                 <label htmlFor="pm-create-date" className="block text-xs font-semibold text-slate-600 mb-1">Date</label>
-                <Input id="pm-create-date" type="date"
+                {/* The configured date format, not the device's (2026-12-01); value stays yyyy-mm-dd. */}
+                <DateInput id="pm-create-date" containerClassName="w-full"
                        value={createForm.plannedDate}
-                       onChange={e => setCreateForm(f => ({ ...f, plannedDate: e.target.value }))} />
+                       onChange={v => setCreateForm(f => ({ ...f, plannedDate: v }))} />
                 <p className="text-xs text-slate-400 mt-1">Select the year, month and day for this PM.</p>
               </div>
               <div>

@@ -21,6 +21,7 @@ import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { isoToDatetimeInput, toIsoIfNaiveDatetime } from '@/lib/datetime-input';
+import { DateTimeInput } from '@/components/ui/date-input';
 
 export const MIN_REASON_LEN = 5;
 
@@ -219,7 +220,7 @@ export function SuperAdminRecordEditDialog({
                     {f.label}
                   </label>
                 ) : f.type === 'datetime' ? (
-                  <input id={`sa-edit-${f.key}`} type="datetime-local" step={60} value={values[f.key] ?? ''} onChange={e => set(f.key, e.target.value)} disabled={f.disabled || saving} className={inputCls} />
+                  <DateTimeInput id={`sa-edit-${f.key}`} value={values[f.key] ?? ''} onChange={(v) => set(f.key, v)} disabled={f.disabled || saving} containerClassName="w-full" className={inputCls} />
                 ) : (
                   <>
                     <input id={`sa-edit-${f.key}`} type={f.type === 'number' ? 'number' : 'text'} value={values[f.key] ?? ''} onChange={e => set(f.key, e.target.value)}

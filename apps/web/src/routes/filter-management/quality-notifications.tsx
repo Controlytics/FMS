@@ -39,7 +39,7 @@ type Resp = { data: QnnRow[]; total: number; page: number; limit: number; totalP
 
 
 export function QualityNotificationsPage() {
-  const { formatDateTime, formatDate } = useDatetimeFormat();
+  const { formatDateTime, formatDate, formatInputDate } = useDatetimeFormat();
   const { toast } = useToast();
 
   // Report exports are re-auth gated per report (Config → Action Re-auth → Reports), 2026-09-24.
@@ -98,8 +98,11 @@ export function QualityNotificationsPage() {
 
   const buildExport = async (): Promise<{ body: string[][]; period: string; total: number }> => {
     const all = await api.get<Resp>(`/api/pm-schedules/qnn?${buildQs(500, 1)}`);
+    // The From/To boxes hold whole DAYS (the query bounds them as local days):
+    // shown as days in the configured format (formatInputDate). formatDateTime
+    // on a bare day printed "05:30 AM" (UTC midnight) and a 23:59 nobody chose.
     const period = from || to
-      ? `${from ? formatDateTime(from) : 'Start'} to ${to ? formatDateTime(`${to}T23:59:59`) : 'Now'}`
+      ? `${from ? formatInputDate(from) : 'Start'} to ${to ? formatInputDate(to) : 'Now'}`
       : 'All Time';
     const body = all.data.map((r, i) => [
       // The same plain-language text the table shows (lib/qnn-message.ts).
@@ -173,7 +176,8 @@ export function QualityNotificationsPage() {
       const r = await buildExport();
       if (r.body.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(r.body.length)); return; }
       await requireExportReauth(reauth, { reportType: 'Quality Notifications', format: 'Excel', recordCount: r.body.length, filters: { From: from, To: to } }, toast.warning);
-      exportToExcel({ filename: `quality-notifications-${new Date().toISOString().slice(0, 10)}`, sheetName: 'QNN', head: headLabels, rows: r.body });
+      // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
+      exportToExcel({ filename: downloadName('quality-notifications'), sheetName: 'QNN', head: headLabels, rows: r.body });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

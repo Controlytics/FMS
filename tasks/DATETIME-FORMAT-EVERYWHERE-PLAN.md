@@ -4,7 +4,7 @@ Operator request, 2026-12-01: "in application configuration there is date and ti
 format was there or changed then that format should come in all pages, where date and time was not taking as
 per date & time configuration" … "check in the tab application also".
 
-**Status:** PLANNED. It starts AFTER the remarks / resubmit / department work is verified and committed
+**Status:** DONE 2026-12-01 (see CHANGELOG "2026-12-01 (later)").
 (operator chose "commit remarks first"). Date boxes: build a new box in the configured format (operator chose).
 
 ## What exists
@@ -55,3 +55,21 @@ per date & time configuration" … "check in the tab application also".
   bypass the hook.
 - **D.** Tests: component tests for each format, 12/24 h and the timezone, plus page tests updated for the
   new box. Then a browser check, web plus tablet viewport, with two different configured formats.
+
+## Execution (started 2026-12-01, after commit `e0adbab`)
+
+The remarks job's workers and contract are reused (`tasks/REMARKS-MANDATORY-PLAN.md`, "Execution contract":
+hands-off files, no commits, one test DB each, validate-before-sign).
+
+| Worker | Owns |
+|---|---|
+| AUDIT | NEW `components/ui/date-input.tsx` (DateInput / DateTimeInput / TimeInput) + tests, then `date-range-filter.tsx`, `audit/components/audit-filters.tsx`, `config/filter-data-management.tsx`, `components/super-admin-cycle-edit.tsx`, `components/super-admin-record-edit.tsx`, `debug/index.tsx`, `cleaning-cycles/history.tsx` |
+| FILTERS | after AUDIT says the component is ready: `CreateHierarchyDialog.tsx`, `FilterFieldOptionsSection.tsx`, `replacement-schedule.tsx`, `mobile-wrapper.tsx` |
+| SCHEDULES | `pm-schedules/index.tsx` date inputs (after the component exists), plus ALL server-generated user text in apps/api (errors, QNN, notifications e-mail / SMS / in-app, deviation texts, audit reason sentences) via `formatDateWith` / `formatDateTimeWith`; wire / JSON values stay ISO. Test DB `digilog_test_db_d` |
+| CLEANING | read-and-fix sweep of every OTHER web / tablet screen and every client PDF / Excel export for dates that bypass `useDatetimeFormat` (raw ISO, `toLocale*`, hand-rolled dd/mm). It does not edit the files listed above; findings there go to their owner |
+
+The component contract keeps the native input's VALUE contract (`yyyy-mm-dd`, local `yyyy-mm-ddThh:mm`,
+`hh:mm`) and the props `value`, `onChange(value)`, `min`, `max`, `disabled`, `id`, `aria-*` and `required`. Call
+sites then change only the element. It displays and parses the configured dateFormat and timeFormat; the
+timezone is used only where the existing code already converts. It has a calendar popover, works by touch at
+44 px, and is fully keyboard-typable.

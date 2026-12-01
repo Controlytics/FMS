@@ -111,7 +111,8 @@ describe('Cycle detail page (timeline.tsx)', () => {
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Cleaning Cycle Detail', format: 'Excel', recordCount: 5, filters: { Cycle: 'CC-001', Filter: 'FLT-001' } });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
-    expect(arg.filename).toBe('cycle-FLT-001-2026-10-01');
+    // Through downloadName, as the PDF: safe characters + the local-time stamp (2026-12-01).
+    expect(arg.filename).toMatch(/^cycle-FLT-001-2026-10-01_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     expect(arg.head).toEqual(['S.No', 'Event', 'From', 'To', 'Performed By', 'Time', 'Remarks']);
     expect(arg.rows).toEqual([
       ['1', 'STATE TRANSITION', 'To Be Cleaned', 'WASH IN', 'opr1', '2026-10-01 08:00', '-'],
@@ -130,7 +131,7 @@ describe('Cycle detail page (timeline.tsx)', () => {
     exportVia('Excel');
     await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
-    expect(arg.filename).toBe('cycle-filter-2026-10-01');
+    expect(arg.filename).toMatch(/^cycle-filter-2026-10-01_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     expect(arg.rows).toEqual([['1', 'REMARK ADDED', '-', '-', '-', '2026-10-01 09:00', 'note']]);
   });
 

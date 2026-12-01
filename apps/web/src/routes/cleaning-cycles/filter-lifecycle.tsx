@@ -476,7 +476,7 @@ function FilterCyclesGroup({ filter, fromIso, toIso, defaultOpen, lifecycle, for
 }
 
 export function FilterLifecycleReportPage() {
-  const { formatDateTime, formatDate, config: datetimeConfig } = useDatetimeFormat();
+  const { formatDateTime, formatDate, formatInputDate, config: datetimeConfig } = useDatetimeFormat();
   const { toast } = useToast();
 
   // Report exports are re-auth gated per report (Config → Action Re-auth → Reports), 2026-09-24.
@@ -624,7 +624,8 @@ export function FilterLifecycleReportPage() {
   const fromIso = startOfDayIso(fromDate, datetimeConfig.timezone);
   const toIso = endOfDayIso(toDate, datetimeConfig.timezone);
   const periodLine = fromDate || toDate
-    ? `Period: ${fromDate ? formatDate(fromDate) : 'Start'} → ${toDate ? formatDate(toDate) : 'Now'}`
+    // Whole days in the configured format and zone (formatInputDate), not UTC midnight.
+    ? `Period: ${fromDate ? formatInputDate(fromDate) : 'Start'} → ${toDate ? formatInputDate(toDate) : 'Now'}`
     : 'Period: All Time';
 
   const handleDownload = async (asSnapshot = false): Promise<import('@/lib/pdf-report').ReportSnapshot | null> => {

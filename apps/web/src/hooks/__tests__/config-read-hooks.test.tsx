@@ -162,6 +162,21 @@ describe('useDatetimeFormat', () => {
     expect(result.current.formatDateTime(INSTANT)).toBe(`${date} 14:35`);
   });
 
+  // 2026-12-01: a From/To box holds a DAY (yyyy-mm-dd). formatDate reads it as
+  // UTC midnight (the previous day west of UTC); formatDateTime added a time
+  // nobody chose ("05:30 AM" in India). formatInputDate prints the day itself.
+  it('formatInputDate prints a date-input day as that day, in the configured format, in any zone', async () => {
+    const india = setup({ dateFormat: 'DD-MMM-YYYY', timeFormat: '12-hour', timezone: 'Asia/Kolkata' });
+    await waitFor(() => expect(india.result.current.config.dateFormat).toBe('DD-MMM-YYYY'));
+    expect(india.result.current.formatInputDate('2026-10-05')).toBe('05-Oct-2026');
+    const west = setup({ dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'America/Los_Angeles' });
+    await waitFor(() => expect(west.result.current.config.timezone).toBe('America/Los_Angeles'));
+    expect(west.result.current.formatInputDate('2026-10-05')).toBe('10/05/2026');
+    expect(west.result.current.formatDate('2026-10-05')).toBe('10/04/2026'); // why it exists
+    for (const bad of ['', '05/10/2026', '2026-10-05T10:00', 'x']) expect(west.result.current.formatInputDate(bad)).toBe('');
+    noConsoleNoise();
+  });
+
   it('MMM DD, YYYY zero-pads a one-digit day — the format says DD (same string as the API)', async () => {
     const { result } = setup({ dateFormat: 'MMM DD, YYYY', timeFormat: '24-hour', timezone: 'Asia/Kolkata' });
     await waitFor(() => expect(result.current.config.dateFormat).toBe('MMM DD, YYYY'));

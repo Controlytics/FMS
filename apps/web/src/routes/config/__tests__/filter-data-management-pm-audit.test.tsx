@@ -119,7 +119,7 @@ describe('PM Entries tab', () => {
     const dlg = modal('Edit PM Entry');
     expect(dlg).toHaveTextContent('Mar 2026');
     expect(field(dlg, 'Month (1-12)').value).toBe('3');
-    expect(field(dlg, 'Planned Date').value).toBe('2026-03-10T00:00');
+    expect(field(dlg, 'Planned Date').dataset.value).toBe('2026-03-10T00:00');
     expect(field(dlg, 'Tolerance Days').value).toBe('0');
     expect(field(dlg, 'Approval Status').value).toBe('APPROVED');
     expect(field(dlg, 'Approval Remarks').value).toBe('ok');
@@ -291,7 +291,7 @@ describe('Audit Trail tab', () => {
     const dlg = modal('Edit audit record');
     expect(dlg).toHaveTextContent('breaks the tamper-evident hash chain');
     expect(dlg).toHaveTextContent('The checksum, previous checksum and chain position are not editable');
-    expect(field(dlg, 'Timestamp').value).toBe('2026-07-05T06:00');
+    expect(field(dlg, 'Timestamp').dataset.value).toBe('2026-07-05T06:00');
     expect(field(dlg, 'User Name').value).toBe('Admin User');
     expect(field(dlg, 'Signature Meaning').value).toBe('Created');
     expect(() => field(dlg, 'Checksum')).toThrow();

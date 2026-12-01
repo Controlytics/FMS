@@ -143,7 +143,9 @@ export function CleaningCycleTimelinePage() {
       const summary: string[][] = justification || termination
         ? [[], ...(justification ? [['Justification', justification]] : []), ...(termination ? [['Termination reason', termination]] : [])]
         : [];
-      exportToExcel({ filename: `cycle-${cycle.filterName ?? 'filter'}-${formatDate(cycle.startedAt)}`, sheetName: 'Cycle Detail', head, rows: [...rows, ...summary] });
+      // Through downloadName, like the PDF: the filter path (CWH/F1/…) and a
+      // DD/MM/YYYY date both put slashes in the raw name, which browsers mangle.
+      exportToExcel({ filename: downloadName('cycle', cycle.filterName ?? 'filter', formatDate(cycle.startedAt)), sheetName: 'Cycle Detail', head, rows: [...rows, ...summary] });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

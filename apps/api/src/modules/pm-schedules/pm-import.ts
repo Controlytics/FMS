@@ -291,7 +291,7 @@ export async function importSchedules(ctx: RequestContext, rows: Array<Record<st
           toleranceDays: e.toleranceDays,
         })),
         ...toAdd.map((p) => ({ ref: p.rowNum, plannedDate: p.plannedDate, toleranceDays: p.toleranceDays })),
-      ]);
+      ], (d) => formatDateWith(dtCfg, d)); // the skipped-row reasons name dates in the configured format
       if (violations.length > 0) {
         // EVERY row of this AHU is reported, not just the offending ones.
         //

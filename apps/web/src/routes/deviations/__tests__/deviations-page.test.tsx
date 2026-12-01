@@ -251,7 +251,8 @@ describe('Deviations — export', () => {
     await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
     const arg = vi.mocked(exportToExcel).mock.calls[0][0] as any;
     expect(arg.sheetName).toBe('Deviations');
-    expect(arg.filename).toMatch(/^deviations-\d{4}-\d{2}-\d{2}$/);
+    // The local-time stamp of lib/download-name.ts, as the PDF (2026-12-01).
+    expect(arg.filename).toMatch(/^deviations_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     expect(arg.rows).toHaveLength(4);
     // The sheet has room: Completed By and Completed stay apart, then Delay and the Reason column (2026-12-01).
     expect(arg.head).toEqual(['Deviation #', 'AHU', 'Filters', 'Scheduled', 'Overdue', 'Status', 'Acknowledged By', 'Completed By', 'Completed', 'Delay', 'Reason']);

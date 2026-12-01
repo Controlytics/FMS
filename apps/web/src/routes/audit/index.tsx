@@ -14,7 +14,7 @@ import { useToast } from '@/hooks/use-toast';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { getDefaultTemplates } from '@digilog/shared';
 import { ReportPageWrapper } from '@/components/report-page-wrapper';
-import { ACTION_COLORS, getAuditStatus, getAuditSummary, canRedactRecord, auditExportRow, AUDIT_EXPORT_COLS } from './audit-helpers';
+import { ACTION_COLORS, getAuditStatus, getAuditSummary, canRedactRecord, auditExportRow, AUDIT_EXPORT_COLS, auditDateFormatter } from './audit-helpers';
 import { AuditFilters } from './components/audit-filters';
 import { AuditTable } from './components/audit-table';
 import { AuditDetailModal } from './components/audit-detail-modal';
@@ -39,6 +39,8 @@ export function AuditTrailPage() {
   const { toast } = useToast();
   const exportLimit = useExportLimit();
   const { formatDate, formatTime, formatDateTime } = useDatetimeFormat();
+  // Dates inside a record's old -> new values, in the configured format (2026-12-01).
+  const auditValueFormat = auditDateFormatter(formatDate, formatDateTime);
   const { options: paginationOptions } = usePaginationDefaults();
   const { labelsFor } = useReportLabels();
   const auditL = labelsFor('audit-trail');
@@ -431,7 +433,9 @@ export function AuditTrailPage() {
         toast.error('Export blocked', `Could not record this download in the audit trail: ${e?.message ?? 'unknown error'}. Download cancelled.`);
         return;
       }
-      exportToExcel({ filename: `audit-trail-${new Date().toISOString().slice(0, 10)}`, sheetName: 'Audit Trail', head: auditHead, rows: mapAuditRows(records) });
+      // The local-time stamp the PDF already uses (lib/download-name.ts): the UTC
+      // date stamped files exported 00:00-05:30 IST with the previous day.
+      exportToExcel({ filename: downloadName('audit-trail'), sheetName: 'Audit Trail', head: auditHead, rows: mapAuditRows(records) });
     } catch (e: any) {
       toast.error('Export failed', e?.message ?? 'Could not export the audit trail. Please try again.');
     } finally { setDownloading(false); }
@@ -553,6 +557,7 @@ export function AuditTrailPage() {
           toggleSort={toggleSort}
           formatDate={formatDate}
           formatTime={formatTime}
+          formatValue={auditValueFormat}
           getAuditSummary={getAuditSummary}
           getAuditStatus={getAuditStatus}
           templates={templates}
@@ -620,6 +625,7 @@ export function AuditTrailPage() {
         selectedRecord={selectedRecord}
         onClose={() => setSelectedRecord(null)}
         formatDateTime={formatDateTime}
+        formatValue={auditValueFormat}
         getAuditSummary={getAuditSummary}
         getAuditStatus={getAuditStatus}
         templates={templates}

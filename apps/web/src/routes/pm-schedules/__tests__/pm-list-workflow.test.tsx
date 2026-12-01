@@ -21,7 +21,7 @@ import { usePageTestLifecycle, passReauth, expectSigned, reauthOnce, allowConsol
 import { LocationProbe } from '../../cleaning-cycles/__tests__/cycles-fixtures';
 import { PmScheduleListPage } from '../index';
 import {
-  pmApi, entry, day, shown, okDialog, rowWith, giveReason, Y,
+  pmApi, entry, day, shown, okDialog, rowWith, giveReason, Y, MM,
   WF_ON, WF_OFF, VIEWER, REVIEWER, APPROVER, EDITOR, SA, type PmRouteOpts,
 } from './pm-kit';
 
@@ -45,6 +45,8 @@ const decide = (remarks = REMARKS) => {
   fireEvent.click(within(dlg).getByRole('button', { name: /^(Send for approval|Approve)$/ }));
 };
 const rejectDlg = () => screen.getByRole('heading', { name: /^Reject \d+ Entry\(s\)$/ }).closest('.max-w-md') as HTMLElement;
+// The row's planned date is the app's DateInput (2026-12-01), a text box: found by its label.
+const PLANNED_DATE = 'input[aria-label^="Planned date for"]';
 // 2026-12-01: an inline Edit / Resubmit / Modify says why; Save waits for 3+ characters (trimmed).
 const EDIT_REASON = 'date moved';
 const giveEditReason = (text = EDIT_REASON) => giveReason('pm-edit-reason', text);
@@ -252,9 +254,10 @@ describe('PM list — review step (workflow ON)', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Modify' }));
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
-    expect(row.querySelector('input[type="date"]')).toHaveValue(shown(19));
+    // The DateInput (2026-12-01): a text box in the configured format; its committed value is data-value.
+    expect(row.querySelector(PLANNED_DATE)).toHaveAttribute('data-value', shown(19));
     expect(within(row).getByPlaceholderText('5')).toHaveValue(3);
-    fireEvent.change(row.querySelector('input[type="date"]')!, { target: { value: shown(17) } });
+    fireEvent.change(row.querySelector(PLANNED_DATE)!, { target: { value: shown(17) } });
     giveEditReason(`  ${EDIT_REASON}  `);
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     await okDialog('Modified', 'Schedule updated (still awaiting review approval)');
@@ -269,8 +272,8 @@ describe('PM list — review step (workflow ON)', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Modify' }));
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
-    const date = row.querySelector('input[type="date"]') as HTMLInputElement;
-    expect(date).toHaveValue(shown(15));
+    const date = row.querySelector(PLANNED_DATE) as HTMLInputElement;
+    expect(date).toHaveAttribute('data-value', shown(15));
     // A valid reason first, so the disabled Save below is down to the blank date alone.
     giveEditReason();
     expect(within(row).getByRole('button', { name: 'Save' })).toBeEnabled();
@@ -285,6 +288,33 @@ describe('PM list — review step (workflow ON)', () => {
     // Still editing after a refusal; Cancel leaves edit mode.
     fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
     expect(screen.getByRole('button', { name: 'Modify' })).toBeInTheDocument();
+  });
+
+  // 2026-12-01 (operator: the configured Date & Time format everywhere): the
+  // planned-date box is the app's DateInput, so it shows and accepts the
+  // CONFIGURED format, not the device's; the value it posts stays yyyy-mm-dd.
+  it('the planned-date box shows and accepts the configured date format, and still posts yyyy-mm-dd', async () => {
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(MM) - 1];
+    const api = open(REVIEWER, {
+      entries: [pendingReview()],
+      extra: [
+        { path: '/api/config/datetime/current', body: { dateFormat: 'DD-MMM-YYYY', timeFormat: '24-hour', timezone: 'UTC' } },
+        { method: 'PUT', path: '/api/pm-schedules/entries/r1/review-edit', body: { ok: true } },
+      ],
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Modify' }));
+    const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
+    const box = row.querySelector(PLANNED_DATE) as HTMLInputElement;
+    await waitFor(() => expect(box).toHaveValue(`15-${MON}-${Y}`));
+    expect(box).toHaveAttribute('data-value', shown(15));
+    // Typed in the configured format.
+    fireEvent.change(box, { target: { value: `17-${MON}-${Y}` } });
+    fireEvent.blur(box);
+    expect(box).toHaveAttribute('data-value', shown(17));
+    giveEditReason();
+    fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
+    await okDialog('Modified', 'Schedule updated (still awaiting review approval)');
+    expect(api.calls('PUT', '/api/pm-schedules/entries/r1/review-edit')[0].json).toMatchObject({ plannedDate: shown(17), reason: EDIT_REASON });
   });
 
   it('an entry the reviewer submitted is not selectable for a bulk run', async () => {
@@ -459,7 +489,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     const api = open(EDITOR, { entries: [entry('e1')], extra: [{ method: 'PUT', path: '/api/pm-schedules/entries/e1/edit', body: { ok: true } }] });
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
-    fireEvent.change(row.querySelector('input[type="date"]')!, { target: { value: shown(16) } });
+    fireEvent.change(row.querySelector(PLANNED_DATE)!, { target: { value: shown(16) } });
     fireEvent.change(within(row).getByPlaceholderText('5'), { target: { value: '7' } });
     giveEditReason();
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
@@ -536,7 +566,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     expect(await screen.findByText(`Rejected at approval by qa2 on ${shown(11)} 06:00`, { exact: false })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Resubmit' }));
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
-    fireEvent.change(row.querySelector('input[type="date"]')!, { target: { value: shown(17) } });
+    fireEvent.change(row.querySelector(PLANNED_DATE)!, { target: { value: shown(17) } });
     giveEditReason('  corrected date  ');
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     // The server asked for a password the config had not (stale) -> retroactive prompt.

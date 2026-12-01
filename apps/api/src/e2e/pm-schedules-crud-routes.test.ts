@@ -343,10 +343,18 @@ describe('PUT /:id — new version (archive + recreate)', () => {
   });
 
   it('refuses to drop a visit that carries evidence (approval / execution) — 409, nothing archived', async () => {
-    const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', { reason: 'new version', entries: [{ month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }] });
+    // 2026-12-01: the refusal names the visits in the configured Date/Time format (it was ISO).
+    cfg.set('datetime', { dateFormat: 'DD-MMM-YYYY', timeFormat: '24-hour', timezone: 'Asia/Kolkata' });
+    let res: Awaited<ReturnType<typeof inject>>;
+    try {
+      res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'sa', { reason: 'new version', entries: [{ month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }] });
+    } finally {
+      cfg.passthrough('datetime');
+    }
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toBe('PM_ENTRY_HAS_EVIDENCE');
-    expect(res.json().message).toContain(`${year}-02-10`);
+    expect(res.json().message).toContain(`10-Feb-${year}`);
+    expect(res.json().message).not.toContain(`${year}-02-10`);
     expect((await prisma.pmSchedule.findUnique({ where: { id: scheduleId } }))?.status).toBe('ACTIVE');
   });
 

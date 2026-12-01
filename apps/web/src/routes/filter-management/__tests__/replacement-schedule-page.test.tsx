@@ -579,6 +579,10 @@ describe('Replacement Schedule page — export + template', () => {
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(1));
     expect(vi.mocked(createReport).mock.calls[0][0]).toMatchObject({ reportKey: 'replacement-schedule', title: 'Replacement Schedule', subtitle: 'Total: 6 entries' });
+    // 2026-12-01: the "printed at" stamp is a date AND a time (it was the date only).
+    const printedAt = vi.mocked(createReport).mock.calls[0][0].formatDateTime('2026-10-21T08:30:00Z');
+    expect(printedAt).toMatch(/\d{1,2}:\d{2}/);
+    expect(printedAt).toMatch(/2026/);
     const t = pdf.addTable.mock.calls[0][0];
     // 2026-12-01: three remarks columns were added (review, approval / rejection, execution).
     expect(t.head).toEqual(['S.No', 'AHU', 'Micron', 'Filter Dimensions', 'Qty', 'Date', 'Status', 'Uploaded By', 'Reviewed By', 'Approved By', 'Review Remarks', 'Approval / Rejection Remarks', 'Execution Remarks']);
@@ -903,7 +907,9 @@ describe('Replacement Schedule page — resubmit a rejected entry', () => {
     renderPage(<ReplacementSchedulePage />, { user: SA, api });
     await screen.findByText('500x500');
     const dlg = openFor();
-    expect(within(dlg).getByLabelText(/Schedule date/)).toHaveValue('2026-11-04');
+    // The box shows the configured format (2026-12-01); the committed value stays yyyy-mm-dd.
+    expect(within(dlg).getByLabelText(/Schedule date/)).toHaveAttribute('data-value', '2026-11-04');
+    expect(within(dlg).getByLabelText(/Schedule date/)).toHaveValue('04/11/2026'); // the configured DD/MM/YYYY
     expect(within(dlg).getByLabelText(/Tolerance days/)).toHaveValue(2);
     expect(within(dlg).getByLabelText(/^Qty/)).toHaveValue(3);
     expect(within(dlg).getByLabelText(/Reason/)).toHaveValue('');

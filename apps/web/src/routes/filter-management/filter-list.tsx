@@ -2460,6 +2460,7 @@ export function FilterListPage() {
           canReject={canReviewFilters || canApproveFilters}
           submitting={approvalSubmitting}
           formatDateTime={formatDateTime}
+          formatDate={formatDate}
           onClose={() => { if (!approvalSubmitting) setApprovalDialog(null); }}
           onComplete={(remarks) => handleWorkflowDecision(approvalDialog.mode === 'review' ? 'review' : 'approve', [approvalDialog.filter.id], remarks, approvalDialog.filter.name)}
           onReject={(reason) => handleWorkflowDecision('reject', [approvalDialog.filter.id], reason, approvalDialog.filter.name)}

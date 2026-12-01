@@ -80,6 +80,21 @@ describe('Admin Requests — queue', () => {
     expect(api.unmatched).toEqual([]);
   });
 
+  it('a request a week old or older shows the configured date, not "Nd ago" (2026-12-01)', async () => {
+    const list = [
+      { id: 'o1', requestType: 'UNLOCK', status: 'PENDING', requesterName: 'gina', requestedAt: '2026-03-04T10:00:00.000Z', requestData: { username: '101020' } },
+      { id: 'o2', requestType: 'UNLOCK', status: 'PENDING', requesterName: 'hari', requestedAt: ago(6 * 24 * 60 * MIN), requestData: { username: '101021' } },
+    ];
+    const api = mockApi(routes(list));
+    renderPage(<AdminRequestsPage />, { user: APPROVER, api });
+    await screen.findByText('gina');
+    // commonConfigRoutes: DD/MM/YYYY in UTC.
+    expect(within(row(/Unlock Account request from gina/)).getByText('04/03/2026')).toBeInTheDocument();
+    expect(within(row(/Unlock Account request from hari/)).getByText('6d ago')).toBeInTheDocument();
+    expect(screen.queryByText(/^\d{3,}d ago$/)).toBeNull();
+    expect(api.unmatched).toEqual([]);
+  });
+
   it('stat cards filter by status, search matches name or employee ID, and Clear filters resets both', async () => {
     const api = mockApi(routes(REQS()));
     renderPage(<AdminRequestsPage />, { user: APPROVER, api });

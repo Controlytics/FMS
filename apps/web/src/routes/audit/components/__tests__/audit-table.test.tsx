@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { AuditTable } from '../audit-table';
+import { auditDateFormatter } from '../../audit-helpers';
 
 /**
  * Regression tests for M71 — privilege inversion on the audit trail.
@@ -200,5 +201,29 @@ describe('AuditTable — redacted rows announce themselves', () => {
     );
 
     expect(screen.getByTitle('Redact record (mask contents, keep hash chain)')).toBeInTheDocument();
+  });
+});
+
+// 2026-12-01: the inline old -> new changes print dates in the configured format.
+describe('AuditTable - dates in the inline changes', () => {
+  it('a changed date shows formatted on both sides, never the stored ISO', () => {
+    const edited = {
+      ...record, id: 'a2', action: 'ASSET_UPDATED',
+      beforeValue: { name: 'FLT-1', lastCleanedAt: '2026-10-02T09:14:03.120Z' },
+      afterValue: { name: 'FLT-1', lastCleanedAt: '2026-10-03T11:00:00.000Z' },
+    };
+    render(
+      <AuditTable
+        {...baseProps}
+        data={{ data: [edited] }}
+        canDestroy={false}
+        formatValue={auditDateFormatter((v) => `D:${v}`, (v) => `DT:${v}`)}
+        onViewRecord={vi.fn()}
+        onDeleteRecord={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('DT:2026-10-02T09:14:03.120Z')).toBeInTheDocument();
+    expect(screen.getByText('DT:2026-10-03T11:00:00.000Z')).toBeInTheDocument();
+    expect(screen.queryByText('2026-10-02T09:14:03.120Z')).not.toBeInTheDocument();
   });
 });

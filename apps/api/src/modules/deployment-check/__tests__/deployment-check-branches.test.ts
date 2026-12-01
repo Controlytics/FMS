@@ -18,7 +18,7 @@ const h = vi.hoisted(() => {
     $queryRaw: fn(),
     role: { count: fn(), findMany: fn() },
     user: { findFirst: fn(), count: fn() },
-    systemConfig: { count: fn(), findMany: fn() },
+    systemConfig: { count: fn(), findMany: fn(), findUnique: fn() },
     helpArticle: { count: fn() },
     assetTemplate: { count: fn() },
     filterCleaningProfile: { count: fn() },
@@ -54,6 +54,7 @@ function healthy() {
   p.user.findFirst.mockReset().mockResolvedValue(SUPERADMIN);
   p.user.count.mockReset().mockResolvedValue(3);
   p.systemConfig.count.mockReset().mockResolvedValue(10);
+  p.systemConfig.findUnique.mockReset().mockResolvedValue(null); // datetime: the defaults
   p.systemConfig.findMany.mockReset().mockResolvedValue(['password-policy', 'login-security', 'session', 'datetime'].map((configKey) => ({ configKey })));
   p.helpArticle.count.mockReset().mockResolvedValue(40);
   for (const m of [p.assetTemplate, p.filterCleaningProfile, p.checklistProfile, p.notification]) m.count.mockReset().mockResolvedValue(1);
@@ -187,6 +188,17 @@ describe('Authentication check', () => {
     expect(c.subChecks[0]).toEqual({ name: 'status', status: 'FAIL', expected: 'ENABLED', found: 'DISABLED' });
     expect(c.subChecks[1]).toMatchObject({ name: 'not_locked', status: 'FAIL', message: expect.stringMatching(/^Locked until /) });
     expect(c.subChecks[2]).toEqual({ name: 'role', status: 'FAIL', expected: 'SUPER_ADMIN', found: 'ADMIN' });
+  });
+
+  // 2026-12-01: the lockout end is written in the configured Date/Time format
+  // (it printed the Date's JavaScript default string, "Tue Mar 05 2099 …").
+  it('names the lockout end in the configured date and time format', async () => {
+    h.prisma.systemConfig.findUnique.mockImplementation((args: any) => Promise.resolve(args?.where?.configKey === 'datetime'
+      ? { configKey: 'datetime', configValue: { dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'Asia/Kolkata' } }
+      : null));
+    h.prisma.user.findFirst.mockResolvedValue({ ...SUPERADMIN, lockoutUntil: new Date('2099-03-05T10:15:00Z') });
+    const c = checkOf(await run(), 'Authentication');
+    expect(c.subChecks[1]).toEqual({ name: 'not_locked', status: 'FAIL', message: 'Locked until 03/05/2099 15:45' });
   });
 
   it('a lockout in the past is not a lock; a null role reads "none"', async () => {

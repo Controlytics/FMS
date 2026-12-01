@@ -95,7 +95,7 @@ describe('Notifications tab', () => {
     await click(within(ncard('Cycle done')).getByRole('button', { name: 'Edit' }));
     let dlg = modal('Edit Notification');
     expect(field(dlg, 'Read').value).toBe('true');
-    expect(field(dlg, 'Read At').value).toBe('2026-07-01T11:00');
+    expect(field(dlg, 'Read At').dataset.value).toBe('2026-07-01T11:00');
     setField(dlg, 'Read', 'false');
     typeReason(dlg, 'Mark unread again');
     await click(within(dlg).getByRole('button', { name: 'Save Changes' }));

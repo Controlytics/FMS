@@ -247,7 +247,8 @@ describe('Filter Cleaning Record — query', () => {
     await waitFor(() => expect(lastList(api).query.get('to')).toBe('2026-10-01T00:00:59.999Z'));
     await screen.findByText('FLT-001', { selector: 'td div' });
     fireEvent.change(from, { target: { value: '2026-10-05T00:00' } });
-    expect(from).toHaveValue('');
+    // Refused: nothing committed (the box keeps the typed text until it loses focus).
+    expect(from).toHaveAttribute('data-value', '');
     expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
     expect(lastList(api).query.get('from')).toBeNull();
   });
@@ -277,7 +278,8 @@ describe('Filter Cleaning Record — export', () => {
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Cleaning Record', format: 'Excel', recordCount: 152, filters: { Status: 'Completed' } });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.sheetName).toBe('Cleaning Record');
-    expect(arg.filename).toMatch(/^cleaning-cycles-All-Filters-\d{4}-\d{2}-\d{2}$/);
+    // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC date (2026-12-01).
+    expect(arg.filename).toMatch(/^cleaning-cycles-All-Filters_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     // the 14 record columns + Justification / Termination Reason / Stage Remarks (2026-12-01)
     expect(arg.head).toHaveLength(17);
     expect(arg.head.slice(14)).toEqual(['Justification', 'Termination Reason', 'Stage Remarks']);

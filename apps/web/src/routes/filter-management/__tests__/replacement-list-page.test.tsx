@@ -164,6 +164,8 @@ describe('Replacement List page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(1));
     expect(vi.mocked(createReport).mock.calls[0][0].subtitle).toBe('Total: 1 replacement — Block Block A (filtered by "FLT-00")');
+    // "Printed Date & Time" carries the time, in the configured format (2026-12-01; it was date only).
+    expect(vi.mocked(createReport).mock.calls[0][0].formatDateTime('2026-10-15T10:00:00.000Z')).toMatch(/^15\/10\/2026 \d{2}:\d{2}/);
     vi.mocked(createReport).mockRejectedValueOnce(new Error('no fonts'));
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));

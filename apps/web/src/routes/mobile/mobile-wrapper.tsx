@@ -34,6 +34,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useCan } from '@/hooks/use-can';
 import { useTabletAccess, canUseStageApprovals } from './use-tablet-access';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { closeOpenDatePopover } from '@/components/ui/date-input';
 import { resolveTaskFirstStage } from './task-first-stage';
 import { isTaskTerminal, needsOverdueAck } from '../my-tasks/task-rules';
 import { OverdueAckDialog } from '../my-tasks/overdue-ack-dialog';
@@ -56,11 +57,14 @@ const ATTR_LABELS: Record<string, string> = {
 const prettyAttrKey = (k: string): string =>
   ATTR_LABELS[k] ?? k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()).trim();
 // Non-empty scalar attribute entries of a filter, for the "all details" display.
-const filterDetailPairs = (f: any): Array<[string, string]> =>
+// A date value (lastCleaningDate, installDate, …) goes through `formatIfDate`
+// (useDatetimeFormat) so it reads in the configured format, not raw yyyy-mm-dd
+// (2026-12-01); anything else is shown as stored.
+const filterDetailPairs = (f: any, formatIfDate: (v: unknown) => string | null): Array<[string, string]> =>
   Object.entries(f?.attributes ?? {})
     .filter(([, v]) => v != null && typeof v !== 'object' && String(v).trim() !== '' && String(v) !== '[object Object]')
     .slice(0, 10)
-    .map(([k, v]) => [prettyAttrKey(k), String(v)] as [string, string]);
+    .map(([k, v]) => [prettyAttrKey(k), formatIfDate(v) ?? String(v)] as [string, string]);
 
 // Build identifier->filter map from identifiers list
 // Cleaning-stage filter-event types — mirrors the server's
@@ -122,7 +126,7 @@ export function MobileWrapperPage() {
 function MobileShell() {
   const { user, isLoading: authLoading, logout: authLogout } = useAuth();
   const { branding } = useBranding();
-  const { formatTime, formatDate, formatDateTime, formatDayMonth, config: datetimeConfig } = useDatetimeFormat();
+  const { formatTime, formatDate, formatDateTime, formatDayMonth, formatIfDate, config: datetimeConfig } = useDatetimeFormat();
   // W2: mobile entry point bypasses AppLayout, so wire the offline-cache
   // config bootstrap here too. The hook is a no-op when the user isn't
   // authenticated yet (SWR doesn't fire on null key inside it).
@@ -1181,6 +1185,9 @@ function MobileShell() {
   //   • minimise → process stays warm → session lives until the idle timeout
   //   • removed from recents → process killed → sessionStorage gone → re-login
   useAndroidBackButton(() => {
+    // 0. An open date / time picker (DateInput's calendar, 2026-12-01) closes
+    //    first; only one can be open. Nothing open → false, carry on below.
+    if (closeOpenDatePopover()) return;
     // 1. Re-auth password prompts (rendered outside the view switch). Back
     //    cancels the prompt and unwinds the submit flags it was gating.
     if (reauth.isOpen) {
@@ -3660,7 +3667,7 @@ function MobileShell() {
                             <div className="min-w-0 flex-1">
                               <div className="font-display text-[13px] font-semibold text-slate-900 truncate leading-tight">{f.name}</div>
                               <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-slate-500">
-                                {filterDetailPairs(f).map(([label, val]) => (
+                                {filterDetailPairs(f, formatIfDate).map(([label, val]) => (
                                   <div key={label} className="truncate"><span className="text-slate-400">{label}:</span> {val}</div>
                                 ))}
                                 <div className="truncate"><span className="text-slate-400">Tag:</span> {firstTag ? <span className="font-mono-tab text-slate-600">{firstTag}</span> : 'none'}</div>

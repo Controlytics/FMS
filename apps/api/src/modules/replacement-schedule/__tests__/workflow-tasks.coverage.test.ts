@@ -24,6 +24,8 @@ import {
   cleanupAll, createRole, createUser, deleteRoles, deleteUsers, login, runSuffix, addReauth, removeReauth,
   createHierarchy, deleteHierarchy, deleteFilters, type ReauthGrant,
 } from '../../../e2e/support/owned-fixtures.js';
+import { installConfigOverrides } from '../../pm-schedules/__tests__/pm-fixtures.js';
+import { formatDateTimeWith } from '../../../lib/format-datetime.js';
 
 const S = runSuffix();
 const PW = 'CvoRsWf@2026!x';
@@ -652,10 +654,22 @@ describe('POST /entries/:id/execute', () => {
     const id = await entry(ahu, { approvalStatus: 'APPROVED' });
     const fitted = (await exec(id, { oldFilterId: f1, remarks: 'media torn' })).json().newFilterId as string;
     const execsBefore = await prisma.replacementExecution.count({ where: { entryId: id } });
-    const again = await exec(id, { oldFilterId: fitted }, tok.rpl, null);
+    // 2026-12-01: when it was replaced, in the configured Date/Time format (it was
+    // the UTC ISO day). MM/DD/YYYY + 24-hour is neither ISO nor the default.
+    const dt = { dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'Asia/Kolkata' };
+    const cfg = installConfigOverrides({ datetime: dt });
+    let again: Awaited<ReturnType<typeof exec>>;
+    try {
+      again = await exec(id, { oldFilterId: fitted }, tok.rpl, null);
+    } finally {
+      cfg.passthrough('datetime');
+    }
     expect(again.statusCode).toBe(409);
     expect(again.json()).toMatchObject({ error: 'ALREADY_REPLACED_FOR_TASK' });
-    expect(again.json().message).toMatch(new RegExp(`^Filter "cvoW${S}-C1-01" was already replaced for this task \\(\\d{4}-\\d{2}-\\d{2} by ${U.rpl}\\)\\.$`));
+    const performedAt = (await prisma.replacementExecution.findFirst({ where: { entryId: id } }))!.performedAt;
+    const when = formatDateTimeWith(dt, performedAt);
+    expect(when).toMatch(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
+    expect(again.json().message).toBe(`Filter "cvoW${S}-C1-01" was already replaced for this task (${when} by ${U.rpl}).`);
     expect(await prisma.replacementExecution.count({ where: { entryId: id } })).toBe(execsBefore);
     expect((await prisma.assetInstance.findUnique({ where: { id: fitted } }))!.isActive).toBe(true);
   });

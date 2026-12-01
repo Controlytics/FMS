@@ -129,6 +129,8 @@ describe('Retirement List page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(1));
     expect(vi.mocked(createReport).mock.calls[0][0]).toMatchObject({ reportKey: 'retirement-list', subtitle: 'Total: 2 retired filters (filtered by "FLT-00")' });
+    // "Printed Date & Time" carries the time, in the configured format (2026-12-01; it was date only).
+    expect(vi.mocked(createReport).mock.calls[0][0].formatDateTime('2026-10-15T10:00:00.000Z')).toMatch(/^15\/10\/2026 \d{2}:\d{2}/);
     expect(pdf.addTable.mock.calls[0][0].body).toHaveLength(2);
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ format: 'PDF', recordCount: 2 });
   });

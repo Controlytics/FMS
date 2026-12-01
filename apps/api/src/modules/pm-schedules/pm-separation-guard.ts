@@ -1,7 +1,20 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
-import { checkSeparation, type SeparationInput } from './pm-separation.js';
+import { getDatetimeConfig, formatDateWith } from '../../lib/format-datetime.js';
+import { checkSeparation, type SeparationInput, type SeparationViolation } from './pm-separation.js';
+
+/**
+ * The refusal's dates in the configured Date/Time format (2026-12-01: it named
+ * them in ISO). The rule runs first with the pure ISO default; the config is
+ * read only when a refusal is about to be thrown, so a passing write costs no
+ * extra query. Same input, same order, so the re-run finds the same violation.
+ */
+async function configuredMessage(input: SeparationInput[], pick: (v: SeparationViolation[]) => SeparationViolation | undefined): Promise<string> {
+  const cfg = await getDatetimeConfig();
+  const v = pick(checkSeparation(input, (d) => formatDateWith(cfg, d)));
+  return v?.message ?? '';
+}
 
 /**
  * Enforce the visit-separation rule on a single entry against its siblings.
@@ -68,21 +81,19 @@ export async function assertSeparation(
   const siblings = await siblingsOf(scheduleId, candidate.entryId, db);
   if (siblings.length === 0) return;
 
-  const violations = checkSeparation([
+  const input: SeparationInput[] = [
     ...siblings,
     { ref: candidate.entryId ?? '__candidate__', plannedDate: candidate.plannedDate, toleranceDays: candidate.toleranceDays },
-  ]);
-
+  ];
   // Only violations involving the candidate matter here. Pre-existing overlaps
   // between two OTHER entries are grandfathered (operator decision 2026-08-27,
   // flagged in the UI) — failing an unrelated edit because of them would strand
   // the schedule.
-  const mine = violations.filter(
-    (v) => v.earlier.ref === (candidate.entryId ?? '__candidate__') || v.later.ref === (candidate.entryId ?? '__candidate__'),
-  );
-  if (mine.length === 0) return;
+  const ref = candidate.entryId ?? '__candidate__';
+  const firstMine = (vs: SeparationViolation[]) => vs.find((v) => v.earlier.ref === ref || v.later.ref === ref);
+  if (!firstMine(checkSeparation(input))) return;
 
-  throw new AppError(409, 'PM_VISIT_OVERLAP', `${label} cannot be scheduled here. ${mine[0].message}`);
+  throw new AppError(409, 'PM_VISIT_OVERLAP', `${label} cannot be scheduled here. ${await configuredMessage(input, firstMine)}`);
 }
 
 /**
@@ -109,12 +120,14 @@ export async function assertBatchSeparation(
   for (const [scheduleId, mine] of bySchedule) {
     const edited = new Set(mine.map((e) => e.entryId));
     const untouched = (await siblingsOf(scheduleId)).filter((s) => !edited.has(String(s.ref)));
-    const violations = checkSeparation([
+    const input: SeparationInput[] = [
       ...untouched,
       ...mine.map((e) => ({ ref: e.entryId, plannedDate: e.plannedDate, toleranceDays: e.toleranceDays })),
-    ]);
-    const hit = violations.find((v) => edited.has(String(v.earlier.ref)) || edited.has(String(v.later.ref)));
-    if (hit) throw new AppError(409, 'PM_VISIT_OVERLAP', `${label} cannot be scheduled here. ${hit.message}`);
+    ];
+    const firstHit = (vs: SeparationViolation[]) => vs.find((v) => edited.has(String(v.earlier.ref)) || edited.has(String(v.later.ref)));
+    if (firstHit(checkSeparation(input))) {
+      throw new AppError(409, 'PM_VISIT_OVERLAP', `${label} cannot be scheduled here. ${await configuredMessage(input, firstHit)}`);
+    }
   }
 }
 
@@ -122,13 +135,11 @@ export async function assertBatchSeparation(
  * Validate a whole proposed entry set before it replaces a schedule's entries.
  * Used by create/replace, where nothing exists to compare against yet.
  */
-export function assertSetSeparation(entries: SeparationInput[], label = 'This schedule'): void {
-  const violations = checkSeparation(entries);
-  if (violations.length > 0) {
-    throw new AppError(
-      409,
-      'PM_VISIT_OVERLAP',
-      `${label} has visits that would be satisfied by the same cleaning. ${violations[0].message}`,
-    );
-  }
+export async function assertSetSeparation(entries: SeparationInput[], label = 'This schedule'): Promise<void> {
+  if (checkSeparation(entries).length === 0) return;
+  throw new AppError(
+    409,
+    'PM_VISIT_OVERLAP',
+    `${label} has visits that would be satisfied by the same cleaning. ${await configuredMessage(entries, (vs) => vs[0])}`,
+  );
 }

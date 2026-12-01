@@ -90,7 +90,7 @@ describe('SuperAdminRecordEditDialog — rendering', () => {
     expect(screen.getByLabelText('Quantity')).toHaveValue(3);
     expect(screen.getByLabelText('Notes')).toHaveValue('');
     expect(screen.getByLabelText('Notes')).toHaveAttribute('placeholder', 'Anything else');
-    expect(screen.getByLabelText('Performed at')).toHaveValue('2026-09-05T13:30'); // 08:00Z in IST
+    expect(screen.getByLabelText('Performed at')).toHaveAttribute('data-value', '2026-09-05T13:30'); // 08:00Z in IST
     expect(screen.getByLabelText('Filter set')).toHaveValue('A');
     expect(screen.getByLabelText('Active')).toBeChecked();
     expect(screen.getByLabelText('Locked field')).toBeDisabled();
@@ -339,9 +339,9 @@ describe('SuperAdminRecordEditDialog — saving', () => {
       return realFetch(input, init);
     });
     renderPage(<SuperAdminRecordEditDialog open title="T" fields={FIELDS} initial={INITIAL} onSave={vi.fn()} onClose={vi.fn()} />, { api });
-    expect(screen.getByLabelText('Performed at')).toHaveValue('2026-09-05T13:30'); // the default zone (Asia/Kolkata)
+    expect(screen.getByLabelText('Performed at')).toHaveAttribute('data-value', '2026-09-05T13:30'); // the default zone (Asia/Kolkata)
     await act(async () => { release(); await new Promise((r) => setTimeout(r, 20)); });
-    await waitFor(() => expect(screen.getByLabelText('Performed at')).toHaveValue('2026-09-05T08:00'));
+    await waitFor(() => expect(screen.getByLabelText('Performed at')).toHaveAttribute('data-value', '2026-09-05T08:00'));
   });
 
   it('every control and the dialog itself have an accessible name', async () => {

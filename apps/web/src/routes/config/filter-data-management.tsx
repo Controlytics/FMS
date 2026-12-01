@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useId, useMemo, useState } from 'react';
 import { ALL_ROWS } from '@/lib/page-size';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient } from '../../lib/api-client';
@@ -42,6 +42,7 @@ function getCycleDuration(cycle: any) {
 import { getAuditStatus, getAuditSummary, isRedacted, canRedactRecord, AUDIT_META_ACTIONS } from '../audit/audit-helpers';
 import { getDefaultTemplates } from '@digilog/shared';
 import { DateRangeFilter } from '@/components/ui/date-range-filter';
+import { DateInput, DateTimeInput, TimeInput } from '@/components/ui/date-input';
 import { Pagination, formatListTotal } from '@/components/ui/pagination';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -195,24 +196,31 @@ function Field(props: {
 }) {
   const { label, value, onChange, type = 'text', textarea, select, options, optionObjs, placeholder, required } = props;
   const cls = 'w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-[13px] text-slate-700 focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15 outline-none';
+  // The label is bound to its control (it was bound to nothing).
+  const id = useId();
+  // Dates in the configured Date & Time format (2026-12-01): the app's own boxes,
+  // same value contract as the native inputs they replace.
+  const DateBox = type === 'datetime-local' ? DateTimeInput : type === 'date' ? DateInput : type === 'time' ? TimeInput : null;
   return (
     <div>
-      <label className="block text-xs font-bold text-slate-500 mb-1">
+      <label htmlFor={id} className="block text-xs font-bold text-slate-500 mb-1">
         {label}{required && <span className="text-red-500 ml-0.5">*</span>}
       </label>
       {optionObjs ? (
-        <Select value={value ?? ''} onChange={e => onChange(e.target.value)}>
+        <Select id={id} value={value ?? ''} onChange={e => onChange(e.target.value)}>
           <option value="">{placeholder ?? 'Select…'}</option>
           {optionObjs.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
         </Select>
       ) : select ? (
-        <Select value={value ?? ''} onChange={e => onChange(e.target.value)}>
+        <Select id={id} value={value ?? ''} onChange={e => onChange(e.target.value)}>
           {withCurrent(options ?? [], value).map(o => <option key={o} value={o}>{o}</option>)}
         </Select>
       ) : textarea ? (
-        <textarea value={value ?? ''} onChange={e => onChange(e.target.value)} rows={2} className={cls} />
+        <textarea id={id} value={value ?? ''} onChange={e => onChange(e.target.value)} rows={2} className={cls} />
+      ) : DateBox ? (
+        <DateBox id={id} value={value ?? ''} onChange={onChange} placeholder={placeholder} required={required} containerClassName="w-full" className="text-[13px]" />
       ) : (
-        <Input type={type} value={value ?? ''} onChange={e => onChange(e.target.value)} placeholder={placeholder} />
+        <Input id={id} type={type} value={value ?? ''} onChange={e => onChange(e.target.value)} placeholder={placeholder} />
       )}
     </div>
   );
@@ -1597,9 +1605,9 @@ export function FilterDataManagementPage() {
                       </td>
                       <td className="px-4 py-2.5 text-[12px] tabular-nums whitespace-nowrap">
                         {isEditing ? (
-                          <input type="datetime-local" value={editFields.updatedAt ?? toInput(r.updatedAt)}
-                            onChange={e => setEditFields(p => ({ ...p, updatedAt: e.target.value }))}
-                            className="border border-cyan-300 rounded-lg px-2 py-1 text-[11px] bg-white w-44" />
+                          <DateTimeInput aria-label="Retired at" value={editFields.updatedAt ?? toInput(r.updatedAt)}
+                            onChange={v => setEditFields(p => ({ ...p, updatedAt: v }))}
+                            className="h-8 border-cyan-300 rounded-lg pl-2 text-[11px] w-52" />
                         ) : (
                           <span className="text-slate-400">{formatDateTime(r.updatedAt)}</span>
                         )}
@@ -1728,9 +1736,9 @@ export function FilterDataManagementPage() {
                       </td>
                       <td className="px-4 py-2.5 text-[12px] tabular-nums whitespace-nowrap">
                         {isEditing ? (
-                          <input type="datetime-local" value={editFields.replacedAt ?? toInput(r.replacedAt)}
-                            onChange={e => setEditFields(p => ({ ...p, replacedAt: e.target.value }))}
-                            className="border border-cyan-300 rounded px-2 py-1 text-[11px] bg-white w-44" />
+                          <DateTimeInput aria-label="Replaced at" value={editFields.replacedAt ?? toInput(r.replacedAt)}
+                            onChange={v => setEditFields(p => ({ ...p, replacedAt: v }))}
+                            className="h-8 border-cyan-300 rounded pl-2 text-[11px] w-52" />
                         ) : (
                           <span className="text-slate-400">{formatDateTime(r.replacedAt)}</span>
                         )}
@@ -2244,9 +2252,9 @@ export function FilterDataManagementPage() {
                                   <option value="false">No</option>
                                 </select>
                               ) : isDate ? (
-                                <input type="datetime-local" value={editFields[col] ?? toInput(rawVal)}
-                                  onChange={e => setEditFields(p => ({ ...p, [col]: e.target.value }))}
-                                  className="border border-cyan-300 rounded px-2 py-1 text-[11px] bg-white w-40" />
+                                <DateTimeInput aria-label={col} value={editFields[col] ?? toInput(rawVal)}
+                                  onChange={v => setEditFields(p => ({ ...p, [col]: v }))}
+                                  className="h-8 border-cyan-300 rounded pl-2 text-[11px] w-52" />
                               ) : (
                                 <input value={editFields[col] ?? String(rawVal ?? '')}
                                   onChange={e => setEditFields(p => ({ ...p, [col]: e.target.value }))}

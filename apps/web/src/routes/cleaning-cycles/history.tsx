@@ -266,7 +266,9 @@ export function CleaningCycleHistoryPage() {
     const rows = record.cycles;
     if (rows.length === 0) return null;
     const period = fromDate || toDate
-      ? `${fromDate ? formatDateTime(fromDate) : 'Start'} to ${toDate ? formatDateTime(toDate) : 'Now'}`
+      // The range boxes hold a wall clock in the CONFIGURED zone: print the instant
+      // it names (fromIso / toStart), not the same digits re-read in the browser's zone.
+      ? `${fromIso ? formatDateTime(fromIso) : 'Start'} to ${toStart ? formatDateTime(toStart) : 'Now'}`
       : 'All Time';
     // A record that arrived short says so on the document itself, rather than
     // letting the header imply it is complete (rule: lib/cleaning-record-export.ts).
@@ -413,7 +415,7 @@ export function CleaningCycleHistoryPage() {
       const manualSection: string[][] = record.manual.length > 0
         ? [[], [`${msuL.title} (${record.manual.length})`], msuHead, ...manualStatusUpdateRows(record.manual, formatDateTime)]
         : [];
-      exportToExcel({ filename: `cleaning-cycles-${selectedFilterName.replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}`, sheetName: 'Cleaning Record', head: [...ccHead, ...ccRemarkHead], rows: [...buildExcelRows(rows), ...manualSection] });
+      exportToExcel({ filename: downloadName('cleaning-cycles', selectedFilterName), sheetName: 'Cleaning Record', head: [...ccHead, ...ccRemarkHead], rows: [...buildExcelRows(rows), ...manualSection] });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

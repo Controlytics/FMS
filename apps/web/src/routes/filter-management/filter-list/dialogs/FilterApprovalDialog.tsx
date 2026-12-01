@@ -42,6 +42,8 @@ type Props = {
   canReject: boolean;
   submitting: boolean;
   formatDateTime: (v: string | Date) => string;
+  /** The page's formatDate (useDatetimeFormat). A template field holding a bare date (an install date, …) is shown with it, not raw (2026-12-01). */
+  formatDate?: (v: string | Date) => string;
   onClose: () => void;
   /** Complete Review (mode 'review') or Approve (mode 'approve'). */
   onComplete: (remarks: string) => void;
@@ -69,7 +71,15 @@ function dash(v: unknown): string {
   return String(v);
 }
 
-export function FilterApprovalDialog({ filter, mode, canReject, submitting, formatDateTime, onClose, onComplete, onReject }: Props) {
+export function FilterApprovalDialog({ filter, mode, canReject, submitting, formatDateTime, formatDate, onClose, onComplete, onReject }: Props) {
+  // A date-shaped attribute value in the configured format: an instant with its
+  // time, a bare yyyy-mm-dd as a date. Anything else is shown as stored.
+  const showDate = (v: unknown): string | null => {
+    if (typeof v !== 'string') return null;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)) return formatDateTime(v) || null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v) && formatDate) return formatDate(v) || null;
+    return null;
+  };
   const [remarks, setRemarks] = useState('');
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -185,7 +195,7 @@ export function FilterApprovalDialog({ filter, mode, canReject, submitting, form
               <h3 className="text-xs font-bold text-slate-500 mb-1">Other Fields</h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                 {extraKeys.map(k => (
-                  <Row key={k} label={humanize(k)} value={attrs[k] !== undefined && attrs[k] !== null && attrs[k] !== '' && unitOf(k) ? `${attrs[k]} ${unitOf(k)}` : attrs[k]} />
+                  <Row key={k} label={humanize(k)} value={showDate(attrs[k]) ?? (attrs[k] !== undefined && attrs[k] !== null && attrs[k] !== '' && unitOf(k) ? `${attrs[k]} ${unitOf(k)}` : attrs[k])} />
                 ))}
               </div>
             </div>

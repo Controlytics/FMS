@@ -96,7 +96,8 @@ describe('RFID Track Record page', () => {
     // An inverted range is refused by the control and never sent.
     const before = api.calls('GET', '/api/assets/identifiers/track-record').length;
     fireEvent.change(screen.getByLabelText('RFID track record from date'), { target: { value: '2026-10-09' } });
-    expect(screen.getByLabelText('RFID track record from date')).toHaveValue('2026-10-01');
+    // The app's DateInput (2026-12-01): the refused text stays until blur, the held value does not change.
+    expect(screen.getByLabelText('RFID track record from date')).toHaveAttribute('data-value', '2026-10-01');
     expect(api.calls('GET', '/api/assets/identifiers/track-record')).toHaveLength(before);
   });
 
@@ -150,7 +151,8 @@ describe('RFID Track Record page', () => {
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'RFID Track Record', format: 'Excel', recordCount: 2, filters: { RFID: 'E2' } });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.head).toEqual(['S.No', 'Date & Time', 'Event', 'RFID Number', 'Filter', 'AHU', 'User', 'Reason']);
-    expect(arg.filename).toMatch(/^rfid-track-record-\d{4}-\d{2}-\d{2}$/);
+    // The local-time stamp of lib/download-name.ts, as the PDF (2026-12-01).
+    expect(arg.filename).toMatch(/^rfid-track-record_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     expect(arg.rows[0]).toEqual(['1', expect.any(String), 'Assigned', 'E2000017', 'FLT-001', 'AHU-1', 'opr1', '-']);
     expect(arg.rows[1]).toEqual(['2', expect.any(String), 'Removed', 'E2000018', '-', '-', '-', 'Tag damaged']);
   });
@@ -172,7 +174,9 @@ describe('RFID Track Record page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(createReport).mock.calls[1][0].subtitle).toMatch(/^Period: Start to .+ \| {2}Total: 2 event\(s\)$/);
+    // A whole day in the configured format (default DD/MM/YYYY), no time: the
+    // query bounds whole local days. It printed "05/10/2026 11:59 PM" (2026-12-01).
+    expect(vi.mocked(createReport).mock.calls[1][0].subtitle).toBe('Period: Start to 05/10/2026  |  Total: 2 event(s)');
 
     fireEvent.change(screen.getByLabelText('RFID track record from date'), { target: { value: '2026-10-01' } });
     fireEvent.change(screen.getByLabelText('RFID track record to date'), { target: { value: '' } });
@@ -180,7 +184,7 @@ describe('RFID Track Record page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
     await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(3));
-    expect(vi.mocked(createReport).mock.calls[2][0].subtitle).toMatch(/ to Now {2}\|/);
+    expect(vi.mocked(createReport).mock.calls[2][0].subtitle).toBe('Period: 01/10/2026 to Now  |  Total: 2 event(s)');
   });
 
   it('both formats refuse an export over the configured limit, logging nothing', async () => {

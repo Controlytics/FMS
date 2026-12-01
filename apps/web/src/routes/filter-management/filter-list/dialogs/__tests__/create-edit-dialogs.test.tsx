@@ -82,7 +82,8 @@ describe('CreateHierarchyDialog', () => {
     fireEvent.change(selects[0], { target: { value: 'ISO 7' } });
     fireEvent.change(selects[1], { target: { value: 'false' } });
 
-    const date = document.querySelector('input[type="date"]') as HTMLInputElement;
+    // The app's DateInput (2026-12-01): a text box in the configured format, value in data-value.
+    const date = document.querySelector('input[data-value]') as HTMLInputElement;
     fireEvent.change(date, { target: { value: '2026-10-01' } });
     fireEvent.change(screen.getByPlaceholderText('notes'), { target: { value: 'North wing' } });
 
@@ -128,7 +129,8 @@ describe('FilterFieldOptionsSection', () => {
   it('Last cleaning date: ticking NA clears + disables the date; unticking re-enables with the date still blank', () => {
     const spy = vi.fn();
     render(<Harness spy={spy} initialLc={{ na: false, date: '' }} />);
-    const date = document.querySelector('input[type="date"]') as HTMLInputElement;
+    // The app's DateInput (2026-12-01): a text box in the configured format, value in data-value.
+    const date = document.querySelector('input[data-value]') as HTMLInputElement;
     fireEvent.change(date, { target: { value: '2026-09-30' } });
     expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ lc: { na: false, date: '2026-09-30' } }));
     const na = screen.getByRole('checkbox', { name: 'NA' });
@@ -376,7 +378,7 @@ describe('EditFilterDialog — resubmit mode', () => {
     // the same fields as Edit Filter
     expect(within(dlg).getByDisplayValue('FLT-009')).toBeInTheDocument();
     expect(within(dlg).getByRole('button', { name: 'Set B' })).toBeInTheDocument();
-    expect(within(dlg).getByDisplayValue('2026-01-05')).toBeInTheDocument();
+    expect(dlg.querySelector('input[data-value="2026-01-05"]')).not.toBeNull();
     const send = within(dlg).getByRole('button', { name: 'Save & resubmit' });
     const reason = within(dlg).getByLabelText(/Reason for resubmitting/);
     expect(reason).toHaveAttribute('aria-required', 'true');

@@ -126,12 +126,23 @@ describe("a visit's deviation follows its date", () => {
   });
 
   it("a Super Admin's change goes live at once and closes it, recorded and audited", async () => {
+    // The closure note names both dates in the configured Date/Time format
+    // (2026-12-01: asserted in DD-MMM-YYYY, neither ISO nor the default).
+    cfg.set('datetime', { dateFormat: 'DD-MMM-YYYY', timeFormat: '24-hour', timezone: 'Asia/Kolkata' });
     // The operator's case: moved into a window that includes today (T-2..T+4).
-    const res = await call('PUT', `/entries/${entryOf.SA}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(1)) });
+    let res: Awaited<ReturnType<typeof call>>;
+    try {
+      res = await call('PUT', `/entries/${entryOf.SA}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(1)) });
+    } finally {
+      cfg.passthrough('datetime');
+    }
     expect(res.statusCode, res.body).toBe(200);
     const dev = await deviationOf('SA');
     expect(dev).toMatchObject({ status: 'CLOSED', closureKind: 'RESCHEDULED', completedAt: null, delayDays: null });
-    expect(dev!.closureReason).toMatch(new RegExp(`^Moved from .+ to .+ by ${u.sa.username}$`));
+    // DATE columns are UTC midnight: the calendar day is the UTC date (IST is ahead, so it does not shift).
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const dmy = (d: Date) => `${String(d.getUTCDate()).padStart(2, '0')}-${MON[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
+    expect(dev!.closureReason).toBe(`Moved from ${dmy(day(-15))} to ${dmy(day(1))} by ${u.sa.username}`);
     // The record of the miss keeps the date that was missed.
     expect(iso(dev!.scheduledDate)).toBe(iso(day(-15)));
     const audit = await prisma.auditTrail.findFirst({ where: { action: 'DEVIATION_CLOSED', targetId: dev!.id }, orderBy: { chainPosition: 'desc' } });

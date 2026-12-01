@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import { checkRangeEdge } from '@/components/ui/date-range-filter';
+import { DateTimeInput } from '@/components/ui/date-input';
 
 interface AuditFiltersProps {
   search: string;
@@ -49,6 +50,25 @@ export function AuditFilters({
     const t = setTimeout(() => setRangeHint(''), 4000);
     return () => clearTimeout(t);
   }, [rangeHint]);
+
+  // One handler per edge, for a typed / picked value AND for a value the box
+  // refused against its min / max: the same rule, the same hint.
+  const onFrom = (v: string) => {
+    const problem = checkRangeEdge('from', v, toDateTime, 'datetime-local');
+    if (problem) { setRangeHint(problem); return; }
+    setRangeHint('');
+    setFromDateTime(v);
+    setPage(1);
+  };
+  const onTo = (v: string) => {
+    const problem = checkRangeEdge('to', v, fromDateTime, 'datetime-local');
+    if (problem) { setRangeHint(problem); return; }
+    setRangeHint('');
+    setToDateTime(v);
+    setPage(1);
+  };
+  // The configured date & time format (2026-12-01), inside this card's own frame.
+  const boxCls = 'h-[42px] border-0 bg-transparent rounded-none hover:border-0 focus:ring-0 focus:border-0';
 
   return (
     <Card className="border border-slate-200 bg-white shadow-xs overflow-hidden">
@@ -130,20 +150,15 @@ export function AuditFilters({
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
                   </div>
-                  <input
+                  <DateTimeInput
                     id="audit-filter-from"
-                    type="datetime-local"
                     value={fromDateTime}
                     max={toDateTime || undefined}
                     aria-describedby={rangeHint ? 'audit-range-hint' : undefined}
-                    onChange={(e) => {
-                      const problem = checkRangeEdge('from', e.target.value, toDateTime, 'datetime-local');
-                      if (problem) { setRangeHint(problem); return; }
-                      setRangeHint('');
-                      setFromDateTime(e.target.value);
-                      setPage(1);
-                    }}
-                    className="flex-1 h-[42px] px-3 text-sm text-slate-900 bg-transparent border-0 focus:outline-none focus:ring-0 [color-scheme:light]"
+                    onChange={onFrom}
+                    onRejected={onFrom}
+                    containerClassName="flex-1 min-w-0"
+                    className={boxCls}
                   />
                 </div>
               </div>
@@ -174,20 +189,15 @@ export function AuditFilters({
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
                   </div>
-                  <input
+                  <DateTimeInput
                     id="audit-filter-to"
-                    type="datetime-local"
                     value={toDateTime}
                     min={fromDateTime || undefined}
                     aria-describedby={rangeHint ? 'audit-range-hint' : undefined}
-                    onChange={(e) => {
-                      const problem = checkRangeEdge('to', e.target.value, fromDateTime, 'datetime-local');
-                      if (problem) { setRangeHint(problem); return; }
-                      setRangeHint('');
-                      setToDateTime(e.target.value);
-                      setPage(1);
-                    }}
-                    className="flex-1 h-[42px] px-3 text-sm text-slate-900 bg-transparent border-0 focus:outline-none focus:ring-0 [color-scheme:light]"
+                    onChange={onTo}
+                    onRejected={onTo}
+                    containerClassName="flex-1 min-w-0"
+                    className={boxCls}
                   />
                 </div>
               </div>

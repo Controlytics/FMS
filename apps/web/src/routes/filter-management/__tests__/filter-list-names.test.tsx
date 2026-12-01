@@ -38,7 +38,8 @@ describe('Filters page — every control is named', () => {
     }
     expect(within(dlg).getByRole('textbox', { name: /^Filter Name/ })).toBeInTheDocument();
     expect(within(dlg).getByRole('textbox', { name: 'Filter Dimensions' })).toBeInTheDocument();
-    expect(within(dlg).getByLabelText('Last Cleaning Date')).toHaveAttribute('type', 'date');
+    // The app's DateInput (configured format, 2026-12-01), still named by its label.
+    expect(within(dlg).getByLabelText('Last Cleaning Date')).toHaveAttribute('data-value', '');
     fireEvent.click(within(dlg).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog', { name: 'Create Filter' })).toBeNull();
   });

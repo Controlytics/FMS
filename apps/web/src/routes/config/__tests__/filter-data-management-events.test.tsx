@@ -129,7 +129,7 @@ describe('Filter Events tab — edit an event', () => {
     expect(from.options[0].textContent).toBe('— none —');
     expect(from.value).toBe('WASH_IN');
     expect(field(dlg, 'To State').value).toBe('WASH_OUT');
-    expect(field(dlg, 'Performed At').value).toBe('2026-07-01T08:20');
+    expect(field(dlg, 'Performed At').dataset.value).toBe('2026-07-01T08:20');
     expect(field(dlg, 'Remarks').value).toBe('all good');
     expect(field(dlg, 'RO Water Pressure (bar)').value).toBe('2.5');
     expect(field(dlg, 'Reading').value).toBe('9');

@@ -22,6 +22,7 @@ import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { isoToDatetimeInput, toIsoIfNaiveDatetime } from '@/lib/datetime-input';
+import { DateTimeInput } from '@/components/ui/date-input';
 import { ALL_ROWS } from '@/lib/page-size';
 import { MIN_REASON_LEN } from '@/components/super-admin-record-edit';
 
@@ -213,12 +214,12 @@ export function SuperAdminCycleEditDialog({ cycle, events, title, onClose, onSav
                       {(CYCLE_STATUSES.includes(c.status) ? CYCLE_STATUSES : [c.status, ...CYCLE_STATUSES]).map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}
                     </select></div>
                   <div><label className={labelCls} htmlFor={fid('c-cleaningReasonLabel')}>Cleaning reason</label><input id={fid('c-cleaningReasonLabel')} value={c.cleaningReasonLabel} onChange={(e) => setCycleField('cleaningReasonLabel', e.target.value)} className={inputCls} /></div>
-                  <div><label className={labelCls} htmlFor={fid('c-startedAt')}>Started at</label><input id={fid('c-startedAt')} type="datetime-local" step={60} value={c.startedAt} onChange={(e) => setCycleField('startedAt', e.target.value)} className={inputCls} /></div>
-                  <div><label className={labelCls} htmlFor={fid('c-completedAt')}>Completed at</label><input id={fid('c-completedAt')} type="datetime-local" step={60} value={c.completedAt} onChange={(e) => setCycleField('completedAt', e.target.value)} className={inputCls} /></div>
-                  <div><label className={labelCls} htmlFor={fid('c-terminatedAt')}>Terminated at</label><input id={fid('c-terminatedAt')} type="datetime-local" step={60} value={c.terminatedAt} onChange={(e) => setCycleField('terminatedAt', e.target.value)} className={inputCls} /></div>
+                  <div><label className={labelCls} htmlFor={fid('c-startedAt')}>Started at</label><DateTimeInput id={fid('c-startedAt')} value={c.startedAt} onChange={(v) => setCycleField('startedAt', v)} containerClassName="w-full" className={inputCls} /></div>
+                  <div><label className={labelCls} htmlFor={fid('c-completedAt')}>Completed at</label><DateTimeInput id={fid('c-completedAt')} value={c.completedAt} onChange={(v) => setCycleField('completedAt', v)} containerClassName="w-full" className={inputCls} /></div>
+                  <div><label className={labelCls} htmlFor={fid('c-terminatedAt')}>Terminated at</label><DateTimeInput id={fid('c-terminatedAt')} value={c.terminatedAt} onChange={(v) => setCycleField('terminatedAt', v)} containerClassName="w-full" className={inputCls} /></div>
                   <div><label className={labelCls} htmlFor={fid('c-terminationReason')}>Termination reason</label><input id={fid('c-terminationReason')} value={c.terminationReason} onChange={(e) => setCycleField('terminationReason', e.target.value)} className={inputCls} /></div>
                   <div><label className={labelCls} htmlFor={fid('c-dryerDurationMinutes')}>Dryer duration (min)</label><input id={fid('c-dryerDurationMinutes')} type="number" min={0} value={c.dryerDurationMinutes} onChange={(e) => setCycleField('dryerDurationMinutes', e.target.value)} className={inputCls} /></div>
-                  <div><label className={labelCls} htmlFor={fid('c-dryerStartedAt')}>Dryer started at</label><input id={fid('c-dryerStartedAt')} type="datetime-local" step={60} value={c.dryerStartedAt} onChange={(e) => setCycleField('dryerStartedAt', e.target.value)} className={inputCls} /></div>
+                  <div><label className={labelCls} htmlFor={fid('c-dryerStartedAt')}>Dryer started at</label><DateTimeInput id={fid('c-dryerStartedAt')} value={c.dryerStartedAt} onChange={(v) => setCycleField('dryerStartedAt', v)} containerClassName="w-full" className={inputCls} /></div>
                 </div>
                 <p className="text-[11px] text-slate-500">Moving the status out of In Progress also clears the filter's current-cycle pointer, as Terminate does.</p>
               </section>
@@ -254,7 +255,7 @@ export function SuperAdminCycleEditDialog({ cycle, events, title, onClose, onSav
                             </select></div>
                         </>
                       )}
-                      <div><label className={labelCls} htmlFor={fid(`e${i}-performedAt`)}>Performed at</label><input id={fid(`e${i}-performedAt`)} type="datetime-local" step={60} value={d.performedAt} onChange={(x) => setEvField(i, 'performedAt', x.target.value)} className={inputCls} /></div>
+                      <div><label className={labelCls} htmlFor={fid(`e${i}-performedAt`)}>Performed at</label><DateTimeInput id={fid(`e${i}-performedAt`)} value={d.performedAt} onChange={(v) => setEvField(i, 'performedAt', v)} containerClassName="w-full" className={inputCls} /></div>
                       <div><label className={labelCls} htmlFor={fid(`e${i}-performedBy`)}>Performed by</label>
                         <select id={fid(`e${i}-performedBy`)} value={d.performedBy} onChange={(x) => setEvField(i, 'performedBy', x.target.value)} className={inputCls}>
                           {d.performedBy && !userLabel(d.performedBy) && <option value={d.performedBy}>{e.performedByName ?? e.performedByUsername ?? d.performedBy}</option>}

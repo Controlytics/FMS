@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { getAuditSummary, formatActionLabel, friendlyTargetType, diffAuditValues, maskAuditValue, prettyFieldName, isRedacted, redactionDetail, redactionNote, getAuditStatus } from './audit-helpers';
+import { getAuditSummary, formatActionLabel, friendlyTargetType, diffAuditValues, maskAuditValue, prettyFieldName, isRedacted, redactionDetail, redactionNote, getAuditStatus, auditDateFormatter } from './audit-helpers';
+import { formatDateValue, formatTimeValue } from '@/hooks/use-datetime-format';
 import { getDefaultTemplates } from '@digilog/shared';
 
 const T = getDefaultTemplates();
@@ -392,5 +393,55 @@ describe('audit-helpers — NOTIFICATION_TEST_SENT', () => {
     expect(getAuditSummary(row({ channel: 'EMAIL', recipient: null, mode: 'CONNECTION_CHECK', success: true }), T))
       .toBe('SMTP connection test by sa — succeeded');
     expect(getAuditSummary(row({ channel: 'EMAIL', recipient: 'x@y.z', mode: 'SEND', success: true }), T)).not.toMatch(/\{[a-zA-Z]+\}/);
+  });
+});
+
+// 2026-12-01 (operator: "whatever date and time format is configured must come in
+// all pages"). The inline changes, the detail modal's change list and its full
+// record printed stored values: `2026-10-08T00:00:00.000Z`. Value shapes below are
+// the ones digilog_db's audit_trail actually holds (createdAt/completedAt as
+// instants; scheduledDate/windowStart as bare days; PM plannedDate as BOTH a bare
+// day and a UTC-midnight instant).
+describe('audit-helpers - dates inside audit values follow the configured format', () => {
+  const D = (v: string) => `D(${v})`;
+  const DT = (v: string) => `DT(${v})`;
+  const fmt = auditDateFormatter(D, DT);
+
+  it('an instant is a date and time; a bare day and a UTC-midnight instant are a date', () => {
+    expect(fmt('2026-10-21T09:14:03.120Z')).toBe('DT(2026-10-21T09:14:03.120Z)');
+    expect(fmt('2026-10-08')).toBe('D(2026-10-08)');
+    expect(fmt('2026-10-08T00:00:00.000Z')).toBe('D(2026-10-08T00:00:00.000Z)');
+    expect(fmt('2026-10-08T00:00:00Z')).toBe('D(2026-10-08T00:00:00Z)');
+  });
+
+  it('anything that is not a date is left alone', () => {
+    for (const v of ['APPROVED', '2026', 'AHU-2026-10', '12', '', 5, true, null, undefined, { at: '2026-10-08' }]) {
+      expect(fmt(v)).toBeNull();
+    }
+  });
+
+  it('maskAuditValue: a sensitive key stays masked even when its value looks like a date', () => {
+    expect(maskAuditValue('passwordChangedAt', '2026-10-21T09:14:03.120Z', fmt)).toBe('••••••');
+    expect(maskAuditValue('completedAt', '2026-10-21T09:14:03.120Z', fmt)).toBe('DT(2026-10-21T09:14:03.120Z)');
+    expect(maskAuditValue('status', 'CLOSED', fmt)).toBe('CLOSED');
+    expect(maskAuditValue('completedAt', null, fmt)).toBe('-');
+    // Without a formatter the value is shown as stored (older callers, exports).
+    expect(maskAuditValue('completedAt', '2026-10-21T09:14:03.120Z')).toBe('2026-10-21T09:14:03.120Z');
+  });
+
+  it('diffAuditValues formats both sides of a changed date', () => {
+    expect(diffAuditValues({ plannedDate: '2026-10-08T00:00:00.000Z', remarks: 'a' }, { plannedDate: '2026-10-21T00:00:00.000Z', remarks: 'a' }, fmt))
+      .toEqual([{ field: 'Planned Date', from: 'D(2026-10-08T00:00:00.000Z)', to: 'D(2026-10-21T00:00:00.000Z)' }]);
+  });
+
+  it('with the real formatters: DD/MM/YYYY, 12-hour, Asia/Kolkata', () => {
+    const real = auditDateFormatter(
+      (v) => formatDateValue(new Date(v), 'DD/MM/YYYY', 'Asia/Kolkata'),
+      (v) => `${formatDateValue(new Date(v), 'DD/MM/YYYY', 'Asia/Kolkata')} ${formatTimeValue(new Date(v), '12-hour', 'Asia/Kolkata')}`,
+    );
+    // A DATE column never gains the 05:30 AM that UTC midnight is in India.
+    expect(real('2026-10-08T00:00:00.000Z')).toBe('08/10/2026');
+    expect(real('2026-10-08')).toBe('08/10/2026');
+    expect(real('2026-10-21T09:14:03.120Z')).toMatch(/^21\/10\/2026 0?2:44/);
   });
 });

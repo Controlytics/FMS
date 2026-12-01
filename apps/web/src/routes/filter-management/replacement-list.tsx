@@ -45,7 +45,7 @@ export function replacementReportRows(rows: any[], formatDate: (d: string) => st
 }
 
 export function ReplacementListPage() {
-  const { formatDate } = useDatetimeFormat();
+  const { formatDate, formatDateTime } = useDatetimeFormat();
   const { toast } = useToast();
 
   // Report exports are re-auth gated per report (Config → Action Re-auth → Reports), 2026-09-24.
@@ -181,7 +181,8 @@ export function ReplacementListPage() {
         title: reportL.title,
         subtitle: reportSubtitle,
         orientation: 'landscape',
-        formatDateTime: (d: string) => formatDate(d),
+        // The footer reads "Printed Date & Time": the time too (2026-12-01).
+        formatDateTime,
       });
       // Remarks gets the room: it is printed in full.
       report.addTable({ head: reportHead, body: reportRows(), columnStyles: { 0: { halign: 'center', cellWidth: 14 }, 6: { cellWidth: 75 } } });

@@ -576,9 +576,49 @@ export function prettyFieldName(key: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function maskAuditValue(key: string, value: unknown): string {
+/**
+ * How a date inside an audit payload is shown: the configured format, or null
+ * when the value is not a date (2026-12-01, operator: "whatever format is
+ * configured must come in all pages"). The change lists and the full record
+ * printed `2026-10-08T00:00:00.000Z` as stored.
+ */
+export type AuditValueFormat = (value: unknown) => string | null;
+
+/**
+ * Build the AuditValueFormat from the hook's formatters (useDatetimeFormat):
+ *   - a bare `yyyy-mm-dd` is a calendar day: formatDate;
+ *   - an ISO instant at EXACTLY UTC midnight is a DATE column serialised as an
+ *     instant (PM `plannedDate` is stored that way): formatDate. formatDateTime
+ *     would print "08/10/2026 05:30 AM" on an inspector screen, a time nobody
+ *     recorded;
+ *   - any other ISO instant: formatDateTime;
+ *   - anything else: null (shown as stored).
+ * By VALUE, not key name: payload keys are open-ended (`rescheduledTo`, …).
+ */
+export function auditDateFormatter(
+  formatDate: (v: string) => string,
+  formatDateTime: (v: string) => string,
+): AuditValueFormat {
+  return (value) => {
+    if (typeof value !== 'string') return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDate(value) || null;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
+      if (/T00:00(:00(\.0+)?)?(Z|\+00:00)$/.test(value)) return formatDate(value) || null;
+      return formatDateTime(value) || null;
+    }
+    return null;
+  };
+}
+
+/**
+ * One audit value as text. `formatValue` (auditDateFormatter) renders dates in
+ * the configured format; a sensitive key is masked BEFORE it is consulted.
+ */
+export function maskAuditValue(key: string, value: unknown, formatValue?: AuditValueFormat): string {
   if (SENSITIVE_KEY_RE.test(key)) return '••••••';
   if (value === null || value === undefined) return '-';
+  const asDate = formatValue?.(value);
+  if (asDate) return asDate;
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
@@ -627,7 +667,7 @@ export function isIdKey(key: string): boolean {
   return /^id$|[_-]id$|Id$/.test(key);
 }
 
-export function diffAuditValues(before: any, after: any): AuditFieldChange[] {
+export function diffAuditValues(before: any, after: any, formatValue?: AuditValueFormat): AuditFieldChange[] {
   const b = before && typeof before === 'object' ? before : {};
   const a = after && typeof after === 'object' ? after : {};
   const has = (o: any, k: string) => Object.prototype.hasOwnProperty.call(o, k);
@@ -654,11 +694,11 @@ export function diffAuditValues(before: any, after: any): AuditFieldChange[] {
         if (typeof sav === 'string' && DIFF_UUID_RE.test(sav)) continue;
         if (JSON.stringify(sbv) === JSON.stringify(sav)) continue;
         if (isBlankAuditValue(sbv) && isBlankAuditValue(sav)) continue;
-        changes.push({ field: prettyFieldName(sk), from: maskAuditValue(sk, sbv), to: maskAuditValue(sk, sav) });
+        changes.push({ field: prettyFieldName(sk), from: maskAuditValue(sk, sbv, formatValue), to: maskAuditValue(sk, sav, formatValue) });
       }
       continue;
     }
-    changes.push({ field: prettyFieldName(key), from: maskAuditValue(key, bv), to: maskAuditValue(key, av) });
+    changes.push({ field: prettyFieldName(key), from: maskAuditValue(key, bv, formatValue), to: maskAuditValue(key, av, formatValue) });
   }
   return changes;
 }

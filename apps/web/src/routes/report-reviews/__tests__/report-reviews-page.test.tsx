@@ -330,8 +330,10 @@ describe('Report Reviews — All Reports', () => {
       { label: 'Approved By', value: 'boss' },
     ]);
     expect(fname).toBe('Mine_approved_Oct.pdf');
-    // the date formatter handed to the renderer is the page's configured one (DD/MM/YYYY)
-    expect(fmt('2026-10-15T10:00:00.000Z')).toBe('15/10/2026');
+    // The formatter handed to the renderer prints the footer's "Printed Date &
+    // Time": the page's configured date AND time (DD/MM/YYYY, 24-hour, UTC here).
+    // It was formatDate, so the stamp carried no time (2026-12-01).
+    expect(fmt('2026-10-15T10:00:00.000Z')).toBe('15/10/2026 10:00');
   });
 
   it('a failed download shows "Download failed" with the server message', async () => {

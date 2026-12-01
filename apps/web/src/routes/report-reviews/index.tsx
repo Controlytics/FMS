@@ -29,7 +29,7 @@ export function ReportReviewsPage() {
   const { user } = useAuth();
   const reauth = useReauth();
   const can = useCan();
-  const { formatDate } = useDatetimeFormat();
+  const { formatDateTime } = useDatetimeFormat();
   const [tab, setTab] = useState<'queue' | 'all'>('queue');
 
   const { data: queueData, mutate: mutateQueue } = useSWR<{ data: ReviewSummary[] }>('/api/report-reviews/queue', { refreshInterval: 30000 });
@@ -84,7 +84,8 @@ export function ReportReviewsPage() {
   };
 
   const download = async (item: ReviewSummary) => {
-    try { await downloadReview(item.id, (d) => formatDate(d)); }
+    // The re-rendered PDF's "Printed Date & Time" carries the time (2026-12-01).
+    try { await downloadReview(item.id, formatDateTime); }
     catch (e: any) { toast.error('Download failed', e?.message ?? 'Could not build PDF'); }
   };
 
