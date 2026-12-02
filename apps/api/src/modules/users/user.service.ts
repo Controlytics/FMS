@@ -4,7 +4,7 @@ import { auditLog } from '../../lib/audit.js';
 import { hashPassword } from '../../lib/password.js';
 import { validatePasswordPolicy } from '../../lib/password-validator.js';
 import { validateUserId } from '../../lib/user-id-validator.js';
-import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '../../lib/errors.js';
+import { AppError, NotFoundError, ValidationError, ConflictError, ForbiddenError } from '../../lib/errors.js';
 import { checkDepartment, assertDepartmentForEdit } from '../../lib/department.js';
 import { userRepository } from './user.repository.js';
 import { createNotification } from '../notifications/notification.service.js';
@@ -91,23 +91,27 @@ function assertBulkDeletable(users: Array<{ role: string; username: string }>): 
 }
 
 /**
- * LOCKED → ENABLED clears the lockout counters too (2026-12-02), as unlockUser()
- * does. Since the operator's decision of 2026-12-02 a locked account never
- * unlocks by itself, and Enable (or an edit to ENABLED) is how an administrator
- * lets the person back in — but it used to flip the status only, leaving
- * failedLoginAttempts at the threshold (and lockedAt / lockoutUntil set), so the
- * very first wrong password locked the account again. Returns the fields to
- * write and what they held, for the audit row's before / after.
+ * Unlock is the ONLY way out of a lock (operator decision 2026-12-02).
+ *
+ * Enable, Disable and an edit of the status all refuse a LOCKED account
+ * (409 ACCOUNT_LOCKED_USE_UNLOCK), checked before the signature. Enable (or an
+ * edit to ENABLED) used to let a locked person back in — at first flipping only
+ * the status, so the first wrong password locked them again; earlier on
+ * 2026-12-02 it also cleared the counters (`lockResetOnEnable`, now removed:
+ * nothing reaches it). Disable turned a lock into "disabled", which Enable then
+ * lifted. Unlock clears the lock and issues a temporary password (or, for a
+ * company-directory account, clears it only).
+ *
+ * The same holds for a password reset (operator, later on 2026-12-02: "refuse
+ * them too"): an administrator's Reset Password, approving a forgot-password
+ * request, and approving an admin-request Forgot Password all set a temporary
+ * password AND turned the account back on, so each was a second Unlock under
+ * another name. Each refuses a LOCKED account, before the signature; a request
+ * stays pending and can still be rejected.
  */
-function lockResetOnEnable(
-  existing: { status: string; failedLoginAttempts: number; lockedAt: Date | null; lockoutUntil: Date | null },
-  nextStatus: string | undefined,
-): { clear: { failedLoginAttempts: 0; lockedAt: null; lockoutUntil: null }; before: Record<string, unknown> } | null {
-  if (existing.status !== 'LOCKED' || nextStatus !== 'ENABLED') return null;
-  return {
-    clear: { failedLoginAttempts: 0, lockedAt: null, lockoutUntil: null },
-    before: { failedLoginAttempts: existing.failedLoginAttempts, lockedAt: existing.lockedAt, lockoutUntil: existing.lockoutUntil },
-  };
+export const LOCKED_USE_UNLOCK_CODE = 'ACCOUNT_LOCKED_USE_UNLOCK';
+export function assertNotLocked(user: { status: string }): void {
+  if (user.status === 'LOCKED') throw new AppError(409, LOCKED_USE_UNLOCK_CODE, 'This account is locked. Use Unlock.');
 }
 
 export const userService = {
@@ -299,6 +303,10 @@ export const userService = {
     // Privilege boundary: can't manage a target above your own role (audit C2).
     await assertCanManageTarget(ctx.userRole, (existing as any).role);
 
+    // A locked account leaves its lock only through Unlock (2026-12-02): an edit
+    // may change its name, email, role…, never its status.
+    if (data.status !== undefined) assertNotLocked(existing);
+
     // Cannot change own role (prevent self-escalation)
     if (existing.id === ctx.userSub && data.role && data.role !== existing.role) {
       throw new ForbiddenError('Cannot change your own role');
@@ -349,13 +357,8 @@ export const userService = {
     // Stored trimmed (assertCanUpdate already refused a blank one).
     if (data.department !== undefined) data.department = checkDepartment(data.department);
 
-    // LOCKED → ENABLED through an edit clears the lockout counters (see lockResetOnEnable).
-    const lockReset = lockResetOnEnable(existing as any, data.status);
-    if (lockReset) Object.assign(data, lockReset.clear);
-
     const beforeValue = {
       fullName: existing.fullName, email: existing.email, department: existing.department, role: existing.role, status: existing.status,
-      ...(lockReset ? lockReset.before : {}),
     };
 
     // Never let a password reach the (immutable) audit trail. sanitizeStrings
@@ -467,19 +470,30 @@ export const userService = {
     return { deletedCount: deleted.length, deletedUsers: deleted.map((u) => ({ id: u.id, username: u.username })) };
   },
 
-  async enable(id: string, ctx: RequestContext, reason: string) {
-    const why = changeReason(reason);
+  /**
+   * Every refusal Enable / Disable can give from the request alone (existence,
+   * hierarchy, a LOCKED account — Unlock is its only way out, 2026-12-02). The
+   * routes run it BEFORE the ENABLE_USER / DISABLE_USER signature (D03-09);
+   * enable() / disable() run it again. Returns the row.
+   */
+  async assertCanEnableDisable(id: string, callerRole: string) {
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
-    await assertCanManageTarget(ctx.userRole, (user as any).role);
+    await assertCanManageTarget(callerRole, (user as any).role);
+    assertNotLocked(user);
+    return user;
+  },
 
-    const lockReset = lockResetOnEnable(user as any, 'ENABLED');
+  async enable(id: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
+    const user = await userService.assertCanEnableDisable(id, ctx.userRole);
+
     // 2026-12-02: the change and its USER_ENABLED row commit together.
-    await userRepository.updateAudited(id, { status: 'ENABLED', updatedBy: ctx.userId, ...(lockReset ? lockReset.clear : {}) }, (tx) => auditLog({
+    await userRepository.updateAudited(id, { status: 'ENABLED', updatedBy: ctx.userId }, (tx) => auditLog({
       userId: ctx.userId, userRole: ctx.userRole, action: 'USER_ENABLED',
       targetType: 'user', targetId: id,
-      beforeValue: { username: user.username, fullName: user.fullName, status: user.status, ...(lockReset ? lockReset.before : {}) },
-      afterValue: { username: user.username, status: 'ENABLED', ...(lockReset ? lockReset.clear : {}) },
+      beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
+      afterValue: { username: user.username, status: 'ENABLED' },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     }, tx));
@@ -499,9 +513,7 @@ export const userService = {
 
   async disable(id: string, ctx: RequestContext, reason: string) {
     const why = changeReason(reason);
-    const user = await userRepository.findByIdFull(id);
-    if (!user) throw new NotFoundError('User not found');
-    await assertCanManageTarget(ctx.userRole, (user as any).role);
+    const user = await userService.assertCanEnableDisable(id, ctx.userRole);
 
     // 2026-12-02: the change and its USER_DISABLED row commit together; the
     // sessions are ended after the commit, as before.
@@ -526,6 +538,72 @@ export const userService = {
       message: `Your account has been disabled. Please contact an administrator.`,
       targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
     });
+  },
+
+  /**
+   * Every refusal Lock can give from the request alone (operator 2026-12-02):
+   * an ENABLED account only, never a SUPER_ADMIN (lockout-exempt — a lock would
+   * lift at its next sign-in anyway), never your own account, and the hierarchy
+   * guard first. The route runs it BEFORE the LOCK_USER signature (D03-09);
+   * lock() runs it again. Returns the row.
+   */
+  async assertCanLock(id: string, callerSub: string, callerRole: string) {
+    const user = await userRepository.findByIdFull(id);
+    if (!user) throw new NotFoundError('User not found');
+    if (id === callerSub) throw new ValidationError('You cannot lock your own account');
+    if (user.role === 'SUPER_ADMIN') throw new ForbiddenError('A Super Admin account cannot be locked');
+    await assertCanManageTarget(callerRole, user.role);
+    if (user.status !== 'ENABLED') {
+      throw new AppError(409, 'ACCOUNT_NOT_LOCKABLE', `Only an enabled account can be locked (this one is ${user.status}).`);
+    }
+    return user;
+  },
+
+  /**
+   * An administrator locks an account (operator 2026-12-02). It stays LOCKED
+   * until an administrator unlocks it, like a lock from failed attempts — the
+   * sign-in answer is the same ("Your account is locked. Contact
+   * administrator."); the audit trail tells them apart (ACCOUNT_LOCKED_BY_ADMIN
+   * with the reason, vs ACCOUNT_LOCKED). The change and its audit row commit
+   * together; the sessions end and the auth cache is evicted after the commit,
+   * then the usual lock notifications go out.
+   */
+  async lock(id: string, ctx: RequestContext, reason: string) {
+    const why = changeReason(reason);
+    const user = await userService.assertCanLock(id, ctx.userSub, ctx.userRole);
+
+    await userRepository.updateAudited(id, { status: 'LOCKED', lockedAt: new Date(), updatedBy: ctx.userId }, (tx) => auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'ACCOUNT_LOCKED_BY_ADMIN',
+      targetType: 'user', targetId: id,
+      beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
+      afterValue: { username: user.username, fullName: user.fullName, status: 'LOCKED' },
+      reason: why,
+      signatureMeaning: 'User account locked by administrator',
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    }, tx));
+    await userRepository.terminateSessions(id, 'account_locked');
+    invalidateUserAuthCache(id); // revoke access immediately, not after the 30s TTL
+
+    await createNotification({
+      type: 'ACCOUNT_LOCKED', title: 'Account Locked',
+      message: `User ${user.fullName} (${user.username}) has been locked by ${ctx.userId}.`,
+      targetUserId: user.username, forRole: 'ADMIN', createdBy: ctx.userId,
+    });
+    await createNotification({
+      type: 'ACCOUNT_LOCKED', title: 'Your Account Has Been Locked',
+      message: 'Your account has been locked by an administrator. Please contact an administrator.',
+      targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
+    });
+    dispatchNotification({
+      eventType: 'USER_LOCKED',
+      context: {},
+      variables: {
+        username: user.username, fullName: user.fullName ?? user.username,
+        // Not a failed-attempts lock: the counter is not the cause, so it is not reported.
+        reason: `Locked by administrator ${ctx.userId}: ${why}`, failedAttempts: 'N/A',
+        ipAddress: ctx.ipAddress ?? 'N/A', timestamp: new Date().toISOString(),
+      },
+    }).catch(err => userLog.warn({ err }, 'Account-locked notification dispatch failed'));
   },
 
   /**
@@ -560,6 +638,9 @@ export const userService = {
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
     if (callerRole !== undefined) await assertCanManageTarget(callerRole, user.role);
+    // A LOCKED account leaves its lock only through Unlock (2026-12-02), checked
+    // before the directory rule: Unlock is what the administrator can do next.
+    assertNotLocked(user);
     await assertNotDirectoryManaged(user);
   },
 
@@ -624,6 +705,8 @@ export const userService = {
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
+    // Unlock is the only way out of a lock (2026-12-02): a reset would lift it.
+    assertNotLocked(user);
     // A company-directory account's password is the directory's (2026-12-02).
     await assertNotDirectoryManaged(user);
     // Same policy parity as unlock()/create() — see note in unlock().
@@ -675,6 +758,9 @@ export const userService = {
           userEmail: user?.email ?? '',
           userDepartment: user?.department ?? '',
           directoryManaged: user ? isDirectoryManaged(user, ldapConfig) : false,
+          // 2026-12-02: a LOCKED account's request cannot be approved (Unlock is
+          // the only way out of a lock); the page offers Reject and says so.
+          accountLocked: user?.status === 'LOCKED',
         };
       }),
     };

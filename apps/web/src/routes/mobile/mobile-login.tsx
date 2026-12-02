@@ -15,6 +15,13 @@ import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 // the LAN/local API instead. apiClient does this already; raw fetches must
 // match its behaviour.
 
+/**
+ * What the tablet says for a locked account (2026-12-02): the server's sign-in
+ * answer for every lock, whatever its cause (auth.service ACCOUNT_LOCKED_MESSAGE).
+ * Only an administrator's Unlock lifts a lock, so no reset is offered.
+ */
+const ACCOUNT_LOCKED_TEXT = 'Your account is locked. Contact administrator.';
+
 export function MobileLoginPage() {
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
@@ -169,10 +176,11 @@ export function MobileLoginPage() {
       } else if (e?.code === 'TABLET_ACCESS_DENIED' || e?.error === 'TABLET_ACCESS_DENIED') {
         setError("You don't have access to log in on the tablet.");
       } else if (e?.code === 'ACCOUNT_LOCKED' || e?.error === 'ACCOUNT_LOCKED') {
-        // Account locked per password-policy.maxFailedAttempts. Steer the
-        // operator to the forgot-password flow since they can't retry.
+        // Locked by failed attempts or by an administrator (2026-12-02): either
+        // way only an administrator's Unlock lets them back in — a password reset
+        // is refused for a locked account — so the panel names that, not a reset.
         setAccountLocked(true);
-        setError(e?.message ?? 'Account locked. Contact your administrator.');
+        setError(ACCOUNT_LOCKED_TEXT);
       } else if (e?.code === 'PASSWORD_EXPIRED' || e?.error === 'PASSWORD_EXPIRED') {
         setError('Your password has expired. Contact administrator or use Forgot Password.');
       } else {
@@ -252,13 +260,6 @@ export function MobileLoginPage() {
               <p className="text-sm font-semibold text-red-900">Account locked</p>
               <p className="mt-0.5 text-sm text-red-800">{error}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => navigate('/m/forgot-password')}
-              className="h-12 w-full rounded-lg border border-red-300 bg-white text-sm font-medium text-red-800 active:bg-red-50"
-            >
-              Request password reset
-            </button>
           </div>
         ) : error ? (
           <div className="space-y-1.5">

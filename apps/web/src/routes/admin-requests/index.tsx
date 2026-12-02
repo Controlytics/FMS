@@ -617,7 +617,12 @@ export function AdminRequestsPage() {
                     {processing ? 'Processing...' : 'Reject'}
                   </button>
                 )}
-                {canApprove && (
+                {/* 2026-12-02: a Forgot Password or status change for a LOCKED
+                    account cannot be approved (409 ACCOUNT_LOCKED_USE_UNLOCK —
+                    Unlock is the only way out of a lock); the list says so. */}
+                {canApprove && selectedRequest.targetLocked ? (
+                  <span className="flex-1 self-center text-xs text-slate-500">Account locked: reject this request and use Unlock</span>
+                ) : canApprove && (
                   <button onClick={() => handleProcess('approve')} disabled={processing || !remarksOk}
                     className="flex-1 px-4 py-2.5 rounded-xl text-[13px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors disabled:opacity-50 shadow-sm">
                     {processing ? 'Processing...' : 'Approve'}

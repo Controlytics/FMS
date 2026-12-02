@@ -159,6 +159,7 @@ export default async function userRoutes(app: FastifyInstance) {
                   requestedAt: { type: 'string', format: 'date-time' }, processedAt: { type: 'string', format: 'date-time', nullable: true },
                   userFullName: { type: 'string' }, userEmail: { type: 'string' }, userDepartment: { type: 'string' },
                   directoryManaged: { type: 'boolean', description: 'The account\'s password belongs to the company directory: approving is refused (409), reject instead (2026-12-02).' },
+                  accountLocked: { type: 'boolean', description: 'The account is LOCKED: approving is refused (409 ACCOUNT_LOCKED_USE_UNLOCK), reject and use Unlock instead (2026-12-02).' },
                 },
               },
             },
@@ -185,7 +186,7 @@ export default async function userRoutes(app: FastifyInstance) {
   app.post('/reset-requests/:id/process', {
     preHandler: [app.requirePermission('USER_RESET_PASSWORD')],
     schema: {
-      tags: ['Users'], summary: 'Process reset request', description: 'Approve or reject a password reset request',
+      tags: ['Users'], summary: 'Process reset request', description: 'Approve or reject a password reset request. Approving is refused (409, before the signature, the request stays pending) for a LOCKED account (ACCOUNT_LOCKED_USE_UNLOCK: reject it and use Unlock) and for a company-directory account (PASSWORD_MANAGED_BY_DIRECTORY).',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
         type: 'object', required: ['action'],
@@ -210,8 +211,9 @@ export default async function userRoutes(app: FastifyInstance) {
     if (!body.action || !['approve', 'reject'].includes(body.action)) {
       return reply.code(400).send({ error: 'VALIDATION', message: 'Invalid action. Must be "approve" or "reject".' });
     }
-    // 2026-12-02: approving a reset for a company-directory account is refused
-    // before the signature (409 PASSWORD_MANAGED_BY_DIRECTORY); reject it instead.
+    // 2026-12-02: approving a reset for a LOCKED account (409 ACCOUNT_LOCKED_USE_UNLOCK)
+    // or a company-directory account (409 PASSWORD_MANAGED_BY_DIRECTORY) is refused
+    // before the signature; the request stays pending and can be rejected.
     if (body.action === 'approve') await userService.assertResetRequestApprovable(id, req.user.role);
 
     const { ok } = await enforceReauth('PROCESS_RESET_REQUEST', req, reply);
@@ -375,15 +377,19 @@ export default async function userRoutes(app: FastifyInstance) {
   app.post('/:id/enable', {
     preHandler: [app.requirePermission('USER_ENABLE_DISABLE')],
     schema: {
-      tags: ['Users'], summary: 'Enable user', description: 'Re-enable a disabled user account. Requires a reason (>= 5 characters).',
+      tags: ['Users'], summary: 'Enable user', description: 'Re-enable a disabled user account. Requires a reason (>= 5 characters). A LOCKED account is refused (409 ACCOUNT_LOCKED_USE_UNLOCK): Unlock is the only way out of a lock.',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
     const reason = requireUserChangeReason(bodyReason(req.body));
+    const { id } = req.params as { id: string };
+    // 2026-12-02 (D03-09): unknown, above the caller, or LOCKED (409
+    // ACCOUNT_LOCKED_USE_UNLOCK — Unlock is the only way out of a lock) is
+    // refused before the signature.
+    await userService.assertCanEnableDisable(id, req.user.role);
     const { ok } = await enforceReauth('ENABLE_USER', req, reply);
     if (!ok) return;
-    const { id } = req.params as { id: string };
     await userService.enable(id, buildContext(req), reason);
     return { success: true };
   });
@@ -392,17 +398,42 @@ export default async function userRoutes(app: FastifyInstance) {
   app.post('/:id/disable', {
     preHandler: [app.requirePermission('USER_ENABLE_DISABLE')],
     schema: {
-      tags: ['Users'], summary: 'Disable user', description: 'Disable a user account and terminate all active sessions. Requires a reason (>= 5 characters).',
+      tags: ['Users'], summary: 'Disable user', description: 'Disable a user account and terminate all active sessions. Requires a reason (>= 5 characters). A LOCKED account is refused (409 ACCOUNT_LOCKED_USE_UNLOCK): Unlock is the only way out of a lock.',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
     const reason = requireUserChangeReason(bodyReason(req.body));
+    const { id } = req.params as { id: string };
+    // 2026-12-02 (D03-09): as Enable — a LOCKED account is refused (409) before the signature.
+    await userService.assertCanEnableDisable(id, req.user.role);
     const { ok } = await enforceReauth('DISABLE_USER', req, reply);
     if (!ok) return;
-    const { id } = req.params as { id: string };
     await userService.disable(id, buildContext(req), reason);
     return { success: true };
+  });
+
+  // POST /api/users/:id/lock — an administrator locks an account (2026-12-02).
+  app.post('/:id/lock', {
+    // The "Lock / Unlock Accounts" toggle (users.unlock): no separate permission.
+    preHandler: [app.requirePermission('USER_UNLOCK')],
+    schema: {
+      tags: ['Users'], summary: 'Lock user',
+      description: 'Lock an ENABLED user account (never a Super Admin, never your own). It stays locked until an administrator unlocks it; its sessions end at once. Requires a reason (>= 5 characters). Signed per the LOCK_USER row of the re-auth policy.',
+      params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
+      body: { type: 'object', properties: { ...REASON_PROP } },
+      response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' } } }, ...errorResponses },
+    },
+  }, async (req, reply) => {
+    const reason = requireUserChangeReason(bodyReason(req.body));
+    const { id } = req.params as { id: string };
+    // D03-09: every refusal (unknown, own account, Super Admin, above the caller,
+    // not ENABLED) before the signature.
+    await userService.assertCanLock(id, req.user.sub, req.user.role);
+    const { ok } = await enforceReauth('LOCK_USER', req, reply);
+    if (!ok) return;
+    await userService.lock(id, buildContext(req), reason);
+    return { success: true, message: 'Account locked. It stays locked until an administrator unlocks it.' };
   });
 
   // POST /api/users/:id/unlock
@@ -433,7 +464,7 @@ export default async function userRoutes(app: FastifyInstance) {
   app.post('/:id/reset-password', {
     preHandler: [app.requirePermission('USER_RESET_PASSWORD')],
     schema: {
-      tags: ['Users'], summary: 'Reset password', description: 'Admin-initiated password reset. Sets temporary password.',
+      tags: ['Users'], summary: 'Reset password', description: 'Admin-initiated password reset. Sets temporary password. A LOCKED account is refused (409 ACCOUNT_LOCKED_USE_UNLOCK, before the signature): Unlock is the only way out of a lock.',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
       body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: 8 }, ...REASON_PROP } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' } } }, ...errorResponses },
@@ -446,8 +477,9 @@ export default async function userRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
     const reason = requireUserChangeReason(bodyReason(req.body));
-    // 2026-12-02: a company-directory account's password is refused here, before
-    // the signature (409 PASSWORD_MANAGED_BY_DIRECTORY).
+    // 2026-12-02: a LOCKED account (409 ACCOUNT_LOCKED_USE_UNLOCK — Unlock is the
+    // only way out of a lock) and a company-directory account's password (409
+    // PASSWORD_MANAGED_BY_DIRECTORY) are refused here, before the signature.
     await userService.assertPasswordSettable(id, req.user.role);
     const { ok } = await enforceReauth('RESET_PASSWORD', req, reply);
     if (!ok) return;

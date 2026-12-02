@@ -446,6 +446,26 @@ describe('Admin Requests — details panel', () => {
     expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled();
   });
 
+  // 2026-12-02: the server refuses to approve a Forgot Password / status change
+  // for a LOCKED account (Unlock is the only way out of a lock); the list says so.
+  it('a request flagged targetLocked offers Reject only and says to use Unlock', async () => {
+    const reqs = REQS().map((r) => (r.id === 'r4' ? { ...r, targetLocked: true } : r));
+    const api = mockApi([
+      { method: 'POST', path: '/api/admin-requests/r4/process', body: { message: 'Request rejected' } },
+      ...routes(reqs),
+    ]);
+    renderPage(<AdminRequestsPage />, { user: APPROVER, api });
+    fireEvent.click(await screen.findByRole('button', { name: /Forgot Password request from dave/ }));
+    const panel = screen.getByRole('dialog', { name: /Forgot Password request from dave/ });
+    expect(within(panel).getByText('Account locked: reject this request and use Unlock')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: 'Locked: use Unlock' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(api.calls('POST', '/api/admin-requests/r4/process')).toHaveLength(1));
+    expect(api.calls('POST', '/api/admin-requests/r4/process')[0].json).toMatchObject({ action: 'reject' });
+    // (An unflagged request still offers Approve: "Approve and Reject stay disabled…" above.)
+  });
+
   it('only the actions the role holds are offered', async () => {
     const api = mockApi(routes(REQS()));
     renderPage(<AdminRequestsPage />, { user: { role: 'MANAGER', permissions: ['ADMIN_REQUEST_REJECT'] }, api });

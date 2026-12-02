@@ -123,6 +123,11 @@ describe('User list — permission gating (useCan)', () => {
     expect(within(rowOf('Jane Doe')).getByRole('button', { name: 'Disable' })).toBeInTheDocument();
     expect(within(rowOf('Ravi Kumar')).getByRole('button', { name: 'Enable' })).toBeInTheDocument();
     expect(within(rowOf('Lena Locke')).getByRole('button', { name: 'Unlock' })).toBeInTheDocument();
+    // Lock (2026-12-02): ENABLED rows only, never a Super Admin, never your own.
+    expect(within(rowOf('Jane Doe')).getByRole('button', { name: 'Lock' })).toBeInTheDocument();
+    for (const name of ['Ravi Kumar', 'Lena Locke', 'Root Admin', 'Test User', 'Odd Role']) {
+      expect(within(rowOf(name)).queryByRole('button', { name: 'Lock' }), name).toBeNull();
+    }
     expect(within(rowOf('Jane Doe')).getByRole('link', { name: 'Edit' })).toHaveAttribute('href', '/users/u-1');
     expect(within(rowOf('Jane Doe')).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
     expect(within(rowOf('Test User')).queryByRole('button', { name: 'Delete' })).toBeNull();
@@ -140,6 +145,7 @@ describe('User list — permission gating (useCan)', () => {
     expect(within(rowOf('Jane Doe')).queryByRole('button', { name: 'Disable' })).toBeNull();
     expect(within(rowOf('Ravi Kumar')).queryByRole('button', { name: 'Enable' })).toBeNull();
     expect(within(rowOf('Lena Locke')).queryByRole('button', { name: 'Unlock' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
     // users.delete has an empty gate -> SUPER_ADMIN only
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
@@ -158,11 +164,68 @@ describe('User list — permission gating (useCan)', () => {
     expect(await within(rowOf('Jane Doe')).findByRole('button', { name: 'Disable' })).toBeInTheDocument();
     expect(within(rowOf('Ravi Kumar')).getByRole('button', { name: 'Enable' })).toBeInTheDocument();
     expect(within(rowOf('Lena Locke')).getByRole('button', { name: 'Unlock' })).toBeInTheDocument();
+    expect(within(rowOf('Jane Doe')).getByRole('button', { name: 'Lock' })).toBeInTheDocument();
     expect(screen.queryAllByRole('link', { name: 'Edit' })).toHaveLength(0);
     expect(screen.getByRole('link', { name: /Create User/ })).toBeInTheDocument();
     const reset = screen.getByRole('link', { name: /Password Reset Requests/ });
     // pending count 0 -> no badge inside the button
     expect(within(reset).queryByText('0')).toBeNull();
+  });
+});
+
+describe('User list — Lock rides the Lock / Unlock permission (2026-12-02)', () => {
+  it('USER_ENABLE_DISABLE alone shows Disable / Enable but no Lock', async () => {
+    const api = mockApi(routes());
+    renderPage(<UserListPage />, { user: { role: 'MANAGER', permissions: ['USER_READ', 'USER_ENABLE_DISABLE'] }, api });
+    await screen.findByText('Jane Doe');
+    expect(await within(rowOf('Jane Doe')).findByRole('button', { name: 'Disable' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull();
+  });
+
+  it('Lock: the dialog says what happens, a reason is required, then POSTs /lock and toasts', async () => {
+    const api = mockApi(routes({ extra: [{ method: 'POST', path: '/api/users/u-1/lock', body: { success: true } }] }));
+    renderPage(<UserListPage />, { user: SA, api });
+    await screen.findByText('Jane Doe');
+    fireEvent.click(within(rowOf('Jane Doe')).getByRole('button', { name: 'Lock' }));
+    expect(await screen.findByText('Lock User')).toBeInTheDocument();
+    expect(screen.getByText(/cannot sign in until an administrator unlocks the account/)).toBeInTheDocument();
+    const confirm = screen.getByRole('button', { name: 'Lock Account' });
+    expect(confirm).toBeDisabled();
+    await giveReason(' abcd ');
+    expect(confirm).toBeDisabled();
+    await giveReason('  ' + REASON + '  ');
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(api.calls('POST', '/api/users/u-1/lock')).toHaveLength(1));
+    expect(api.calls('POST', '/api/users/u-1/lock')[0].json).toEqual({ reason: REASON });
+    expect(await screen.findByText('User "jdoe" has been locked successfully.')).toBeInTheDocument();
+  });
+
+  it('LOCK_USER under re-auth: password prompt, then /lock carries the password', async () => {
+    const api = mockApi(routes({ reauth: ['LOCK_USER'], extra: [{ method: 'POST', path: '/api/users/u-1/lock', body: { success: true } }] }));
+    renderPage(<UserListPage />, { user: SA, api });
+    await screen.findByText('Jane Doe');
+    await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
+    fireEvent.click(within(rowOf('Jane Doe')).getByRole('button', { name: 'Lock' }));
+    await giveReason();
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock Account' }));
+    fireEvent.change(await screen.findByPlaceholderText('Enter your password'), { target: { value: 'right' } });
+    fireEvent.click(screen.getByRole('button', { name: /^(Confirm|Verify)/ }));
+    await waitFor(() => expect(api.calls('POST', '/api/users/u-1/lock')).toHaveLength(1));
+    expect(api.calls('POST', '/api/users/u-1/lock')[0].json).toEqual({ reason: REASON, _currentPassword: 'right' });
+    expect(await screen.findByText('User "jdoe" has been locked successfully.')).toBeInTheDocument();
+  });
+
+  it('a refused Lock shows the server message, not a success', async () => {
+    const api = mockApi(routes({ extra: [{ method: 'POST', path: '/api/users/u-1/lock', status: 409, body: { error: 'ACCOUNT_NOT_LOCKABLE', message: 'Only an enabled account can be locked (this one is DISABLED).' } }] }));
+    renderPage(<UserListPage />, { user: SA, api });
+    await screen.findByText('Jane Doe');
+    fireEvent.click(within(rowOf('Jane Doe')).getByRole('button', { name: 'Lock' }));
+    await giveReason();
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock Account' }));
+    expect(await screen.findByText('Only an enabled account can be locked (this one is DISABLED).')).toBeInTheDocument();
+    expect(screen.queryByText('User "jdoe" has been locked successfully.')).toBeNull();
   });
 });
 

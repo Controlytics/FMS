@@ -25,8 +25,8 @@ const EVENT_TYPE_META: Record<string, { label: string; module: string; variables
 
 /**
  * The event types the application actually sends (every dispatchNotification
- * call site, grep 2026-10-24): USER_LOGIN + USER_LOCKED (auth.service),
- * USER_CREATED (user.service), SYSTEM_ERROR (the app.ts error hook). The
+ * call site, grep 2026-12-02): USER_LOGIN + USER_LOCKED (auth.service),
+ * USER_CREATED + USER_LOCKED (user.service: an administrator's Lock), SYSTEM_ERROR (the app.ts error hook). The
  * DEVICE_* types belonged to the data-ingestion layer removed 2026-06-11..17 and
  * nothing emits a CHECKLIST_* event, so a rule on any of those six never fired.
  * They stay in EVENT_TYPE_META so an existing rule still shows its label; the

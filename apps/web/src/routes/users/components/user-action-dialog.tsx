@@ -23,31 +23,32 @@ export function UserActionDialog({ actionDialog, onClose, onConfirm }: UserActio
   const [reason, setReason] = useState('');
   useEffect(() => { setReason(''); }, [actionDialog?.userId, actionDialog?.type]);
   const reasonOk = isRemarkValid(reason, 'changeReason');
+  // 2026-12-02: 'lock' (an administrator's Lock) is a red, destructive action like Disable / Delete.
+  const type = actionDialog?.type;
+  const danger = type === 'delete' || type === 'disable' || type === 'lock';
   return (
     <Dialog open={!!actionDialog} onClose={onClose}>
       <DialogHeader>
         <DialogTitle className="flex items-center gap-3">
-          <div className={`p-2 rounded-lg ${
-            actionDialog?.type === 'delete' ? 'bg-red-100' :
-            actionDialog?.type === 'disable' ? 'bg-red-100' : 'bg-emerald-100'
-          }`}>
-            <svg className={`w-5 h-5 ${
-              actionDialog?.type === 'delete' ? 'text-red-600' :
-              actionDialog?.type === 'disable' ? 'text-red-600' : 'text-emerald-600'
-            }`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className={`p-2 rounded-lg ${danger ? 'bg-red-100' : 'bg-emerald-100'}`}>
+            <svg className={`w-5 h-5 ${danger ? 'text-red-600' : 'text-emerald-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
               {actionDialog?.type === 'enable' && (
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
               )}
               {actionDialog?.type === 'disable' && (
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
               )}
+              {type === 'lock' && (
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+              )}
               {actionDialog?.type === 'delete' && (
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
               )}
             </svg>
           </div>
-          {actionDialog?.type === 'enable' ? 'Enable' :
-           actionDialog?.type === 'delete' ? 'Delete' : 'Disable'} User
+          {type === 'enable' ? 'Enable' :
+           type === 'delete' ? 'Delete' :
+           type === 'lock' ? 'Lock' : 'Disable'} User
         </DialogTitle>
       </DialogHeader>
       <div className="py-4">
@@ -61,6 +62,16 @@ export function UserActionDialog({ actionDialog, onClose, onConfirm }: UserActio
             </svg>
             <p className="text-sm text-red-700">
               This will terminate all active sessions for this user. They will not be able to log in until re-enabled.
+            </p>
+          </div>
+        )}
+        {type === 'lock' && (
+          <div className="mt-4 flex items-start gap-3 p-4 rounded-xl bg-red-50 border border-red-200">
+            <svg className="w-5 h-5 text-red-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+            <p className="text-sm text-red-700">
+              This ends all of the user's active sessions at once. They cannot sign in until an administrator unlocks the account.
             </p>
           </div>
         )}
@@ -87,8 +98,8 @@ export function UserActionDialog({ actionDialog, onClose, onConfirm }: UserActio
           onChange={setReason}
           label="Reason"
           kind="changeReason"
-          danger={actionDialog?.type === 'delete' || actionDialog?.type === 'disable'}
-          placeholder={`Why is this user being ${actionDialog?.type === 'enable' ? 'enabled' : actionDialog?.type === 'delete' ? 'deleted' : 'disabled'}?`}
+          danger={danger}
+          placeholder={`Why is this user being ${type === 'enable' ? 'enabled' : type === 'delete' ? 'deleted' : type === 'lock' ? 'locked' : 'disabled'}?`}
           testId="user-action-reason"
           className="mt-4"
         />
@@ -96,13 +107,10 @@ export function UserActionDialog({ actionDialog, onClose, onConfirm }: UserActio
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
         <Button
-          variant={(actionDialog?.type === 'disable' || actionDialog?.type === 'delete') ? 'destructive' : 'default'}
+          variant={danger ? 'destructive' : 'default'}
           onClick={() => onConfirm(reason.trim())}
           disabled={!reasonOk}
-          className={(actionDialog?.type === 'disable' || actionDialog?.type === 'delete')
-            ? ''
-            : 'bg-emerald-700 hover:bg-emerald-800'
-          }
+          className={danger ? '' : 'bg-emerald-700 hover:bg-emerald-800'}
         >
           {actionDialog?.type === 'enable' && (
             <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -119,7 +127,12 @@ export function UserActionDialog({ actionDialog, onClose, onConfirm }: UserActio
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
             </svg>
           )}
-          {actionDialog?.type === 'delete' ? 'Delete User' : 'Confirm'}
+          {type === 'lock' && (
+            <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+          )}
+          {type === 'delete' ? 'Delete User' : type === 'lock' ? 'Lock Account' : 'Confirm'}
         </Button>
       </DialogFooter>
     </Dialog>

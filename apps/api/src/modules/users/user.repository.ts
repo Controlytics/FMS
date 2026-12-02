@@ -351,8 +351,9 @@ export const userRepository = {
   async findUsersByIds(ids: string[]) {
     return prisma.user.findMany({
       where: { id: { in: ids } },
-      // role + authSource (2026-12-02): listResetRequests derives `directoryManaged`.
-      select: { id: true, username: true, fullName: true, email: true, department: true, role: true, authSource: true },
+      // role + authSource (2026-12-02): listResetRequests derives `directoryManaged`;
+      // status: its `accountLocked`.
+      select: { id: true, username: true, fullName: true, email: true, department: true, role: true, authSource: true, status: true },
     });
   },
 };

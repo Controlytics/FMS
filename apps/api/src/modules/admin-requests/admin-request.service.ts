@@ -2,7 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { stripHtml } from '../../lib/sanitize.js';
 import { AppError, NotFoundError, ValidationError } from '../../lib/errors.js';
-import { userService, assertCanManageTarget } from '../users/user.service.js';
+import { userService, assertCanManageTarget, assertNotLocked } from '../users/user.service.js';
 import { userRepository } from '../users/user.repository.js';
 import { updateUserSchema, generatePassword, isDepartmentValid, DEPARTMENT_MAX } from '@digilog/shared';
 import type { PasswordGeneratorPolicy } from '@digilog/shared';
@@ -10,6 +10,23 @@ import { authRepository } from '../auth/auth.repository.js';
 import type { RequestContext } from '../../types/context.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { assertNotDirectoryManaged, isDirectoryManagedNow } from '../auth/password-check.js';
+
+/** The account a request acts on: its trimmed requestData.username (the approval reads it the same way). */
+function targetUsernameOf(r: { requestData: unknown }): string {
+  return String(((r.requestData ?? {}) as Record<string, unknown>).username ?? '').trim();
+}
+
+/**
+ * A pending request whose approval a LOCKED account refuses (2026-12-02): a
+ * Forgot Password (a reset would lift the lock) and a status change (only
+ * Unlock changes a locked account's status).
+ */
+function isLockSensitive(r: { status: string; requestType: string; requestData: unknown }): boolean {
+  if (r.status !== 'PENDING') return false;
+  if (r.requestType === 'FORGOT_PASSWORD') return true;
+  return r.requestType === 'MODIFY_USER'
+    && String(((r.requestData ?? {}) as Record<string, unknown>).modifyField ?? '').trim() === 'status';
+}
 
 /**
  * Operator 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): the requester's
@@ -248,10 +265,22 @@ export const adminRequestService = {
 
   async list(status?: string) {
     const where = status ? { status } : {};
-    return prisma.adminRequest.findMany({
+    const rows = await prisma.adminRequest.findMany({
       where,
       orderBy: { requestedAt: 'desc' },
     });
+    // 2026-12-02: say which PENDING requests cannot be approved because their
+    // account is LOCKED (Unlock is the only way out of a lock): a Forgot Password
+    // and a status change. Same lookup as the approval's own check
+    // (assertCanProcess / checkModifyUser: the trimmed requestData.username), so
+    // the page never hides Approve on a request the server would accept.
+    const lockedNames = new Set<string>();
+    const candidates = [...new Set(rows.filter(isLockSensitive).map(targetUsernameOf))].filter(Boolean);
+    for (const username of candidates) {
+      const user = await userRepository.findByUsername(username);
+      if (user?.status === 'LOCKED') lockedNames.add(username);
+    }
+    return rows.map((r) => (isLockSensitive(r) && lockedNames.has(targetUsernameOf(r)) ? { ...r, targetLocked: true } : r));
   },
 
   async pendingCount() {
@@ -281,9 +310,14 @@ export const adminRequestService = {
     // 2026-12-02: a Forgot Password request for a company-directory account
     // cannot be approved — its password belongs to the directory (409
     // PASSWORD_MANAGED_BY_DIRECTORY). Refused before the signature; reject it.
+    // 2026-12-02: nor for a LOCKED account (409 ACCOUNT_LOCKED_USE_UNLOCK) — a
+    // reset would lift the lock, and Unlock is the only way out of one.
     if (action === 'approve' && request.requestType === 'FORGOT_PASSWORD') {
       const target = await userRepository.findByUsername(String(((request.requestData ?? {}) as Record<string, unknown>).username ?? '').trim());
-      if (target) await assertNotDirectoryManaged(target);
+      if (target) {
+        assertNotLocked(target);
+        await assertNotDirectoryManaged(target);
+      }
     }
     // 2026-12-01: a new-account request submitted before department became
     // mandatory cannot be approved (userService.create would refuse it AFTER the
@@ -525,8 +559,9 @@ async function executeApproval(
           message: `No action taken — account "${targetUsername}" is already enabled.`,
         };
       }
-      // A LOCKED account is not enabled by flipping status: it still holds the
-      // failed-attempt count and no usable password. Say so instead of half-doing it.
+      // A LOCKED account is not enabled by flipping status: Unlock is the only way
+      // out of a lock (2026-12-02; userService.enable refuses it too). Say so
+      // instead of half-doing it.
       if (user.status === 'LOCKED') {
         return {
           username: targetUsername, actionTaken: false,
@@ -545,6 +580,14 @@ async function executeApproval(
           message: `No action taken — account "${targetUsername}" is already disabled.`,
         };
       }
+      // 2026-12-02: a LOCKED account leaves its lock only through Unlock
+      // (userService.disable refuses it) — the same answer as Enable above.
+      if (user.status === 'LOCKED') {
+        return {
+          username: targetUsername, actionTaken: false,
+          message: `No action taken — account "${targetUsername}" is locked and cannot sign in. Only an Unlock changes a locked account.`,
+        };
+      }
       await userService.disable(user.id, ctx, why);
       return { username: targetUsername, actionTaken: true, message: `Account "${targetUsername}" disabled (was ${user.status}).` };
     }
@@ -554,8 +597,10 @@ async function executeApproval(
       if (!targetUsername) throw new ValidationError('Request is missing User ID');
       const user = await userRepository.findByUsername(targetUsername);
       if (!user) throw new NotFoundError(`User "${targetUsername}" not found`);
-      // 2026-12-02: refused for a company-directory account (also before the
-      // signature, in assertCanProcess); resetPassword refuses it again.
+      // 2026-12-02: refused for a LOCKED account and for a company-directory
+      // account (also before the signature, in assertCanProcess); resetPassword
+      // refuses both again.
+      assertNotLocked(user);
       await assertNotDirectoryManaged(user);
       const temporaryPassword = await generateTempPassword();
       await userService.resetPassword(user.id, temporaryPassword, ctx, why);

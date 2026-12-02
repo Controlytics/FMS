@@ -7,6 +7,9 @@ export const REAUTH_ACTIONS = {
   ENABLE_USER: { label: 'Enable User', category: 'User Management' },
   DISABLE_USER: { label: 'Disable User', category: 'User Management' },
   UNLOCK_USER: { label: 'Unlock User', category: 'User Management' },
+  // 2026-12-02 (operator): an administrator may lock an account. Policy-driven
+  // like Unlock (POST /api/users/:id/lock, enforceReauth).
+  LOCK_USER: { label: 'Lock User', category: 'User Management' },
   RESET_PASSWORD: { label: 'Reset Password', category: 'User Management' },
   PROCESS_RESET_REQUEST: { label: 'Process Reset Request', category: 'User Management' },
   UPDATE_PROFILE: { label: 'Update Own Profile', category: 'User Management' },

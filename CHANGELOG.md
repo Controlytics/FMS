@@ -6,6 +6,31 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-02 (late) - Admin "Lock"; Unlock is the only way out of a lock
+
+Operator 2026-12-02: "once a user account is locked, admin should unlock, not enable; and add a Lock option".
+Decisions: Lock reuses the Unlock permission; ENABLED accounts only; Enable / Disable refuse a locked account; one
+login message; Reset Password and the reset-request approvals refuse a locked account too.
+
+- **Lock:** `POST /api/users/:id/lock` (permission `USER_UNLOCK`, toggle renamed "Lock / Unlock Accounts"; mandatory
+  reason ≥ 5; re-auth action `LOCK_USER`, policy-driven like Unlock). ENABLED accounts only (409
+  `ACCOUNT_NOT_LOCKABLE`), never a Super Admin or your own account, never one above you; all refused before the
+  signature. Sets LOCKED, writes `ACCOUNT_LOCKED_BY_ADMIN` (with the reason) in the same transaction, ends the
+  sessions at once, sends the lock notifications. Red Lock button + reason dialog on ENABLED rows of the Users list.
+- **Unlock is the only way out:** Enable, Disable, a status edit, admin Reset Password, approving a forgot-password
+  request and approving an admin-request FORGOT_PASSWORD answer 409 `ACCOUNT_LOCKED_USE_UNLOCK` "This account is
+  locked. Use Unlock." on a LOCKED account (before the signature; the request stays pending, Reject still works).
+  The reset-requests and admin-requests pages show that hint and offer only Reject. The 12-02 "Enable clears the
+  lock counters" code is gone.
+- **One login message:** a locked account (failed attempts or an admin lock) answers "Your account is locked.
+  Contact administrator."; the audit trail tells the causes apart (`ACCOUNT_LOCKED` vs `ACCOUNT_LOCKED_BY_ADMIN`).
+  The tablet's locked screen shows the same text and no longer offers a password reset. A failed-RE-AUTH lock keeps
+  "…multiple failed attempts…" (accurate there). SUPER_ADMIN stays lockout-exempt.
+- **Existing installs:** data migration `20261202130000_lock_user_reauth_like_unlock` signs Lock for exactly the
+  roles that sign Unlock (copies `action-reauth.UNLOCK_USER` when `LOCK_USER` is absent); fresh installs get it from
+  the install baseline. Deployed on digilog_db, digilog_test_db and both perf DBs; drift guard PASS.
+- Counts: reauth actions 134 → 135, audit actions 107 → 108, audit templates 172 → 173; permissions unchanged.
+
 ### 2026-12-02 - "Fix everything": the 11-17 performance/reliability report fixed, offline AHU status, lockout never auto-unlocks
 
 Operator: "fix everything" (plan `tasks/FIX-EVERYTHING-2026-12-02-PLAN.md`, report

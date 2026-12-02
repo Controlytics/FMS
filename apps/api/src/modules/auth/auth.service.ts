@@ -17,6 +17,14 @@ import { getLogger } from '../../lib/logger.js';
 import { resolveTabletAccess, tabletLoginAllowed } from '../../lib/tablet-access.js';
 import { checkUserPassword, countsTowardLock, assertNotDirectoryManaged, isDirectoryManagedNow, DUMMY_HASH } from './password-check.js';
 
+/**
+ * The sign-in answer for a locked account (operator decision 2026-12-02): the same
+ * whether failed attempts or an administrator locked it — it used to name failed
+ * attempts, wrong after an administrator's Lock. Only after the password is proven
+ * (F7), so it discloses nothing to a caller without it.
+ */
+export const ACCOUNT_LOCKED_MESSAGE = 'Your account is locked. Contact administrator.';
+
 /** Log type 7 — who logged in, who was refused, who was locked out. */
 const authLog = getLogger('auth', 'security');
 
@@ -172,7 +180,9 @@ export const authService = {
         ? await applyFailedPasswordAttempt(user, ip, userAgent)
         : { locked: false };
       if (locked) {
-        throw new AppError(403, 'ACCOUNT_LOCKED', 'Account locked due to multiple failed login attempts. Contact administrator.');
+        // ONE sign-in answer for every lock, whatever its cause (operator 2026-12-02);
+        // the audit trail tells them apart (ACCOUNT_LOCKED vs ACCOUNT_LOCKED_BY_ADMIN).
+        throw new AppError(403, 'ACCOUNT_LOCKED', ACCOUNT_LOCKED_MESSAGE);
       }
 
       await auditLog({
@@ -198,7 +208,7 @@ export const authService = {
         // Auto-unlock SUPER_ADMIN accounts
         await authRepository.updateUser(user.id, { status: 'ENABLED', failedLoginAttempts: 0, lockoutUntil: null, lockedAt: null });
       } else {
-        throw new AppError(403, "ACCOUNT_LOCKED", "Account locked due to multiple failed login attempts. Contact administrator.");
+        throw new AppError(403, 'ACCOUNT_LOCKED', ACCOUNT_LOCKED_MESSAGE);
       }
     }
 

@@ -39,7 +39,7 @@ export const FEATURE_PRIVILEGES_SNAPSHOT: FeaturePrivilegeSnapshot[] = [
   { id: 'users.edit', label: 'Edit Users', category: 'User Management', icon: 'user-edit' },
   { id: 'users.delete', label: 'Delete Users', category: 'User Management', icon: 'user-minus' },
   { id: 'users.enable_disable', label: 'Enable/Disable Accounts', category: 'User Management', icon: 'toggle' },
-  { id: 'users.unlock', label: 'Unlock Accounts', category: 'User Management', icon: 'unlock' },
+  { id: 'users.unlock', label: 'Lock / Unlock Accounts', category: 'User Management', icon: 'unlock' },
   { id: 'users.reset_password', label: 'Reset Passwords', category: 'User Management', icon: 'key' },
   { id: 'config.view', label: 'View Configuration', category: 'System', icon: 'settings' },
   { id: 'config.edit', label: 'Edit Configuration', category: 'System', icon: 'settings-edit' },

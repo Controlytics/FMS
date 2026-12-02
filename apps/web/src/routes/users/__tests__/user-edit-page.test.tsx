@@ -302,6 +302,18 @@ describe('Edit User — permissions', () => {
     expect(api.calls('POST', '/api/users/u-1/reset-password')).toHaveLength(0);
   });
 
+  // 2026-12-02: a reset would lift a lock — the server refuses it (409) and only
+  // Unlock lets a locked account back in; checked before the directory note.
+  it('a LOCKED account: no Generate Temporary Password, points to Unlock', async () => {
+    const api = mockApi(routes({ user: { status: 'LOCKED', directoryManaged: true } }));
+    open(api);
+    expect(await screen.findByRole('heading', { name: 'Jane Doe' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Account locked: use Unlock on the Users list')).toBeInTheDocument());
+    expect(screen.queryByText('Password managed by the company directory')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Generate Temporary Password/ })).toBeNull();
+    expect(api.calls('POST', '/api/users/u-1/reset-password')).toHaveLength(0);
+  });
+
   it('ADMIN may change email/role but not the user-owned name and department', async () => {
     const api = mockApi(routes());
     open(api, { role: 'ADMIN', permissions: ['USER_READ', 'USER_UPDATE', 'USER_RESET_PASSWORD'] });

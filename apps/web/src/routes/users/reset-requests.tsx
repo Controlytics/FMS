@@ -31,6 +31,8 @@ interface ResetRequest {
   notes?: string;
   /** 2026-12-02: the account's password is the company directory's — approval is refused. */
   directoryManaged?: boolean;
+  /** 2026-12-02: the account is LOCKED — approval is refused (Unlock is the only way out of a lock). */
+  accountLocked?: boolean;
 }
 
 export function ResetRequestsPage() {
@@ -290,8 +292,12 @@ export function ResetRequestsPage() {
                       Reject
                     </Button>
                     {/* 2026-12-02: a company-directory (LDAP) account's password is the
-                        directory's — the server refuses the approval (409); reject it. */}
-                    {request.directoryManaged ? (
+                        directory's — the server refuses the approval (409); reject it.
+                        A LOCKED account is refused first (409 ACCOUNT_LOCKED_USE_UNLOCK):
+                        a reset would lift the lock, and Unlock is the only way out. */}
+                    {request.accountLocked ? (
+                      <span className="self-center text-xs text-slate-500">Account locked: reject this request and use Unlock</span>
+                    ) : request.directoryManaged ? (
                       <span className="self-center text-xs text-slate-500">Password managed by the company directory: reject this request</span>
                     ) : (
                       <Button

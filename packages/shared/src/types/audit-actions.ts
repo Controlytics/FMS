@@ -45,6 +45,9 @@ export const AUDIT_ACTIONS = {
   LOGOUT: 'LOGOUT',
   SESSION_TIMEOUT: 'SESSION_TIMEOUT',
   ACCOUNT_LOCKED: 'ACCOUNT_LOCKED',
+  // 2026-12-02: an administrator's Lock (with its reason). ACCOUNT_LOCKED stays
+  // the lock from failed attempts — the sign-in answer is the same for both.
+  ACCOUNT_LOCKED_BY_ADMIN: 'ACCOUNT_LOCKED_BY_ADMIN',
   ACCOUNT_UNLOCKED: 'ACCOUNT_UNLOCKED',
   PASSWORD_EXPIRED: 'PASSWORD_EXPIRED',
   CONFIG_CHANGED: 'CONFIG_CHANGED',

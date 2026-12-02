@@ -6,6 +6,7 @@ const {
   mockHashPassword,
   mockValidateUserId,
   mockCreateNotification,
+  mockDispatch,
 } = vi.hoisted(() => ({
   mockUserRepo: {
     findMany: vi.fn(),
@@ -37,6 +38,7 @@ const {
   mockHashPassword: vi.fn(),
   mockValidateUserId: vi.fn(),
   mockCreateNotification: vi.fn(),
+  mockDispatch: vi.fn(),
 }));
 
 vi.mock('../user.repository.js', () => ({ userRepository: mockUserRepo }));
@@ -44,6 +46,7 @@ vi.mock('../../../lib/audit.js', () => ({ auditLog: mockAuditLog }));
 vi.mock('../../../lib/password.js', () => ({ hashPassword: mockHashPassword }));
 vi.mock('../../../lib/user-id-validator.js', () => ({ validateUserId: mockValidateUserId }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: mockCreateNotification }));
+vi.mock('../../notification-delivery/notification-dispatcher.js', () => ({ dispatchNotification: mockDispatch }));
 
 import { userService } from '../user.service.js';
 
@@ -70,6 +73,7 @@ describe('userService', () => {
     vi.clearAllMocks();
     mockAuditLog.mockResolvedValue(undefined);
     mockCreateNotification.mockResolvedValue(undefined);
+    mockDispatch.mockResolvedValue(undefined);
     for (const m of ['updateAudited', 'clearLock', 'unlockUser', 'resetPassword', 'approveResetRequest', 'rejectResetRequest'] as const) {
       mockUserRepo[m].mockImplementation(withRow({ id: '1', username: 'u1', fullName: 'F' }));
     }
@@ -358,6 +362,67 @@ describe('userService', () => {
     });
   });
 
+  // 2026-12-02: Unlock is the only way out of a lock.
+  describe('enable / disable / edit status refuse a LOCKED account', () => {
+    it.each([
+      ['enable', () => userService.enable('1', ctx, R)],
+      ['disable', () => userService.disable('1', ctx, R)],
+      ['update status', () => userService.update('1', { status: 'ENABLED' } as any, ctx, R)],
+    ])('%s: 409 ACCOUNT_LOCKED_USE_UNLOCK, nothing written', async (_n, call) => {
+      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OP', status: 'LOCKED', failedLoginAttempts: 5 });
+      mockUserRepo.findById.mockResolvedValue({ id: '1', username: 'u1', role: 'OP', status: 'LOCKED' });
+      await expect(call()).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK', message: 'This account is locked. Use Unlock.' });
+      expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
+      expect(mockAuditLog).not.toHaveBeenCalled();
+      expect(mockUserRepo.terminateSessions).not.toHaveBeenCalled();
+    });
+  });
+
+  // 2026-12-02 (operator): an administrator's Lock.
+  describe('lock', () => {
+    const enabled = { id: '1', username: 'u1', fullName: 'F', role: 'OP', status: 'ENABLED', failedLoginAttempts: 1 };
+    beforeEach(() => {
+      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+    });
+
+    it('locks an ENABLED account: audit in the tx, sessions ended, notified', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue(enabled);
+      mockUserRepo.terminateSessions.mockResolvedValue({ count: 1 });
+      await userService.lock('1', ctx, '  Shared password  ');
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ status: 'LOCKED', lockedAt: expect.any(Date), updatedBy: 'admin' }), expect.any(Function));
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'ACCOUNT_LOCKED_BY_ADMIN', targetId: '1', reason: 'Shared password',
+        beforeValue: expect.objectContaining({ status: 'ENABLED' }), afterValue: expect.objectContaining({ status: 'LOCKED' }),
+      }), TXU);
+      expect(mockUserRepo.terminateSessions).toHaveBeenCalledWith('1', 'account_locked');
+      expect(mockCreateNotification).toHaveBeenCalledTimes(2);
+      expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining({ type: 'ACCOUNT_LOCKED', forUserId: 'u1' }));
+      expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'USER_LOCKED' }));
+    });
+
+    it.each([
+      ['own account', { ...enabled, id: 'sub-1' }, 'sub-1', /own account/],
+      ['a Super Admin', { ...enabled, role: 'SUPER_ADMIN' }, '1', /Super Admin account cannot be locked/],
+      ['a DISABLED account', { ...enabled, status: 'DISABLED' }, '1', 'Only an enabled account can be locked (this one is DISABLED).'],
+      ['a LOCKED account', { ...enabled, status: 'LOCKED' }, '1', 'Only an enabled account can be locked (this one is LOCKED).'],
+    ])('refuses %s; nothing written', async (_n, target, id, message) => {
+      mockUserRepo.findByIdFull.mockResolvedValue(target);
+      await expect(userService.lock(id as string, ctx, R)).rejects.toThrow(message as RegExp | string);
+      expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
+      expect(mockUserRepo.terminateSessions).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unknown user and a reason that is too short', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue(null);
+      await expect(userService.lock('1', ctx, R)).rejects.toThrow('User not found');
+      mockUserRepo.findByIdFull.mockResolvedValue(enabled);
+      await expect(userService.lock('1', ctx, 'abc')).rejects.toThrow();
+      expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
+    });
+  });
+
   // ── unlock ──
   describe('unlock', () => {
     it('unlocks with new temp password', async () => {
@@ -389,6 +454,17 @@ describe('userService', () => {
 
       await userService.resetPassword('1', 'NewPass@1', ctx, R);
       expect(mockUserRepo.terminateSessions).toHaveBeenCalledWith('1', 'password_reset');
+    });
+
+    // 2026-12-02: a reset would lift a lock; Unlock is the only way out of one.
+    it('refuses a LOCKED account (409 ACCOUNT_LOCKED_USE_UNLOCK); nothing written', async () => {
+      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OP', status: 'LOCKED', failedLoginAttempts: 5 });
+      await expect(userService.resetPassword('1', 'NewPass@1', ctx, R)).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK' });
+      await expect(userService.assertPasswordSettable('1', 'ADMIN')).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK' });
+      expect(mockHashPassword).not.toHaveBeenCalled();
+      expect(mockUserRepo.resetPassword).not.toHaveBeenCalled();
+      expect(mockUserRepo.terminateSessions).not.toHaveBeenCalled();
     });
   });
 
@@ -491,9 +567,26 @@ describe('userService', () => {
 
   // ── processResetRequest ──
   describe('processResetRequest', () => {
+    // 2026-12-02: approving would lift a lock — refused; rejecting still works.
+    it('approve refuses a LOCKED account (nothing written); reject still works', async () => {
+      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'user-1', status: 'PENDING' });
+      mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'u1', role: 'OP' });
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: 'user-1', username: 'u1', fullName: 'F', role: 'OP', status: 'LOCKED' });
+      await expect(userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, ctx)).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK' });
+      await expect(userService.assertResetRequestApprovable('req-1', 'ADMIN')).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK' });
+      expect(mockUserRepo.approveResetRequest).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      const result = await userService.processResetRequest('req-1', 'reject', undefined, NOTES, ctx);
+      expect(result.message).toContain('rejected');
+      expect(mockUserRepo.rejectResetRequest).toHaveBeenCalled();
+    });
+
     it('approves reset request', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'admin', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'admin' });
+      // The account the approval re-checks (assertPasswordSettable): enabled, local.
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: 'user-1', username: 'admin', status: 'ENABLED' });
       mockHashPassword.mockResolvedValue('hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(null);
 
@@ -641,9 +734,13 @@ describe('userService', () => {
   // runs after the commit (ending sessions, notifications).
   describe('audit rows ride the change\'s own transaction', () => {
     const target = { id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'LOCKED', department: 'QA', failedLoginAttempts: 5, lockedAt: null, lockoutUntil: null };
+    // Each call needs the status it accepts: Unlock a LOCKED account, Enable a
+    // DISABLED one, Disable / Lock / reset an ENABLED one (2026-12-02).
+    const STATUS_FOR: Record<string, string> = { enable: 'DISABLED', disable: 'ENABLED', lock: 'ENABLED', resetPassword: 'ENABLED', 'approve reset request': 'ENABLED' };
+    let status = 'LOCKED';
     const arrange = () => {
       mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
-      mockUserRepo.findByIdFull.mockResolvedValue(target);
+      mockUserRepo.findByIdFull.mockResolvedValue({ ...target, status });
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: '1', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: '1', username: 'u1', role: 'OP' });
       mockHashPassword.mockResolvedValue('h');
@@ -654,12 +751,14 @@ describe('userService', () => {
     it.each([
       ['enable', 'USER_ENABLED', () => userService.enable('1', ctx, R)],
       ['disable', 'USER_DISABLED', () => userService.disable('1', ctx, R)],
+      ['lock', 'ACCOUNT_LOCKED_BY_ADMIN', () => userService.lock('1', ctx, R)],
       ['update', 'USER_UPDATED', () => userService.update('1', { fullName: 'New Name' }, ctx, R)],
       ['unlock', 'ACCOUNT_UNLOCKED', () => userService.unlock('1', 'TempPass@1', ctx, R)],
       ['resetPassword', 'PASSWORD_RESET', () => userService.resetPassword('1', 'NewPass@1', ctx, R)],
       ['approve reset request', 'PASSWORD_RESET_REQUEST_APPROVED', () => userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, ctx)],
       ['reject reset request', 'PASSWORD_RESET_REQUEST_REJECTED', () => userService.processResetRequest('req-1', 'reject', undefined, NOTES, ctx)],
-    ])('%s writes %s through the tx; a failed audit write fails it before any after-commit step', async (_name, action, call) => {
+    ])('%s writes %s through the tx; a failed audit write fails it before any after-commit step', async (name, action, call) => {
+      status = STATUS_FOR[name] ?? 'LOCKED';
       arrange();
       await call();
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action }), TXU);

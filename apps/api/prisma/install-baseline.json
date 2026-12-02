@@ -995,6 +995,9 @@
     {
       "configKey": "action-reauth",
       "configValue": {
+        "LOCK_USER": [
+          "ADMIN"
+        ],
         "CREATE_ROLE": [
           "ADMIN"
         ],

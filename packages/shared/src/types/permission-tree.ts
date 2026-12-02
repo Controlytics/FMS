@@ -134,7 +134,7 @@ export const PERMISSION_TREE: SidebarGroup[] = [
       { id: 'users.enable_disable', label: 'Enable/Disable Accounts', sidebarId: 'users', page: 'Users', action: 'Enable/Disable',
         icon: 'toggle', category: 'User Management', permissions: ['USER_ENABLE_DISABLE', 'USER_READ'], enforce: 'a',
         gate: ['USER_ENABLE_DISABLE'], configurable: true },
-      { id: 'users.unlock', label: 'Unlock Accounts', sidebarId: 'users', page: 'Users', action: 'Unlock',
+      { id: 'users.unlock', label: 'Lock / Unlock Accounts', sidebarId: 'users', page: 'Users', action: 'Lock/Unlock',
         icon: 'unlock', category: 'User Management', permissions: ['USER_UNLOCK', 'USER_READ'], enforce: 'a',
         gate: ['USER_UNLOCK'], configurable: true },
       { id: 'users.reset_password', label: 'Reset Passwords', sidebarId: 'users', page: 'Users', action: 'Reset Password',

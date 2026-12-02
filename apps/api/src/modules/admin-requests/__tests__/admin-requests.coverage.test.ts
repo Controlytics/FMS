@@ -34,6 +34,7 @@ const T_ON = lc(`cva_ar_to_${S}`);
 const T_OFF = lc(`cva_ar_tf_${S}`);
 const T_HIGH = lc(`cva_ar_th_${S}`);
 const T_SA = lc(`cva_ar_ts_${S}`);
+const T_LKD = lc(`cva_ar_tk_${S}`);  // stays LOCKED for the whole file (2026-12-02 tests)
 const EMAIL_BASE = lc(`cvae${S}`);   // an existing username the email-derived handle collides with
 
 const R_APP = `CVA_AP_${S}`;
@@ -91,6 +92,7 @@ describe('admin-requests', () => {
     uid.T_EXP = await createUser(T_EXP, R_LOW, PW);
     uid.T_ON = await createUser(T_ON, R_LOW, PW);
     uid.T_OFF = await createUser(T_OFF, R_LOW, PW);
+    uid.T_LKD = await createUser(T_LKD, R_LOW, PW);
     // Department is mandatory on every edit since 2026-12-01; an approved role
     // change edits the account, so the fixture users carry one.
     await prisma.user.updateMany({ where: { id: { in: Object.values(uid) } }, data: { department: 'Coverage' } });
@@ -100,6 +102,7 @@ describe('admin-requests', () => {
     await prisma.user.update({ where: { id: uid.T_LOCK }, data: { status: 'LOCKED', failedLoginAttempts: 5, lockedAt: new Date() } });
     await prisma.user.update({ where: { id: uid.T_EXP }, data: { status: 'EXPIRED' } });
     await prisma.user.update({ where: { id: uid.T_OFF }, data: { status: 'DISABLED' } });
+    await prisma.user.update({ where: { id: uid.T_LKD }, data: { status: 'LOCKED', failedLoginAttempts: 5, lockedAt: new Date() } });
     reauthAdded = await addReauth([['APPROVE_ADMIN_REQUEST', R_RAU]]);
     app = await buildApp([{ plugin: adminRequestRoutes, prefix: '/api/admin-requests' }]);
     saTok = await login(app, SA, PW);
@@ -112,7 +115,7 @@ describe('admin-requests', () => {
 
   afterAll(async () => {
     const created = await prisma.user.findMany({ where: { username: { in: createdUsernames } }, select: { id: true } });
-    const allNames = [SA, APP, APO, REJ, NOP, RAU, T_LOCK, T_EXP, T_ON, T_OFF, T_HIGH, T_SA, EMAIL_BASE, ...createdUsernames];
+    const allNames = [SA, APP, APO, REJ, NOP, RAU, T_LOCK, T_EXP, T_ON, T_OFF, T_HIGH, T_SA, T_LKD, EMAIL_BASE, ...createdUsernames];
     await cleanupAll([
       ['reauth', () => removeReauth(reauthAdded)],
       ['request notifications', async () => {
@@ -410,6 +413,14 @@ describe('admin-requests', () => {
       expect(r2.json()).toMatchObject({ actionTaken: false, message: `No action taken — account "${T_OFF}" is already disabled.` });
     });
 
+    it('DISABLE_ACCOUNT on a LOCKED account is a no-op: only an Unlock changes a lock (2026-12-02)', async () => {
+      const req = await seedRequest('DISABLE_ACCOUNT', { username: T_LKD });
+      const r = await proc(appTok, req, 'approve');
+      expect(r.statusCode).toBe(200);
+      expect(r.json()).toMatchObject({ actionTaken: false, message: `No action taken — account "${T_LKD}" is locked and cannot sign in. Only an Unlock changes a locked account.` });
+      expect((await prisma.user.findUnique({ where: { id: uid.T_LKD } }))?.status).toBe('LOCKED');
+    });
+
     it('FORGOT_PASSWORD: missing / unknown user refused; otherwise a temporary password', async () => {
       const missing = await seedRequest('FORGOT_PASSWORD', { username: '  ' });
       expect((await proc(appTok, missing, 'approve')).json().message).toBe('Request is missing User ID');
@@ -450,6 +461,57 @@ describe('admin-requests', () => {
       expect(res.json()).toMatchObject({ username: T_ON, message: `User "${T_ON}" updated (role).` });
       expect((await prisma.user.findUnique({ where: { id: uid.T_ON } }))?.role).toBe(R_LOW2);
       expect(internalErrors).toHaveLength(0);
+    });
+
+    it('MODIFY_USER of a LOCKED account\'s status is refused (409) before the signature and handed back (2026-12-02)', async () => {
+      for (const newValue of ['ENABLED', 'DISABLED']) {
+        const id = await seedRequest('MODIFY_USER', { username: T_LKD, modifyField: 'status', newValue });
+        // No password sent, as the approver whose APPROVE_ADMIN_REQUEST is signed:
+        // a refusal after the gate would answer 401 REAUTH_REQUIRED instead.
+        const res = await proc(rauTok, id, 'approve');
+        expect(res.statusCode).toBe(409);
+        expect(res.json()).toMatchObject({ error: 'ACCOUNT_LOCKED_USE_UNLOCK', message: 'This account is locked. Use Unlock.' });
+        await expectHandedBack(id);
+      }
+      expect((await prisma.user.findUnique({ where: { id: uid.T_LKD } }))?.status).toBe('LOCKED');
+    });
+
+    it('FORGOT_PASSWORD for a LOCKED account: approval refused (409) before the signature and handed back; the list flags it; Reject works (2026-12-02)', async () => {
+      const id = await seedRequest('FORGOT_PASSWORD', { username: `  ${T_LKD}  ` });
+      const before = await prisma.user.findUniqueOrThrow({ where: { id: uid.T_LKD } });
+      // The list the page reads: this request cannot be approved.
+      const list = await authGet(app, '/api/admin-requests?status=PENDING', appTok);
+      expect((list.json().data as Array<{ id: string; targetLocked?: boolean }>).find((r) => r.id === id)?.targetLocked).toBe(true);
+      // No password sent, as the approver whose APPROVE_ADMIN_REQUEST is signed:
+      // a refusal after the gate would answer 401 REAUTH_REQUIRED instead.
+      const res = await proc(rauTok, id, 'approve');
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ error: 'ACCOUNT_LOCKED_USE_UNLOCK', message: 'This account is locked. Use Unlock.' });
+      await expectHandedBack(id);
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: uid.T_LKD } })).toEqual(before);
+      expect(await prisma.auditTrail.count({ where: { action: 'PASSWORD_RESET', targetId: uid.T_LKD } })).toBe(0);
+      const rej = await proc(appTok, id, 'reject', PW);
+      expect(rej.statusCode).toBe(200);
+      expect((await prisma.adminRequest.findUniqueOrThrow({ where: { id } })).status).toBe('REJECTED');
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: uid.T_LKD } })).status).toBe('LOCKED');
+    });
+
+    it('the list flags only PENDING Forgot Password / status-change requests whose account is LOCKED', async () => {
+      const flagged = [
+        await seedRequest('FORGOT_PASSWORD', { username: T_LKD }),
+        await seedRequest('MODIFY_USER', { username: T_LKD, modifyField: ' status ', newValue: 'ENABLED' }),
+      ];
+      const plain = [
+        await seedRequest('MODIFY_USER', { username: T_LKD, modifyField: 'fullName', newValue: 'X Y' }),
+        await seedRequest('UNLOCK', { username: T_LKD }),
+        await seedRequest('FORGOT_PASSWORD', { username: T_ON }),
+        await seedRequest('FORGOT_PASSWORD', { username: T_LKD }, { status: 'REJECTED' }),
+        await seedRequest('FORGOT_PASSWORD', { username: `cva_ghost_${S}` }),
+      ];
+      const rows = (await authGet(app, '/api/admin-requests', appTok)).json().data as Array<{ id: string; targetLocked?: boolean }>;
+      const flag = (id: string) => rows.find((r) => r.id === id)?.targetLocked === true;
+      expect(flagged.map(flag)).toEqual([true, true]);
+      expect(plain.map(flag)).toEqual([false, false, false, false, false]);
     });
 
     it('an unknown request type is refused and handed back', async () => {

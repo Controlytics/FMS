@@ -21,6 +21,8 @@ export const ACTION_COLORS: Record<string, string> = {
   USER_ENABLED: 'bg-green-100 text-green-700 border-green-200',
   USER_DISABLED: 'bg-orange-100 text-orange-700 border-orange-200',
   ACCOUNT_LOCKED: 'bg-red-100 text-red-700 border-red-200',
+  // 2026-12-02: an administrator's Lock (reason in the reason column).
+  ACCOUNT_LOCKED_BY_ADMIN: 'bg-red-100 text-red-700 border-red-200',
   ACCOUNT_UNLOCKED: 'bg-green-100 text-green-700 border-green-200',
   PASSWORD_CHANGED: 'bg-amber-100 text-amber-700 border-amber-200',
   PASSWORD_RESET: 'bg-amber-100 text-amber-700 border-amber-200',
@@ -176,7 +178,7 @@ const JUSTIFICATION_ACTIONS = new Set([
   'ASSET_IDENTIFIER_CREATED', 'ASSET_IDENTIFIER_DELETED',
   'PASSWORD_RESET', 'PASSWORD_RESET_REQUESTED', 'PASSWORD_RESET_REQUEST_APPROVED', 'PASSWORD_RESET_REQUEST_REJECTED',
   'USER_CREATED', 'USER_UPDATED', 'USER_DELETED', 'BULK_USER_DELETED', 'USER_ENABLED', 'USER_DISABLED',
-  'ACCOUNT_UNLOCKED', 'ROLE_ASSIGNED', 'ROLE_CREATED', 'ROLE_UPDATED', 'ROLE_DELETED',
+  'ACCOUNT_LOCKED_BY_ADMIN', 'ACCOUNT_UNLOCKED', 'ROLE_ASSIGNED', 'ROLE_CREATED', 'ROLE_UPDATED', 'ROLE_DELETED',
   'FILTER_LIFECYCLE_STATE_CHANGED',
 ]);
 

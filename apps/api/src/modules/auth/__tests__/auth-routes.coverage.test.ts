@@ -143,7 +143,8 @@ describe('auth routes', () => {
         const u = await mk(tag, R_USER, { status: 'LOCKED', failedLoginAttempts: 5, lockoutUntil });
         const res = await loginReq(u);
         expect(res.statusCode, tag).toBe(403);
-        expect(res.json(), tag).toEqual({ error: 'ACCOUNT_LOCKED', message: 'Account locked due to multiple failed login attempts. Contact administrator.' });
+        // ONE answer for every lock, whatever its cause (operator 2026-12-02).
+        expect(res.json(), tag).toEqual({ error: 'ACCOUNT_LOCKED', message: 'Your account is locked. Contact administrator.' });
         expect(await userRow(u), tag).toMatchObject({ status: 'LOCKED', failedLoginAttempts: 5, lockoutUntil });
         expect(await prisma.session.count({ where: { userId: users[u] } }), tag).toBe(0);
       }

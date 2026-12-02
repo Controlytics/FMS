@@ -99,6 +99,8 @@ export function UserListPage() {
       delete: 'DELETE_USER',
       enable: 'ENABLE_USER',
       disable: 'DISABLE_USER',
+      // 2026-12-02: an administrator's Lock (POST /api/users/:id/lock).
+      lock: 'LOCK_USER',
     };
     const reauthAction = actionMap[actionDialog.type] || actionDialog.type;
     const { userId, type, username } = actionDialog;
@@ -108,6 +110,7 @@ export function UserListPage() {
       delete: 'deleted',
       enable: 'enabled',
       disable: 'disabled',
+      lock: 'locked',
     };
 
     await reauth.execute(reauthAction, async (password?) => {

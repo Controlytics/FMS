@@ -95,6 +95,21 @@ describe('Reset requests — company-directory account', () => {
   });
 });
 
+// 2026-12-02: a reset would lift a lock, and Unlock is the only way out of one.
+describe('Reset requests — locked account', () => {
+  it('offers no Approve, says to reject and use Unlock, and still allows Reject (before the directory hint)', async () => {
+    const api = mockApi(routes({ data: [{ ...PENDING_FULL, accountLocked: true, directoryManaged: true }, PENDING_BARE] }));
+    renderPage(<ResetRequestsPage />, { user: SA, api });
+    await screen.findByText('Asha Rao');
+    expect(within(card('Asha Rao')).queryByRole('button', { name: /Approve/ })).toBeNull();
+    expect(within(card('Asha Rao')).getByText('Account locked: reject this request and use Unlock')).toBeInTheDocument();
+    expect(within(card('Asha Rao')).queryByText(/company directory/)).toBeNull();
+    expect(within(card('Asha Rao')).getByRole('button', { name: /Reject/ })).toBeInTheDocument();
+    expect(within(card('emp2002')).getByRole('button', { name: /Approve/ })).toBeInTheDocument();
+    expect(con.errors).toEqual([]);
+  });
+});
+
 describe('Reset requests — approve', () => {
   beforeEach(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true });

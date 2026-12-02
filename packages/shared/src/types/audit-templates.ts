@@ -73,6 +73,12 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'Account "{targetUser}" locked due to failed login attempts',
     placeholders: ['targetUser'],
   },
+  ACCOUNT_LOCKED_BY_ADMIN: {
+    label: 'Account Locked by Administrator',
+    category: 'User Management',
+    template: 'Account "{targetUser}" locked by {actor}',
+    placeholders: ['actor', 'targetUser'],
+  },
   ACCOUNT_UNLOCKED: {
     label: 'Account Unlocked',
     category: 'User Management',

@@ -7,7 +7,7 @@
  * different-user conflict and a refused force login.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { mockApi, renderPage, type MockRequest, type MockRoute } from '@/test-utils/page-harness';
 import { MobileLoginPage } from '../mobile-login';
 import { MobileForgotPasswordPage } from '../mobile-forgot-password';
@@ -151,15 +151,21 @@ describe('tablet login — the allowlist check fails CLOSED', () => {
 });
 
 describe('tablet login — refusals', () => {
-  it('locked account: the reason, no attempts line, and a way to request a reset', async () => {
-    renderLogin([{ method: 'POST', path: '/api/auth/login', status: 423, body: { error: 'ACCOUNT_LOCKED', message: 'Account locked after 5 failed attempts.' } }]);
+  // 2026-12-02: only an administrator's Unlock lifts a lock (a reset is refused
+  // for a locked account), so the panel says to contact one and offers no reset.
+  it('locked account: the one lock message, no attempts line, no reset offer', async () => {
+    renderLogin([{ method: 'POST', path: '/api/auth/login', status: 403, body: { error: 'ACCOUNT_LOCKED', message: 'Account locked due to multiple failed login attempts. Contact administrator.' } }]);
     fill();
     signIn();
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Account locked');
-    expect(alert).toHaveTextContent('Account locked after 5 failed attempts.');
-    fireEvent.click(screen.getByRole('button', { name: 'Request password reset' }));
-    expect(currentPath()).toBe('/m/forgot-password');
+    // Whatever an older server words it, the tablet says the one lock message.
+    expect(alert).toHaveTextContent('Your account is locked. Contact administrator.');
+    expect(alert).not.toHaveTextContent('failed login attempts');
+    expect(screen.queryByRole('button', { name: 'Request password reset' })).toBeNull();
+    expect(within(alert).queryByRole('button')).toBeNull();
+    expect(screen.queryByText(/attempts? remaining/)).toBeNull();
+    expect(currentPath()).toBe('/m/login');
   });
 
   it('wrong password shows how many attempts remain (plural, singular, none)', async () => {

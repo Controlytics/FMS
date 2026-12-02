@@ -606,7 +606,9 @@ Common error codes:
 - `VALIDATION_ERROR` (400) — invalid request body
 - `SESSION_CONFLICT` (409) — another session exists
 - `TABLET_ACCESS_DENIED` (403) — `POST /api/auth/login` with `client: 'tablet'` for a role whose tablet access has no `login` (checked before any existing session is touched)
-- `ACCOUNT_LOCKED` (403) — the account is locked; since 2026-12-02 it stays locked until an administrator unlocks it (no timer)
+- `ACCOUNT_LOCKED` (403) — "Your account is locked. Contact administrator."; since 2026-12-02 it stays locked until an administrator unlocks it (no timer)
+- `ACCOUNT_LOCKED_USE_UNLOCK` (409) — enable / disable / status edit / reset password / approving a reset request on a LOCKED account; only Unlock lifts a lock (2026-12-02)
+- `ACCOUNT_NOT_LOCKABLE` (409) — `POST /api/users/:id/lock` on an account that is not ENABLED (2026-12-02)
 - `PASSWORD_MANAGED_BY_DIRECTORY` (409) — change-password / reset on a company-directory (LDAP) account (2026-12-02)
 - `PAGE_TOO_LARGE` (400) — one `/api/filters/cycles` or `/events` page over 5,000 rows (2026-12-02)
 - `USER_DELETE_CONFLICT` (409) — a user changed or was deleted by another request during a delete; nothing deleted (2026-12-02)
