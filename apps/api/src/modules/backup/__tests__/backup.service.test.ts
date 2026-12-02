@@ -1,12 +1,19 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { gunzipSync, gzipSync } from 'zlib';
 
-const { mockFetchPrisma, mockFetchRaw, mockRestoreFromBackup, mockAuditLog, mockComputeChecksum } = vi.hoisted(() => ({
+const { mockFetchPrisma, mockFetchRaw, mockRestoreFromBackup, mockAuditLog, mockComputeChecksum, mockClearCache } = vi.hoisted(() => ({
   mockFetchPrisma: vi.fn(),
   mockFetchRaw: vi.fn(),
   mockRestoreFromBackup: vi.fn(),
   mockAuditLog: vi.fn(),
   mockComputeChecksum: vi.fn(),
+  mockClearCache: vi.fn(),
+}));
+
+// P-1 (2026-12-03): a restore drops the in-process copies of the reference lists.
+vi.mock('../../../lib/reference-list-cache.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  clearReferenceListCache: mockClearCache,
 }));
 
 // Keep the REAL normalizeBackupKeys / verifyBackupAuditChain: they are pure
@@ -153,6 +160,8 @@ describe('backup.service', () => {
       // Sequence realignment now happens inside restoreFromBackup's transaction
       // (resyncSequencesAfterRestore), not as a separate service-level call.
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BACKUP_RESTORED' }));
+      // P-1: restoreFromBackup moved the cache counters in its transaction; the in-process copies go too.
+      expect(mockClearCache).toHaveBeenCalledTimes(1);
     });
 
     it('rejects backup with checksum mismatch', async () => {
@@ -174,6 +183,7 @@ describe('backup.service', () => {
 
       await expect(restore(buf, adminCtx, { reason: 'Unit test restore reason' })).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
       expect(mockRestoreFromBackup).not.toHaveBeenCalled();
+      expect(mockClearCache).not.toHaveBeenCalled();
     });
   });
 

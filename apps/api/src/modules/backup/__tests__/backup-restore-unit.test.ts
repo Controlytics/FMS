@@ -21,8 +21,14 @@ const m = vi.hoisted(() => ({
   runPgDump: vi.fn(),
   runPgRestore: vi.fn(),
   auditLog: vi.fn(async () => 'audit-row-id'),
+  clearReferenceListCache: vi.fn(),
 }));
 vi.mock('../../../lib/prisma.js', () => ({ prisma: m.prisma }));
+// P-1 (2026-12-03): a restore must drop the in-process copies of the reference lists.
+vi.mock('../../../lib/reference-list-cache.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  clearReferenceListCache: m.clearReferenceListCache,
+}));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: m.auditLog }));
 vi.mock('../pg-tools.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -34,6 +40,7 @@ import { restoreFromBackup, preserveUnbackedAuditRows } from '../backup.reposito
 import { restoreDump } from '../backup.service.js';
 import { PgToolError } from '../pg-tools.js';
 import { LIFT_QUERY_TIMEOUTS_SQL } from '../../../lib/query-timeouts.js';
+import { BUMP_ALL_CACHE_VERSIONS_SQL } from '../../../lib/reference-list-cache.js';
 
 /**
  * Prisma's $transaction: an ARRAY is a batch - since 2026-12-02 the long restore
@@ -51,7 +58,9 @@ const batchOr = (interactive: (fn: any, o?: unknown) => unknown) =>
 const lazy = <T>(run: () => Promise<T>) => ({ then: (res: (v: T) => unknown, rej: (e: unknown) => unknown) => run().then(res, rej) });
 /** How a lift shows in a recorded statement order. */
 const LIFT = 'LIFT TIME LIMITS';
-const note = (sql: string) => (sql === LIFT_QUERY_TIMEOUTS_SQL ? LIFT : sql);
+/** How the reference-list cache counter move (P-1, 2026-12-03) shows in a recorded statement order. */
+const BUMP = 'MOVE CACHE COUNTERS';
+const note = (sql: string) => (sql === LIFT_QUERY_TIMEOUTS_SQL ? LIFT : sql === BUMP_ALL_CACHE_VERSIONS_SQL ? BUMP : sql);
 
 const SENTINEL = '__BACKUP_STRIPPED__';
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -187,6 +196,12 @@ describe('restoreFromBackup — inside the transaction', () => {
     expect(setvals.some(s => s.includes("'audit_trail_chain_position_seq'"))).toBe(true);
     expect(setvals.some(s => s.includes("'deviation_number_seq'"))).toBe(true);
     expect(setvals.some(s => s.includes("'qnn_seq'"))).toBe(false); // quality_notifications not restored
+
+    // 7) P-1 (2026-12-03): the triggers that move the reference-list cache counters were disabled, so the
+    // restore moves them itself - inside its own transaction, as its LAST statement (the counter rows are
+    // then locked only for the commit).
+    expect(w.log[w.log.length - 1].sql).toBe(BUMP_ALL_CACHE_VERSIONS_SQL);
+    expect(w.all(s => s === BUMP_ALL_CACHE_VERSIONS_SQL)).toHaveLength(1);
   });
 
   it('passes only well-formed uuids from the backup into the audit parking filter', async () => {
@@ -369,6 +384,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     await expect(restoreDump(archive, { ...sa, userRole: 'ADMIN' }, { reason: 'Unit test restore reason' })).rejects.toMatchObject({ statusCode: 403, code: 'BACKUP_UNSIGNED' });
     expect(m.runPgDump).not.toHaveBeenCalled();
     expect(m.prisma.$executeRawUnsafe).not.toHaveBeenCalled();
+    expect(m.clearReferenceListCache).not.toHaveBeenCalled(); // nothing was touched
   });
 
   it('success: safety dump → park the audit trail → reset → load → bring rows back → drop the park → audit', async () => {
@@ -389,7 +405,11 @@ describe('restoreDump (pg_dump archive restore)', () => {
       'pg_restore upload',
       'preserve audit rows',
       `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
+      // P-1 (2026-12-03): pg_restore ran with triggers disabled, so the cache counters are moved after the
+      // load (and the in-process copies cleared), before the BACKUP_RESTORED row.
+      BUMP,
     ]);
+    expect(m.clearReferenceListCache).toHaveBeenCalledTimes(1);
     // D5: the server major comes from SHOW server_version's own column
     expect(m.runPgDump.mock.calls[0][1]).toEqual({ serverMajor: 18 });
     expect(m.auditLog).toHaveBeenCalledWith(expect.objectContaining({
@@ -409,6 +429,10 @@ describe('restoreDump (pg_dump archive restore)', () => {
     // ...then the parked audit trail is dropped (D-DB-10).
     expect(order.slice(-4, -1)).toEqual(['DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety']);
     expect(m.auditLog).not.toHaveBeenCalled();
+    // Rolled back from the safety dump, with triggers off too: the in-process copies are dropped anyway,
+    // and the counters are NOT moved (only a successful load moves them).
+    expect(m.clearReferenceListCache).toHaveBeenCalledTimes(1);
+    expect(order).not.toContain(BUMP);
     expect(existsSync(dirname(m.runPgRestore.mock.calls[0][0] as string))).toBe(false);
   });
 
@@ -449,6 +473,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       `DROP SCHEMA IF EXISTS "${first}" CASCADE`,
       'DROP SCHEMA IF EXISTS "digilog_keep" CASCADE',
       'DROP SCHEMA IF EXISTS "digilog_keep_0123456789abcdef" CASCADE',
+      BUMP, // P-1: the cache counters move after a successful load
     ].sort());
     expect(schemas.size).toBe(0);
     wireDump();

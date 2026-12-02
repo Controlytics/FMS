@@ -3,6 +3,7 @@ import { liftQueryTimeouts, readWithoutQueryTimeouts, withoutQueryTimeouts } fro
 import { AppError } from '../../lib/errors.js';
 import type { BackupData } from './backup.helpers.js';
 import { getModuleLogger } from '../../lib/logger.js';
+import { bumpAllCacheVersions } from '../../lib/reference-list-cache.js';
 
 const restoreLog = getModuleLogger('backup');
 
@@ -32,8 +33,14 @@ function assertSafeIdentifier(name: string): void {
 // Dynamic table discovery
 // ---------------------------------------------------------------------------
 
-/** Tables that should not be backed up/restored (Prisma internals, etc.) */
-const EXCLUDED_TABLES = new Set(['_prisma_migrations']);
+/**
+ * Tables that should not be backed up/restored (Prisma internals, etc.).
+ * `cache_versions` (2026-12-03, P-1) is derived state: the change counters of the shared reference-list
+ * cache. A restore moves them on itself (bumpAllCacheVersions below); carrying them in a backup would
+ * only make every backup taken before 2026-12-03 "incomplete" (BACKUP_INCOMPLETE) for a table that holds
+ * no record.
+ */
+const EXCLUDED_TABLES = new Set(['_prisma_migrations', 'cache_versions']);
 
 /**
  * List every user table in the public schema at call time.
@@ -814,6 +821,10 @@ export async function restoreFromBackup(backup: BackupData, opts: { force?: bool
     // audit_trail is always in the resync set: the preserved rows exist even
     // when the backup carried no audit_trail at all.
     await resyncSequencesAfterRestore(tx, [...new Set([...restoreTables, 'audit_trail'])]);
+    // P-1 (2026-12-03): the triggers that move the reference-list cache counters were disabled above, so
+    // the restored data moved nothing. Move them here, in the restore's own transaction (atomic with it,
+    // and last, so the counter rows are locked only for the commit). The caller clears the in-process copy.
+    await bumpAllCacheVersions(tx);
     return preserved;
   }, { timeout: 300_000, maxWait: 30_000 });
 }

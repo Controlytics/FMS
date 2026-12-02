@@ -21,6 +21,7 @@ import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchem
 import { filterEditBodyProperties, pickFilterEditFields } from '../filter-edit-fields.js';
 import { assertAhuIdsNotRunning, ahuIdsForInstanceWrite, ahuIdsOfFilters, onlyAhuIds } from '../ahu-gate-targets.js';
 import { reconcileFcrForAhus } from '../../fcr/fcr-cycle-hooks.js';
+import { sendReferenceList, canonicalCacheKey } from '../../../lib/reference-list-cache.js';
 
 // Opt-in visibility scoping (EntityAssignment / TemplateAssignment) is unused
 // on most installs — both tables are empty. Without this guard every non-admin
@@ -109,8 +110,21 @@ export default async function instanceRoutes(app: FastifyInstance) {
         ...errorResponses,
       },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const query = assetQuerySchema.parse(req.query);
+
+    // P-1 (perf audit 2026-12-03): every tablet polls this whole list every 30 s. It is answered from one
+    // shared copy per query + visibility scope until the data behind it changes (lib/reference-list-cache.ts:
+    // asset_instances / templates / filters / filter_details / filter_events / cleaning_cycles all bump a
+    // counter in the writing transaction). A name search stays uncached: every term would be its own copy.
+    const respond = (visibilityFilter: Record<string, unknown> | undefined) => (query.search
+      ? instanceService.list(query, visibilityFilter)
+      : sendReferenceList(reply, {
+        list: 'assets/instances',
+        key: canonicalCacheKey({ query, visibilityFilter }),
+        domains: ['assets', 'cycles'],
+        build: () => instanceService.list(query, visibilityFilter),
+      }));
 
     // Inject assignment visibility filter
     //
@@ -135,7 +149,7 @@ export default async function instanceRoutes(app: FastifyInstance) {
       const { prisma } = await import("../../../lib/prisma.js");
 
       // Skip the per-user scans entirely when no scoping rows exist anywhere.
-      if (!(await isScopingConfigured(prisma))) return instanceService.list(query, undefined);
+      if (!(await isScopingConfigured(prisma))) return respond(undefined);
 
       const entityAssignments = await prisma.entityAssignment.findMany({
         where: {
@@ -175,7 +189,7 @@ export default async function instanceRoutes(app: FastifyInstance) {
       // No explicit assignments → opt-in scoping is off; ASSET_VIEW alone
       // grants full read. visibilityFilter stays undefined.
     }
-    return instanceService.list(query, visibilityFilter);
+    return respond(visibilityFilter);
   });
 
   // 8. GET /instances/tree — Get full asset tree

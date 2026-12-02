@@ -65,6 +65,10 @@ admin-requests, assets, audit, auth, backup, block-change-requests, checklist-pr
   so a DB-level actor can't forge the chain. Verifier requires the key for v3 rows; legacy rows
   keep the unkeyed fallback. See `lib/hash-chain.ts`.
 - `sanitize.ts` — HTML stripping, called per service (not a global hook)
+- `reference-list-cache.ts` — (2026-12-03, P-1, DECISIONS #47) one shared, versioned copy of the four big tablet
+  lists (instances / identifiers / hierarchy tree / hierarchy filters). Version = `cache_versions` counters moved
+  by commit-time triggers on the tables in `CACHE_DOMAIN_TABLES`; a list served from it must read only those.
+  Restores call `bumpAllCacheVersions` + `clearReferenceListCache`. `REFERENCE_LIST_CACHE=off` disables it.
 - `config-discovery.ts` — Auto-discover config definitions at startup
 - `config-registry.ts` — Self-registering config module pattern
 - `jwt.ts` — JWT token management

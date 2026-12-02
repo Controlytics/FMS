@@ -54,6 +54,7 @@ import { getAuditChainKey } from '../../lib/hash-chain.js';
 import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { getModuleLogger } from '../../lib/logger.js';
+import { bumpAllCacheVersions, clearReferenceListCache } from '../../lib/reference-list-cache.js';
 
 const backupLog = getModuleLogger('backup');
 
@@ -939,6 +940,13 @@ export async function restoreDump(
       throw Object.assign(new Error(`${restoreFailureReason(restoreErr)}${rollbackNote}${earlierNote()}`), { code: 'RESTORE_FAILED' });
     }
 
+    // P-1 (2026-12-03): the archive brought its own cache_versions (or none, if it predates the
+    // migration) and pg_restore ran with triggers disabled. Move the counters on (a no-op without the
+    // table); the in-process copies are dropped in `finally` below, on every exit. The restore is complete
+    // either way: a failure to move them is logged, and the copies are rebuilt from the restored data.
+    await bumpAllCacheVersions().catch((err: unknown) =>
+      backupLog.error({ err }, 'Restored, but could not move the reference-list cache counters; the cache was cleared'));
+
     const timestamp = new Date().toISOString();
     await auditLog({
       userId: ctx.userId,
@@ -964,6 +972,10 @@ export async function restoreDump(
       backupVersion: 'pg_dump',
     };
   } finally {
+    // P-1 (2026-12-03): whatever happened - restored, rolled back from the safety dump, or stopped half way
+    // - the database was rewritten with triggers off, so no in-process copy of a reference list may be
+    // served from before this call.
+    clearReferenceListCache();
     if (keepParked) {
       // The restore failed (and the database was rolled back) or stopped while
       // parking: drop this run's park and any the archive brought, keep the earlier
@@ -1270,6 +1282,9 @@ export async function restore(
   // overrides. Force is itself audited in the BACKUP_RESTORED row below
   // (afterValue.forced=true).
   const auditRowsPreserved = await restoreFromBackup(backup, { force: opts.force });
+  // P-1 (2026-12-03): restoreFromBackup moved the cache counters inside its transaction; the in-process
+  // copies of the reference lists are dropped too, so no poll is answered from pre-restore data.
+  clearReferenceListCache();
 
   // Audit log the restore
   await auditLog({

@@ -28,6 +28,11 @@
 --                                    one PENDING ON/OFF request per AHU (2026-12-01).
 --   ahus_running_state_check         an AHU is ON or OFF, nothing else (2026-12-01);
 --                                    the AHU_RUNNING gate reads 'ON' literally.
+--   trg_cache_version_* (10)         the shared reference-list cache (2026-12-03, P-1,
+--                                    lib/reference-list-cache.ts) serves a cached list
+--                                    until its counter moves; a missing or immediate
+--                                    trigger = tablets shown stale filter state / a
+--                                    deadlock against the audit-chain lock.
 --
 -- Changing one of these objects ON PURPOSE (in a new migration) means changing
 -- its expected definition here in the same commit.
@@ -53,7 +58,27 @@ WITH expected(kind, name, def) AS (VALUES
   ('index', 'ahu_state_requests_one_pending_per_ahu',
    'CREATE UNIQUE INDEX ahu_state_requests_one_pending_per_ahu ON public.ahu_state_requests USING btree (ahu_id) WHERE ((status)::text = ''PENDING''::text)'),
   ('check', 'ahus_running_state_check',
-   'CHECK (((running_state)::text = ANY ((ARRAY[''ON''::character varying, ''OFF''::character varying])::text[])))')
+   'CHECK (((running_state)::text = ANY ((ARRAY[''ON''::character varying, ''OFF''::character varying])::text[])))'),
+  ('trigger', 'trg_cache_version_asset_instances',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_asset_instances AFTER INSERT OR DELETE OR UPDATE ON public.asset_instances DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''assets''::text)) EXECUTE FUNCTION cache_version_bump(''assets'')'),
+  ('trigger', 'trg_cache_version_asset_templates',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_asset_templates AFTER INSERT OR DELETE OR UPDATE ON public.asset_templates DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''assets''::text)) EXECUTE FUNCTION cache_version_bump(''assets'')'),
+  ('trigger', 'trg_cache_version_asset_identifiers',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_asset_identifiers AFTER INSERT OR DELETE OR UPDATE ON public.asset_identifiers DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''assets''::text)) EXECUTE FUNCTION cache_version_bump(''assets'')'),
+  ('trigger', 'trg_cache_version_filters',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_filters AFTER INSERT OR DELETE OR UPDATE ON public.filters DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''assets''::text)) EXECUTE FUNCTION cache_version_bump(''assets'')'),
+  ('trigger', 'trg_cache_version_blocks',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_blocks AFTER INSERT OR DELETE OR UPDATE ON public.blocks DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''assets''::text)) EXECUTE FUNCTION cache_version_bump(''assets'')'),
+  ('trigger', 'trg_cache_version_areas',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_areas AFTER INSERT OR DELETE OR UPDATE ON public.areas DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''assets''::text)) EXECUTE FUNCTION cache_version_bump(''assets'')'),
+  ('trigger', 'trg_cache_version_ahus',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_ahus AFTER INSERT OR DELETE OR UPDATE ON public.ahus DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''assets''::text)) EXECUTE FUNCTION cache_version_bump(''assets'')'),
+  ('trigger', 'trg_cache_version_filter_details',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_filter_details AFTER INSERT OR DELETE OR UPDATE ON public.filter_details DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''cycles''::text)) EXECUTE FUNCTION cache_version_bump(''cycles'')'),
+  ('trigger', 'trg_cache_version_filter_events',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_filter_events AFTER INSERT OR DELETE OR UPDATE ON public.filter_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''cycles''::text)) EXECUTE FUNCTION cache_version_bump(''cycles'')'),
+  ('trigger', 'trg_cache_version_cleaning_cycles',
+   'CREATE CONSTRAINT TRIGGER trg_cache_version_cleaning_cycles AFTER INSERT OR DELETE OR UPDATE ON public.cleaning_cycles DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''cycles''::text)) EXECUTE FUNCTION cache_version_bump(''cycles'')')
 ),
 actual AS (
   SELECT 'index' AS kind, c.relname::text AS name, pg_get_indexdef(i.indexrelid) AS def, 'O' AS enabled

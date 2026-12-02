@@ -7,6 +7,7 @@ import { identifierService, requireIdentifierReason } from '../services/identifi
 import { remarkSchemaProp } from '../../../lib/remarks.js';
 import { reasonFromRequest } from '../master-data-reason.js';
 import { assertAhuIdsNotRunning, ahuIdsForIdentifier, ahuIdsOfFilters } from '../ahu-gate-targets.js';
+import { sendReferenceList } from '../../../lib/reference-list-cache.js';
 
 export default async function identifierRoutes(app: FastifyInstance) {
 
@@ -44,9 +45,18 @@ export default async function identifierRoutes(app: FastifyInstance) {
         ...errorResponses,
       },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const { assetId, type } = req.query as { assetId?: string; type?: string };
-    return identifierService.list({ assetId, type });
+    if (assetId || type) return identifierService.list({ assetId, type });
+    // P-1 (perf audit 2026-12-03): the whole list (every tablet's tag -> filter map, polled every 30-60 s)
+    // is answered from one shared copy until a tag or an asset changes (lib/reference-list-cache.ts; it
+    // reads asset_identifiers + asset_instances, both on the 'assets' counter).
+    return sendReferenceList(reply, {
+      list: 'assets/identifiers',
+      key: '',
+      domains: ['assets'],
+      build: () => identifierService.list({}),
+    });
   });
 
   // 18b. GET /identifiers/track-record — RFID Track Record report (P4)

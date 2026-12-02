@@ -6,6 +6,38 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Performance P-1: the tablet reference lists are served from one shared, versioned copy
+
+Perf audit 2026-12-03 (`docs/production-readiness/2026-12-03-audit/README.md`), step 1 approved by the operator.
+In the failed 100-user run, `assets/instances`, `assets/identifiers`, `hierarchy/tree` and `hierarchy/filters`
+were ~2/3 of the bytes served: each rebuilt and re-serialised for every tablet on every 30–60 s poll, on the
+API's one Node thread. DECISIONS #47.
+
+- `lib/reference-list-cache.ts`: those four lists (instances without a search, identifiers without a filter,
+  filters without `ahuId`, the tree) are built ONCE per data version and the same bytes go to every caller. The
+  body comes from the route's own response serializer, so it is byte-identical to the uncached answer (the
+  tablet's offline cache stores it). Concurrent callers of one version share one build; bounded (24 entries /
+  96 MB); `REFERENCE_LIST_CACHE=off` disables it; a missing / unreadable counter = served uncached.
+- Data version = two counters in the new `cache_versions` table (`assets`, `cycles`; model `CacheVersion`, 64 → 65
+  models), moved by commit-time constraint triggers on the 10 tables the lists read — once per transaction, at
+  COMMIT, never on rollback — so a change is visible on the very next poll. Deferred on purpose: an immediate
+  trigger would take the counter lock before the audit-chain lock and deadlock against an audit-first path.
+  Migration `20261203090000_reference_list_cache_versions` (purely additive) deployed on digilog_db,
+  digilog_test_db, digilog_perf, digilog_day1_perf; drift guard PASS (290 objects; the 10 triggers added to
+  `scripts/verify-migrations.required.sql`).
+- Restores disable triggers, so they move the counters themselves (JSON/BAK/SQL: inside the restore transaction,
+  last; pg_dump: after the load) and clear the in-process copy (pg_dump: on every exit). `cache_versions` is not in
+  JSON/SQL backups (derived state; older backups stay complete).
+- MEASURED on the one-year copy (operator account, in-process, cache off = before): instances 848 → 15 ms,
+  identifiers 158 → 10 ms, tree 483 → 15 ms, filters 390 → 14 ms; 20 simultaneous instances polls 6.8 s wall /
+  19.5 s CPU → 0.3 s / 0.5 s. During a burst of scans the `cycles` counter moves on every scan, so those lists
+  rebuild about once per scan (the saving is between scans). The 100-user rerun is still to be done on a quiet PC.
+- Tests: `lib/__tests__/reference-list-cache.test.ts` (8), `__tests__/reference-list-cache-triggers.test.ts` (5:
+  catalog = `CACHE_DOMAIN_TABLES`, one bump per transaction, none on rollback, no deadlock in the opposite lock
+  order, restore bump), `e2e/reference-list-cache.e2e.test.ts` (7: byte-identical, writes visible at once on all
+  four, rollback); restore step recorders updated. Not done here: `prisma generate` (the running dev API holds
+  the engine file and stopping it was not allowed in this session); the code reads the counters with raw SQL.
+
 ### 2026-12-02 (late) - Admin "Lock"; Unlock is the only way out of a lock
 
 Operator 2026-12-02: "once a user account is locked, admin should unlock, not enable; and add a Lock option".

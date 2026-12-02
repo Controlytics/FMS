@@ -2149,3 +2149,14 @@ model CleaningStageApproval {
   @@index([requestedAt])
   @@map("cleaning_stage_approvals")
 }
+
+/// Change counters for the shared reference-list cache (P-1, perf audit 2026-12-03; lib/reference-list-cache.ts).
+/// One row per domain ('assets', 'cycles'). Moved ONLY by the commit-time triggers of migration
+/// 20261203090000_reference_list_cache_versions (once per writing transaction) and by the restore paths
+/// (bumpAllCacheVersions). Never written by application code otherwise; not backed up (derived state).
+model CacheVersion {
+  domain  String @id
+  version BigInt @default(0)
+
+  @@map("cache_versions")
+}

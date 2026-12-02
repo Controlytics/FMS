@@ -22,6 +22,7 @@ import { filterService } from '../assets/services/filter.service.js';
 import { buildContext } from '../../lib/build-context.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { remarkSchemaProp } from '../../lib/remarks.js';
+import { sendReferenceList, canonicalCacheKey } from '../../lib/reference-list-cache.js';
 import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchema } from '../assets/master-data-reason.js';
 import { filterEditBodyProperties } from '../assets/filter-edit-fields.js';
 import { assertAhuIdsNotRunning, ahuIdsOfFilters } from '../assets/ahu-gate-targets.js';
@@ -307,9 +308,18 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       },
       response: { 200: paginatedEnvelope(filterSchema), ...errorResponses },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const q = req.query as { page?: number; limit?: number; ahuId?: string };
-    return hierarchyService.listFilters(q);
+    if (q.ahuId) return hierarchyService.listFilters(q);
+    // P-1 (perf audit 2026-12-03): the whole list (polled every 30 s) from one shared copy per page until
+    // the data behind it changes (lib/reference-list-cache.ts). Reads filters + asset_instances ('assets')
+    // and filter_details / filter_events / cleaning_cycles ('cycles').
+    return sendReferenceList(reply, {
+      list: 'hierarchy/filters',
+      key: canonicalCacheKey({ page: q.page, limit: q.limit }),
+      domains: ['assets', 'cycles'],
+      build: () => hierarchyService.listFilters(q),
+    });
   });
 
   app.get('/filters/:id', {
@@ -466,7 +476,15 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
         ...errorResponses,
       },
     },
-  }, async () => {
-    return hierarchyService.getTree();
+  }, async (_req, reply) => {
+    // P-1 (perf audit 2026-12-03): one shared copy until the data behind it changes
+    // (lib/reference-list-cache.ts). Reads blocks / areas / ahus / filters ('assets') and
+    // filter_details / filter_events / cleaning_cycles ('cycles').
+    return sendReferenceList(reply, {
+      list: 'hierarchy/tree',
+      key: '',
+      domains: ['assets', 'cycles'],
+      build: () => hierarchyService.getTree(),
+    });
   });
 }
