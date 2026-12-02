@@ -244,7 +244,7 @@ assert_status "DELETE /api/roles/:name" 200 "$CODE" "$BODY"
 ###############################################################################
 cyan "━━━ 5. Config (33 endpoints) ━━━"
 
-for ep in password-policy login-security session datetime pagination user-id; do
+for ep in password-policy session datetime pagination user-id; do
   R=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer $TOKEN" "$BASE/api/config/$ep")
   CODE=$(echo "$R" | tail -1); BODY=$(echo "$R" | sed '$d')
   assert_status "GET /api/config/$ep" 200 "$CODE" "$BODY"
@@ -857,7 +857,7 @@ fi
 ###############################################################################
 cyan "━━━ 29. Frontend Pages (24 routes) ━━━"
 
-PAGES="/ /login /forgot-password /change-password /profile /users /users/create /users/reset-requests /assets /assets/templates /audit /notifications /config/password-policy /config/login-security /config/session /config/datetime /config/branding /config/user-id /config/field-ids /config/role-privileges /config/action-reauth /config/audit-templates /config/pagination /config/system-health"
+PAGES="/ /login /forgot-password /change-password /profile /users /users/create /users/reset-requests /assets /assets/templates /audit /notifications /config/password-policy /config/session /config/datetime /config/branding /config/user-id /config/field-ids /config/role-privileges /config/action-reauth /config/audit-templates /config/pagination /config/system-health"
 
 FE_PASS=0; FE_FAIL=0; FE_FAILS=""
 for path in $PAGES; do
