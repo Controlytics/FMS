@@ -24,6 +24,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp, internalErrors } from '../../../e2e/test-helper.js';
 import { addReauth, removeReauth, type ReauthGrant } from '../../../e2e/support/owned-fixtures.js';
 import { prisma } from '../../../lib/prisma.js';
+import { toDateColumnDay } from '../../../lib/date-range-guard.js';
 import ahuStateRoutes from '../routes.js';
 import filterOperationsRoutes from '../../filter-operations/routes.js';
 import { FoFixture } from '../../filter-operations/__tests__/support/fo-fixtures.js';
@@ -320,7 +321,10 @@ describe('reads', () => {
 
     const pending = await get(`/api/ahu-state/requests?status=PENDING&ahuId=${a.id}`, reqH);
     expect(pending.json()).toMatchObject({ total: 1, items: [{ id, ahuName: a.name, status: 'PENDING', currentState: 'OFF' }] });
-    const today = new Date().toISOString().slice(0, 10);
+    // The server's LOCAL calendar day (a bare yyyy-mm-dd is the local day, lib/date-range-guard.ts). The UTC date
+    // (toISOString) is the previous day between local midnight and 05:30 in India, and the range then missed the
+    // request made a moment ago (failed in a run just after midnight, 2026-12-03).
+    const today = toDateColumnDay(new Date()).toISOString().slice(0, 10);
     expect((await get(`/api/ahu-state/requests?ahuId=${a.id}&from=${today}&to=${today}`, reqH)).json().total).toBe(1);
     expectCode(await get(`/api/ahu-state/requests?from=nonsense`, reqH), 400, 'INVALID_DATE');
     expect((await get('/api/ahu-state/requests', noneH)).statusCode).toBe(403);

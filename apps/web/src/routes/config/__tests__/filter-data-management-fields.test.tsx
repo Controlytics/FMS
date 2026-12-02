@@ -342,7 +342,9 @@ describe('PM / notification / admin / block-change / audit dialogs — field wir
     // A server search answer with a row that has no action/target renders.
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'ghost' } });
     await waitFor(() => expect(screen.queryByText('USER_CREATED')).toBeNull());
-    const ghost = screen.getByText('ghost').closest('tr') as HTMLElement;
+    // The old row disappears as soon as the searched read STARTS (a loading state since 2026-12-02, F-07), not
+    // when its answer arrives — so wait for the answer's row itself (a load-timing flake in the full suite).
+    const ghost = (await screen.findByText('ghost')).closest('tr') as HTMLElement;
     expect(within(ghost).getByText('Success')).toBeInTheDocument();
     await click(within(ghost).getByRole('button', { name: 'Edit' }));
     expect(field(modal('Edit audit record'), 'Action').value).toBe('');

@@ -16,16 +16,20 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
+import { toDateColumnDay } from '../lib/date-range-guard.js';
 import pmScheduleRoutes from '../modules/pm-schedules/routes.js';
 import { getPendingEarlierPmTasks, applyPmSkips, getPendingPmTasksMap } from '../modules/pm-schedules/pm-pending-tasks.js';
 import { loadCountedFilters as loadPmCountedFilters } from '../modules/pm-schedules/pm-shared.js';
 import { loadCountedFilters as loadAhuGateFilters } from '../modules/filter-operations/ahu-completion-gate.js';
 import {
-  PmFixture, installConfigOverrides, defaultPmConfig, utcDay, iso, DAY, type ConfigOverrides,
+  PmFixture, installConfigOverrides, defaultPmConfig, iso, DAY, type ConfigOverrides,
 } from '../modules/pm-schedules/__tests__/pm-fixtures.js';
 
 const fx = new PmFixture('PMD');
-const T = utcDay(0);
+// The server's LOCAL calendar day as a DATE-column value — the "today" the product counts overdue days from
+// (pm-deviations.ts dayDiff → toDateColumnDay). utcDay(0) is the day before between local midnight and 05:30 in
+// India, so every overdue-day expectation was off by one in a run just after midnight (2026-12-03).
+const T = toDateColumnDay(new Date());
 const at = (days: number, hours = 0) => new Date(T.getTime() + days * DAY + hours * 3_600_000);
 const YEAR = T.getUTCFullYear();
 
