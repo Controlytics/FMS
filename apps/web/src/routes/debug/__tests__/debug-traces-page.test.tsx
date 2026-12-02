@@ -104,6 +104,22 @@ describe('Debug traces — list rendering', () => {
     expect(api.unmatched).toEqual([]);
   });
 
+  // 2026-12-02 (F-14): the API counts to 10,000 and says totalCapped beyond it;
+  // the page must say "10,000+", never present the cap as the exact count.
+  it('shows a capped total as "10,000+" on the stat card and the pager, with one page ahead', async () => {
+    const api = mockApi(routes({
+      list: list([TRACE()], { total: 10_000, totalCapped: true, totalPages: 2 }),
+      extra: [{ path: '/api/config/pagination/current', body: { limit: 20, count: 3, options: [20, 50, 100] } }],
+    }));
+    renderPage(<DebugTracesPage />, { user: SA, api });
+
+    expect(await screen.findByText('(10,000+ total traces)')).toBeInTheDocument();
+    expect(screen.getByText('10,000+')).toBeInTheDocument();
+    expect(screen.getByText('2+')).toBeInTheDocument();
+    expect(screen.queryByText('(10,000 total traces)')).toBeNull();
+    expect(api.unmatched).toEqual([]);
+  });
+
   it('shows the loading row first, then the honest empty state', async () => {
     const api = mockApi(routes());
     renderPage(<DebugTracesPage />, { user: SA, api });

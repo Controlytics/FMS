@@ -251,6 +251,16 @@ describe('cache store', () => {
 });
 
 describe('evictLruCache', () => {
+  // The cap applies to the EVICTABLE rows only (2026-12-02). It used to apply
+  // to every row while only evictable rows could go, so with more than ~1,000
+  // filters (one exempt filter-state row each) every evictable row was deleted
+  // after every queue drain — the AHU running map and missed-PM map included.
+  const EXEMPT_KEYS = [
+    'filter-state-1', 'identifier-map', 'cleaning-profile-assignment', 'active-profile-b1', 'tablet-access-u1',
+    'ahu-running-map', 'pm-pending-tasks-map', 'blocked-filter-ids', 'block-change-mode',
+  ];
+  const old = (key: string) => ({ key, cachedAt: new Date(0).toISOString(), lastAccessedAt: new Date(0).toISOString() });
+
   it('does nothing at or under the cap', async () => {
     await openApp();
     idb.seed('cache', Array.from({ length: CACHE_LRU_CAP }, (_, i) => ({ key: `k${i}`, cachedAt: new Date(i).toISOString() })));
@@ -258,23 +268,58 @@ describe('evictLruCache', () => {
     expect(idb.rows('cache')).toHaveLength(CACHE_LRU_CAP);
   });
 
-  it('over the cap evicts the least-recently-used non-exempt entries, never the operational ones', async () => {
+  it('a plant-sized cache (3,000 filter-state rows + ~30 other keys) loses nothing on a drain', async () => {
     await openApp();
-    const exempt = ['filter-state-1', 'identifier-map', 'cleaning-profile-assignment', 'active-profile-b1', 'tablet-access-u1']
-      .map((key) => ({ key, cachedAt: new Date(0).toISOString(), lastAccessedAt: new Date(0).toISOString() }));
-    const filler = Array.from({ length: CACHE_LRU_CAP }, (_, i) => ({
+    const states = Array.from({ length: 3_000 }, (_, i) => old(`filter-state-f${i}`));
+    const others = ['templates', 'cleaning-reasons', 'equipment-groups', 'checklist-profiles', 'cleaning-profiles', 'due-tasks',
+      ...EXEMPT_KEYS.filter((k) => !k.startsWith('filter-state-')),
+      ...Array.from({ length: 16 }, (_, i) => `cleaning-profile-p${i}`)].map(old);
+    expect(others.length).toBeGreaterThanOrEqual(30);
+    idb.seed('cache', [...states, ...others]);
+    expect(await evictLruCache()).toEqual({ evicted: 0, total: 3_000 + others.length });
+    const keys = new Set(idb.rows('cache').map((r) => r.key));
+    for (const o of others) expect(keys.has(o.key)).toBe(true);
+    expect(keys.size).toBe(3_000 + others.length);
+  });
+
+  it('over the cap evicts only the least-recently-used EVICTABLE rows beyond it; exempt rows never go nor count', async () => {
+    await openApp();
+    const exempt = [...EXEMPT_KEYS, ...Array.from({ length: 2_000 }, (_, i) => `filter-state-x${i}`)].map(old);
+    const filler = Array.from({ length: CACHE_LRU_CAP + 5 }, (_, i) => ({
       key: `k${String(i).padStart(4, '0')}`,
       cachedAt: new Date(1_000 + i).toISOString(),
       // The first two were read recently, so they are no longer the oldest.
       lastAccessedAt: i < 2 ? new Date(9_000_000).toISOString() : undefined,
     }));
     idb.seed('cache', [...exempt, ...filler]);
-    expect(await evictLruCache()).toEqual({ evicted: 5, total: CACHE_LRU_CAP + 5 });
+    expect(await evictLruCache()).toEqual({ evicted: 5, total: exempt.length + CACHE_LRU_CAP + 5 });
     const keys = new Set(idb.rows('cache').map((r) => r.key));
     for (const e of exempt) expect(keys.has(e.key)).toBe(true);
     for (const gone of ['k0002', 'k0003', 'k0004', 'k0005', 'k0006']) expect(keys.has(gone)).toBe(false);
     expect(keys.has('k0000')).toBe(true);
     expect(keys.has('k0007')).toBe(true);
+    expect(idb.rows('cache').filter((r) => !store.isLruExemptKey(r.key as string))).toHaveLength(CACHE_LRU_CAP);
+  });
+
+  it.each([
+    ['no cache rows at all', [], []],
+    ['only non-state keys', ['templates', 'ahu-running-map', 'dryer-temp-f1'], []],
+    ['state rows, any age', ['filter-state-f1', 'filter-state-f2'], ['f1', 'f2']],
+    ['mixed, ids kept verbatim (case, dashes)', ['filter-state-AbC-1', 'templates', 'filter-state-x'], ['AbC-1', 'x']],
+    ['a bare prefix is not an id', ['filter-state-', 'filter-state-f9'], ['f9']],
+  ])('getCachedFilterStateIds (F-04, 2026-12-02): %s', async (_label, keys, expected) => {
+    await openApp();
+    // Rows long past the time limit still count: a row of any age works offline.
+    idb.seed('cache', (keys as string[]).map((key) => ({ key, data: {}, cachedAt: new Date(0).toISOString(), expiresAt: new Date(1).toISOString() })));
+    expect([...await store.getCachedFilterStateIds()].sort()).toEqual([...(expected as string[])].sort());
+  });
+
+  it('isLruExemptKey: the offline rows and gate caches, never a plain data cache', () => {
+    for (const k of EXEMPT_KEYS) expect(store.isLruExemptKey(k)).toBe(true);
+    for (const k of ['templates', 'cleaning-reasons', 'equipment-groups', 'checklist-profiles', 'cleaning-profiles',
+      'cleaning-profile-p1', 'due-tasks', 'active-profiles', 'my-reauth-actions', 'dryer-temp-f1', 'ahu-running-map-x']) {
+      expect(store.isLruExemptKey(k)).toBe(false);
+    }
   });
 });
 
@@ -588,6 +633,34 @@ describe('tombstones', () => {
     expect(rows.ghost).toBeUndefined();
   });
 
+  // 2026-12-02: a failure that is not the item's fault (5xx / 429 / lost link /
+  // refused replay grant) keeps its error text but spends no retry.
+  it('countAsRetry: false keeps the error for the badge and spends no retry (operations and tombstones)', async () => {
+    await openApp();
+    idb.seed('operations', [op('o', { retryCount: 2 })]);
+    idb.seed('tombstones', [{ id: 't', status: 'syncing', retryCount: 3 }]);
+    await updateOperationStatus('o', 'pending', 'The server is busy.', { countAsRetry: false });
+    await updateTombstoneStatus('t', 'pending', 'Failed to fetch', { countAsRetry: false });
+    expect(idb.rows('operations')[0]).toMatchObject({ status: 'pending', error: 'The server is busy.', retryCount: 2 });
+    expect(idb.rows('tombstones')[0]).toEqual({ id: 't', status: 'pending', error: 'Failed to fetch', retryCount: 3 });
+    // The default still counts.
+    await updateOperationStatus('o', 'pending', 'Validation failed');
+    expect(idb.rows('operations')[0]).toMatchObject({ error: 'Validation failed', retryCount: 3 });
+  });
+
+  it.each([
+    ['failed', 'x', undefined, true],
+    ['pending', 'x', undefined, true],
+    ['pending', undefined, undefined, false],
+    ['synced', undefined, undefined, false],
+    ['syncing', undefined, undefined, false],
+    ['pending', 'x', { countAsRetry: false }, false],
+    ['failed', 'x', { countAsRetry: false }, false],
+    ['pending', 'x', { countAsRetry: true }, true],
+  ] as const)('spendsRetry(%s, %s, %j) → %s', (status, error, opts, expected) => {
+    expect(store.spendsRetry(status, error, opts as any)).toBe(expected);
+  });
+
   it('clearSyncedTombstones deletes only synced tombstones', async () => {
     await openApp();
     idb.seed('tombstones', [{ id: 'a', status: 'synced' }, { id: 'b', status: 'pending' }]);
@@ -652,6 +725,7 @@ describe('IndexedDB failures reach the caller', () => {
   const cases: Array<[string, string, string, () => Promise<unknown>]> = [
     ['clearFilterStateCaches', 'cache', 'getAll', () => clearFilterStateCaches()],
     ['deleteFilterStatesExcept', 'cache', 'getAllKeys', () => deleteFilterStatesExcept(new Set())],
+    ['getCachedFilterStateIds', 'cache', 'getAllKeys', () => store.getCachedFilterStateIds()],
     ['cacheData', 'cache', 'put', () => cacheData('k', 1)],
     ['getCachedData', 'cache', 'get', () => getCachedData('k')],
     ['evictLruCache', 'cache', 'getAll', () => evictLruCache()],

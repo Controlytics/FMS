@@ -89,12 +89,21 @@ describe('Filters page — block grid', () => {
     expect(screen.getByRole('heading', { name: 'Create Block' })).toBeInTheDocument();
   });
 
-  it('a failed tree load is surfaced as a Load Error toast', async () => {
+  // F-07 (2026-12-02): a failed tree read used to render "No blocks found" (and
+  // offer Create Block) under the toast - a site with blocks told it had none.
+  it('a failed tree load shows the error with Retry, never "No blocks found"; Retry re-reads', async () => {
     allowConsoleError(/\[SWR Error\]/);
     const api = setupApi({ extra: [{ path: '/api/hierarchy/tree', status: 500, body: { error: 'INTERNAL', message: 'Tree query failed' } }] });
     renderFilters(SA, api);
-    expect(await screen.findByText('Tree query failed')).toBeInTheDocument();
-    expect(screen.getByText('No blocks found')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the filter hierarchy');
+    expect(alert).toHaveTextContent('Tree query failed');
+    expect(screen.queryByText('No blocks found')).toBeNull();
+    const failing = api.routes.find((r) => r.path === '/api/hierarchy/tree' && r.status === 500)!;
+    api.routes.splice(api.routes.indexOf(failing), 1);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Block Alpha')).toBeInTheDocument();
+    expect(screen.queryByText('Could not load the filter hierarchy')).toBeNull();
   });
 });
 

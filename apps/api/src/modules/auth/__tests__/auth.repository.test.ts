@@ -104,14 +104,10 @@ describe('auth.repository', () => {
     });
   });
 
-  describe('getLoginSecurityConfig', () => {
-    it('returns login security config', async () => {
-      mockPrisma.systemConfig.findUnique.mockResolvedValue({
-        configValue: { maxLoginAttempts: 5, lockoutDuration: 15 },
-      });
-      const result = await authRepository.getLoginSecurityConfig();
-      expect(result.maxLoginAttempts).toBe(5);
-    });
+  // getLoginSecurityConfig removed 2026-12-02: a lock lasts until an admin
+  // unlocks the account, so nothing reads the `login-security` row any more.
+  it('no longer offers a login-security reader', () => {
+    expect('getLoginSecurityConfig' in authRepository).toBe(false);
   });
 
   describe('getSessionConfig', () => {

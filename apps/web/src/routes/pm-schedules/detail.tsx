@@ -10,11 +10,16 @@ import { RejectionDetails } from './index';
 import { PageHeader } from '@/components/ui/page-header';
 import { DecisionRemarksDialog } from '@/components/decision-remarks-dialog';
 import { pmWindowPhase } from '@/lib/pm-window';
+import { formatDateColumn } from '@/lib/date-column';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export function PmScheduleDetailPage() {
-  const { formatDateTime, formatDate } = useDatetimeFormat();
+  const { formatDateTime, config: datetimeConfig } = useDatetimeFormat();
+  // planned / window are DATE columns: their own calendar day in every zone
+  // (2026-12-02; formatDate read them as instants, a day early west of UTC).
+  const dateFormat = datetimeConfig.dateFormat;
+  const formatDay = (value: string | null | undefined) => formatDateColumn(value, dateFormat);
   const { entityId } = useParams<{ entityId: string }>();
   // Start PM follows the server's gate (POST /api/pm-executions requires
   // PM_EXECUTE; the pm.execute tree node gates on exactly that, SUPER_ADMIN
@@ -49,14 +54,14 @@ export function PmScheduleDetailPage() {
       const cur = rows[i];
       // Same comparison as the server: next.windowStart <= prev.windowEnd.
       if (new Date(cur.windowStart).getTime() <= new Date(prev.windowEnd).getTime()) {
-        notes.set(cur.id, formatDate(prev.plannedDate));
+        notes.set(cur.id, formatDateColumn(prev.plannedDate, dateFormat));
       }
     }
     return {
       overlapNotes: notes,
       monthIsAmbiguous: new Set([...monthCounts.entries()].filter(([, n]) => n > 1).map(([m]) => m)),
     };
-  }, [schedule, formatDate]);
+  }, [schedule, dateFormat]);
 
   const [error, setError] = useState<string | null>(null);
   const reauth = useReauth();
@@ -185,8 +190,8 @@ export function PmScheduleDetailPage() {
                     </div>
                   )}
                   <div className="text-sm text-slate-500 space-y-1">
-                    <div>Planned: <span className="text-slate-600">{formatDate(entry.plannedDate)}</span></div>
-                    <div>Window: <span className="text-slate-600">{formatDate(entry.windowStart)} - {formatDate(entry.windowEnd)}</span></div>
+                    <div>Planned: <span className="text-slate-600">{formatDay(entry.plannedDate)}</span></div>
+                    <div>Window: <span className="text-slate-600">{formatDay(entry.windowStart)} - {formatDay(entry.windowEnd)}</span></div>
                     <div>Tolerance: <span className="text-slate-600">{entry.toleranceDays} days</span></div>
                   </div>
                   {/* OQ-10: a rejected visit says who rejected it, when, at which step and why. */}
@@ -204,7 +209,7 @@ export function PmScheduleDetailPage() {
                     </div>
                   )}
                   {canStartPm && !exec && (isDue || isOverdue) && (
-                    <button onClick={() => setStartFor({ id: entry.id, label: formatDate(entry.plannedDate) })} disabled={starting === entry.id}
+                    <button onClick={() => setStartFor({ id: entry.id, label: formatDay(entry.plannedDate) })} disabled={starting === entry.id}
                       className="mt-3 w-full py-2 bg-cyan-600 text-white rounded-lg text-sm hover:bg-cyan-500 disabled:opacity-50">
                       {starting === entry.id ? 'Starting...' : 'Start PM'}
                     </button>

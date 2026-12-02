@@ -58,7 +58,9 @@ export const passwordPolicySchema = z.object({
   cannotBeUserId: z.boolean().default(true),
   cannotContainUserId: z.boolean().default(true),
 
-  // Login Security Settings (moved from loginSecuritySchema)
+  // Login security: the failed-attempt threshold. A lock it triggers lasts
+  // until an administrator unlocks the account (2026-12-02); there is no
+  // lockout type or duration to configure.
   maxFailedAttempts: z.number().min(3).max(10).default(5),
 
   // Password Expiry
@@ -73,12 +75,12 @@ export const passwordPolicySchema = z.object({
   warningMinutes: z.number().min(1).max(5).default(2),
 });
 
-// Keep these schemas for backward compatibility with existing data
-export const loginSecuritySchema = z.object({
-  lockoutType: z.enum(['TEMPORARY', 'PERMANENT']).default('TEMPORARY'),
-  lockoutDurationMinutes: z.number().min(15).max(1440).default(30),
-});
+// loginSecuritySchema (lockoutType TEMPORARY|PERMANENT + lockoutDurationMinutes)
+// removed 2026-12-02, operator decision: a locked account ALWAYS stays locked
+// until an administrator unlocks it, so neither setting may exist. A stored
+// `login-security` system_config row is no longer read by anything.
 
+// Kept for backward compatibility with existing data
 export const sessionConfigSchema = z.object({
   sessionDurationHours: z.number().min(1).max(24).default(8),
   autoLogoutEnabled: z.boolean().default(true),
@@ -199,7 +201,6 @@ export const offlineCacheConfigSchema = z.object({
 
 export type BrandingConfig = z.infer<typeof brandingConfigSchema>;
 export type PasswordPolicyConfig = z.infer<typeof passwordPolicySchema>;
-export type LoginSecurityConfig = z.infer<typeof loginSecuritySchema>;
 export type SessionConfig = z.infer<typeof sessionConfigSchema>;
 export type DatetimeConfig = z.infer<typeof datetimeConfigSchema>;
 export type UserIdConfig = z.infer<typeof userIdConfigSchema>;

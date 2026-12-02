@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   brandingConfigSchema,
   passwordPolicySchema,
-  loginSecuritySchema,
   sessionConfigSchema,
   datetimeConfigSchema,
   userIdConfigSchema,
@@ -102,18 +101,16 @@ describe('passwordPolicySchema', () => {
   });
 });
 
-describe('loginSecuritySchema', () => {
-  it('applies defaults', () => {
-    const result = loginSecuritySchema.safeParse({});
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.lockoutType).toBe('TEMPORARY');
-      expect(result.data.lockoutDurationMinutes).toBe(30);
-    }
-  });
-
-  it('rejects invalid lockoutType', () => {
-    expect(loginSecuritySchema.safeParse({ lockoutType: 'NONE' }).success).toBe(false);
+// 2026-12-02: loginSecuritySchema is gone — a lock lasts until an administrator
+// unlocks the account, so there is no lockout type or duration to validate.
+describe('login-security setting (removed 2026-12-02)', () => {
+  it('is no longer exported, and the lock threshold still lives on the password policy', async () => {
+    const config = await import('./config.js');
+    expect('loginSecuritySchema' in config).toBe(false);
+    const parsed = passwordPolicySchema.safeParse({});
+    expect(parsed.success && parsed.data.maxFailedAttempts).toBe(5);
+    expect(passwordPolicySchema.safeParse({ maxFailedAttempts: 2 }).success).toBe(false);
+    expect(passwordPolicySchema.safeParse({ maxFailedAttempts: 11 }).success).toBe(false);
   });
 });
 

@@ -1,8 +1,11 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react';
+import { SWRConfig } from 'swr';
 import { AhuRunningDialog, closeAhuRunningDialog } from '../ahu-running-dialog';
 import { announceAhuRunning, AHU_RUNNING_MESSAGE, isAhuRunningError, ahuRunningError } from '@/lib/ahu-running-events';
 import { announceSessionEnded } from '@/lib/session-events';
+import { cacheData } from '@/lib/offline-store';
+import { installFakeIndexedDB, openAppDb } from '@/routes/filter-management/hooks/__tests__/fake-indexeddb';
 
 /**
  * The "AHU is ON" popup (2026-12-01). One instance per shell (AppLayout, tablet
@@ -80,6 +83,56 @@ describe('AhuRunningDialog', () => {
     render(<AhuRunningDialog />);
     act(() => announceAhuRunning({ ahus: [] }));
     expect(screen.getByRole('button', { name: 'OK' }).className).toContain('min-h-[44px]');
+  });
+});
+
+// 2026-12-02 (operator: "before going offline check the AHUs status"): an
+// OFFLINE refusal says when this device saved the AHU states it judged by, in
+// the configured date/time format; an online refusal never does.
+describe('AhuRunningDialog — offline refusal names when the AHU status was saved', () => {
+  const FORMAT = { dateFormat: 'YYYY-MM-DD', timeFormat: '24-hour', timezone: 'UTC' };
+  const renderDialog = () => render(
+    <SWRConfig value={{ provider: () => new Map(), fallback: { '/api/config/datetime/current': FORMAT } }}>
+      <AhuRunningDialog />
+    </SWRConfig>,
+  );
+  beforeEach(async () => { installFakeIndexedDB(); await openAppDb(); });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('offline, with a saved map: the date and time it was saved, in the configured format', async () => {
+    await cacheData('ahu-running-map', { map: { a1: 'ON' }, savedAt: '2026-12-02T10:29:00.000Z' });
+    renderDialog();
+    act(() => announceAhuRunning({ ahus: [{ id: 'a1', name: 'AHU-0A' }], offline: true }));
+    const note = await screen.findByText(/saved on 2026-12-02 10:29\./);
+    expect(note).toHaveTextContent('Offline: checked against the AHU status this device saved on 2026-12-02 10:29. Nothing was queued on this device.');
+    expect(names()).toEqual(['AHU-0A']);
+  });
+
+  it('offline, with a map from the 2026-12-01 build (no saved time): the general sentence', async () => {
+    await cacheData('ahu-running-map', { a1: 'ON' });
+    renderDialog();
+    act(() => announceAhuRunning({ ahus: [{ id: 'a1', name: 'AHU-0A' }], offline: true }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.getByTestId('ahu-running-offline-note')).toHaveTextContent('Checked against the AHU states this device last received. Nothing was queued on this device.');
+  });
+
+  it('online: no saved-time line at all, even with a saved map', async () => {
+    await cacheData('ahu-running-map', { map: { a1: 'ON' }, savedAt: '2026-12-02T10:29:00.000Z' });
+    renderDialog();
+    act(() => announceAhuRunning({ ahus: [{ id: 'a1', name: 'AHU-0A' }] }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.queryByTestId('ahu-running-offline-note')).toBeNull();
+    expect(screen.queryByText(/saved on/)).toBeNull();
+  });
+
+  it('closing clears it: the next ONLINE refusal shows no saved time', async () => {
+    await cacheData('ahu-running-map', { map: { a1: 'ON' }, savedAt: '2026-12-02T10:29:00.000Z' });
+    renderDialog();
+    act(() => announceAhuRunning({ ahus: [{ id: 'a1', name: 'AHU-0A' }], offline: true }));
+    await screen.findByText(/saved on 2026-12-02 10:29\./);
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    act(() => announceAhuRunning({ ahus: [{ id: 'a1', name: 'AHU-0A' }] }));
+    expect(screen.queryByText(/saved on/)).toBeNull();
   });
 });
 

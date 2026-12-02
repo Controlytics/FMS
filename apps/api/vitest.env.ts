@@ -27,6 +27,11 @@ if (url && !url.includes('digilog_test_db')) {
   process.env.DATABASE_URL = url.replace('digilog_db', 'digilog_test_db');
 }
 
+// The API's database time limits (lib/database-url.ts, 2026-12-02) are for the
+// live server, not the suite: large fixtures (32,800 cycles) and a busy PC must
+// not turn into 503s. Tests of the limits themselves set the variable per case.
+process.env.DB_QUERY_TIMEOUTS ??= 'off';
+
 // Ensure JWT secrets exist for tests that import lib/jwt.ts before the prisma
 // client (some service tests construct tokens during fixture setup).
 process.env.JWT_SECRET ??= 'TEST_JWT_SECRET_AT_LEAST_32_CHARACTERS_LONG_FOR_HS256_SUITE';

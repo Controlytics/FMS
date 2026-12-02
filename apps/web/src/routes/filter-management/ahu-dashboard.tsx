@@ -2,6 +2,7 @@ import { useParams } from 'react-router-dom';
 import useSWR from 'swr';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { FILTER_STATE_COLORS } from '../../lib/filter-constants';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 function FilterSetCard({ label, filters, status }: { label: string; filters: any[]; status: string }) {
   return (
@@ -50,9 +51,13 @@ export function AhuDashboardPage() {
   // May 16 H19 tuning (2026-05-20): was 10s. With 1000-child AHU pages, this
   // pulled the same large payload 6×/min/operator. 30s halves API load and
   // still feels live for cleanroom workflows that take minutes per stage.
-  const { data: childrenData } = useSWR(id ? `/api/hierarchy/filters?ahuId=${id}` : null, { refreshInterval: 30000 });
+  const { data: childrenData, error: childrenError, mutate: reloadChildren } = useSWR(id ? `/api/hierarchy/filters?ahuId=${id}` : null, { refreshInterval: 30000 });
+  // A failed read is an error with Retry, never "0 filter(s)" / an empty SPARE
+  // set (2026-12-02, F-07). Same for the activity list below.
+  const childrenFailed = loadFailure(childrenError, childrenData);
   const truncated = (childrenData?.total ?? 0) > ((childrenData?.data ?? []).length ?? 0);
-  const { data: events } = useSWR(id ? `/api/filters/events?ahuId=${id}&limit=10` : null) // M89: events are per FILTER; ahuId resolves server-side;
+  const { data: events, error: eventsError, mutate: reloadEvents } = useSWR(id ? `/api/filters/events?ahuId=${id}&limit=10` : null); // M89: events are per FILTER; ahuId resolves server-side
+  const eventsFailed = loadFailure(eventsError, events);
 
 
   const allChildren = ((childrenData?.data ?? []) as any[]).filter((f: any) => f.isActive !== false && f.status !== 'Retired');
@@ -74,7 +79,7 @@ export function AhuDashboardPage() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-4">
           <h1 className="text-2xl font-bold text-slate-800">{asset?.name ?? 'AHU Dashboard'}</h1>
-          <span className="px-2 py-1 text-xs bg-slate-100 text-slate-500 rounded">{allChildren.length} filter(s)</span>
+          {!childrenFailed && <span className="px-2 py-1 text-xs bg-slate-100 text-slate-500 rounded">{allChildren.length} filter(s)</span>}
           {truncated && (
             <span className="px-2 py-1 text-xs bg-amber-50 text-amber-700 border border-amber-200 rounded">
               Showing first {allChildren.length} of {childrenData.total} — contact admin
@@ -83,7 +88,14 @@ export function AhuDashboardPage() {
         </div>
       </div>
 
+      {childrenFailed && (
+        <div className="bg-white border border-slate-200 rounded-xl">
+          <LoadError error={childrenFailed} onRetry={() => reloadChildren()} what="this AHU's filters" />
+        </div>
+      )}
+
       {/* Filter Set Cards */}
+      {!childrenFailed && (
       <div className="flex gap-4 flex-col md:flex-row">
         <FilterSetCard label="A" filters={setAFilters} status={setAStatus} />
         <div className="flex items-center justify-center">
@@ -93,6 +105,7 @@ export function AhuDashboardPage() {
         </div>
         <FilterSetCard label="B" filters={setBFilters} status={setBStatus} />
       </div>
+      )}
 
       {/* Unassigned filters */}
       {unassignedFilters.length > 0 && (
@@ -114,7 +127,9 @@ export function AhuDashboardPage() {
       <div className="bg-white border border-slate-200 rounded-xl p-5">
         <h3 className="text-lg font-semibold text-slate-800 mb-4">Recent Activity</h3>
         <div className="space-y-2">
-          {(events?.data ?? []).length === 0 ? (
+          {eventsFailed ? (
+            <LoadError compact error={eventsFailed} onRetry={() => reloadEvents()} what="the recent activity" />
+          ) : (events?.data ?? []).length === 0 ? (
             <p className="text-slate-400 text-sm text-center py-4">No recent events</p>
           ) : (events?.data ?? []).map((e: any) => (
             <div key={e.id} className="flex items-center gap-3 py-2 border-b border-slate-200 last:border-0">

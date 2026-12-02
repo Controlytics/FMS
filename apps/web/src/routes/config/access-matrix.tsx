@@ -5,6 +5,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { PageHeader } from '@/components/ui/page-header';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 type Matrix = Record<string, string[]>;
 
@@ -56,9 +57,13 @@ const EXTRA_MODULES: Module[] = [];
 export function AccessMatrixPage() {
   const { toast } = useToast();
   const reauth = useReauth();
-  const { data: matrixData, mutate } = useSWR<Matrix>('/api/config/access-matrix');
-  const { data: rolesData } = useSWR<Role[]>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
-  const { data: manifest } = useSWR<any[]>('/api/config/registry/manifest');
+  const { data: matrixData, error: matrixError, mutate } = useSWR<Matrix>('/api/config/access-matrix');
+  const { data: rolesData, error: rolesError, mutate: mutateRoles } = useSWR<Role[]>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
+  const { data: manifest, error: manifestError, mutate: mutateManifest } = useSWR<any[]>('/api/config/registry/manifest');
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data: matrixData, error: matrixError, mutate }, { data: rolesData, error: rolesError, mutate: mutateRoles }, { data: manifest, error: manifestError, mutate: mutateManifest }]);
 
   const [draft, setDraft] = useState<Matrix>({});
   const [saving, setSaving] = useState(false);
@@ -160,6 +165,8 @@ export function AccessMatrixPage() {
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(matrixData ?? {});
 
+  if (gate.failed) return <div className="space-y-6 animate-fade-in"><LoadError error={gate.failed} onRetry={gate.retry} what="the configuration access settings" /></div>;
+
   return (
     <div className="space-y-6 animate-fade-in">
       <PageHeader
@@ -170,7 +177,7 @@ export function AccessMatrixPage() {
           <button
             type="button"
             onClick={reset}
-            disabled={!dirty || saving}
+            disabled={!dirty || saving || !gate.ready}
             className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 border border-slate-200 hover:bg-slate-50 disabled:opacity-50 transition-colors"
           >
             Reset
@@ -178,7 +185,7 @@ export function AccessMatrixPage() {
           <button
             type="button"
             onClick={save}
-            disabled={!dirty || saving}
+            disabled={!dirty || saving || !gate.ready}
             className="px-5 py-2 rounded-lg text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-50 transition-colors"
           >
             {saving ? 'Saving...' : 'Save Changes'}

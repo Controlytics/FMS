@@ -7,10 +7,14 @@ import { prisma } from '../../lib/prisma.js';
 import { findInChunks } from '../../lib/in-chunks.js';
 import { createCountCache } from '../../lib/count-cache.js';
 import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
+import { assertAnswerWithinCap } from './page-row-cap.js';
+import { FilterEventType } from '@prisma/client';
+import { enumValuesContaining } from '../../lib/enum-search.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
-import { assertAhusNotRunning } from '../ahu-state/ahu-running-gate.js';
+import { assertAhusNotRunning, assertAhuNotRunningTx } from '../ahu-state/ahu-running-gate.js';
+import { supersedeOrphanedApprovalsTx } from '../stage-approvals/supersede.js';
 import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 import { assertFilterOperable } from '../assets/filter-workflow.js';
 import { computeChecksum } from './helpers.js';
@@ -52,7 +56,33 @@ import { bulkOperate, type BulkOpItem } from './cycle-write/bulk-operate.js';
 const listCount = createCountCache(60_000);
 const DASHBOARD_STATS_TTL_MS = 60_000;
 let dashboardStatsSnapshot: { at: number; value: Promise<unknown> } | null = null;
+// F-13 (2026-12-02): see computeDashboardStats.
+const DASHBOARD_QUERY_CONCURRENCY = 3;
+const DASHBOARD_ALL_TIME_TTL_MS = 10 * 60_000;
+type DashboardAllTime = { reasonsRaw: any[]; avgDurRaw: any[] };
+let dashboardAllTimeSnapshot: { at: number; value: Promise<DashboardAllTime> } | null = null;
 const isUnscoped = (where: Record<string, unknown>) => !('filterId' in where) && !('cycleId' in where) && !('id' in where);
+
+/**
+ * Run thunks with at most `limit` in flight; results in the tasks' order. The
+ * first failure rejects (the others still finish, as with Promise.all). The
+ * dashboard aggregates' limiter (F-13, 2026-12-02); exported for its test.
+ */
+type LimitedResults<T extends readonly (() => Promise<unknown>)[]> = {
+  -readonly [K in keyof T]: T[K] extends () => Promise<infer R> ? R : never;
+};
+export async function runLimited<T extends readonly (() => Promise<unknown>)[]>(tasks: T, limit: number): Promise<LimitedResults<T>> {
+  const results: unknown[] = new Array(tasks.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) {
+      const i = next++;
+      results[i] = await tasks[i]();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), tasks.length) }, worker));
+  return results as LimitedResults<T>;
+}
 
 export class FilterOperationsService {
   // Public surface preserved: routes call service.getFilterHomeBlock(),
@@ -135,15 +165,19 @@ export class FilterOperationsService {
     return bulkOperate(this, ctx, items);
   }
 
-  /** @param query - Validated by Fastify JSON schema before reaching this method */
-  async getEvents(ctx: RequestContext, query: any) {
+  /**
+   * @param query - Validated by Fastify JSON schema before reaching this method
+   * @param opts.rowCap - the most rows ONE answer may carry (F-05, 2026-12-02;
+   *   page-row-cap.ts). Passed by the GET /api/filters/events route only.
+   */
+  async getEvents(ctx: RequestContext, query: any, opts: { rowCap?: number } = {}) {
     // Verify filterId belongs to user's org if provided
     if (query.filterId) {
       await getFilter(query.filterId, ctx);
     }
 
     const page = query.page ?? 1;
-    const limit = (query.limit ?? 20) /* no page-size cap (operator decision 2026-09-04): callers get the size they ask for */;
+    const limit = (query.limit ?? 20) /* any limit, but one ANSWER of the route is capped by opts.rowCap (F-05, 2026-12-02) */;
     const where: any = {};
     if (query.filterId) where.filterId = query.filterId;
     // M89: an AHU has no events of its own; list the events of the filters under it.
@@ -160,6 +194,24 @@ export class FilterOperationsService {
       if (query.from) where.performedAt.gte = new Date(query.from);
       if (query.to) where.performedAt.lte = new Date(query.to);
     }
+    // `search` (2026-12-02, F-21): from / to state contains it (any case), or an
+    // event type whose NAME does (Prisma has no `contains` on an enum). The Filter
+    // Data Management console searched one page of rows in the browser. Built
+    // ABOVE the row cap so its count is narrowed too; AND-ed, never `where.OR`.
+    const eventSearch = typeof query.search === 'string' ? query.search.trim() : '';
+    if (eventSearch) {
+      const types = enumValuesContaining(Object.values(FilterEventType), eventSearch);
+      where.AND = [...(where.AND ?? []), {
+        OR: [
+          { fromState: { contains: eventSearch, mode: 'insensitive' } },
+          { toState: { contains: eventSearch, mode: 'insensitive' } },
+          ...(types.length ? [{ eventType: { in: types } }] : []),
+        ],
+      }];
+    }
+
+    // F-05 (2026-12-02): refused BEFORE the read is built, on the same filter.
+    await assertAnswerWithinCap(opts.rowCap, page, limit, (skip, take) => prisma.filterEvent.count({ where, skip, take }));
 
     // "10,000+" (operator decision 2026-10-22): the total stops at LIST_TOTAL_CAP.
     const [data, counted] = await Promise.all([
@@ -388,11 +440,44 @@ export class FilterOperationsService {
     return value;
   }
 
+  /**
+   * The two ALL-TIME aggregates (top cleaning reasons, average completed-cycle
+   * duration): a full scan of cleaning_cycles each (629 ms / 889 ms at one year,
+   * D2), for numbers a day's cleanings barely move. Their own single-flight
+   * snapshot, kept DASHBOARD_ALL_TIME_TTL_MS (10 min): still all-time, they may
+   * lag a write by up to 10 minutes, the rest of the dashboard by 60 s (F-13,
+   * 2026-12-02). Run one after the other in ONE limiter slot. A failed
+   * computation is not kept.
+   */
+  private dashboardAllTime(): Promise<DashboardAllTime> {
+    const hit = dashboardAllTimeSnapshot;
+    if (hit && Date.now() - hit.at < DASHBOARD_ALL_TIME_TTL_MS) return hit.value;
+    const value = (async (): Promise<DashboardAllTime> => {
+      const reasonsRaw = await prisma.$queryRawUnsafe<any[]>(`
+          SELECT cleaning_reason_label as label, COUNT(*)::int as count
+          FROM cleaning_cycles
+          WHERE COALESCE(cleaning_reason_label, '') <> ''
+          GROUP BY cleaning_reason_label ORDER BY count DESC LIMIT 8
+        `);
+      const avgDurRaw = await prisma.$queryRawUnsafe<any[]>(`
+          SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (completed_at - started_at)) / 3600.0), 0)::float as hours
+          FROM cleaning_cycles
+          WHERE status = 'COMPLETED' AND completed_at IS NOT NULL AND started_at IS NOT NULL
+        `);
+      return { reasonsRaw, avgDurRaw };
+    })();
+    const entry = { at: Date.now(), value };
+    dashboardAllTimeSnapshot = entry;
+    value.catch(() => { if (dashboardAllTimeSnapshot === entry) dashboardAllTimeSnapshot = null; });
+    return value;
+  }
+
   private async computeDashboardStats(_ctx: RequestContext) {
-    // May 16 H20 fix (2026-05-20): 7 independent queries now run in parallel
-    // via Promise.all instead of sequentially. Dashboard load drops from
-    // ~7× single-query time to ~1× (limited by the slowest of the seven).
-    // Each query is independent — no shared state, no ordering dependency.
+    // F-13 (2026-12-02): at most DASHBOARD_QUERY_CONCURRENCY (3) of these run at
+    // once. All 15 together (Promise.all, H20 2026-05-20) held most of the
+    // 9-connection pool for 1.0-1.9 s at one year on every refresh, while tablets
+    // and pages queued behind them. A refresh now takes a little longer and
+    // leaves six connections to everyone else. The answers are unchanged.
     const thirtyDaysAgo = new Date(); thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const twelveMonthsAgo = new Date(); twelveMonthsAgo.setMonth(twelveMonthsAgo.getMonth() - 12);
     // Local midnight. It was UTC midnight (05:30 in India), so cycles completed
@@ -402,73 +487,63 @@ export class FilterOperationsService {
     const [
       stageCountsRaw, statusCountsRaw, dailyRaw, monthlyRaw, totalFilters, activeCycles, completedToday,
       // 2026-06-11: extra filter analytics for the dashboard.
-      filterSetRaw, filterStatusRaw, reasonsRaw, deviations30, completed30, avgDurRaw, typeRaw, micronRaw,
-    ] = await Promise.all([
-        prisma.filterDetails.groupBy({
+      filterSetRaw, filterStatusRaw, allTime, deviations30, completed30, typeRaw, micronRaw,
+    ] = await runLimited([
+        () => prisma.filterDetails.groupBy({
           by: ['currentLifecycleState'],
           where: { currentLifecycleState: { not: null }, assetInstance: { isActive: true } },
           _count: true,
         }),
-        prisma.cleaningCycle.groupBy({ by: ['status'], _count: true }),
-        prisma.$queryRawUnsafe<any[]>(`
+        () => prisma.cleaningCycle.groupBy({ by: ['status'], _count: true }),
+        () => prisma.$queryRawUnsafe<any[]>(`
           SELECT DATE(started_at) as day, COUNT(*)::int as count
           FROM cleaning_cycles
           WHERE started_at >= $1
           GROUP BY DATE(started_at) ORDER BY day
         `, thirtyDaysAgo),
-        prisma.$queryRawUnsafe<any[]>(`
+        () => prisma.$queryRawUnsafe<any[]>(`
           SELECT TO_CHAR(started_at, 'YYYY-MM') as month, COUNT(*)::int as count
           FROM cleaning_cycles
           WHERE started_at >= $1
           GROUP BY TO_CHAR(started_at, 'YYYY-MM') ORDER BY month
         `, twelveMonthsAgo),
-        prisma.assetInstance.count({
+        () => prisma.assetInstance.count({
           where: { isActive: true, template: { templateKind: 'FILTER' } },
         }),
-        prisma.cleaningCycle.count({ where: { status: 'IN_PROGRESS' } }),
-        prisma.cleaningCycle.count({
+        () => prisma.cleaningCycle.count({ where: { status: 'IN_PROGRESS' } }),
+        () => prisma.cleaningCycle.count({
           where: { status: 'COMPLETED', completedAt: { gte: startOfToday } },
         }),
         // Filters by Set (A / B / unset)
-        prisma.filterDetails.groupBy({
+        () => prisma.filterDetails.groupBy({
           by: ['filterSet'], where: { assetInstance: { isActive: true } }, _count: true,
         }),
         // Filters by lifecycle status (Active / Retired / Replaced)
-        prisma.assetInstance.groupBy({
+        () => prisma.assetInstance.groupBy({
           by: ['status'], where: { isActive: true, template: { templateKind: 'FILTER' } }, _count: true,
         }),
-        // Top cleaning reasons (all-time)
-        prisma.$queryRawUnsafe<any[]>(`
-          SELECT cleaning_reason_label as label, COUNT(*)::int as count
-          FROM cleaning_cycles
-          WHERE COALESCE(cleaning_reason_label, '') <> ''
-          GROUP BY cleaning_reason_label ORDER BY count DESC LIMIT 8
-        `),
+        // Top cleaning reasons + average completed-cycle duration (all-time; own snapshot)
+        () => this.dashboardAllTime(),
         // Deviations (bypassed stages) in the last 30 days
-        prisma.filterEvent.count({ where: { eventType: 'BYPASS_DEVIATION', performedAt: { gte: thirtyDaysAgo } } }),
+        () => prisma.filterEvent.count({ where: { eventType: 'BYPASS_DEVIATION', performedAt: { gte: thirtyDaysAgo } } }),
         // Cycles completed in the last 30 days
-        prisma.cleaningCycle.count({ where: { status: 'COMPLETED', completedAt: { gte: thirtyDaysAgo } } }),
-        // Average completed-cycle duration (hours)
-        prisma.$queryRawUnsafe<any[]>(`
-          SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (completed_at - started_at)) / 3600.0), 0)::float as hours
-          FROM cleaning_cycles
-          WHERE status = 'COMPLETED' AND completed_at IS NOT NULL AND started_at IS NOT NULL
-        `),
+        () => prisma.cleaningCycle.count({ where: { status: 'COMPLETED', completedAt: { gte: thirtyDaysAgo } } }),
         // Filters by Filter Type
-        prisma.$queryRawUnsafe<any[]>(`
+        () => prisma.$queryRawUnsafe<any[]>(`
           SELECT ai.attributes->>'filterType' as label, COUNT(*)::int as count
           FROM asset_instances ai JOIN asset_templates at ON at.id = ai.template_id
           WHERE ai.is_active = true AND at.template_kind = 'FILTER' AND COALESCE(ai.attributes->>'filterType', '') <> ''
           GROUP BY 1 ORDER BY count DESC LIMIT 8
         `),
         // Filters by Micron Size
-        prisma.$queryRawUnsafe<any[]>(`
+        () => prisma.$queryRawUnsafe<any[]>(`
           SELECT ai.attributes->>'micronSize' as label, COUNT(*)::int as count
           FROM asset_instances ai JOIN asset_templates at ON at.id = ai.template_id
           WHERE ai.is_active = true AND at.template_kind = 'FILTER' AND COALESCE(ai.attributes->>'micronSize', '') <> ''
           GROUP BY 1 ORDER BY count DESC LIMIT 8
         `),
-      ]);
+      ] as const, DASHBOARD_QUERY_CONCURRENCY);
+    const { reasonsRaw, avgDurRaw } = allTime;
 
     const stageCounts: Record<string, number> = {};
     for (const row of stageCountsRaw) {
@@ -496,8 +571,14 @@ export class FilterOperationsService {
     };
   }
 
-  /** @param query - Validated by Fastify JSON schema before reaching this method */
-  async getCycles(ctx: RequestContext, query: any) {
+  /**
+   * @param query - Validated by Fastify JSON schema before reaching this method
+   * @param opts.rowCap - the most rows ONE answer may carry (F-05, 2026-12-02;
+   *   page-row-cap.ts). Passed by the GET /api/filters/cycles route only: the
+   *   cleaning record calls this with its own, uncapped, limit; `ids` mode is
+   *   already one page of the caller's.
+   */
+  async getCycles(ctx: RequestContext, query: any, opts: { rowCap?: number } = {}) {
     // Verify filterId belongs to user's org if provided
     if (query.filterId) {
       await getFilter(query.filterId, ctx);
@@ -507,7 +588,7 @@ export class FilterOperationsService {
     // rows, enriched, without pagination — caller has already paged the merged set.
     const ids: string[] | undefined = Array.isArray(query.ids) ? query.ids : undefined;
     const page = ids ? 1 : (query.page ?? 1);
-    const limit = ids ? Math.max(ids.length, 1) : (query.limit ?? 20) /* no page-size cap (operator decision 2026-09-04): callers get the size they ask for */;
+    const limit = ids ? Math.max(ids.length, 1) : (query.limit ?? 20) /* any limit, but one ANSWER of the /cycles route is capped by opts.rowCap (F-05, 2026-12-02) */;
     const where: any = {};
     if (ids) where.id = { in: ids };
     if (query.filterId) where.filterId = query.filterId;
@@ -534,6 +615,26 @@ export class FilterOperationsService {
       where.startedAt = {};
       if (query.from) where.startedAt.gte = new Date(query.from);
       if (query.to) where.startedAt.lte = new Date(query.to);
+    }
+    // `search` (2026-12-02, F-21): the cycle code contains it, or the filter's
+    // name does (the same name -> filter-id lookup the cleaning record uses,
+    // retired filters included). AND-ed: `where.OR` already holds the TERMINATED
+    // mapping above. Built ABOVE the row cap so its count is narrowed too. Not in
+    // `ids` mode, and not when the cleaning record passes `filterIds`: it has
+    // resolved its own `search` into those ids already.
+    const cycleSearch = typeof query.search === 'string' ? query.search.trim() : '';
+    if (cycleSearch && !ids && !Array.isArray(query.filterIds)) {
+      const nameIds = (await this.resolveScopeFilterIds({ search: cycleSearch })) ?? [];
+      where.AND = [...(where.AND ?? []), {
+        OR: [
+          { cycleCode: { contains: cycleSearch, mode: 'insensitive' } },
+          ...(nameIds.length ? [{ filterId: { in: nameIds } }] : []),
+        ],
+      }];
+    }
+
+    if (!ids) {
+      await assertAnswerWithinCap(opts.rowCap, page, limit, (skip, take) => prisma.cleaningCycle.count({ where, skip, take }));
     }
 
     const includeEvents = query.includeEvents === 'true' || query.includeEvents === true;
@@ -909,13 +1010,36 @@ export class FilterOperationsService {
   ) {
     const filterId = filter.id;
 
+    // 2026-12-02: lock the filter's filter_details row FIRST and work from what
+    // it holds NOW. Every cycle write locks this row first, then the AHU row, then
+    // writes its audit rows; retire did none of that, so (a) a cycle started
+    // between the caller's read and this transaction was left IN_PROGRESS on a
+    // retired filter (the stale `filter.currentCycleId` named no cycle), and
+    // (b) the AHU check and the approval close below need the same lock order as
+    // the cycle writes and approve/reject, or they could deadlock with them.
+    const lockedRows = await tx.$queryRaw<Array<{ current_lifecycle_state: string | null; current_cycle_id: string | null }>>`
+      SELECT current_lifecycle_state, current_cycle_id
+      FROM filter_details
+      WHERE asset_instance_id = ${filterId}::uuid
+      FOR UPDATE
+    `;
+    const currentCycleId = lockedRows[0] ? lockedRows[0].current_cycle_id : filter.currentCycleId;
+    const currentLifecycleState = lockedRows[0] ? lockedRows[0].current_lifecycle_state : filter.currentLifecycleState;
+    if (currentLifecycleState === 'RETIRED') {
+      throw new AppError(400, 'ALREADY_RETIRED', 'Filter is already retired');
+    }
+    // AHU ON/OFF, repeated in the transaction (2026-12-02): retire/replace were
+    // refused before the signature only; an ON approval landing since is caught
+    // here, under a share lock on the AHU row — read BEFORE the filter leaves it.
+    await assertAhuNotRunningTx(tx, filterId);
+
     // Terminate active cycle if any. Stamp WHY (RETIRED / REPLACED — replace()
     // calls this with 'REPLACED') so the cleaning + lifecycle reports can show
     // the cycle as Retired/Replaced instead of a generic Terminated.
-    if (filter.currentCycleId) {
+    if (currentCycleId) {
       const terminatedAt = new Date();
       const ended = await tx.cleaningCycle.updateMany({
-        where: { id: filter.currentCycleId, status: 'IN_PROGRESS' },
+        where: { id: currentCycleId, status: 'IN_PROGRESS' },
         data: { status: 'TERMINATED', completedAt: terminatedAt, terminatedAt, terminationReason },
       });
       // Audit 2026-09-24 (F2): the cycle's own event log must say it ended and
@@ -923,8 +1047,8 @@ export class FilterOperationsService {
       // event at all (20 live cycles). Same shape as terminate-cycle.ts.
       if (ended.count > 0) {
         const eventData = {
-          filterId, cycleId: filter.currentCycleId, eventType: 'CYCLE_TERMINATED' as const,
-          fromState: filter.currentLifecycleState ?? null,
+          filterId, cycleId: currentCycleId, eventType: 'CYCLE_TERMINATED' as const,
+          fromState: currentLifecycleState ?? null,
           performedBy: ctx.userSub,
           attributes: { terminationReason, justification: remarks },
           remarks,
@@ -955,6 +1079,9 @@ export class FilterOperationsService {
       update: { currentLifecycleState: 'RETIRED', currentCycleId: null },
       create: { assetInstanceId: filterId, currentLifecycleState: 'RETIRED', currentCycleId: null },
     });
+    // The ended cycle's still-PENDING stage approvals are closed here, by this
+    // write (stage-approvals/supersede.ts, 2026-12-02).
+    await supersedeOrphanedApprovalsTx(tx, [filterId], ctx);
 
     // Remove all relationships (CONTAINS/CONTAINED_IN) so retired filter disappears from tree
     await tx.assetRelationship.deleteMany({

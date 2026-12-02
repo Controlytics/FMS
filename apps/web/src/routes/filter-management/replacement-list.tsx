@@ -22,6 +22,7 @@ import { ExportMenu } from '@/components/ExportMenu';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
 import { Input } from '@/components/ui/input';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 import { usePageSize } from '@/hooks/use-pagination-config';
 
 /** PDF + Excel columns, in order (report-labels 'replacement-list' keys; headers from Config -> Report Labels). */
@@ -70,7 +71,10 @@ export function ReplacementListPage() {
   const view = chosenView ?? (canList ? 'list' : 'schedule');
   // Nothing is rendered (or fetched) for a tab until we know who is asking.
   const userKnown = !!user;
-  const { data, isLoading } = useSWR(canList ? '/api/filters/replacements' : null, { refreshInterval: 30000 });
+  const { data, error, isLoading, mutate: reload } = useSWR(canList ? '/api/filters/replacements' : null, { refreshInterval: 30000 });
+  // A failed read is an error with Retry, never "0 Total Replacements" / "No
+  // replacements yet" (2026-12-02, F-07).
+  const failed = loadFailure(error, data);
 
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -242,16 +246,16 @@ export function ReplacementListPage() {
 
       {/* ─── Stat Cards ─── */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard label="Total Replacements" value={stats.total} icon={
+        <StatCard label="Total Replacements" value={failed ? '—' : stats.total} icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
         } />
-        <StatCard label="This Month" value={stats.month} iconBg="bg-amber-50" iconColor="text-amber-600" icon={
+        <StatCard label="This Month" value={failed ? '—' : stats.month} iconBg="bg-amber-50" iconColor="text-amber-600" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
         } />
-        <StatCard label="This Week" value={stats.week} iconBg="bg-brand-50" iconColor="text-brand-700" icon={
+        <StatCard label="This Week" value={failed ? '—' : stats.week} iconBg="bg-brand-50" iconColor="text-brand-700" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         } />
-        <StatCard label="Today" value={stats.today} iconBg="bg-emerald-50" iconColor="text-emerald-600" icon={
+        <StatCard label="Today" value={failed ? '—' : stats.today} iconBg="bg-emerald-50" iconColor="text-emerald-600" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
         } />
       </div>
@@ -283,7 +287,11 @@ export function ReplacementListPage() {
       </div>
 
       {/* ─── Table / States ─── */}
-      {isLoading ? (
+      {failed ? (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+          <LoadError error={failed} onRetry={() => reload()} what="the replacement list" />
+        </div>
+      ) : isLoading ? (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
           <div className="p-4 space-y-3">
             {Array.from({ length: 5 }).map((_, i) => (

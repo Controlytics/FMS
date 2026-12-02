@@ -12,6 +12,7 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { PageHeader } from '@/components/ui/page-header';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 export function DatetimeConfigPage() {
   const navigate = useNavigate();
@@ -22,7 +23,11 @@ export function DatetimeConfigPage() {
   const canWrite = isSuperAdmin || perms.includes('CONFIG_UPDATE');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const { data } = useSWR('/api/config/datetime', { revalidateOnMount: true, dedupingInterval: 0 });
+  const { data, error: loadError, mutate: reload } = useSWR('/api/config/datetime', { revalidateOnMount: true, dedupingInterval: 0 });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data, error: loadError, mutate: reload }]);
   const reauth = useReauth();
 
   const { register, handleSubmit, watch, reset, formState: { isSubmitting, isDirty } } = useForm<DatetimeConfig>({
@@ -58,6 +63,8 @@ export function DatetimeConfigPage() {
 
   const getPreviewTime = () =>
     formatTimeValue(new Date(), watchedTimeFormat || '24-hour', watchedTimezone || 'Asia/Kolkata');
+
+  if (gate.failed) return <div className="space-y-6 animate-fade-in"><LoadError error={gate.failed} onRetry={gate.retry} what="the date and time settings" /></div>;
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -251,7 +258,7 @@ export function DatetimeConfigPage() {
           <Button type="button" variant="outline" onClick={() => navigate('/config')}>
             Cancel
           </Button>
-          <Button type="submit" disabled={!isDirty || isSubmitting || !canWrite}
+          <Button type="submit" disabled={!isDirty || isSubmitting || !canWrite || !gate.ready}
             title={!canWrite ? 'CONFIG_UPDATE permission required' : undefined}>
             {isSubmitting ? 'Saving...' : 'Save Changes'}
           </Button>

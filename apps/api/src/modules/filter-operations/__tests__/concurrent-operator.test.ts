@@ -64,6 +64,9 @@ vi.mock('../../ahu-state/ahu-running-gate.js', () => ({
   assertAhusNotRunning: vi.fn(async () => ({ running: [], exempt: false })),
   assertAhuNotRunningTx: vi.fn(async () => ({ running: [], exempt: false })),
 }));
+// Orphaned stage approvals are closed by the cycle write (2026-12-02); this file's tx mock has
+// no approval table — the close is covered by stage-approvals/__tests__ (unit + e2e).
+vi.mock('../../stage-approvals/supersede.js', () => ({ supersedeOrphanedApprovalsTx: vi.fn(async () => 0) }));
 // `withClientOpId` is a pure pass-through helper (no I/O); preserve the real
 // implementation via importOriginal so cycle-write writers can thread the
 // clientOpId into event attributes. Only the I/O-bound `findExistingByClientOpId`

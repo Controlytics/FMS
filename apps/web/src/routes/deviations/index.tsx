@@ -19,6 +19,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { downloadName } from '@/lib/download-name';
 import { ALL_ROWS } from '@/lib/page-size';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
+import { useDateColumnFormat } from '@/lib/date-column';
 
 interface DeviationRow {
   id: string;
@@ -113,7 +114,11 @@ export function DeviationsPage() {
   // Report exports are re-auth gated per report (Config → Action Re-auth → Reports), 2026-09-24.
   const reauth = useReauth();
   const exportLimit = useExportLimit();
-  const { formatDate, formatDateTime, formatDayMonth, formatInputDate } = useDatetimeFormat();
+  const { formatDateTime, formatInputDate } = useDatetimeFormat();
+  // scheduledDate / windowStart / windowEnd are DATE columns (calendar days stored
+  // at UTC midnight): shown on their own day, never shifted by the configured
+  // zone - west of UTC formatDate showed every one a day early (2026-12-02, A14).
+  const { formatDateColumn, formatDateColumnDayMonth } = useDateColumnFormat();
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(1);
   // The configured page size until the operator picks one (Config → Pagination).
@@ -138,15 +143,18 @@ export function DeviationsPage() {
 
   // SUPER_ADMIN edit of any column (2026-09-05). Acknowledged / Completed by
   // are user pickers; the server stores the id and resolves the name.
+  // Scheduled date and the window are DATE columns: day boxes that send a bare
+  // yyyy-mm-dd (2026-12-02). As datetime boxes, a day picked in India was saved
+  // as the day before.
   const isSuperAdmin = useIsSuperAdmin();
   const [editRow, setEditRow] = useState<DeviationRow | null>(null);
   const { data: usersData } = useSWR<any>(isSuperAdmin ? `/api/users?page=1&limit=${ALL_ROWS}` : null);
   const deviationFields: EditFieldSpec[] = [
     { key: 'status', label: 'Status', type: 'select', required: true, options: [{ value: 'OPEN', label: 'Open' }, { value: 'ACKNOWLEDGED', label: 'Acknowledged' }, { value: 'CLOSED', label: 'Closed' }] },
     { key: 'ahuName', label: 'AHU', type: 'text', required: true },
-    { key: 'scheduledDate', label: 'Scheduled date', type: 'datetime', required: true },
-    { key: 'windowStart', label: 'Window start', type: 'datetime' },
-    { key: 'windowEnd', label: 'Window end', type: 'datetime', required: true },
+    { key: 'scheduledDate', label: 'Scheduled date', type: 'date', required: true },
+    { key: 'windowStart', label: 'Window start', type: 'date' },
+    { key: 'windowEnd', label: 'Window end', type: 'date', required: true },
     { key: 'overdueDaysAtOpen', label: 'Overdue days at open', type: 'number', required: true },
     { key: 'acknowledgedBy', label: 'Acknowledged by', type: 'select', options: userOptions((usersData as any)?.data ?? [], 'id'), emptyOption: '-- nobody --' },
     { key: 'acknowledgedAt', label: 'Acknowledged at', type: 'datetime' },
@@ -193,7 +201,7 @@ export function DeviationsPage() {
   const MS_DAY = 86400000;
   // Day + month in the configured order/timezone (was a hardcoded UTC "DD/MM",
   // which disagreed with the Scheduled column above it under MM/DD/YYYY).
-  const shortDay = (iso: string) => formatDayMonth(iso);
+  const shortDay = (iso: string) => formatDateColumnDayMonth(iso);
   const toleranceOf = (d: DeviationRow) =>
     Math.round((new Date(d.windowEnd).getTime() - new Date(d.scheduledDate).getTime()) / MS_DAY);
   // Two short pieces rather than one string: at 7.5pt the PDF's Scheduled column
@@ -258,7 +266,7 @@ export function DeviationsPage() {
           d.deviationNumber, d.ahuName, String(d.filterCount),
           // Three deliberate lines. One combined string needs ~27mm and the column
           // holds ~20mm, so autoTable would break it wherever it ran out.
-          `${formatDate(d.scheduledDate)}\n${toleranceLabel(d)}\n${windowRange(d)}`,
+          `${formatDateColumn(d.scheduledDate)}\n${toleranceLabel(d)}\n${windowRange(d)}`,
           overdueText(d),
           STATUS_META[d.status].label, d.acknowledgedByName ?? '-',
         ],
@@ -471,7 +479,7 @@ export function DeviationsPage() {
                       <td className="px-4 py-2.5 text-[13px] text-slate-700">{d.ahuName}</td>
                       <td className="px-4 py-2.5 text-[13px] text-slate-600 text-center tabular-nums">{d.filterCount}</td>
                       <td className="px-4 py-2.5 text-[13px] text-slate-600 whitespace-nowrap">
-                        <div>{formatDate(d.scheduledDate)}</div>
+                        <div>{formatDateColumn(d.scheduledDate)}</div>
                         <div className="text-[11px] text-slate-400">{windowLine(d)}</div>
                       </td>
                       <td className="px-4 py-2.5 text-[13px] whitespace-nowrap">

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { pinTimeZone } from '../../../lib/__tests__/pin-time-zone.js';
 
 // ── Mocks ───────────────────────────────────────────────────────────────────
@@ -69,11 +70,37 @@ function wireEntries(rows: any[]) {
 }
 
 // PM cleanings, as both readers ask for them: the visit rule (settlePmVisits,
-// cleaningCycle.findMany) and the fallback for a deviation whose visit is gone
-// (latestCleanMap, cleaningCycle.groupBy).
+// since 2026-12-02 one $queryRaw probe per filter and visit opening —
+// readFirstPmCompletions: the earliest completion at/after the opening) and the
+// fallback for a deviation whose visit is gone (latestCleanMap,
+// cleaningCycle.groupBy). Any other $queryRaw (the replacement-lineage walk in
+// loadFilterSlots) finds nothing.
 function wireCleanings(rows: { filterId: string; _max: { completedAt: Date } }[]) {
   P.cleaningCycle.groupBy.mockResolvedValue(rows);
-  P.cleaningCycle.findMany.mockResolvedValue(rows.map((r) => ({ filterId: r.filterId, completedAt: r._max.completedAt })));
+  P.$queryRaw.mockImplementation(async (strings: TemplateStringsArray, ...values: any[]) => {
+    if (!strings.join('?').includes('cleaning_cycles')) return [];
+    const [ids, opens] = values as [string[], string[]];
+    const out: Array<{ filter_id: string; completed_at: Date }> = [];
+    ids.forEach((id, i) => {
+      const opensAt = new Date(opens[i]);
+      const first = rows
+        .filter((r) => r.filterId === id && r._max.completedAt >= opensAt)
+        .map((r) => r._max.completedAt)
+        .sort((a, b) => a.getTime() - b.getTime())[0];
+      if (first) out.push({ filter_id: id, completed_at: first });
+    });
+    return out;
+  });
+}
+
+/** The reason fragment of settlePmVisits' completion probe (readFirstPmCompletions). */
+function probeReasonFragment(): Prisma.Sql {
+  const call = P.$queryRaw.mock.calls.find((c: any[]) => c[0].join('?').includes('cleaning_cycles'));
+  expect(call).toBeDefined();
+  // A nested Prisma.sql / Prisma.empty fragment: { strings, values, sql }.
+  const frag = call.slice(1).find((v: any) => v && typeof v === 'object' && !Array.isArray(v) && 'values' in v && 'strings' in v);
+  expect(frag).toBeDefined();
+  return frag;
 }
 
 beforeEach(() => {
@@ -176,7 +203,9 @@ describe('sweepOverdueDeviations — OPEN', () => {
     await sweepOverdueDeviations();
     // The DB query itself must carry the reason filter — a non-PM clean can then
     // never land in latestCleanMap and can never suppress the deviation.
-    expect(P.cleaningCycle.findMany.mock.calls[0][0].where.cleaningReasonKey).toEqual({ in: ['PM'] });
+    const frag = probeReasonFragment();
+    expect(frag.sql).toContain('cleaning_reason_key = ANY');
+    expect(frag.values).toEqual([['PM']]);
   });
 
   it('applies NO reason filter when no PM reason is configured (legacy fallback)', async () => {
@@ -187,7 +216,9 @@ describe('sweepOverdueDeviations — OPEN', () => {
     P.deviation.create.mockResolvedValue({ id: 'dev-1', deviationNumber: 'DEV-1', scheduledDate: entry.plannedDate, pmScheduleEntryId: 'entry-1' });
 
     await sweepOverdueDeviations();
-    expect(P.cleaningCycle.findMany.mock.calls[0][0].where.cleaningReasonKey).toBeUndefined();
+    const frag = probeReasonFragment();
+    expect(frag.sql).toBe('');
+    expect(frag.values).toEqual([]);
   });
 });
 

@@ -313,6 +313,9 @@ describe('Phase 4 — Permissions / Themes / Reports', () => {
       const keys = body.map((m: { moduleKey: string }) => m.moduleKey);
       expect(keys).toContain('report-page-titles');
       expect(keys).toContain('branding');
+      // 2026-12-02: the login-security setting is gone (a lock lasts until an
+      // administrator unlocks the account) — not even SUPER_ADMIN is offered it.
+      expect(keys).not.toContain('login-security');
     });
   });
 

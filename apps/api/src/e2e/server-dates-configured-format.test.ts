@@ -11,7 +11,8 @@
  *   - PM_ENTRY_HAS_EVIDENCE             pm-schedules-crud-routes.test.ts
  *   - deviation "Moved from … to …"     pm-deviation-rescheduled.test.ts
  *   - ALREADY_REPLACED_FOR_TASK         replacement-schedule workflow-tasks.coverage.test.ts
- *   - deployment check "Locked until"   deployment-check-branches.test.ts
+ * (The deployment check's "Locked until <date>" left the list 2026-12-02: a lock
+ * never expires now, so that message carries no date.)
  *
  * Config rows are served in-process (pm-fixtures.ts installConfigOverrides): the
  * real `datetime` row of the test database is never written.

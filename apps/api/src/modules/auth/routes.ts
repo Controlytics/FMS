@@ -59,6 +59,7 @@ export default async function authRoutes(app: FastifyInstance) {
                 role: { type: 'string' },
                 forcePasswordChange: { type: 'boolean' },
                 isTemporaryPassword: { type: 'boolean' },
+                directoryManaged: { type: 'boolean', description: 'Signed in through the company directory (LDAP): the password is managed there, never changed here (2026-12-02).' },
               },
             },
             expiresIn: { type: 'string' },
@@ -238,6 +239,7 @@ export default async function authRoutes(app: FastifyInstance) {
             status: { type: 'string' },
             forcePasswordChange: { type: 'boolean' },
             isTemporaryPassword: { type: 'boolean' },
+            directoryManaged: { type: 'boolean', description: 'The password belongs to the company directory (LDAP account, LDAP on, not SUPER_ADMIN): no Change password here (2026-12-02).' },
             lastLogin: { type: 'string', nullable: true, format: 'date-time' },
             createdAt: { type: 'string', format: 'date-time' },
             permissions: { type: 'array', items: { type: 'string' } },
@@ -462,13 +464,20 @@ export default async function authRoutes(app: FastifyInstance) {
     if (!user) {
       return reply.code(401).send({ error: 'USER_NOT_FOUND', message: 'User not found.' });
     }
-    const { verifyPassword } = await import('../../lib/password.js');
-    const ok = await verifyPassword(password, user.passwordHash);
-    if (!ok) {
-      // Password guesses here count toward the SAME lockout as login/reauth, so a
-      // stolen-session holder can't use this endpoint as a non-locking brute-force oracle.
+    // 2026-12-02: the same password decision as login and every re-auth
+    // (password-check.ts) — a directory account proves itself to the directory.
+    // It compared with the stored hash, so an LDAP operator could never take
+    // the tablet offline.
+    const { checkUserPassword, countsTowardLock } = await import('./password-check.js');
+    const check = await checkUserPassword(user, password);
+    if (!check.ok) {
+      // A wrong local password counts toward the SAME lockout as login/reauth, so a
+      // stolen-session holder can't use this endpoint as a non-locking brute-force
+      // oracle. A directory refusal does not count (countsTowardLock says why).
       const { applyFailedPasswordAttempt } = await import('./auth.service.js');
-      const { locked } = await applyFailedPasswordAttempt(user, req.ip, req.headers['user-agent']);
+      const { locked } = countsTowardLock(check)
+        ? await applyFailedPasswordAttempt(user, req.ip, req.headers['user-agent'])
+        : { locked: false };
       // 2026-09-03: the FAILURE is audited; the successful grant deliberately is
       // NOT (operator decision 2026-08-27 — GRANT_OFFLINE_REPLAY was the
       // highest-volume action in the trail at 1,585 rows and buried what an
@@ -477,7 +486,10 @@ export default async function authRoutes(app: FastifyInstance) {
       await auditLog({
         userId: user.username, userRole: user.role, action: 'REAUTH_FAILED',
         targetType: 'user', targetId: user.id,
-        afterValue: { username: user.username, reauthAction: 'GRANT_OFFLINE_REPLAY', accountLocked: locked },
+        afterValue: {
+          username: user.username, reauthAction: 'GRANT_OFFLINE_REPLAY', accountLocked: locked,
+          ...(check.reason === 'WRONG_PASSWORD' ? {} : { refusal: check.reason }),
+        },
         signatureMeaning: 'Electronic signature attempt FAILED for GRANT_OFFLINE_REPLAY',
         ipAddress: req.ip, userAgent: req.headers['user-agent'],
         sessionId: req.user.sessionId,
@@ -488,6 +500,7 @@ export default async function authRoutes(app: FastifyInstance) {
           message: 'Account locked due to multiple failed attempts. Contact administrator.',
         });
       }
+      // One answer whatever the reason (no oracle, SEC-08); the reason is on the audit row.
       return reply.code(401).send({
         error: 'REAUTH_FAILED',
         message: 'Incorrect password. Please try again.',

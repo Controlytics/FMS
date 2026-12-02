@@ -9,6 +9,7 @@ import { Card } from '@/components/ui/card';
 import { PageHeader } from '@/components/ui/page-header';
 import { apiClient } from '@/lib/api-client';
 import { useAuth } from '@/hooks/use-auth';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 interface UserIdConfig {
   format: string;
@@ -50,7 +51,11 @@ export function UserIdConfigPage() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN' || (user?.permissions?.includes('CONFIG_UPDATE') ?? false);
 
-  const { data: config, mutate } = useSWR<UserIdConfig>('/api/config/user-id');
+  const { data: config, error: configError, mutate } = useSWR<UserIdConfig>('/api/config/user-id');
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data: config, error: configError, mutate }]);
   const { data: nextIdData } = useSWR<{ autoGenerate: boolean; nextId: string | null }>(
     config?.autoGenerate ? '/api/config/user-id/next' : null
   );
@@ -165,6 +170,8 @@ export function UserIdConfigPage() {
 
   const showPrefixOptions = form.format.startsWith('PREFIX_');
   const showCustomPattern = form.format === 'CUSTOM_PATTERN';
+
+  if (gate.failed) return <div className="space-y-6 animate-fade-in"><LoadError error={gate.failed} onRetry={gate.retry} what="the user ID settings" /></div>;
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -400,7 +407,7 @@ export function UserIdConfigPage() {
               <Button variant="outline" onClick={() => window.history.back()}>
                 Cancel
               </Button>
-              <Button onClick={handleSave} disabled={saving || !dirty}>
+              <Button onClick={handleSave} disabled={saving || !dirty || !gate.ready}>
                 {saving ? 'Saving...' : 'Save Configuration'}
               </Button>
             </div>

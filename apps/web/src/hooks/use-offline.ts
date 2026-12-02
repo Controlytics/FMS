@@ -24,6 +24,7 @@ import {
 import { syncPendingOperations, onSyncEvent, startAutoSync } from '@/lib/sync-engine';
 import { isOnline as connIsOnline, onConnectivityChange, startConnectivityEngine } from '@/lib/connectivity';
 import { readCachedUserIdentity } from '@/lib/local-context';
+import { refuseOfflineIfAhuRunning } from '@/lib/ahu-running-cache';
 import type { OfflineOperation } from '@/lib/offline-store';
 
 export function useOffline() {
@@ -121,6 +122,9 @@ export function useOffline() {
     // queueOperation below — the queued op has no `password` field.
     password?: string,
   ): Promise<{ executed: boolean; result?: any }> => {
+    // Was the device online when this write began? Decides, if it ends up on the
+    // queue path below, whether the request may already have reached the server.
+    const startedOnline = connIsOnline();
     // Phase 8.7: pull the current tapeVersion from the cached filter-state row
     // for cycle-bound writes only. The cache row is written by `cacheServerStateResponse`
     // (server /current-state response → tapeVersion field) and by
@@ -384,6 +388,29 @@ export function useOffline() {
     // and an app kill — so without an owner, the next person to log in on this
     // tablet drains the previous operator's work into the record under their
     // own name. Only the owner replays; see partitionOpsByOwner.
+    //
+    // "AHU is ON" (2026-12-02, operator: "offline also stop all activities when
+    // the AHU is ON"): nothing is queued for a filter whose AHU the saved map
+    // (lib/ahu-running-cache.ts) says is ON. This is the one door every offline
+    // write goes through — the web Filter Operations batch loops, the drying
+    // panel, use-core — so it refuses with the same popup and error as the
+    // server's 409 AHU_RUNNING, which every caller already handles. Without it
+    // a desktop browser queued such work (only use-core and the drying panel
+    // checked, and only while flagged offline), and so did any write whose
+    // link dropped mid-request while the flag still said online. Queued, it
+    // would be APPLIED on replay: the replay is exempt from the AHU gate
+    // (recorded `replayExemptGates: AHU_RUNNING`).
+    //
+    // A write that began ONLINE and failed on the network may have reached the
+    // server before the link dropped. The server judged it with its own AHU
+    // gate (an ON AHU is refused there, before anything is written), so it is
+    // recorded only if the AHU was OFF on the server — i.e. this device's map
+    // was stale. It is still NOT queued (a queued copy would be applied on
+    // replay even if the AHU is ON), but the popup says it may be recorded and
+    // to check the filter once back online, instead of "nothing was recorded".
+    // A later attempt meets the server's current state (already at that stage,
+    // cycle already active), so the same step cannot be applied twice.
+    await refuseOfflineIfAhuRunning([filterId], { linkDroppedMidRequest: startedOnline });
     const { userId, userName } = readCachedUserIdentity();
     await queueOperation({ type, filterId, filterName, payload, tapeVersion, clientOpId, userId, userName });
     if (optimisticState) {

@@ -46,7 +46,8 @@ interface UserTableProps {
   formatTime: (date: string) => string;
   userLabels: UserLabels;
   onAction: (action: { type: string; userId: string; username: string; fullName?: string }) => void;
-  onUnlock: (userId: string, username: string) => void;
+  /** `directoryManaged` (2026-12-02): the row's password is the company directory's — unlock issues no temporary password. */
+  onUnlock: (userId: string, username: string, directoryManaged: boolean) => void;
   generatePassword: (policy: PasswordPolicyConfig) => string;
   policy: PasswordPolicyConfig;
 }
@@ -163,7 +164,7 @@ export function UserTable({
                     variant="outline"
                     size="sm"
                     className="gap-1.5 border-emerald-200 text-emerald-600 hover:bg-emerald-50"
-                    onClick={() => onUnlock(user.id, user.username)}
+                    onClick={() => onUnlock(user.id, user.username, user.directoryManaged === true)}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />

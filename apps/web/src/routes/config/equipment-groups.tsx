@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { ALL_ROWS } from '@/lib/page-size';
+import { readAllPages } from '@/lib/filter-lifecycle-reads';
 import { useNavigate } from 'react-router-dom';
 import useSWR, { mutate } from 'swr';
 import { apiClient, api } from '../../lib/api-client';
@@ -45,6 +45,9 @@ interface EquipmentGroup {
   instruments: Instrument[];
   block?: { id: string; name: string };
 }
+
+/** Page size of the in-progress-cycle check before an edit (well under the API's 5,000-row answer cap). */
+const ACTIVE_CYCLES_PAGE_SIZE = 1000;
 
 const DEFAULT_INSTRUMENTS: Instrument[] = [
   { description: 'Compressed Air Pressure', stageKey: 'WASH_IN', serialNumber: '', instrumentId: '', uom: 'bar', instrumentMin: 0, instrumentMax: 10, operatingMin: 0, operatingMax: 10, leastCount: 0.1, responseKey: 'air_pressure' },
@@ -196,8 +199,14 @@ export function EquipmentGroupsConfigPage() {
     // error — the soft-lock is informational; a transient network blip must
     // never wedge admin work.
     try {
-      const res = await apiClient.get<{ data: any[] }>(`/api/filters/cycles?status=IN_PROGRESS&limit=${ALL_ROWS}`);
-      const activeCount = (res.data ?? []).filter((c: any) => c.equipmentGroupId === g.id).length;
+      // Paged (2026-12-02): one answer of /api/filters/cycles carries at most 5,000
+      // rows now (F-05, API page-row-cap.ts), and this used to ask for every
+      // in-progress cycle at once (ALL_ROWS). At most one per filter, so this is a
+      // handful of pages even on a large site.
+      const active = await readAllPages((page) => apiClient.get<{ data?: any[]; total?: number }>(
+        `/api/filters/cycles?status=IN_PROGRESS&page=${page}&limit=${ACTIVE_CYCLES_PAGE_SIZE}`,
+      ));
+      const activeCount = active.filter((c: any) => c.equipmentGroupId === g.id).length;
       if (activeCount > 0) {
         setEditConflict({ group: g, activeCount });
         return;

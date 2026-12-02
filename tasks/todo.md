@@ -1,3 +1,41 @@
+# FIX EVERYTHING (operator 2026-12-02, "go") - plan: tasks/FIX-EVERYTHING-2026-12-02-PLAN.md
+
+B1 = A + E (refuse one answer > 5,000 rows on cycles/events + statement_timeout); B2 = items 1-3; B5 in.
+End = commit on RFID (no push) + APK. No Setup.exe. Five workers, one file set each, test DB clones
+digilog_test_db_a..e (drop at the end), heavy jobs serialised by scratchpad/fix-everything/heavy.mjs.
+
+- [x] Probe: Prisma 6.19 timeout errors = P2010 meta.code 57014/55P03 (raw) / Unknown with PostgresError
+      text (typed) -> today 400 / 500; must be 503 (a 400 drops a queued tablet replay)
+- [x] Installed-APK check for B1: APKs built before 2026-10-23 ask cycles?limit=1000000 -> refused once
+      > 5,000 cycles match; tell the operator (new APK fixes it)
+- [x] worker server: A1 timeouts + health + pool pin, A7 503 mapping, B1 cap, F-22, F-24, F-25 boot; audit sort tie-break
+- [x] worker pm-db: A4 pending map / gate, A5 indexes + debug-traces count, A6 dashboard, A14 DATE west of UTC,
+      deviation sweep N+1 + manual-sweep guard; sweep OPEN half pre-reads (no P2002 noise in logs/app/error)
+- [x] worker misc: A8 user bulk delete tx, A9 LDAP timeout, session sweep cache + atomic, stage-approvals
+      queue GET writes, A15 AHU check in tx; asset + every console write audited in its tx; console DATE = bare day
+- [x] worker web: A2 audit default range, A3 error states / tree shape / boundary, A10 FDM + approvals + exports;
+      config forms never show defaults after a failed load; A14 handoff; audit export pins its end; SA dialog 'date'
+- [x] worker offline: B2 (F-04 single-flight/back-off/paced fallback, F-20, desktop AHU) + B5 (30 s refresh,
+      savedAt in popup); evictLruCache root fix; one offline door (executeOrQueue); retry budget; tablet My Tasks
+- [x] worker lockout (operator 12-02 "lock must not unlock automatically", fixed rule): login-security removed;
+      LDAP one password check, directory accounts (no local count, PASSWORD_MANAGED_BY_DIRECTORY, unlock w/o temp
+      pw); users/ audits in the change's tx
+- [x] A12 (lead): dev LOG_DIR -> C:\Users\hello\digilog-dev-logs (apps/api/.env, local); perf tools:
+      start-perf-api -LogDir default %LOCALAPPDATA%\DigiLog-perf, profile scripts follow, restart-under-load
+      in-process (no pipe hang), throwaway-pg pathToFileURL (untracked file - not committed)
+- [x] A13 (lead): build-site-apk.ps1 builds via init script in %LOCALAPPDATA%\DigiLog-site-apk-build, no
+      in-repo clean; guard test +1 (5/5). End-to-end run after the APK rebuild.
+- [x] Merge review of worker reports; cross-owner changes applied (app.ts boot line; DB_QUERY_TIMEOUTS=off in the
+      restore helper / vitest.env / perf-env; schema comment; LDAP help text)
+- [x] migrate deploy (20261202090000) on digilog_db + digilog_test_db + both perf DBs; verify-migrations PASS (277)
+- [ ] Follow-up (NOT this round): ~196 auditLog call sites (config saves etc.) still audit after commit - classify + fix
+- [ ] Serial suites: API -> web -> shared; tsc clean
+- [ ] Perf retests L4-L6 + D7 flood (LOG_DIR outside OneDrive); web-users model to current client
+- [ ] Browser checks (throwaway API :3911): A2, A3, B5 popup; console clean
+- [ ] APK rebuild (init-script workaround) + verification; build-site-apk.ps1 end-to-end with the mkcert CA
+- [ ] Docs: CHANGELOG, CLAUDE.md, DECISIONS (B1 reverses 2026-09-04), report §2 statuses, memory
+- [ ] Commit (own hunks only; APK as its own build(apk) commit); drop test clones
+
 # IP + SSL CHANGES: "do best plan" (operator 2026-10-31)
 
 Goal: an IP change or a company SSL renewal costs nothing on the tablets, and our own tools never

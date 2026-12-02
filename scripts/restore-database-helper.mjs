@@ -284,6 +284,12 @@ async function loadApp() {
     throw new Error('DATABASE_URL changed while loading the env file - refusing.');
   }
 
+  // The API's database time limits (lib/database-url.ts, 2026-12-02: statement 30 s,
+  // lock 6 s, idle-in-transaction 60 s) are for the live server. A restore step is a
+  // long maintenance job (the carry-over transaction walks the whole audit trail), so
+  // it runs unbounded. Set AFTER the env file and BEFORE lib/prisma builds its client.
+  process.env.DB_QUERY_TIMEOUTS = 'off';
+
   const mod = (rel) => import(pathToFileURL(path.join(root, rel + ext)).href);
   const { prisma } = await mod('lib/prisma');
   const rows = await prisma.$queryRawUnsafe('SELECT current_database() AS db');

@@ -288,10 +288,22 @@ describe('Retirement List page', () => {
     expectSigned(api.calls('PUT', '/api/super-admin/filter-data/retirements/r2')[0]);
   });
 
-  it('a failed list load is reported through the SWR error toast', async () => {
+  // F-07 (2026-12-02): besides the toast, the page itself says the read failed,
+  // with Retry - never "0 Total Retired" / "No retired filters yet".
+  it('a failed list load shows the error with Retry, dashes the tiles, never the empty state', async () => {
     allowConsoleError(/\[SWR Error\]/);
-    const api = setup(ROWS, [{ path: '/api/filters/retirements', status: 500, body: { error: 'INTERNAL', message: 'DB down' } }]);
+    const fail = { path: '/api/filters/retirements', status: 500, body: { error: 'INTERNAL', message: 'DB down' } };
+    const api = setup(ROWS, [fail]);
     renderPage(<RetirementListPage />, { user: SA, api });
-    expect(await screen.findByText('DB down')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the retirement list');
+    expect(within(alert).getByText('DB down')).toBeInTheDocument();
+    expect(screen.queryByText('No retired filters yet')).toBeNull();
+    const total = screen.getAllByText('Total Retired').find((n) => n.tagName === 'DIV')!.previousElementSibling;
+    expect(total).toHaveTextContent('—');
+    api.routes.splice(api.routes.indexOf(fail), 1);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('Could not load the retirement list')).toBeNull());
+    expect(total).not.toHaveTextContent('—');
   });
 });

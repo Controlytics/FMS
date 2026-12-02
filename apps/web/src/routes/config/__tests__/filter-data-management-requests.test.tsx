@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { resetEnv, signReauth, ackMessage } from './config-test-helpers';
 import { renderFdm, modal, field, setField, typeReason, click, row, waitForCalls, openTab } from './fdm-helpers';
+import type { MockRequest } from '@/test-utils/page-harness';
 
 afterEach(resetEnv);
 
@@ -49,20 +50,32 @@ describe('Notifications tab', () => {
     expect(api.unmatched).toEqual([]);
   });
 
-  it('search matches title, message, type and target user', async () => {
-    renderFdm(routes());
+  // 2026-12-02 (F-21): the search runs on the SERVER over every page (title,
+  // message, type, target user - apps/api e2e/list-search-server-side.test.ts).
+  // It filtered the page on screen in the browser, so a match on page 2 was invisible.
+  it('search goes to the server once the typing settles; the page shows its answer as is', async () => {
+    const answers: Record<string, unknown[]> = { 'flt-1': [N1], mystery: [N2], 'server-only-match': [N1], nope: [] };
+    const api = renderFdm([{ path: NOTIF, body: (req: MockRequest) => {
+      const q = req.query.get('search');
+      return { data: q ? (answers[q] ?? []) : [N1, N2, N3] };
+    } }]);
     await openTab('Notifications');
     await screen.findByText('Cycle done');
     const s = screen.getByPlaceholderText('Search...');
-    fireEvent.change(s, { target: { value: 'flt-1' } });
+    for (const partial of ['f', 'fl', 'flt', 'flt-1']) fireEvent.change(s, { target: { value: partial } });
+    await waitFor(() => expect(api.calls('GET', NOTIF).at(-1)!.query.get('search')).toBe('flt-1'));
+    // debounced: one request for the settled term, none per keystroke; back to page 1
+    expect(api.calls('GET', NOTIF).filter((r) => r.query.has('search')).map((r) => r.query.get('search'))).toEqual(['flt-1']);
+    expect(api.calls('GET', NOTIF).at(-1)!.query.get('page')).toBe('1');
+    await waitFor(() => expect(screen.queryByText('Hello')).toBeNull());
     expect(screen.getByText('Cycle done')).toBeInTheDocument();
-    expect(screen.queryByText('Hello')).toBeNull();
     fireEvent.change(s, { target: { value: 'mystery' } });
-    expect(screen.getByText('Hello')).toBeInTheDocument();
-    fireEvent.change(s, { target: { value: 'user-42' } });
-    expect(screen.getByText('Cycle done')).toBeInTheDocument();
+    expect(await screen.findByText('Hello')).toBeInTheDocument();
+    // no second filter in the browser: what the server matched is shown
+    fireEvent.change(s, { target: { value: 'server-only-match' } });
+    expect(await screen.findByText('Cycle done')).toBeInTheDocument();
     fireEvent.change(s, { target: { value: 'nope' } });
-    expect(screen.getByText('No results found')).toBeInTheDocument();
+    expect(await screen.findByText('No results found')).toBeInTheDocument();
   });
 
   it('empty feed', async () => {
@@ -310,18 +323,36 @@ describe('Block Changes tab', () => {
     expect(api.unmatched).toEqual([]);
   });
 
-  it('search covers filter, blocks, status and requester; empty states', async () => {
-    renderFdm(routes());
+  // 2026-12-02 (F-21): search and the date range run on the server
+  // (/api/block-change-requests now takes from / to / search). The key carried
+  // page / limit / status only, so the From/To shown above this tab did nothing.
+  it('search and the From/To go to the server; the page shows its answer as is', async () => {
+    const api = renderFdm([{ path: BCR, body: (req: MockRequest) => {
+      const q = req.query.get('search');
+      if (!q) return { data: [B1, B2] };
+      return q === 'zzz' ? { data: [], total: 0 } : { data: [B1], total: 1 };
+    } }]);
     await openTab('Block Changes');
     await screen.findByText('Reason: moved');
     const s = screen.getByPlaceholderText('Search...');
-    for (const term of ['flt-9', 'block a', 'block b', 'approved', 'sup']) {
-      fireEvent.change(s, { target: { value: term } });
-      expect(screen.getByRole('heading', { name: 'FLT-9' })).toBeInTheDocument();
-      expect(screen.queryByRole('heading', { name: '-' })).toBeNull();
-    }
+    fireEvent.change(s, { target: { value: 'approved' } });
+    await waitFor(() => expect(api.calls('GET', BCR).at(-1)!.query.get('search')).toBe('approved'));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '-' })).toBeNull());
+    expect(screen.getByRole('heading', { name: 'FLT-9' })).toBeInTheDocument();
     fireEvent.change(s, { target: { value: 'zzz' } });
-    expect(screen.getByText('No results found')).toBeInTheDocument();
+    expect(await screen.findByText('No results found')).toBeInTheDocument();
+    fireEvent.change(s, { target: { value: '' } });
+
+    fireEvent.change(screen.getByLabelText('Records from date'), { target: { value: '2026-07-01' } });
+    fireEvent.change(screen.getByLabelText('Records to date'), { target: { value: '2026-07-05' } });
+    await waitFor(() => {
+      const last = api.calls('GET', BCR).at(-1)!.query;
+      expect(last.get('from')).toBe(new Date('2026-07-01T00:00:00.000').toISOString());
+      expect(last.get('to')).toBe(new Date('2026-07-05T23:59:59.999').toISOString());
+      expect(last.get('status')).toBe('ALL');
+      expect(last.get('page')).toBe('1');
+      expect(last.has('search')).toBe(false);
+    });
   });
 
   it('no requests', async () => {

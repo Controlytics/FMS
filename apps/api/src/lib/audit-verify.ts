@@ -25,6 +25,7 @@
  *     daily snapshot).
  */
 import { prisma } from './prisma.js';
+import { readWithoutQueryTimeouts } from './query-timeouts.js';
 import { verifyAuditChecksum, verifyRedactedRow, getAuditChainKeyedFrom, computeChainedChecksum, computeChecksum } from './hash-chain.js';
 import { buildRedactionIndex, evidenceFor, rawRowToChecksumRecord, REDACTION_META_ACTIONS, type RedactionIndex } from './audit-redaction.js';
 
@@ -209,7 +210,12 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
   // Read in chain_position order. NULL chain_positions land last (NULLS LAST)
   // — those rows wouldn't exist after the migration backfill, but the SQL
   // is defensive.
-  const rows = await prisma.$queryRaw<AuditRow[]>`
+  //
+  // Both reads run with the database time limits LIFTED (2026-12-02,
+  // lib/query-timeouts.ts): the whole trail is one long, legitimate read
+  // (7.4 M rows at one year), and every caller - the verify-chain endpoint and
+  // the restore scripts - must get a verdict, not a 30 s statement timeout.
+  const rows = await readWithoutQueryTimeouts(prisma.$queryRaw<AuditRow[]>`
     SELECT id, chain_position, timestamp, user_id, user_name, user_role, action,
            target_type, target_id, before_value, after_value, reason,
            ip_address, user_agent, session_id, signature_meaning, signature_audit_id,
@@ -218,7 +224,7 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
     WHERE chain_position >= ${fromPos}
       AND chain_position <= ${toPos}
     ORDER BY chain_position ASC NULLS LAST
-  `;
+  `);
 
   // Redacted rows are judged against their redaction records (P1). The records
   // are read from the WHOLE table - a redaction made later than `toPosition`
@@ -227,14 +233,14 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
   // on the SQL alone.
   let redactionIndex: RedactionIndex | null = null;
   if (rows.some((r) => r.redacted_at != null)) {
-    const metaRows = await prisma.$queryRaw<AuditRow[]>`
+    const metaRows = await readWithoutQueryTimeouts(prisma.$queryRaw<AuditRow[]>`
       SELECT id, chain_position, timestamp, user_id, user_name, user_role, action,
              target_type, target_id, before_value, after_value, reason,
              ip_address, user_agent, session_id, signature_meaning, signature_audit_id,
              checksum, previous_checksum, redacted_at, redacted_by, redaction_reason, checksum_version
       FROM audit_trail
       WHERE action IN (${REDACTION_META_ACTIONS[0]}, ${REDACTION_META_ACTIONS[1]})
-    `;
+    `);
     redactionIndex = buildRedactionIndex(metaRows);
   }
 

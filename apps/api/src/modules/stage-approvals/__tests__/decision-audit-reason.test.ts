@@ -11,6 +11,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const tx = {
+  // The decision locks the filter row first and re-checks the gate (2026-12-02): still at it here.
+  $queryRaw: vi.fn(async () => [{ current_lifecycle_state: 'WASH_OUT', current_cycle_id: 'c1' }]),
   cleaningStageApproval: { updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
   filterEvent: { create: vi.fn() },
   filterDetails: { update: vi.fn() },
@@ -26,7 +28,11 @@ vi.mock('../../../lib/prisma.js', () => ({
 }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn() }));
 // The AHU ON/OFF gate (2026-12-01) is covered by ahu-running-gate.e2e.test.ts; here every AHU is OFF.
-vi.mock('../../ahu-state/ahu-running-gate.js', () => ({ assertAhusNotRunning: vi.fn(async () => ({ running: [], exempt: false })), findRunningAhus: vi.fn(async () => []) }));
+vi.mock('../../ahu-state/ahu-running-gate.js', () => ({
+  assertAhusNotRunning: vi.fn(async () => ({ running: [], exempt: false })),
+  assertAhuNotRunningTx: vi.fn(async () => ({ running: [], exempt: false })),
+  findRunningAhus: vi.fn(async () => []),
+}));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: vi.fn(async () => ({})) }));
 vi.mock('../../filter-operations/stage-interlock.js', () => ({ prettyStage: (s: string) => s, roleDisplayName: async (r: string) => r }));
 vi.mock('../../filter-operations/helpers.js', () => ({ computeChecksum: () => 'checksum', activeChecklistIdsAfterStage: async () => [] }));

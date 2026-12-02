@@ -18,6 +18,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const store = vi.hoisted(() => ({
   cacheData: vi.fn(async () => {}),
+  // The per-filter fallback asks only for filters with no cached state row (F-04, 2026-12-02).
+  getCachedFilterStateIds: vi.fn(async () => new Set<string>()),
   cacheFilters: vi.fn(async () => {}),
   cacheBlocks: vi.fn(async () => {}),
   cacheAreas: vi.fn(async () => {}),
@@ -33,7 +35,7 @@ vi.mock('../offline-store', () => store);
 vi.mock('../api-client', () => ({ apiClient: api }));
 vi.mock('../offline-cache', () => ({ withDerivedPendingChecklist: (s: any) => s }));
 
-import { buildIdentifierMap, filterIdsWithUnsyncedWork, syncAllDataForOffline } from '../offline-sync-service';
+import { buildIdentifierMap, filterIdsWithUnsyncedWork, syncAllDataForOffline, __resetOfflineSyncForTest } from '../offline-sync-service';
 
 const IDENTS = [
   { identifierValue: 'CA000001', assetId: 'live', asset: { name: 'F-LIVE', status: 'Active', isActive: true, approvalStatus: 'APPROVED' } },
@@ -97,7 +99,7 @@ function routeApi(opts: { batchFails?: boolean } = {}) {
 }
 
 describe('syncAllDataForOffline — eviction', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => { vi.clearAllMocks(); __resetOfflineSyncForTest(); });
 
   it('evicts filter-state rows /batch-states no longer returns, keeping filters with queued work', async () => {
     routeApi();
@@ -112,6 +114,28 @@ describe('syncAllDataForOffline — eviction', () => {
     routeApi({ batchFails: true });
     await syncAllDataForOffline();
     expect(store.deleteFilterStatesExcept).not.toHaveBeenCalled();
+  });
+
+  it('the fallback asks only for filters with no state row; when the cache keys cannot be read it asks for none and says so', async () => {
+    routeApi({ batchFails: true });
+    await syncAllDataForOffline();
+    expect(api.get.mock.calls.map((c: any[]) => c[0]).filter((u: string) => u.endsWith('/current-state'))).toEqual(['/api/filters/live/current-state']);
+
+    vi.clearAllMocks();
+    __resetOfflineSyncForTest();
+    routeApi({ batchFails: true });
+    store.getCachedFilterStateIds.mockResolvedValueOnce(new Set(['live']));
+    await syncAllDataForOffline();
+    expect(api.get.mock.calls.map((c: any[]) => c[0]).filter((u: string) => u.endsWith('/current-state'))).toEqual([]);
+
+    vi.clearAllMocks();
+    __resetOfflineSyncForTest();
+    routeApi({ batchFails: true });
+    store.getCachedFilterStateIds.mockRejectedValueOnce(new Error('idb broken'));
+    const events: any[] = [];
+    await syncAllDataForOffline((p) => events.push(p));
+    expect(api.get.mock.calls.map((c: any[]) => c[0]).filter((u: string) => u.endsWith('/current-state'))).toEqual([]);
+    expect(events.at(-1).partialFailures).toContain('filter-states-individual (cache unreadable)');
   });
 
   it('caches the identifier map without retired/deactivated holders', async () => {

@@ -504,6 +504,29 @@ COMES BACK ONLINE
 | Server unreachable during sync | Stop loop, retry in 30 seconds |
 | Stale cached data | Used as-is offline; refreshed when back online |
 
+### 2026-12-02 changes (operator-approved, "fix everything" B2/B5)
+
+- **Retry budget.** A queued op (or tombstone) has 5 retries, spent ONLY by its own refusals (a 4xx other than
+  STALE_TAPE / NO_CYCLE / CYCLE_ENDED). A 5xx, 429, lost link or refused replay grant keeps it pending with the error
+  text and spends nothing (`updateOperationStatus(…, { countAsRetry: false })`, `isServerOrLinkFailure`,
+  `isReauthRejection`). Before, four 503s made the next real 4xx drop the operator's work at once. The "3 times" in
+  the table above is historical; the constant is `MAX_RETRIES` (5).
+- **LRU eviction counts evictable rows only.** `evictLruCache` used `items − CACHE_LRU_CAP` over ALL rows while
+  only non-exempt rows could go, so above ~1,000 filters (one exempt `filter-state-*` row each) every other cache
+  row was deleted after every queue drain. `isLruExemptKey` lists what never goes: `filter-state-*`,
+  `identifier-map`, `cleaning-profile-assignment`, `active-profile-*`, `tablet-access-*` and the offline GATE caches
+  `ahu-running-map`, `pm-pending-tasks-map`, `blocked-filter-ids`, `block-change-mode`. Rule: a cache whose
+  absence turns an offline refusal into "allowed" must be on that list.
+- **AHU ON offline (B5).** The running map is stored `{ map, savedAt }`, refreshed every 30 s while online (tablet
+  shell + desktop Filter Operations), as the FIRST step of every full sync and after every queue drain. Offline,
+  `use-offline.ts` `executeOrQueue` — the one door every offline write passes — refuses a filter whose AHU was saved
+  ON with the server's popup and the saved time; nothing is queued. A write whose link dropped mid-request is not
+  queued either and says the server may have recorded it. No map saved → nothing refused (fail open).
+- **Full sync (F-04).** One run at a time per session (a second caller joins it); after a 5xx the next run waits
+  30 s, doubling to 5 min; when `/api/filters/batch-states` fails, the per-filter fallback asks only for filters
+  with NO cached row at all, 2 at a time, stopping at the first 5xx or lost link.
+- **F-20.** The tablet reads checklist profiles and cleaning profiles whole; a partial page never overwrites the cache.
+
 ---
 
 ## 13. Files Involved

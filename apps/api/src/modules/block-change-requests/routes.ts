@@ -94,8 +94,15 @@ export default async function blockChangeRoutes(app: FastifyInstance) {
           mine: { type: 'string', enum: ['true', 'false'] },
           page: { type: 'integer', default: 1 },
           limit: { type: 'integer', default: 20 },
+          // 2026-12-02 (F-21): undeclared params passed through and were silently
+          // ignored, so the console's date range did nothing. All optional.
+          from: { type: 'string', description: 'Requested on or after (a bare yyyy-mm-dd = the local day from 00:00)' },
+          to: { type: 'string', description: 'Requested on or before (a bare yyyy-mm-dd = the whole local day)' },
+          search: { type: 'string', description: 'Filter, from/to block or requester contains this (any case), or a status whose name contains it' },
         },
       },
+      // `statusCounts`: every status counted in the same mine / range / search
+      // scope (not the status tab) - the Approvals page tiles.
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req) => {

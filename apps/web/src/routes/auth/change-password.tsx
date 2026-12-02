@@ -101,6 +101,26 @@ export function ChangePasswordPage() {
     }
   };
 
+  // 2026-12-02: a company-directory (LDAP) account's password is the directory's —
+  // the server refuses a change here (409 PASSWORD_MANAGED_BY_DIRECTORY). Say so
+  // instead of offering a form, on the web and on the tablet (which routes here).
+  if (user?.directoryManaged) {
+    const isCapacitor = !!(window as any).Capacitor?.isNativePlatform?.();
+    return (
+      <AuthShell title="Change password" description="Your password is managed by the company directory.">
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            You sign in to this application with your company directory (network) password. Change it the way your
+            company changes that password; this application cannot change it.
+          </p>
+          <Button type="button" className="h-11 w-full" onClick={() => navigate(isCapacitor ? '/m' : '/')}>
+            Back
+          </Button>
+        </div>
+      </AuthShell>
+    );
+  }
+
   return (
     <AuthShell
       title="Change password"

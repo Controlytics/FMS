@@ -15,7 +15,7 @@
  *    trimmed reason with the execution.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within, configure, cleanup } from '@testing-library/react';
 import { mockApi, renderPage, clearGlobalSwrCache, type MockRoute } from '@/test-utils/page-harness';
 import { baseRoutes, usePageTestLifecycle, passReauth, expectSigned, allowConsoleError, role } from '../../filter-management/__tests__/fm-test-kit';
 import { DT_UTC } from '../../cleaning-cycles/__tests__/cycles-fixtures';
@@ -148,6 +148,43 @@ describe('PM detail — the year\'s visits', () => {
     expect(within(done).queryByRole('button', { name: 'Start PM' })).toBeNull();
     // A non-ACTIVE schedule status is shown as-is, and no overlap banner.
     expect(screen.queryByText(/overlap the previous visit/)).toBeNull();
+  });
+
+  // 2026-12-02 (known limit "DATE columns west of UTC"): planned and window
+  // dates are DATE columns (UTC midnight of their day). Read as instants in a
+  // configured zone west of UTC they showed the day before.
+  it('DATE columns show their own day when the configured zone is west of UTC (and east of it)', async () => {
+    const schedule = {
+      version: 1, status: 'ACTIVE',
+      entries: [
+        { id: 'w', month: 3, plannedDate: `${Y}-03-10T00:00:00.000Z`, toleranceDays: 2, windowStart: `${Y}-03-08T00:00:00.000Z`, windowEnd: `${Y}-03-12T00:00:00.000Z`, approvalStatus: 'APPROVED', execution: null },
+        { id: 'x', month: 3, plannedDate: `${Y}-03-01T00:00:00.000Z`, toleranceDays: 0, windowStart: `${Y}-03-01T00:00:00.000Z`, windowEnd: `${Y}-03-01T00:00:00.000Z`, approvalStatus: 'APPROVED', execution: null },
+      ],
+    };
+    // DD-MMM-YYYY is not the first-paint default (DD/MM/YYYY), so the waits below
+    // pass only once the configured zone and format are in force.
+    const zoneNow = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+    for (const timezone of ['America/New_York', 'Asia/Kolkata', 'UTC', 'Pacific/Kiritimati']) {
+      // The browser zone too, restored exactly (`delete process.env.TZ` alone does
+      // not reset Node's zone — apps/api/src/lib/__tests__/pin-time-zone.ts).
+      const prevEnv = process.env.TZ;
+      const prevZone = zoneNow();
+      process.env.TZ = timezone;
+      try {
+        clearGlobalSwrCache();
+        open(READER, schedule, [{ path: '/api/config/datetime/current', body: { dateFormat: 'DD-MMM-YYYY', timeFormat: '24-hour', timezone } }]);
+        await waitFor(() => expect(document.body.textContent).toContain(`Planned: 10-Mar-${Y}`));
+        const text = document.body.textContent ?? '';
+        expect(text, timezone).toContain(`Window: 08-Mar-${Y} - 12-Mar-${Y}`);
+        expect(text, timezone).toContain(`Planned: 01-Mar-${Y}`);
+        expect(text, timezone).not.toContain(`09-Mar-${Y}`);
+        expect(text, timezone).not.toContain(`28-Feb-${Y}`);
+        cleanup();
+      } finally {
+        if (prevEnv === undefined) delete process.env.TZ; else process.env.TZ = prevEnv;
+        if (zoneNow() !== prevZone) process.env.TZ = prevZone;
+      }
+    }
   });
 
   it('overlapping tolerance windows are flagged per visit and summarised; two visits in one month show their day', async () => {

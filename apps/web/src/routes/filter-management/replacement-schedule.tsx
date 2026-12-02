@@ -4,6 +4,9 @@ import { useReplacementFiltersEnabled } from '@/hooks/use-replacement-filters-en
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
+// scheduleDate is a DATE column: its own calendar day in every zone (2026-12-02;
+// formatDate read it as an instant, a day early west of UTC). Times stay on formatDate.
+import { useDateColumnFormat } from '@/lib/date-column';
 import { DateInput } from '@/components/ui/date-input';
 import { useReauth } from '@/hooks/use-reauth';
 import { DecisionRemarksDialog } from '@/components/decision-remarks-dialog';
@@ -21,6 +24,7 @@ import { downloadName } from '@/lib/download-name';
 import { PageHeader } from '@/components/ui/page-header';
 import { usePageSize } from '@/hooks/use-pagination-config';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 // Show "NA" when a value wasn't entered (null/empty/whitespace) or was a stray
 // "[object Object]" from a non-text spreadsheet cell.
@@ -41,13 +45,17 @@ const naText = (v: unknown): string => {
 // not listed as Pending on the 1 µm row.
 function AhuFiltersRow({ ahuId, identMap, entries }: { ahuId: string; identMap: Map<string, string[]>; entries: any[] }) {
   const { formatDate } = useDatetimeFormat();
-  const { data, isLoading } = useSWR<any>(ahuId ? `/api/hierarchy/filters?ahuId=${ahuId}` : null);
+  const { formatDateColumn } = useDateColumnFormat();
+  const { data, error, isLoading, mutate: reload } = useSWR<any>(ahuId ? `/api/hierarchy/filters?ahuId=${ahuId}` : null);
+  const failed = loadFailure(error, data);
   const filters: any[] = data?.data ?? [];
   const tasks = entries.filter((e) => e.approvalStatus === 'APPROVED');
   // Older API (no memberFilterIds): every row of the AHU, as before.
   const rowsOf = (filterId: string) => tasks.filter((t) => !Array.isArray(t.memberFilterIds) || t.memberFilterIds.includes(filterId));
   const replacementOf = (task: any, filterId: string) =>
     (task.replacements ?? []).find((r: any) => r.filterId === filterId) as { performedAt: string; performedByName?: string | null } | undefined;
+  // A failed read is an error with Retry, never "No filters under this AHU" (2026-12-02, F-07).
+  if (failed) return <LoadError compact error={failed} onRetry={() => reload()} what="this AHU's filters" />;
   if (isLoading) return <div className="px-8 py-3 text-[12px] text-slate-400">Loading filters…</div>;
   if (filters.length === 0) return <div className="px-8 py-3 text-[12px] text-slate-400">No filters under this AHU.</div>;
   return (
@@ -77,7 +85,7 @@ function AhuFiltersRow({ ahuId, identMap, entries }: { ahuId: string; identMap: 
                     return (
                       <div key={task.id} className="flex items-center gap-1.5 py-0.5 whitespace-nowrap">
                         {rows.length > 1 && (
-                          <span className="text-slate-500">Micron {naText(task.filterMicron)} · {formatDate(task.scheduleDate)}:</span>
+                          <span className="text-slate-500">Micron {naText(task.filterMicron)} · {formatDateColumn(task.scheduleDate)}:</span>
                         )}
                         {done ? (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-medium bg-green-50 text-green-700 border-green-200"
@@ -172,6 +180,7 @@ export function ReplacementSchedulePage() {
   const { toast } = useToast();
   const exportLimit = useExportLimit();
   const { formatDate, formatDateTime } = useDatetimeFormat();
+  const { formatDateColumn } = useDateColumnFormat();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const perms = user?.permissions ?? [];
   const canUpload = isSuperAdmin || perms.includes('REPLACEMENT_SCHEDULE_UPLOAD');
@@ -195,7 +204,9 @@ export function ReplacementSchedulePage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageSize();
 
-  const { data, isLoading } = useSWR('/api/replacement-schedules', { refreshInterval: 30000 });
+  const { data, error: loadError, isLoading, mutate: reloadSchedules } = useSWR('/api/replacement-schedules', { refreshInterval: 30000 });
+  // A failed read is an error with Retry, never "No replacement schedule yet" (2026-12-02, F-07).
+  const schedulesFailed = loadFailure(loadError, data);
   const schedules = (data?.data ?? []) as any[];
   // Flatten ALL uploads into one combined list (no per-file separation).
   const allEntries = schedules
@@ -338,7 +349,7 @@ export function ReplacementSchedulePage() {
       head: ['S.No', 'AHU', 'Micron', 'Filter Dimensions', 'Qty', 'Date', 'Status', 'Uploaded By', 'Reviewed By', 'Approved By', 'Review Remarks', 'Approval / Rejection Remarks', 'Execution Remarks'],
       body: all.map((e: any, i: number) => {
         const r = replacementRemarkCells(e, formatDate);
-        return [String(e.slNo ?? i + 1), e.ahuName ?? '-', naText(e.filterMicron), naText(e.filterSize), String(e.currentQty ?? e.qty), e.scheduleDate ? formatDate(e.scheduleDate) : '-', (APPROVAL_CHIP[e.approvalStatus]?.label ?? e.approvalStatus ?? '-'), e.submittedByName ?? '-', e.reviewedByName ?? '-', e.approvedByName ?? '-',
+        return [String(e.slNo ?? i + 1), e.ahuName ?? '-', naText(e.filterMicron), naText(e.filterSize), String(e.currentQty ?? e.qty), e.scheduleDate ? formatDateColumn(e.scheduleDate) : '-', (APPROVAL_CHIP[e.approvalStatus]?.label ?? e.approvalStatus ?? '-'), e.submittedByName ?? '-', e.reviewedByName ?? '-', e.approvedByName ?? '-',
           r.review || '-', r.rejection ? `${r.rejectionLabel}: ${r.rejection}` : (r.approval || '-'), r.executions.join('\n') || '-'];
       }),
       columnStyles: { 0: { halign: 'center', cellWidth: 12 }, 10: { cellWidth: 30 }, 11: { cellWidth: 30 }, 12: { cellWidth: 40 } },
@@ -454,6 +465,10 @@ export function ReplacementSchedulePage() {
 
   const errorRows = results.filter((r: any) => r.status === 'error');
   // Upload preview, grouped/merged the same way as the saved schedule table.
+  // Its Schedule Date is the cell AS TYPED: a yyyy-mm-dd is shown as that day in
+  // the configured format (2026-12-02); anything else is shown as typed, since the
+  // upload refuses it ("must be a valid date (YYYY-MM-DD)") — reading "10/03/2026"
+  // as a date would show the operator a day they did not type.
   const previewGroups = buildMergeGroups([...rows].sort(byAhuMicronDim));
 
   return (
@@ -483,7 +498,11 @@ export function ReplacementSchedulePage() {
       />
 
       {/* List */}
-      {isLoading ? (
+      {schedulesFailed ? (
+        <div className="bg-white border border-slate-200 rounded-xl">
+          <LoadError error={schedulesFailed} onRetry={() => reloadSchedules()} what="the replacement schedule" />
+        </div>
+      ) : isLoading ? (
         <div className="bg-white border border-slate-200 rounded-xl p-16 text-center text-sm text-slate-400">Loading…</div>
       ) : allEntries.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-16 text-center">
@@ -575,7 +594,7 @@ export function ReplacementSchedulePage() {
                         <span className="ml-1 text-[11px] text-slate-400" title="Qty follows the AHU: approved filters of this micron added later join the row, removed ones leave it.">(uploaded {e.qty})</span>
                       )}
                     </td>
-                    <td className="text-slate-600">{formatDate(e.scheduleDate)}</td>
+                    <td className="text-slate-600">{formatDateColumn(e.scheduleDate)}</td>
                     <td className="text-center text-slate-600">{e.toleranceDays}</td>
                     <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${STATUS_CHIP[e.computedStatus] ?? STATUS_CHIP.PENDING}`}>{(e.computedStatus ?? 'PENDING').replace(/_/g, ' ')}</span></td>
                     <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).cls}`}>{(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).label}</span></td>
@@ -672,7 +691,7 @@ export function ReplacementSchedulePage() {
                             {firstOfAhu && <td rowSpan={ahuSpan} className="text-center text-slate-500 font-medium align-top bg-slate-50/50">{ahuOrdinal}</td>}
                             {firstOfAhu && <td rowSpan={ahuSpan} className="font-medium text-slate-800 align-top bg-slate-50/50 border-l-2 border-teal-100">{r.ahuName}</td>}
                             {firstOfMicron && <td rowSpan={micronSpan} className="text-center text-slate-700 font-medium align-top bg-slate-50/30">{r.filterMicron}</td>}
-                            <td>{r.filterSize}</td><td>{r.qty}</td><td>{formatDate(r.scheduleDate) || r.scheduleDate}</td><td className="text-center">{r.toleranceDays}</td>
+                            <td>{r.filterSize}</td><td>{r.qty}</td><td>{/^\d{4}-\d{2}-\d{2}$/.test(String(r.scheduleDate ?? '')) ? formatDateColumn(r.scheduleDate) : r.scheduleDate}</td><td className="text-center">{r.toleranceDays}</td>
                           </tr>
                         ))}
                       </tbody>

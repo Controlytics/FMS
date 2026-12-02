@@ -1,9 +1,8 @@
 import { prisma } from '../../lib/prisma.js';
-import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { auditLog } from '../../lib/audit.js';
-import { resolvePmReasonKeys, loadCountedFilters, PM_ENTRY_IN_FORCE, settlePmVisits } from './pm-shared.js';
+import { resolvePmReasonKeys, loadCountedFilters, PM_ENTRY_IN_FORCE, settlePmVisits, type CountedAhu } from './pm-shared.js';
 import { toDateColumnDay } from '../../lib/date-range-guard.js';
-import { formatConfiguredDate } from '../../lib/format-datetime.js';
+import { formatConfiguredDateColumn } from '../../lib/format-date-column.js';
 
 /**
  * "An earlier scheduled PM for this AHU was never done" — detection and write-off
@@ -72,14 +71,40 @@ export async function getPendingEarlierPmTasks(
   if (!filter?.parentId) return [];
   const ahuId = filter.parentId;
 
-  const entries = await prisma.pmScheduleEntry.findMany({
+  const entries = await readClosedVisits(now, ahuId);
+  if (entries.length === 0) return [];
+
+  // The AHU's COUNTED filters — the same resolution My Tasks and the sweep use
+  // (D4a, 2026-10-21). DISABLED means the AHU has no PM obligation; SET_A/SET_B
+  // means only that set's cleanings count. A PM covers the AHU, and the task is
+  // satisfied by cleaning its filters, so credit is looked up across them.
+  return (await pendingByAhu(entries, await loadCountedFilters([ahuId]), now)).get(ahuId) ?? [];
+}
+
+type ClosedVisit = {
+  id: string; scheduleId: string; plannedDate: Date; windowStart: Date; windowEnd: Date;
+  schedule: { entityId: string };
+};
+
+/**
+ * The visits the gate asks about, oldest first: on an ACTIVE schedule, in force
+ * (an entry still awaiting review/approval is not yet an obligation; an approved
+ * visit whose date change awaits sign-off still is, D2), not written off, and
+ * whose window has closed (a DATE column: its last day is before TODAY,
+ * pmWindowBounds). One AHU (the gate) or every AHU (the tablet's map).
+ *
+ * No lower date bound, on purpose (2026-12-02, F-11): a visit missed years ago
+ * and never written off is still owed, and a cutoff would stop asking about it
+ * — a GMP change nobody approved. What keeps the cost from growing with history
+ * is settlePmVisits' bounded read (one row per filter and visit, not every
+ * cleaning ever).
+ */
+function readClosedVisits(now: Date, ahuId?: string): Promise<ClosedVisit[]> {
+  return prisma.pmScheduleEntry.findMany({
     where: {
-      schedule: { entityId: ahuId, status: 'ACTIVE' },
-      // A DATE column: closed = its last day is before TODAY (pmWindowBounds).
+      schedule: { ...(ahuId ? { entityId: ahuId } : {}), status: 'ACTIVE' },
       windowEnd: { lt: toDateColumnDay(now) },
       skippedAt: null,
-      // An entry still awaiting review/approval is not yet an obligation; an
-      // approved visit whose date change awaits sign-off still is (D2).
       AND: [PM_ENTRY_IN_FORCE],
     },
     select: {
@@ -88,47 +113,62 @@ export async function getPendingEarlierPmTasks(
     },
     orderBy: { plannedDate: 'asc' },
   });
-  if (entries.length === 0) return [];
+}
 
-  // The AHU's COUNTED filters — the same resolution My Tasks and the sweep use
-  // (D4a, 2026-10-21). DISABLED means the AHU has no PM obligation; SET_A/SET_B
-  // means only that set's cleanings count. A PM covers the AHU, and the task is
-  // satisfied by cleaning its filters, so credit is looked up across them.
-  const counted = (await loadCountedFilters([ahuId])).get(ahuId);
-  if (!counted || counted.mode === 'DISABLED') return [];
-  if (counted.filters.length === 0) return [];
+/**
+ * THE definition of "pending" — the gate (one AHU) and the tablet's map (every
+ * AHU) both answer through it, so the cached answer and the gate cannot
+ * disagree (2026-12-02: the map used to call the gate AHU by AHU, ~10 queries
+ * each, one after another — 1.7–4.0 s per call, F-10).
+ *
+ * An AHU is left out when it has no counted filters (none, or none in its
+ * SET_A/SET_B set) or is DISABLED (no PM obligation). Its visits are settled in
+ * ONE settlePmVisits call with the counted filters handed over, so they are not
+ * read twice (F-11). For a CLOSED window a PM cleaning on or after windowStart
+ * counts, and the visit is done only when EVERY one of its filters has one (D4b,
+ * operator decision 2026-10-21). That upper-boundless rule is exactly what this
+ * gate exists to stop being applied silently — but while a visit is genuinely
+ * satisfied by real cleanings we must not ask. A visit left with no filters of
+ * its own (none were in the AHU when its window closed, or they have all left)
+ * is never done, so it is asked about like any unresolved visit: the
+ * written-off reason is its only honest close.
+ */
+async function pendingByAhu(
+  entries: ClosedVisit[],
+  counted: Map<string, CountedAhu>,
+  now: Date,
+): Promise<Map<string, PendingPmTask[]>> {
+  const out = new Map<string, PendingPmTask[]>();
+  const owing = new Map([...counted].filter(([, a]) => a.mode !== 'DISABLED' && a.filters.length > 0));
+  const visitsOf = entries.filter((e) => owing.has(e.schedule.entityId));
+  if (visitsOf.length === 0) return out;
 
   const visits = await settlePmVisits(
-    entries.map((e) => ({ id: e.id, ahuId, windowStart: e.windowStart, windowEnd: e.windowEnd })),
+    visitsOf.map((e) => ({ id: e.id, ahuId: e.schedule.entityId, windowStart: e.windowStart, windowEnd: e.windowEnd })),
     await resolvePmReasonKeys(),
     now,
+    { counted: owing },
   );
 
-  const pending: PendingPmTask[] = [];
-  for (const e of entries) {
-    // For a CLOSED window a PM cleaning on or after windowStart counts, and the
-    // visit is done only when EVERY one of its filters has one (D4b, operator
-    // decision 2026-10-21). That upper-boundless rule is exactly what this gate
-    // exists to stop being applied silently — but while an entry is genuinely
-    // satisfied by real cleanings we must not ask. A visit left with no filters
-    // of its own (none were in the AHU when its window closed, or they have all
-    // left) is never done, so it is asked about like any unresolved visit: the
-    // written-off reason is its only honest close.
+  for (const e of visitsOf) {
     const visit = visits.get(e.id);
     if (!visit || visit.completedAt) continue;
-    pending.push({
+    const ahuId = e.schedule.entityId;
+    const list = out.get(ahuId) ?? [];
+    list.push({
       entryId: e.id,
       scheduleId: e.scheduleId,
       ahuId,
-      ahuName: counted.ahuName,
+      ahuName: owing.get(ahuId)!.ahuName,
       plannedDate: e.plannedDate,
       windowStart: e.windowStart,
       windowEnd: e.windowEnd,
       // Calendar days since the window's last day (1 on the day after it).
       overdueDays: Math.max(0, Math.round((toDateColumnDay(now).getTime() - e.windowEnd.getTime()) / DAY)),
     });
+    out.set(ahuId, list);
   }
-  return pending;
+  return out;
 }
 
 export interface PmSkipInput {
@@ -197,7 +237,7 @@ export async function applyPmSkips(
       },
       reason,
       signatureMeaning:
-        `Scheduled PM for "${task.ahuName}" on ${await formatConfiguredDate(task.plannedDate)} ` +
+        `Scheduled PM for "${task.ahuName}" on ${await formatConfiguredDateColumn(task.plannedDate)} ` +
         `was NOT performed; written off with a reason at cleaning start`,
       ipAddress: actor.ipAddress,
       userAgent: actor.userAgent,
@@ -207,46 +247,33 @@ export async function applyPmSkips(
 
 /**
  * Every AHU that still owes an earlier PM, keyed by AHU id — the tablet's
- * offline cache for the dialog.
+ * offline cache for the dialog (every tablet asks on every offline → online
+ * transition).
  *
- * Computed by reusing `getPendingEarlierPmTasks` per candidate AHU rather than
- * with a bespoke bulk query: one definition of "pending" means the cached answer
- * and the server's gate can never disagree, which is the whole point of caching
- * it. The candidate set is small (AHUs with an overdue approved entry), so the
- * per-AHU cost is acceptable.
+ * The same `pendingByAhu` as the gate, so the cached answer and the server's
+ * gate can never disagree, which is the whole point of caching it — but in ONE
+ * pass over every AHU (2026-12-02, F-10): every closed visit, the counted
+ * filters, their slots and the PM completions are read once for all AHUs (about
+ * ten queries in all, not about ten per AHU one after another). An AHU with no
+ * counted filter (none, or all waiting in the creation workflow) has nothing to
+ * clean, so nothing to gate, and is left out as before.
+ *
+ * The visits of all AHUs settle together, so the slot walk starts at the
+ * earliest of their windows rather than each AHU's own. For every replacement
+ * the app records itself an earlier `since` changes no answer for a later window
+ * (loadFilterSlots: a filter replaced before a window opened has no cleaning in
+ * it); My Tasks and the sweep's OPEN half already settle all AHUs this way. The
+ * one exception: a Super Admin's MANUAL replacement record (Filter Data
+ * Management) linking a filter fitted before this AHU's first window to an older
+ * one that was PM-cleaned after it. There the map, like My Tasks today, may
+ * credit that cleaning where the gate (one AHU, its own `since`) does not.
  */
 export async function getPendingPmTasksMap(
   now: Date = new Date(),
 ): Promise<Record<string, PendingPmTask[]>> {
-  const overdueEntries = await prisma.pmScheduleEntry.findMany({
-    where: {
-      schedule: { status: 'ACTIVE' },
-      AND: [PM_ENTRY_IN_FORCE],
-      windowEnd: { lt: toDateColumnDay(now) },
-      skippedAt: null,
-    },
-    select: { schedule: { select: { entityId: true } } },
-  });
-  const ahuIds = [...new Set(overdueEntries.map((e) => e.schedule.entityId))];
+  const entries = await readClosedVisits(now);
+  const ahuIds = [...new Set(entries.map((e) => e.schedule.entityId))];
   if (ahuIds.length === 0) return {};
-
-  // getPendingEarlierPmTasks takes a FILTER id (it walks up to the AHU), so pick
-  // any live child filter per AHU as the probe.
-  const probes = await prisma.assetInstance.findMany({
-    // A counted filter (filter-workflow.ts): an AHU whose filters all wait in the
-    // creation workflow has nothing to clean, so nothing to gate.
-    where: { parentId: { in: ahuIds }, ...COUNTED_FILTER_WHERE },
-    select: { id: true, parentId: true },
-  });
-  const probeByAhu = new Map<string, string>();
-  for (const p of probes) if (p.parentId && !probeByAhu.has(p.parentId)) probeByAhu.set(p.parentId, p.id);
-
-  const out: Record<string, PendingPmTask[]> = {};
-  for (const ahuId of ahuIds) {
-    const probe = probeByAhu.get(ahuId);
-    if (!probe) continue; // AHU with no filters — nothing to clean, nothing to gate
-    const pending = await getPendingEarlierPmTasks(probe, now);
-    if (pending.length > 0) out[ahuId] = pending;
-  }
-  return out;
+  const pending = await pendingByAhu(entries, await loadCountedFilters(ahuIds), now);
+  return Object.fromEntries(pending);
 }

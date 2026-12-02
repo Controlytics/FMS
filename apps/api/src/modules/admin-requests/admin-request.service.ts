@@ -9,6 +9,7 @@ import type { PasswordGeneratorPolicy } from '@digilog/shared';
 import { authRepository } from '../auth/auth.repository.js';
 import type { RequestContext } from '../../types/context.js';
 import { requireRemark } from '../../lib/remarks.js';
+import { assertNotDirectoryManaged, isDirectoryManagedNow } from '../auth/password-check.js';
 
 /**
  * Operator 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): the requester's
@@ -277,6 +278,13 @@ export const adminRequestService = {
       const { user, parsed } = await checkModifyUser((request.requestData ?? {}) as Record<string, any>);
       await userService.assertCanUpdate(user.id, { ...parsed }, ctx);
     }
+    // 2026-12-02: a Forgot Password request for a company-directory account
+    // cannot be approved — its password belongs to the directory (409
+    // PASSWORD_MANAGED_BY_DIRECTORY). Refused before the signature; reject it.
+    if (action === 'approve' && request.requestType === 'FORGOT_PASSWORD') {
+      const target = await userRepository.findByUsername(String(((request.requestData ?? {}) as Record<string, unknown>).username ?? '').trim());
+      if (target) await assertNotDirectoryManaged(target);
+    }
     // 2026-12-01: a new-account request submitted before department became
     // mandatory cannot be approved (userService.create would refuse it AFTER the
     // claim). Refused here, before the signature; the approver rejects it and the
@@ -495,6 +503,15 @@ async function executeApproval(
               : ''),
         };
       }
+      // 2026-12-02: a company-directory account is unlocked WITHOUT a temporary
+      // password — its password belongs to the directory (userService.unlock).
+      if (await isDirectoryManagedNow(user)) {
+        await userService.unlock(user.id, undefined, ctx, why);
+        return {
+          username: targetUsername, actionTaken: true,
+          message: `Account "${targetUsername}" unlocked. The user signs in with their company directory password.`,
+        };
+      }
       const temporaryPassword = await generateTempPassword();
       await userService.unlock(user.id, temporaryPassword, ctx, why);
       return { username: targetUsername, temporaryPassword, actionTaken: true, message: `Account "${targetUsername}" unlocked.` };
@@ -537,6 +554,9 @@ async function executeApproval(
       if (!targetUsername) throw new ValidationError('Request is missing User ID');
       const user = await userRepository.findByUsername(targetUsername);
       if (!user) throw new NotFoundError(`User "${targetUsername}" not found`);
+      // 2026-12-02: refused for a company-directory account (also before the
+      // signature, in assertCanProcess); resetPassword refuses it again.
+      await assertNotDirectoryManaged(user);
       const temporaryPassword = await generateTempPassword();
       await userService.resetPassword(user.id, temporaryPassword, ctx, why);
       return { username: targetUsername, temporaryPassword, message: `Password reset for "${targetUsername}".` };
@@ -581,7 +601,7 @@ async function loadManageableTarget(data: Record<string, any>, ctx: RequestConte
   const user = await userRepository.findByUsername(targetUsername);
   if (!user) throw new NotFoundError(`User "${targetUsername}" not found`);
   await assertCanManageTarget(ctx.userRole, (user as any).role);
-  return { user: user as any as { id: string; status: string; role: string }, targetUsername };
+  return { user: user as any as { id: string; status: string; role: string; authSource: string }, targetUsername };
 }
 
 async function generateUniqueUsername(email: string): Promise<string> {

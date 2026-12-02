@@ -7,6 +7,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/hooks/use-auth';
 import { useBranding } from '@/hooks/use-branding';
 import { Input } from '@/components/ui/input';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 type Draft = { companyName?: string; appName?: string };
 
@@ -23,7 +24,11 @@ export function ReportPageTitlesPage() {
   const perms = (user?.permissions as string[] | undefined) ?? [];
   const canWrite = user?.role === 'SUPER_ADMIN' || perms.includes('CONFIG_UPDATE');
 
-  const { data, mutate } = useSWR<Draft>('/api/config/report-page-titles', { revalidateOnMount: true });
+  const { data, error, mutate } = useSWR<Draft>('/api/config/report-page-titles', { revalidateOnMount: true });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data, error, mutate }]);
   const [draft, setDraft] = useState<Draft>({});
   const [saving, setSaving] = useState(false);
 
@@ -51,12 +56,14 @@ export function ReportPageTitlesPage() {
     { key: 'appName' as const, label: 'Application name', brandingVal: branding.appName },
   ];
 
+  if (gate.failed) return <LoadError error={gate.failed} onRetry={gate.retry} what="the report identity" />;
+
   return (
     <div className="space-y-5">
       <ReauthPrompt reauth={reauth} />
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <p className="text-sm text-slate-500 max-w-2xl">Company &amp; application name shown in the header and footer of every report. Leave blank to use the values from <span className="font-medium text-slate-600">Branding</span>; the logo always comes from Branding.</p>
-        <button onClick={save} disabled={!canWrite || !dirty || saving}
+        <button onClick={save} disabled={!canWrite || !dirty || saving || !gate.ready}
           title={!canWrite ? 'CONFIG_UPDATE permission required' : undefined}
           className="shrink-0 px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
           {saving ? 'Saving…' : 'Save Changes'}

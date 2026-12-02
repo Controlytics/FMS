@@ -32,6 +32,8 @@
 import { prisma } from '../../lib/prisma.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { isPasswordExpired, daysUntilPasswordExpiry } from '../../lib/password-expiry.js';
+import { ldapService } from '../ldap/ldap.service.js';
+import { isDirectoryManaged } from './password-check.js';
 
 export async function sweepPasswordExpiryNotifications(): Promise<{ warned: number; expired: number }> {
   const policyRow = await prisma.systemConfig.findUnique({ where: { configKey: 'password-policy' } });
@@ -42,10 +44,17 @@ export async function sweepPasswordExpiryNotifications(): Promise<{ warned: numb
   if (!(expiryDays > 0) || !(notifDays > 0)) return { warned: 0, expired: 0 };
   const policyUpdatedAt = policyRow?.updatedAt ?? null;
 
-  const users = await prisma.user.findMany({
+  // A directory account (2026-12-02, password-check.ts isDirectoryManaged) is
+  // left out: its password belongs to the company directory, the app neither
+  // expires it nor lets anyone change it here, so "change it before then" would
+  // be advice nobody can follow. With LDAP off such an account is local again.
+  // The LDAP config is read only when an LDAP account is in the list.
+  const candidates = await prisma.user.findMany({
     where: { status: 'ENABLED', role: { not: 'SUPER_ADMIN' } },
-    select: { username: true, fullName: true, passwordChangedAt: true, createdAt: true },
+    select: { username: true, fullName: true, passwordChangedAt: true, createdAt: true, role: true, authSource: true },
   });
+  const ldapConfig = candidates.some((u) => u.authSource === 'ldap') ? await ldapService.getConfig() : { enabled: false };
+  const users = candidates.filter((u) => !isDirectoryManaged(u, ldapConfig));
 
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);

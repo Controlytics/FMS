@@ -591,10 +591,13 @@ export function prettyFieldName(key: string): string {
 export type AuditValueFormat = (value: unknown) => string | null;
 
 /**
- * Build the AuditValueFormat from the hook's formatters (useDatetimeFormat):
- *   - a bare `yyyy-mm-dd` is a calendar day: formatDate;
+ * Build the AuditValueFormat. `formatDay` formats a CALENDAR DAY: pass
+ * `useDateColumnFormat().formatDateColumn` (lib/date-column), never the hook's
+ * formatDate, which reads UTC midnight in the configured zone - west of UTC the
+ * day before (2026-12-02, A14). `formatDateTime` is useDatetimeFormat's.
+ *   - a bare `yyyy-mm-dd` is a calendar day: formatDay;
  *   - an ISO instant at EXACTLY UTC midnight is a DATE column serialised as an
- *     instant (PM `plannedDate` is stored that way): formatDate. formatDateTime
+ *     instant (PM `plannedDate` is stored that way): formatDay. formatDateTime
  *     would print "08/10/2026 05:30 AM" on an inspector screen, a time nobody
  *     recorded;
  *   - any other ISO instant: formatDateTime;
@@ -602,14 +605,14 @@ export type AuditValueFormat = (value: unknown) => string | null;
  * By VALUE, not key name: payload keys are open-ended (`rescheduledTo`, …).
  */
 export function auditDateFormatter(
-  formatDate: (v: string) => string,
+  formatDay: (v: string) => string,
   formatDateTime: (v: string) => string,
 ): AuditValueFormat {
   return (value) => {
     if (typeof value !== 'string') return null;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDate(value) || null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDay(value) || null;
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
-      if (/T00:00(:00(\.0+)?)?(Z|\+00:00)$/.test(value)) return formatDate(value) || null;
+      if (/T00:00(:00(\.0+)?)?(Z|\+00:00)$/.test(value)) return formatDay(value) || null;
       return formatDateTime(value) || null;
     }
     return null;

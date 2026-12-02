@@ -147,6 +147,24 @@ if ($LASTEXITCODE -ne 0) { exit 1 }
 # 2. Secrets + env file. Reuse if present (idempotent); never regenerate.
 $appDbPassword = $null
 $allowedOrigins = Get-DigilogAllowedOrigins $addrCfg
+# Prisma connection pool, pinned in DATABASE_URL (F-03, 2026-12-02; condition 3 of
+# the 10-17 readiness report). Unpinned, Prisma sizes the pool from the CPU
+# (2 x physical cores + 1: 9 on the 4-core test PC, 25 on a 12-core server) and
+# waits 10 s for a free connection.
+#   connection_limit=10 - PROVISIONAL, near the 9 the 100-user runs passed with; a
+#     20-connection pool took the API process to 5 GB on one year of data. Measure
+#     on the client's server and tune it here (digilog.env), never in code.
+#   pool_timeout=5 (s) - how long a request waits for a connection. It is also how
+#     long requests take to fail when the database is DOWN (measured 2026-12-02:
+#     a warm pool's waiting requests fail only at pool_timeout). Lower = faster
+#     503s in an outage but more 503s under a burst; 5 s matches the tablet's
+#     5 s health probe and Prisma's 5 s transaction limit.
+# The statement / lock / idle-in-transaction limits are NOT here: they are set by
+# the API in code (apps/api/src/lib/database-url.ts), because pg_dump, pg_restore
+# and the migrations read this same URL and must run unbounded.
+# upgrade.ps1 adds the same two parameters to an existing install.
+$poolParams = [ordered]@{ connection_limit = '10'; pool_timeout = '5' }
+$poolQuery = ($poolParams.Keys | ForEach-Object { "$_=$($poolParams[$_])" }) -join '&'
 if (Test-Path $envFile) {
   Write-Host "==> Reusing existing $envFile (secrets preserved)" -ForegroundColor Cyan
   # An UPGRADE reuses the existing env file, so a key added in a later release is
@@ -170,6 +188,19 @@ if (Test-Path $envFile) {
     Set-DigilogEnvKey $envFile 'PORT' $ApiPort
     Set-DigilogEnvKey $envFile 'ALLOWED_ORIGINS' $allowedOrigins
   }
+  # Pool parameters a kept env file lacks (2026-12-02). Added only when missing:
+  # a value the operator tuned is never changed, and nothing is added twice.
+  $keptUrl = Get-DigilogEnvKey $envFile 'DATABASE_URL'
+  if ($keptUrl) {
+    $pinnedUrl = $keptUrl
+    foreach ($k in $poolParams.Keys) {
+      if ($pinnedUrl -notmatch "[?&]$k=") { $pinnedUrl += $(if ($pinnedUrl.Contains('?')) { '&' } else { '?' }) + "$k=$($poolParams[$k])" }
+    }
+    if ($pinnedUrl -ne $keptUrl) {
+      if ($DryRun) { Write-Host "[dry-run] add the pool parameters ($poolQuery, where missing) to DATABASE_URL in $envFile" -ForegroundColor Yellow }
+      else { Set-DigilogEnvKey $envFile 'DATABASE_URL' $pinnedUrl; Write-Host "==> Pinned the database pool in DATABASE_URL ($poolQuery, where missing)" -ForegroundColor Cyan }
+    }
+  }
 } else {
   if (-not $AdminPassword) { Write-Host "FATAL: no superadmin password (FMS_SETUP_ADMIN_PASSWORD or -AdminPassword) on a fresh install." -ForegroundColor Red; exit 1 }
   $appDbPassword = NewSecret 18
@@ -177,7 +208,7 @@ if (Test-Path $envFile) {
   $verify        = NewSecret 48
   $offline       = NewSecret 48
   $auditKey      = NewSecret 48
-  $dbUrl = "postgresql://digilog:$appDbPassword@localhost:${PgPort}/${AppDb}?schema=public"
+  $dbUrl = "postgresql://digilog:$appDbPassword@localhost:${PgPort}/${AppDb}?schema=public&$poolQuery"
   $envBody = @"
 DATABASE_URL=$dbUrl
 JWT_SECRET=$jwt

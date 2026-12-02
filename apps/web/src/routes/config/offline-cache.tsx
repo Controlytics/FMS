@@ -11,13 +11,18 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 export function OfflineCacheConfigPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const { data } = useSWR<OfflineCacheConfig>('/api/config/offline-cache', { revalidateOnMount: true, dedupingInterval: 0 });
+  const { data, error: loadError, mutate: reload } = useSWR<OfflineCacheConfig>('/api/config/offline-cache', { revalidateOnMount: true, dedupingInterval: 0 });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data, error: loadError, mutate: reload }]);
   const reauth = useReauth();
 
   const { register, handleSubmit, reset, watch, formState: { isSubmitting, isDirty, errors } } = useForm<OfflineCacheConfig>({
@@ -63,6 +68,8 @@ export function OfflineCacheConfigPage() {
       onCancel: () => {},
     });
   };
+
+  if (gate.failed) return <div className="space-y-6 max-w-3xl mx-auto p-4 md:p-6"><LoadError error={gate.failed} onRetry={gate.retry} what="the offline cache settings" /></div>;
 
   return (
     <div className="space-y-6 max-w-3xl mx-auto p-4 md:p-6">
@@ -132,7 +139,7 @@ export function OfflineCacheConfigPage() {
         </section>
 
         <div className="flex items-center gap-3 pt-2">
-          <Button type="submit" disabled={isSubmitting || !isDirty}>
+          <Button type="submit" disabled={isSubmitting || !isDirty || !gate.ready}>
             {isSubmitting ? 'Saving…' : 'Save'}
           </Button>
           {isDirty && (

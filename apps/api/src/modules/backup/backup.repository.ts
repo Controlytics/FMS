@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { liftQueryTimeouts, readWithoutQueryTimeouts, withoutQueryTimeouts } from '../../lib/query-timeouts.js';
 import { AppError } from '../../lib/errors.js';
 import type { BackupData } from './backup.helpers.js';
 import { getModuleLogger } from '../../lib/logger.js';
@@ -321,8 +322,14 @@ export async function getServerMajorVersion(): Promise<number> {
  * `pg_restore -l`, which lists both — so dropping them here is safe.
  */
 export async function resetPublicSchema(): Promise<void> {
-  await prisma.$executeRawUnsafe(`DROP SCHEMA public CASCADE`);
-  await prisma.$executeRawUnsafe(`CREATE SCHEMA public`);
+  // One transaction with the database time limits lifted (2026-12-02,
+  // lib/query-timeouts.ts): DROP ... CASCADE must lock every table, and a 6 s
+  // lock_timeout would fail a restore - and the rollback that reuses this reset -
+  // whenever a read is running. Atomic too: no half-reset schema.
+  await withoutQueryTimeouts(
+    prisma.$executeRawUnsafe(`DROP SCHEMA public CASCADE`),
+    prisma.$executeRawUnsafe(`CREATE SCHEMA public`),
+  );
 }
 
 /**
@@ -422,12 +429,17 @@ export async function fetchAllTablesRaw(): Promise<Record<string, Record<string,
   const tables = await getAllTables();
 
   // Pre-flight size guard — fail fast before allocating gigabytes.
+  //
+  // Every whole-table count and read below runs with the database time limits
+  // lifted (2026-12-02, lib/query-timeouts.ts): a full backup is a legitimate long
+  // job, bounded by BACKUP_MAX_ROWS_PER_TABLE, and a 30 s statement_timeout would
+  // cut a large table's read half-way through an export.
   if (BACKUP_MAX_ROWS_PER_TABLE > 0) {
     for (const table of tables) {
       assertSafeIdentifier(table);
-      const countRows = await prisma.$queryRawUnsafe<Array<{ c: bigint }>>(
+      const countRows = await readWithoutQueryTimeouts(prisma.$queryRawUnsafe<Array<{ c: bigint }>>(
         `SELECT COUNT(*)::bigint AS c FROM "${table}"`,
-      );
+      ));
       const n = Number(countRows[0]?.c ?? 0n);
       if (n > BACKUP_MAX_ROWS_PER_TABLE) {
         throw new BackupTooLargeError(table, n, BACKUP_MAX_ROWS_PER_TABLE);
@@ -440,9 +452,9 @@ export async function fetchAllTablesRaw(): Promise<Record<string, Record<string,
   for (const table of tables) {
     assertSafeIdentifier(table);
     const orderClause = table === 'audit_trail' ? ' ORDER BY id ASC' : '';
-    const rows = await prisma.$queryRawUnsafe(
+    const rows = await readWithoutQueryTimeouts(prisma.$queryRawUnsafe(
       `SELECT ${selectList(columns[table])} FROM "${table}"${orderClause}`,
-    ) as Record<string, any>[];
+    )) as Record<string, any>[];
     result[table] = stripSensitiveColumns(table, stringifyBigInts(rows));
   }
   return result;
@@ -648,6 +660,10 @@ export async function restoreFromBackup(backup: BackupData, opts: { force?: bool
   }
 
   return prisma.$transaction(async (tx: any): Promise<number> => {
+    // A restore is a legitimate long job (TRUNCATE every table, reinsert, carry
+    // over audit rows): the database time limits are lifted for THIS transaction
+    // only (2026-12-02, lib/query-timeouts.ts). Prisma's own 300 s still bounds it.
+    await liftQueryTimeouts(tx);
     // Disable EVERY user trigger on the tables we're about to rewrite, not just
     // audit_trail's. This used to name audit_trail's two triggers explicitly,
     // which left the asset/filter mirror triggers armed during restore:

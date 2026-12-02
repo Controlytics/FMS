@@ -30,6 +30,10 @@ import { useReportLabels } from '../../hooks/use-report-labels';
 import { downloadName } from '@/lib/download-name';
 import { ALL_ROWS } from '@/lib/page-size';
 import { SuperAdminRecordEditDialog, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
+import { auditDefaultFromDateTime, AUDIT_DEFAULT_RANGE_DAYS } from './default-range';
+import { pinOpenEnd } from '@/lib/paged-export';
+import { useDateColumnFormat } from '@/lib/date-column';
 
 
 export function AuditTrailPage() {
@@ -40,7 +44,9 @@ export function AuditTrailPage() {
   const exportLimit = useExportLimit();
   const { formatDate, formatTime, formatDateTime } = useDatetimeFormat();
   // Dates inside a record's old -> new values, in the configured format (2026-12-01).
-  const auditValueFormat = auditDateFormatter(formatDate, formatDateTime);
+  // A calendar day (bare or UTC midnight) on its own day, west of UTC too (A14).
+  const { formatDateColumn } = useDateColumnFormat();
+  const auditValueFormat = auditDateFormatter(formatDateColumn, formatDateTime);
   const { options: paginationOptions } = usePaginationDefaults();
   const { labelsFor } = useReportLabels();
   const auditL = labelsFor('audit-trail');
@@ -86,8 +92,16 @@ export function AuditTrailPage() {
     searchDebounceRef.current = setTimeout(() => setDebouncedSearch(search), 300);
     return () => clearTimeout(searchDebounceRef.current);
   }, [search]);
-  const [fromDateTime, setFromDateTime] = useState('');
+  // F-02 (2026-12-02): the page opens on the last 31 days, not all time. A
+  // search over the whole trail took 37-100 s at one year of data and held
+  // database connections throughout. The user widens or clears the dates (Clear
+  // All = all time). Computed ONCE (lazy initial state) so the SWR key does not
+  // move with the clock. To stays empty (= now): see default-range.ts for why
+  // this window is exactly the one the server searches names inside.
+  const [defaultFrom] = useState(() => auditDefaultFromDateTime());
+  const [fromDateTime, setFromDateTime] = useState(defaultFrom);
   const [toDateTime, setToDateTime] = useState('');
+  const isDefaultRange = fromDateTime === defaultFrom && !toDateTime;
   const [selectedRecord, setSelectedRecord] = useState<any>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -122,7 +136,10 @@ export function AuditTrailPage() {
     params.set('endDate', new Date(toDateTime).toISOString());
   }
 
-  const { data, isLoading, mutate } = useSWR(`/api/audit?${params}`);
+  const { data, error, isLoading, mutate } = useSWR(`/api/audit?${params}`);
+  // A failed read is an error with Retry, never "No audit records found"
+  // (2026-12-02, F-07): reading "no records" when the read failed is a false record.
+  const failed = loadFailure(error, data);
 
   // Clear selection whenever the rendered rows change. sortBy/sortOrder/perPage
   // are deps too: they are all in the query above, so each one swaps the rows on
@@ -340,11 +357,18 @@ export function AuditTrailPage() {
     const all: any[] = [];
     const LIMIT = 200;
     let pageN = 1;
+    const startIso = fromDateTime ? new Date(fromDateTime).toISOString() : '';
+    // An open-ended range is pinned to the moment the export started (2026-12-02):
+    // the trail is written to all the time, newest first, so a row added while
+    // the export pages pushed every later page down one and printed a row twice.
+    // The API reads an ISO instant exactly (rangeEndOrThrow); `server` adds an id
+    // tie-break to the sort for rows that share a timestamp.
+    const endIso = toDateTime ? new Date(toDateTime).toISOString() : pinOpenEnd('', startIso);
     for (;;) {
       const qs = new URLSearchParams({ page: String(pageN), limit: String(LIMIT), sortBy, sortOrder, exactTotal: 'true' });
       if (debouncedSearch) qs.set('search', debouncedSearch);
-      if (fromDateTime) qs.set('startDate', new Date(fromDateTime).toISOString());
-      if (toDateTime) qs.set('endDate', new Date(toDateTime).toISOString());
+      if (startIso) qs.set('startDate', startIso);
+      if (endIso) qs.set('endDate', endIso);
       const res = await apiClient.get<{ data?: any[]; total?: number }>(`/api/audit?${qs}`);
       const rows = res?.data ?? [];
       all.push(...rows);
@@ -481,6 +505,7 @@ export function AuditTrailPage() {
         clearFilters={clearFilters}
         valueSearch={data?.valueSearch}
         valueSearchMaxDays={data?.valueSearchMaxDays}
+        defaultRangeDays={isDefaultRange ? AUDIT_DEFAULT_RANGE_DAYS : undefined}
       />
 
       {/* Destructive Selection Toolbar. Redact (audit.redact, SA-only) preserves the
@@ -541,6 +566,11 @@ export function AuditTrailPage() {
         totalPages={data?.totalPages ?? 1}
         hideFooter
       >
+        {failed ? (
+          <div className="rounded-xl border border-slate-200 bg-white">
+            <LoadError error={failed} onRetry={() => mutate()} what="the audit trail" />
+          </div>
+        ) : (
         <AuditTable
           data={data}
           isLoading={isLoading}
@@ -567,6 +597,7 @@ export function AuditTrailPage() {
           canEdit={isSuperAdmin}
           onEditRecord={setEditRecord}
         />
+        )}
       </ReportPageWrapper>
 
       {editRecord && (() => {

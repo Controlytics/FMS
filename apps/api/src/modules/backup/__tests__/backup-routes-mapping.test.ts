@@ -66,6 +66,29 @@ describe('GET /export', () => {
     expect(svc.exportDump).toHaveBeenCalledWith('cov', expect.objectContaining({ userId: 'cov', userRole: 'SUPER_ADMIN' }));
   });
 
+  // F-22 (2026-12-02): app.ts exits the process on an unhandled rejection, and a
+  // Windows EBUSY / EPERM on the temp-dir removal (antivirus holding the fresh
+  // .dump) used to be exactly that. The failure is now caught and logged.
+  it('a temp-dir removal that fails (EBUSY) is not an unhandled rejection', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cov-route-dump-busy-'));
+    const filePath = join(dir, 'digilog_backup_x.dump');
+    await writeFile(filePath, Buffer.from('PGDMP-busy'));
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const cleanup = vi.fn(async () => { throw Object.assign(new Error('EBUSY: resource busy or locked, rmdir'), { code: 'EBUSY' }); });
+      svc.exportDump.mockResolvedValue({ filePath, filename: 'digilog_backup_x.dump', cleanup });
+      const res = await app.inject({ method: 'GET', url: '/api/backup/export' });
+      expect([res.statusCode, res.body]).toEqual([200, 'PGDMP-busy']);
+      await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 50));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('a stream error still cleans up', async () => {
     const cleanup = vi.fn(async () => {});
     svc.exportDump.mockResolvedValue({ filePath: join(tmpdir(), `cov-missing-${Date.now()}.dump`), filename: 'x.dump', cleanup });

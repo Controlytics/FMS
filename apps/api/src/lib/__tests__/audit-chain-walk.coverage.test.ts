@@ -10,8 +10,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const db = vi.hoisted(() => ({ rows: [] as unknown[], queryRaw: vi.fn() }));
-vi.mock('../prisma.js', () => ({ prisma: { $queryRaw: db.queryRaw } }));
+const db = vi.hoisted(() => ({ rows: [] as unknown[], queryRaw: vi.fn(), executeRawUnsafe: vi.fn(async (_sql: string) => 1), transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops)) }));
+// 2026-12-02 (F-03): each read is a batch [lift the time limits, read] (lib/query-timeouts.ts);
+// the fake batch runs its statements in order, like Prisma.
+vi.mock('../prisma.js', () => ({ prisma: { $queryRaw: db.queryRaw, $executeRawUnsafe: db.executeRawUnsafe, $transaction: db.transaction } }));
 
 import { verifyAuditChain, V2_WRITE_CUTOVER } from '../audit-verify.js';
 import { redactionSnapshot } from '../audit-redaction.js';
@@ -76,6 +78,18 @@ describe('verifyAuditChain', () => {
     // The window reaches the query as bound parameters.
     const values = db.queryRaw.mock.calls[0].slice(1);
     expect(values).toEqual([1, 4]);
+  });
+
+  // 2026-12-02 (F-03): the whole-trail read is a long, legitimate job - it runs
+  // with the database time limits lifted, in the same transaction as the read.
+  it('reads the trail with the database time limits lifted (a batch: lift, then the read)', async () => {
+    const { LIFT_QUERY_TIMEOUTS_SQL } = await import('../query-timeouts.js');
+    db.rows = [];
+    db.transaction.mockClear(); db.executeRawUnsafe.mockClear();
+    await verifyAuditChain();
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect((db.transaction.mock.calls[0][0] as unknown[]).length).toBe(2);
+    expect(db.executeRawUnsafe).toHaveBeenCalledWith(LIFT_QUERY_TIMEOUTS_SQL);
   });
 
   it('defaults the window to the whole table and handles an empty result', async () => {

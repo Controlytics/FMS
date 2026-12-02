@@ -327,7 +327,7 @@ assert_status "GET /api/roles/permissions/all" 200 "$STATUS"
 # ============================================================
 echo -e "\n${CYAN}[6] CONFIGURATION ENDPOINTS${NC}"
 
-for ep in password-policy session login-security datetime pagination user-id field-ids action-reauth audit-templates my-config; do
+for ep in password-policy session datetime pagination user-id field-ids action-reauth audit-templates my-config; do
   STATUS=$(curl -s -o /dev/null -w '%{http_code}' "$API/api/config/$ep" \
     -H "Authorization: Bearer $ADMIN_TOKEN")
   assert_status "GET /api/config/$ep" 200 "$STATUS"

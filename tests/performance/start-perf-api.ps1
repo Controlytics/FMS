@@ -13,13 +13,18 @@ param(
   [int]$Port = 3100,
   [switch]$NoBuild,
   # NODE_ENV=development so the app's slow-query log works (it is OFF in production,
-  # lib/prisma.ts); logs under results\logs-profile. For finding WHICH query is slow
+  # lib/prisma.ts); logs under %LOCALAPPDATA%\DigiLog-perf\logs-profile. For finding WHICH query is slow
   # only - never quote its latencies as results. e.g. -NoBuild -Profile -Port 3101
   [switch]$Profile,
   [int]$SlowQueryMs = 100,
   # Prisma pool override for what-if runs (default = Prisma's own: 2 x physical cores + 1 = 9 here).
   [int]$PoolLimit = 0,
-  [int]$PoolTimeoutSec = 10
+  [int]$PoolTimeoutSec = 10,
+  # Where the API writes its logs. Default (resolved in the body, not here - PowerShell 5.1)
+  # is OUTSIDE the repo: %LOCALAPPDATA%\DigiLog-perf\logs (logs-profile for -Profile).
+  # The repo lives in OneDrive since 2026-11-17, and OneDrive syncing every log line used a
+  # whole CPU and aborted a 50-user run (F-06 / F-23, 2026-11-17 audit; fixed 2026-12-02).
+  [string]$LogDir = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -35,7 +40,8 @@ if (-not $NoBuild) {
   try { npx tsc -p tsconfig.json; if ($LASTEXITCODE -ne 0) { throw 'tsc failed' } } finally { Pop-Location }
 }
 
-$logDir = Join-Path $repo $(if ($Profile) { 'tests\performance\results\logs-profile' } else { 'tests\performance\results\logs' })
+# PowerShell names are case-insensitive: $logDir below IS the -LogDir parameter.
+if (-not $LogDir) { $LogDir = Join-Path $env:LOCALAPPDATA $(if ($Profile) { 'DigiLog-perf\logs-profile' } else { 'DigiLog-perf\logs' }) }
 New-Item -ItemType Directory -Force $logDir | Out-Null
 
 # dotenv never overrides variables that are already set, so these win over apps/api/.env.

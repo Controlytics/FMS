@@ -6,7 +6,7 @@ import { swrConfig } from './lib/swr-config';
 import { ErrorBoundary } from './components/error-boundary';
 import { PwaReloadPrompt } from './components/pwa-reload-prompt';
 import { DocumentBranding } from './components/document-branding';
-import { RouteErrorBoundary } from './components/route-error-boundary';
+import { PageErrorBoundary } from './components/route-error-boundary';
 import { RequireRole } from './components/require-role';
 import { AppLayout } from './components/layout/app-layout';
 import { LoginPage } from './routes/auth/login';
@@ -187,8 +187,13 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/contact-admin" element={<ContactAdminPage />} />
           <Route path="/guest-request" element={<GuestRequestPage />} />
 
-          {/* Protected routes */}
-          <Route element={<RouteErrorBoundary><AppLayout /></RouteErrorBoundary>}>
+          {/* Protected routes. The error boundary sits INSIDE the layout, around
+              the page only (2026-12-02, F-09): a crashed page keeps the sidebar,
+              and the error clears on the next navigation (PageErrorBoundary,
+              components/route-error-boundary.tsx). It used to wrap AppLayout and
+              never reset, so one crash blanked every page until a reload. */}
+          <Route element={<AppLayout />}>
+          <Route element={<PageErrorBoundary />}>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/home" element={<HomePage />} />
             <Route path="/profile" element={<ProfilePage />} />
@@ -301,6 +306,7 @@ createRoot(document.getElementById('root')!).render(
             {/* Wave 3 (asset-removal) dev preview — typed-table hierarchy. Not in sidebar. */}
             <Route path="/hierarchy-preview" element={<RequireRole permissions={[PERMISSIONS.ASSET_READ]}><Suspense fallback={<LazyFallback />}><HierarchyPreviewPage /></Suspense></RequireRole>} />
 
+          </Route>
           </Route>
 
           {/* Catch-all: any unknown route falls through to here. Redirect to dashboard. */}

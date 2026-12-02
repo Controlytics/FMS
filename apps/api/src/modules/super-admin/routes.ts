@@ -1,9 +1,10 @@
 import { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { AppError } from '../../lib/errors.js';
 import { parseRangeStart, parseRangeEnd, toDateColumnDay } from '../../lib/date-range-guard.js';
+import { enumValuesContaining } from '../../lib/enum-search.js';
 import { prisma } from '../../lib/prisma.js';
 import { enforceReauthAlways } from '../../lib/reauth-check.js';
-import { readSuperAdminApiEnabledUncached, setSuperAdminApiEnabled } from '../../lib/super-admin-lock.js';
+import { readSuperAdminApiEnabledUncached, setSuperAdminApiEnabled, invalidateSuperAdminApiCache } from '../../lib/super-admin-lock.js';
 import { auditLog, type AuditTx } from '../../lib/audit.js';
 import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot } from './manual-change.js';
 import recordEditRoutes from './record-edit-routes.js';
@@ -11,10 +12,66 @@ import { computeChecksum } from '../filter-operations/helpers.js';
 import { assertSeparation } from '../pm-schedules/pm-separation-guard.js';
 import { syncDeviationWithVisit } from '../pm-schedules/pm-deviations.js';
 import { buildContext } from '../../lib/build-context.js';
-import { ahuGatePreHandler, ahuIdsOfFilters } from '../assets/ahu-gate-targets.js';
+import { ahuGatePreHandler, ahuIdsOfFilters, lockFiltersAndAssertAhusOffTx } from '../assets/ahu-gate-targets.js';
+import { supersedeOrphanedApprovalsTx } from '../stage-approvals/supersede.js';
+import { AHU_RUNNING_CODE } from '../ahu-state/ahu-running-gate.js';
 import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 import type { FcrActor } from '../fcr/fcr-cycle-hooks.js';
 import { NotificationType, PmEntryApprovalStatus, CleaningCycleStatus, FilterEventType, BlockChangeStatus, DeviationStatus, DeviationClosureKind } from '@prisma/client';
+
+/**
+ * The in-transaction AHU check (2026-12-02) throws 409 AHU_RUNNING inside writes
+ * whose catch turns every other failure into a 400 CREATE_FAILED / DELETE_FAILED.
+ * It must reach the client as the 409 the web and tablet show in the AHU popup
+ * (isAhuRunningError), exactly as the preHandler's refusal does.
+ */
+function rethrowAhuRunning(e: unknown): void {
+  if (e instanceof AppError && e.code === AHU_RUNNING_CODE) throw e;
+}
+
+/**
+ * DATE (`@db.Date`) columns take a bare calendar day only (2026-12-02, web §6.6).
+ * The console handlers built `new Date(value)` from ANY instant and Prisma
+ * truncates a DATE in UTC, so an instant such as 2026-06-20T18:30:00.000Z (local
+ * midnight in India) — what an older web bundle still open in a tab sends —
+ * saved the PREVIOUS day with no error. Since 2026-12-02 the web sends exactly
+ * `yyyy-mm-dd`, and `new Date('yyyy-mm-dd')` is that day at UTC midnight, stored
+ * as itself whatever the server's zone. Anything else is refused.
+ */
+const BARE_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+function isCalendarDay(value: string): boolean {
+  if (!BARE_DAY_RE.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+}
+
+/**
+ * A preHandler that checks a route's DATE fields BEFORE the console signs
+ * (`requireDataEditReauth`; D03-09: a refused request costs no password and
+ * writes no REAUTH row). Per field, what a blank ('' / null) means:
+ *  - 'clears': allowed (the handler clears an optional column);
+ *  - 'absent': allowed (a create treats it as not sent and fills a default);
+ *  - 'refused': 400 INVALID_VALUE — a required column cannot be emptied.
+ */
+function dateColumnPreHandler(fields: Record<string, 'clears' | 'absent' | 'refused'>, opts: { blankMessage?: string } = {}) {
+  return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    for (const [field, blank] of Object.entries(fields)) {
+      const value = body[field];
+      if (value === undefined) continue;
+      if (value === '' || value === null) {
+        if (blank === 'refused') {
+          return reply.code(400).send({ error: 'INVALID_VALUE', message: opts.blankMessage ?? `${field} cannot be blank` });
+        }
+        continue;
+      }
+      if (typeof value !== 'string' || !isCalendarDay(value)) {
+        return reply.code(400).send({ error: 'INVALID_VALUE', message: `${field} must be a calendar day (yyyy-mm-dd)` });
+      }
+    }
+  };
+}
 
 // Console verification 2026-09-04: an invalid enum value (e.g. a notification
 // `type` that is not a NotificationType) used to reach Prisma and come back as
@@ -187,22 +244,27 @@ export default async function superAdminRoutes(app: FastifyInstance) {
 
     const { enabled } = req.body as { enabled: boolean };
     const before = await readSuperAdminApiEnabledUncached();
-    await setSuperAdminApiEnabled(enabled, req.user.sub);
-
-    await auditLog({
-      userId: req.user.username, // username, not uuid (compliance F3)
-      userName: req.user.username,
-      userRole: req.user.role,
-      action: 'SUPER_ADMIN_API_ACCESS_CHANGED',
-      targetType: 'config',
-      targetId: 'super-admin-api-access',
-      beforeValue: { enabled: before },
-      afterValue: { enabled },
-      signatureMeaning: `Super Admin API access ${enabled ? 'ENABLED' : 'DISABLED'}`,
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-      sessionId: req.user.sessionId,
+    // 2026-12-02: the switch and its audit row in ONE transaction (the row was
+    // written after the switch had committed, so a failed audit write left the
+    // Super Admin API switched with no record). The cache is busted after commit.
+    await prisma.$transaction(async (tx) => {
+      await setSuperAdminApiEnabled(enabled, req.user.sub, tx);
+      await auditLog({
+        userId: req.user.username, // username, not uuid (compliance F3)
+        userName: req.user.username,
+        userRole: req.user.role,
+        action: 'SUPER_ADMIN_API_ACCESS_CHANGED',
+        targetType: 'config',
+        targetId: 'super-admin-api-access',
+        beforeValue: { enabled: before },
+        afterValue: { enabled },
+        signatureMeaning: `Super Admin API access ${enabled ? 'ENABLED' : 'DISABLED'}`,
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+        sessionId: req.user.sessionId,
+      }, tx);
     });
+    invalidateSuperAdminApiCache();
 
     return { enabled };
   });
@@ -390,6 +452,11 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const existingCustom = (filter.customAttributes as any) ?? {};
 
     await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): the preHandler refused a
+      // running AHU before the signature; an ON approval landing since is caught
+      // here. First statement: filter_details rows, then the AHUs, then the audit
+      // chain — the lock order of every cycle write.
+      await lockFiltersAndAssertAhusOffTx(tx, [body.filterId]);
       if (details?.currentCycleId) {
         await tx.cleaningCycle.updateMany({
           where: { id: details.currentCycleId, status: 'IN_PROGRESS' },
@@ -410,6 +477,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         update: { currentLifecycleState: 'RETIRED', currentCycleId: null },
         create: { assetInstanceId: body.filterId, currentLifecycleState: 'RETIRED', currentCycleId: null },
       });
+      // The ended cycle's still-PENDING stage approvals can never be decided now:
+      // closed here, by this write (stage-approvals/supersede.ts, 2026-12-02).
+      await supersedeOrphanedApprovalsTx(tx, [body.filterId], buildContext(req));
       await tx.assetRelationship.deleteMany({
         where: { OR: [{ sourceAssetId: body.filterId }, { targetAssetId: body.filterId }] },
       });
@@ -604,6 +674,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       : undefined;
 
     await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): the preHandler refused a
+      // running AHU before the signature; an ON approval landing since is caught
+      // here. First statement: filter_details rows, then the AHUs, then the audit
+      // chain — the lock order of every cycle write. The AHUs: the one the filter returns to and the one
+      // whose replacement filter is removed.
+      await lockFiltersAndAssertAhusOffTx(tx, [id, replacementFilterId], [restoreParentId, resolved.replacementParentId]);
       await auditManualChange(req, {
         verb: 'UPDATED', targetType: 'retired_filter', targetId: id, label: 'Retired filter', reason,
         before: filter,
@@ -647,6 +723,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         await tx.cleaningCycle.deleteMany({ where: { filterId: replacementFilterId } });
         // Clear currentCycleId if set (FilterDetails â€” Step 6).
         await tx.filterDetails.updateMany({ where: { assetInstanceId: replacementFilterId }, data: { currentCycleId: null } });
+        // Its cycles are gone: a still-PENDING stage approval of the replacement
+        // filter can never be decided — closed here (supersede.ts, 2026-12-02).
+        await supersedeOrphanedApprovalsTx(tx, [replacementFilterId], buildContext(req));
         await tx.assetInstance.delete({ where: { id: replacementFilterId } });
       }
     });
@@ -962,6 +1041,31 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     },
   });
 
+  /**
+   * Server-side search for a console list (2026-12-02, F-21). The console used
+   * to filter only the rows of the page on screen, so a match on page 2 was
+   * invisible and "no results" meant "not on this page". Declared per endpoint
+   * (`searchQuery`), never on the shared `listQuery`: a box on a tab whose
+   * endpoint ignores it would silently do nothing.
+   *
+   * `orClauses` returns the OR branches for a non-empty, trimmed term; the
+   * result is ANDed onto `listWhere`'s range / status filter, never replacing it.
+   */
+  const searchQuery = { search: { type: 'string', description: 'Free-text search over this list\'s text columns (any case)' } };
+  const withSearch = (
+    base: Record<string, unknown> | undefined,
+    search: unknown,
+    orClauses: (term: string) => Record<string, unknown>[],
+  ): Record<string, unknown> | undefined => {
+    const term = typeof search === 'string' ? search.trim() : '';
+    if (!term) return base;
+    const match = { OR: orClauses(term) };
+    return base ? { AND: [base, match] } : match;
+  };
+  const textContains = (field: string, term: string) => ({ [field]: { contains: term, mode: 'insensitive' } });
+  /** Month labels the console's PM Entries tab shows (and searched in the browser). */
+  const PM_MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
   // Helper: paginated list for any Prisma model
   const paginatedList = async (model: any, query: any, orderBy: any = { createdAt: 'desc' }, include?: any, where?: any) => {
     const page = Number(query.page ?? 1);
@@ -1004,6 +1108,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     if (!existing) return reply.code(404).send({ error: 'NOT_FOUND', message: `${label} not found.` });
     try {
       await prisma.$transaction(async (tx) => {
+        // A filter event's delete is AHU-gated (filterRecordPreHandler): the check
+        // again, first, in the transaction (2026-12-02; lock order as above).
+        if (modelName === 'filterEvent') await lockFiltersAndAssertAhusOffTx(tx, [existing.filterId]);
         // A request's notifications point at it through metadata.requestId (an
         // admin request's "submitted" notice; a block change's REQUESTED /
         // APPROVED / REJECTED). Deleting the request alone left them asking an
@@ -1032,6 +1139,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       });
       return { success: true };
     } catch (e: any) {
+      rethrowAhuRunning(e);
       if (e?.code === 'P2025') {
         return reply.code(404).send({ error: 'NOT_FOUND', message: `${label} not found.` });
       }
@@ -1079,20 +1187,30 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     // this transition; other field edits keep the retrofit's 'no downstream
     // writes' contract. Recorded in the audit row's sideEffects.
     const leavesInProgress = existing.status === 'IN_PROGRESS' && data.status !== undefined && data.status !== 'IN_PROGRESS';
-    let clearedPointer: { assetInstanceId: string; currentLifecycleState: string | null } | null = null;
+    // 2026-12-02: the audit row joins the transaction (it was written after the
+    // commit, so a failed audit left an edited cycle with no record — §11.10(e)).
     const updated = await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): the preHandler refused a
+      // running AHU before the signature; an ON approval landing since is caught
+      // here. First statement: filter_details rows, then the AHUs, then the audit
+      // chain — the lock order of every cycle write.
+      await lockFiltersAndAssertAhusOffTx(tx, [existing.filterId, data.filterId]);
       const u = await tx.cleaningCycle.update({ where: { id }, data });
+      let clearedPointer: { assetInstanceId: string; currentLifecycleState: string | null } | null = null;
       if (leavesInProgress) {
         const fd = await tx.filterDetails.findFirst({ where: { currentCycleId: id }, select: { assetInstanceId: true, currentLifecycleState: true } });
         if (fd) {
           await tx.filterDetails.update({ where: { assetInstanceId: fd.assetInstanceId }, data: { currentCycleId: null, currentLifecycleState: null } });
           clearedPointer = fd;
         }
+        // The cycle is over: its still-PENDING stage approvals can never be
+        // decided now — closed here, by this write (supersede.ts, 2026-12-02).
+        await supersedeOrphanedApprovalsTx(tx, [existing.filterId], buildContext(req));
       }
+      await auditManualChange(req, { verb: 'UPDATED', targetType: 'cleaning_cycle', targetId: id, label: 'Cleaning cycle', reason, before: existing, after: u,
+        ...(clearedPointer ? { sideEffects: { clearedFilterCurrentCycle: clearedPointer } } : {}) }, tx);
       return u;
     });
-    await auditManualChange(req, { verb: 'UPDATED', targetType: 'cleaning_cycle', targetId: id, label: 'Cleaning cycle', reason, before: existing, after: updated,
-      ...(clearedPointer ? { sideEffects: { clearedFilterCurrentCycle: clearedPointer } } : {}) });
     return updated;
   });
 
@@ -1130,12 +1248,15 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const badC = invalidEnum('cleaningCycle', data); if (badC) return reply.code(400).send(badC);
     try {
       const created = await prisma.$transaction(async (tx) => {
+        // AHU ON/OFF, repeated in the transaction (2026-12-02; lock order as above).
+        await lockFiltersAndAssertAhusOffTx(tx, [data.filterId]);
         const c = await tx.cleaningCycle.create({ data });
         await auditManualChange(req, { verb: 'CREATED', targetType: 'cleaning_cycle', targetId: c.id, label: 'Cleaning cycle', reason, after: c }, tx);
         return c;
       });
       return created;
     } catch (e: any) {
+      rethrowAhuRunning(e);
       const msg = String(e?.message ?? '');
       if (e?.code === 'P2002' || msg.includes('unique') || msg.includes('23505') || msg.includes('one_in_progress')) {
         return reply.code(409).send({ error: 'CONFLICT', message: 'Duplicate cycle code, or this filter already has an in-progress cycle. Set status to COMPLETED/TERMINATED or change the cycle code.' });
@@ -1161,6 +1282,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const affectedDetails = await prisma.filterDetails.findMany({ where: { currentCycleId: id }, select: { assetInstanceId: true, currentLifecycleState: true } });
     try {
       await prisma.$transaction(async (tx) => {
+        // 2026-12-02: the filter_details rows, then the AHU, FIRST — before the
+        // audit row below takes the audit-chain lock. This delete used to take the
+        // chain lock and only then write filter_details, the reverse of every
+        // cycle write (C §8.4). The audit row still precedes the destruction and
+        // records exactly what it did before.
+        await lockFiltersAndAssertAhusOffTx(tx, [existing.filterId, ...affectedDetails.map((d) => d.assetInstanceId)]);
         await auditManualChange(req, {
           verb: 'DELETED', targetType: 'cleaning_cycle', targetId: id, label: 'Cleaning cycle', reason,
           before: existing,
@@ -1173,9 +1300,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         await tx.filterEvent.deleteMany({ where: { cycleId: id } });
         // Clear currentCycleId/currentLifecycleState on FilterDetails (Step 6).
         await tx.filterDetails.updateMany({ where: { currentCycleId: id }, data: { currentCycleId: null, currentLifecycleState: null } });
+        // The deleted cycle's still-PENDING stage approvals can never be decided
+        // now — closed here, by this write (supersede.ts, 2026-12-02).
+        await supersedeOrphanedApprovalsTx(tx, [existing.filterId, ...affectedDetails.map((d) => d.assetInstanceId)], buildContext(req));
         await tx.cleaningCycle.delete({ where: { id } });
       });
     } catch (e: any) {
+      rethrowAhuRunning(e);
       req.log.error({ err: e }, 'Filter Data Management cycle delete failed');
       return reply.code(400).send({ error: 'DELETE_FAILED', message: e instanceof AppError ? e.message : 'Could not delete cleaning cycle.' });
     }
@@ -1223,6 +1354,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const badE = invalidEnum('filterEvent', data); if (badE) return reply.code(400).send(badE);
     // Audit 2026-09-24 (B-F10): write + audit in one tx, like the deletes.
     const updated = await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02; lock order as above).
+      await lockFiltersAndAssertAhusOffTx(tx, [existing.filterId, data.filterId]);
       const u = await tx.filterEvent.update({ where: { id }, data });
       await auditManualChange(req, { verb: 'UPDATED', targetType: 'filter_event', targetId: id, label: 'Filter event', reason, before: existing, after: u }, tx);
       return u;
@@ -1252,12 +1385,15 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const badE = invalidEnum('filterEvent', data); if (badE) return reply.code(400).send(badE);
     try {
       const created = await prisma.$transaction(async (tx) => {
+        // AHU ON/OFF, repeated in the transaction (2026-12-02; lock order as above).
+        await lockFiltersAndAssertAhusOffTx(tx, [data.filterId]);
         const c = await tx.filterEvent.create({ data });
         await auditManualChange(req, { verb: 'CREATED', targetType: 'filter_event', targetId: c.id, label: 'Filter event', reason, after: c }, tx);
         return c;
       });
       return created;
     } catch (e: any) {
+      rethrowAhuRunning(e);
       req.log.error({ err: e }, 'Filter Data Management event create failed');
       return reply.code(400).send({ error: 'CREATE_FAILED', message: e instanceof AppError ? e.message : 'Could not create filter event.' });
     }
@@ -1290,15 +1426,25 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // â”€â”€â”€ Notifications â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   app.get('/data/notifications', {
     preHandler: dataPreHandler,
-    schema: { ...dataSchema('List notifications'), querystring: listQuery({ type: { type: 'string' } }) },
+    schema: { ...dataSchema('List notifications'), querystring: listQuery({ type: { type: 'string' }, ...searchQuery }) },
   }, async (req) => {
     const q = req.query as any;
+    // Search: the fields the console's Notifications tab searched in the browser
+    // (title, message, type, the user it is about), now over every page.
     return paginatedList(
       prisma.notification,
       req.query,
       { createdAt: 'desc' },
       undefined,
-      listWhere(q, 'createdAt', { type: q.type }),
+      withSearch(listWhere(q, 'createdAt', { type: q.type }), q.search, (term) => {
+        const types = enumValuesContaining(Object.values(NotificationType), term);
+        return [
+          textContains('title', term),
+          textContains('message', term),
+          textContains('targetUserId', term),
+          ...(types.length ? [{ type: { in: types } }] : []),
+        ];
+      }),
     );
   });
 
@@ -1322,8 +1468,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       data.createdAt = d;
     }
     const badN = invalidEnum('notification', data); if (badN) return reply.code(400).send(badN);
-    const updated = await prisma.notification.update({ where: { id }, data });
-    await auditManualChange(req, { verb: 'UPDATED', targetType: 'notification', targetId: id, label: 'Notification', reason, before: existing, after: updated });
+    // 2026-12-02: the change and its audit row in ONE transaction (the row was
+    // written after the commit, so a failed audit write left an unrecorded edit).
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.notification.update({ where: { id }, data });
+      await auditManualChange(req, { verb: 'UPDATED', targetType: 'notification', targetId: id, label: 'Notification', reason, before: existing, after: u }, tx);
+      return u;
+    });
     return updated;
   });
 
@@ -1344,8 +1495,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     data.manualEntry = true;
     const badN = invalidEnum('notification', data); if (badN) return reply.code(400).send(badN);
     try {
-      const created = await prisma.notification.create({ data });
-      await auditManualChange(req, { verb: 'CREATED', targetType: 'notification', targetId: created.id, label: 'Notification', reason, after: created });
+      // 2026-12-02: the record and its audit row in ONE transaction (see PUT above).
+      const created = await prisma.$transaction(async (tx) => {
+        const c = await tx.notification.create({ data });
+        await auditManualChange(req, { verb: 'CREATED', targetType: 'notification', targetId: c.id, label: 'Notification', reason, after: c }, tx);
+        return c;
+      });
       return created;
     } catch (e: any) {
       return reply.code(400).send({ error: 'CREATE_FAILED', message: e instanceof AppError ? e.message : 'Could not create notification.' });
@@ -1364,7 +1519,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // A deviation is the audit record of an overdue PM task. `acknowledgedBy` /
   // `completedBy` are user ids; the *Name columns are resolved from the user so
   // a picked user cannot be recorded under a different name.
-  app.put('/data/deviations/:id', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Edit deviation'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  // DATE columns (scheduled_date / window_start / window_end) checked before the signature (2026-12-02).
+  app.put('/data/deviations/:id', { preHandler: [app.requireRole('SUPER_ADMIN'), dateColumnPreHandler({ scheduledDate: 'refused', windowStart: 'clears', windowEnd: 'refused' }, { blankMessage: 'scheduledDate and windowEnd cannot be blank' }), requireDataEditReauth], schema: { ...dataSchema('Edit deviation'), params: idParam, body: mutationBody() } }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;
@@ -1397,8 +1553,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       data[idField] = u.id; data[nameField] = u.fullName ?? u.username;
     }
     const badD = invalidEnum('deviation', data); if (badD) return reply.code(400).send(badD);
-    const updated = await prisma.deviation.update({ where: { id }, data });
-    await auditManualChange(req, { verb: 'UPDATED', targetType: 'deviation', targetId: id, label: `Deviation ${existing.deviationNumber}`, reason, before: existing, after: updated });
+    // 2026-12-02: the change and its audit row in ONE transaction (the row was
+    // written after the commit, so a failed audit write left an unrecorded edit).
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.deviation.update({ where: { id }, data });
+      await auditManualChange(req, { verb: 'UPDATED', targetType: 'deviation', targetId: id, label: `Deviation ${existing.deviationNumber}`, reason, before: existing, after: u }, tx);
+      return u;
+    });
     return updated;
   });
 
@@ -1433,8 +1594,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         data.performedBy = u.id; data.performedByName = u.fullName ?? u.username;
       }
     }
-    const updated = await prisma.qualityNotification.update({ where: { id }, data });
-    await auditManualChange(req, { verb: 'UPDATED', targetType: 'quality_notification', targetId: id, label: `Quality notification ${existing.qnn}`, reason, before: existing, after: updated });
+    // 2026-12-02: the change and its audit row in ONE transaction (the row was
+    // written after the commit, so a failed audit write left an unrecorded edit).
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.qualityNotification.update({ where: { id }, data });
+      await auditManualChange(req, { verb: 'UPDATED', targetType: 'quality_notification', targetId: id, label: `Quality notification ${existing.qnn}`, reason, before: existing, after: u }, tx);
+      return u;
+    });
     return updated;
   });
 
@@ -1458,8 +1624,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     }
     if (body.requestData !== undefined) data.requestData = body.requestData;
     const badA = invalidValue(data); if (badA) return reply.code(400).send(badA);
-    const updated = await prisma.adminRequest.update({ where: { id }, data });
-    await auditManualChange(req, { verb: 'UPDATED', targetType: 'admin_request', targetId: id, label: 'Admin request', reason, before: existing, after: updated });
+    // 2026-12-02: the change and its audit row in ONE transaction (the row was
+    // written after the commit, so a failed audit write left an unrecorded edit).
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.adminRequest.update({ where: { id }, data });
+      await auditManualChange(req, { verb: 'UPDATED', targetType: 'admin_request', targetId: id, label: 'Admin request', reason, before: existing, after: u }, tx);
+      return u;
+    });
     return updated;
   });
 
@@ -1477,8 +1648,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     data.manualEntry = true;
     const badA = invalidValue(data); if (badA) return reply.code(400).send(badA);
     try {
-      const created = await prisma.adminRequest.create({ data });
-      await auditManualChange(req, { verb: 'CREATED', targetType: 'admin_request', targetId: created.id, label: 'Admin request', reason, after: created });
+      // 2026-12-02: the record and its audit row in ONE transaction (was: audit after the commit).
+      const created = await prisma.$transaction(async (tx) => {
+        const c = await tx.adminRequest.create({ data });
+        await auditManualChange(req, { verb: 'CREATED', targetType: 'admin_request', targetId: c.id, label: 'Admin request', reason, after: c }, tx);
+        return c;
+      });
       return created;
     } catch (e: any) {
       return reply.code(400).send({ error: 'CREATE_FAILED', message: e instanceof AppError ? e.message : 'Could not create admin request.' });
@@ -1519,8 +1694,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       if (body[f] !== undefined) data[f] = body[f] ? new Date(body[f]) : null;
     }
     const badB = invalidEnum('blockChangeRequest', data); if (badB) return reply.code(400).send(badB);
-    const updated = await prisma.blockChangeRequest.update({ where: { id }, data });
-    await auditManualChange(req, { verb: 'UPDATED', targetType: 'block_change_request', targetId: id, label: 'Block change request', reason, before: existing, after: updated });
+    // 2026-12-02: the change and its audit row in ONE transaction (the row was
+    // written after the commit, so a failed audit write left an unrecorded edit).
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.blockChangeRequest.update({ where: { id }, data });
+      await auditManualChange(req, { verb: 'UPDATED', targetType: 'block_change_request', targetId: id, label: 'Block change request', reason, before: existing, after: u }, tx);
+      return u;
+    });
     return updated;
   });
 
@@ -1543,8 +1723,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     data.manualEntry = true;
     const badB = invalidEnum('blockChangeRequest', data); if (badB) return reply.code(400).send(badB);
     try {
-      const created = await prisma.blockChangeRequest.create({ data });
-      await auditManualChange(req, { verb: 'CREATED', targetType: 'block_change_request', targetId: created.id, label: 'Block change request', reason, after: created });
+      // 2026-12-02: the record and its audit row in ONE transaction (was: audit after the commit).
+      const created = await prisma.$transaction(async (tx) => {
+        const c = await tx.blockChangeRequest.create({ data });
+        await auditManualChange(req, { verb: 'CREATED', targetType: 'block_change_request', targetId: c.id, label: 'Block change request', reason, after: c }, tx);
+        return c;
+      });
       return created;
     } catch (e: any) {
       return reply.code(400).send({ error: 'CREATE_FAILED', message: e instanceof AppError ? e.message : 'Could not create block change request.' });
@@ -1572,19 +1756,33 @@ export default async function superAdminRoutes(app: FastifyInstance) {
 
   app.get('/data/pm-entries', {
     preHandler: dataPreHandler,
-    schema: { ...dataSchema('List PM schedule entries'), querystring: listQuery({ approvalStatus: { type: 'string' } }) },
+    schema: { ...dataSchema('List PM schedule entries'), querystring: listQuery({ approvalStatus: { type: 'string' }, ...searchQuery }) },
   }, async (req) => {
     const q = req.query as any;
+    // Search: the fields the console's PM Entries tab searched in the browser
+    // (its month label, approval status, submitter, approver, notes).
     return paginatedList(
       prisma.pmScheduleEntry,
       req.query,
       { plannedDate: 'desc' },
       { schedule: true },
-      listWhere(q, 'plannedDate', { approvalStatus: q.approvalStatus }, true),
+      withSearch(listWhere(q, 'plannedDate', { approvalStatus: q.approvalStatus }, true), q.search, (term) => {
+        const lower = term.toLowerCase();
+        const months = PM_MONTH_LABELS.flatMap((label, i) => (label.toLowerCase().includes(lower) ? [i + 1] : []));
+        const statuses = enumValuesContaining(Object.values(PmEntryApprovalStatus), term);
+        return [
+          textContains('submittedByName', term),
+          textContains('approvedByName', term),
+          textContains('notes', term),
+          ...(months.length ? [{ month: { in: months } }] : []),
+          ...(statuses.length ? [{ approvalStatus: { in: statuses } }] : []),
+        ];
+      }),
     );
   });
 
-  app.put('/data/pm-entries/:id', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Edit PM schedule entry'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  // DATE columns (planned_date / window_start / window_end, all NOT NULL) checked before the signature (2026-12-02).
+  app.put('/data/pm-entries/:id', { preHandler: [app.requireRole('SUPER_ADMIN'), dateColumnPreHandler({ plannedDate: 'refused', windowStart: 'refused', windowEnd: 'refused' }), requireDataEditReauth], schema: { ...dataSchema('Edit PM schedule entry'), params: idParam, body: mutationBody() } }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;
@@ -1608,8 +1806,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         }, 'This visit');
       }
     }
-    const updated = await prisma.pmScheduleEntry.update({ where: { id }, data });
-    await auditManualChange(req, { verb: 'UPDATED', targetType: 'pm_schedule_entry', targetId: id, label: 'PM entry', reason, before: existing, after: updated });
+    // 2026-12-02: the change and its audit row in ONE transaction (the row was
+    // written after the commit, so a failed audit write left an unrecorded edit).
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.pmScheduleEntry.update({ where: { id }, data });
+      await auditManualChange(req, { verb: 'UPDATED', targetType: 'pm_schedule_entry', targetId: id, label: 'PM entry', reason, before: existing, after: u }, tx);
+      return u;
+    });
     // Same rule as the PM pages: the visit's deviation follows its new date or
     // window (syncDeviationWithVisit, 2026-10-24).
     if (['plannedDate', 'windowStart', 'windowEnd', 'toleranceDays'].some((f) => data[f] !== undefined)) {
@@ -1622,7 +1825,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // Create a PM schedule entry (manual record — no audit trail). Needs its
   // parent scheduleId (unlike edit); the coverage window defaults to the
   // planned date when not supplied. [scheduleId, month] is unique.
-  app.post('/data/pm-entries', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Create PM schedule entry'), body: mutationBody() } }, async (req, reply) => {
+  // DATE columns checked before the signature (2026-12-02); a blank window takes the planned date.
+  app.post('/data/pm-entries', { preHandler: [app.requireRole('SUPER_ADMIN'), dateColumnPreHandler({ plannedDate: 'refused', windowStart: 'absent', windowEnd: 'absent' }), requireDataEditReauth], schema: { ...dataSchema('Create PM schedule entry'), body: mutationBody() } }, async (req, reply) => {
     const reason = readChangeReason(req, reply);
     if (!reason) return;
     const body = req.body as any;
@@ -1641,8 +1845,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     // M50: same separation rule as every other PM write path (409 PM_VISIT_OVERLAP).
     await assertSeparation(data.scheduleId, { plannedDate: data.plannedDate, toleranceDays: data.toleranceDays ?? 0 }, 'This visit');
     try {
-      const created = await prisma.pmScheduleEntry.create({ data });
-      await auditManualChange(req, { verb: 'CREATED', targetType: 'pm_schedule_entry', targetId: created.id, label: 'PM entry', reason, after: created });
+      // 2026-12-02: the record and its audit row in ONE transaction (was: audit after the commit).
+      const created = await prisma.$transaction(async (tx) => {
+        const c = await tx.pmScheduleEntry.create({ data });
+        await auditManualChange(req, { verb: 'CREATED', targetType: 'pm_schedule_entry', targetId: c.id, label: 'PM entry', reason, after: c }, tx);
+        return c;
+      });
       return created;
     } catch (e: any) {
       const msg = String(e?.message ?? '');

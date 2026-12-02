@@ -14,10 +14,13 @@
  * were stored; the Quality Notifications page rewords them for display
  * (apps/web/src/lib/qnn-message.ts).
  */
-import { formatConfiguredDate } from '../../lib/format-datetime.js';
+import { formatConfiguredDateColumn } from '../../lib/format-date-column.js';
 
 /** A calendar day in the configured date format ("08/10/2026"). */
-export const qnnDay = (d: Date | string): Promise<string> => formatConfiguredDate(d);
+// Every caller passes a DATE column value (a PM visit's planned date, a
+// replacement row's schedule date) or a bare yyyy-mm-dd: its own calendar day in
+// every zone, never shifted by the configured timezone (2026-12-02).
+export const qnnDay = (d: Date | string): Promise<string> => formatConfiguredDateColumn(d);
 
 /** " Reason: <remarks>." — for a rejection; '' when there are none. */
 export function qnnReason(remarks?: string | null): string {

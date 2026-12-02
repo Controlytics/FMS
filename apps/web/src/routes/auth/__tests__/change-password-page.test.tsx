@@ -54,6 +54,27 @@ describe('Change password — layout by account state', () => {
     await waitFor(() => expect(field('currentPassword')).toBeInTheDocument());
     expect(screen.getByText('Current Password')).toBeInTheDocument();
   });
+
+  // 2026-12-02: a company-directory (LDAP) account's password is the directory's
+  // (the server answers 409 PASSWORD_MANAGED_BY_DIRECTORY) — explain, no form.
+  it('a company-directory account is told where its password is managed, offered no form, and Back returns home', async () => {
+    const { api } = page({ user: { directoryManaged: true, forcePasswordChange: false } });
+    expect(await screen.findByText('Your password is managed by the company directory.')).toBeInTheDocument();
+    expect(field('newPassword')).toBeNull();
+    expect(field('currentPassword')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/$/));
+    expect(api.calls('POST', '/api/auth/change-password')).toHaveLength(0);
+    expect(con.errors).toEqual([]);
+    expect(con.warnings).toEqual([]);
+  });
+
+  it('on the tablet app, Back returns to /m', async () => {
+    (window as any).Capacitor = { isNativePlatform: () => true };
+    page({ user: { directoryManaged: true, forcePasswordChange: false } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/m$/));
+  });
 });
 
 describe('Change password — policy checklist', () => {

@@ -50,6 +50,8 @@ describe('General & Password Settings page', () => {
     const api = setup();
     await loaded();
     expect(field('Max Failed Login Attempts').value).toBe('5');
+    // 2026-12-02: a lock never lifts by itself; the threshold's help says so.
+    expect(screen.getByText('Account locks after this many failed attempts (3-10) and stays locked until an administrator unlocks it.')).toBeInTheDocument();
     expect(field('Maximum Length').value).toBe('128');
     expect(field('Idle Timeout').value).toBe('15');
     expect(field('Warning Before Logout').value).toBe('2');

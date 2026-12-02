@@ -43,7 +43,7 @@ import {
   type FilterApprovalDetails,
 } from '../stage-interlock.js';
 import type { FilterOperationsService } from '../filter-operations.service.js';
-import { assertAhusNotRunning } from '../../ahu-state/ahu-running-gate.js';
+import { assertAhusNotRunning, assertAhuNotRunningTx } from '../../ahu-state/ahu-running-gate.js';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -601,6 +601,14 @@ export async function executeAdvanceTx(tx: TxClient, plan: AdvancePlan): Promise
   // the read-then-write race where two operators on two devices could both
   // pass the state check and both write STAGE_TRANSITIONED.
   await lockAndVerifyFilterState(tx, filterId, currentState, cycleId);
+
+  // AHU ON/OFF, repeated in the transaction (2026-12-02): the pre-check ran
+  // before the signature; an ON approval that landed since is caught here, under
+  // a share lock on the AHU row (lock order: the filter row above, then the AHU,
+  // then the audit chain). Online only: an offline replay is exempt from the
+  // gate, and what it skipped was recorded by the pre-check (the replay's event
+  // attributes and checksum are fixed before this transaction).
+  if (ctx.isOfflineReplay !== true) await assertAhuNotRunningTx(tx, filterId);
 
   // Update equipment group if provided and not yet set
   if (plan.bindEquipmentGroupId) {

@@ -138,7 +138,7 @@ describe('GET /api/debug/traces (list)', () => {
 
   it('failure / non-API / error-code filters can never match an audit row', async () => {
     for (const q of ['status=FAILED', 'transport=MQTT', 'errorCode=E42']) {
-      expect((await get(`/api/debug/traces?entityId=${TOKEN}&${q}`, SA)).json()).toEqual({ data: [], total: 0, page: 1, limit: 20, totalPages: 1 });
+      expect((await get(`/api/debug/traces?entityId=${TOKEN}&${q}`, SA)).json()).toEqual({ data: [], total: 0, totalCapped: false, page: 1, limit: 20, totalPages: 1 });
     }
     expect((await get(`/api/debug/traces?entityId=${TOKEN}&status=SUCCESS&transport=API`, SA)).json().total).toBe(5);
   });

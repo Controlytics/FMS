@@ -1,5 +1,8 @@
+import { Prisma, BlockChangeStatus } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
+import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
+import { enumValuesContaining } from '../../lib/enum-search.js';
 import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
 import type { RequestContext } from '../../types/context.js';
@@ -123,23 +126,69 @@ export const blockChangeService = {
     return request;
   },
 
-  async list(ctx: RequestContext, query: { status?: string; page?: number; limit?: number; mine?: boolean }) {
+  /**
+   * One page of requests, plus `statusCounts` (2026-12-02, F-21).
+   *
+   * - `from` / `to` bound `createdAt` (when it was requested); a bare date is
+   *   the server's local day at both ends (lib/date-range-guard.ts). The Filter
+   *   Data Management Block Changes tab showed a From/To and never sent it.
+   * - `search` matches filter, from/to block, requester (contains, any case)
+   *   or a status whose name contains it: the console filtered those fields in
+   *   the browser, over the current page only.
+   * - `statusCounts` counts every status in the SAME scope (mine / range /
+   *   search, never the status tab), so the Approvals tiles show real totals;
+   *   they counted the rows of the page on screen.
+   */
+  async list(ctx: RequestContext, query: {
+    status?: string; page?: number; limit?: number; mine?: boolean;
+    from?: string; to?: string; search?: string;
+  }) {
     const page = query.page ?? 1;
     const limit = (query.limit ?? 20) /* no page-size cap (operator decision 2026-09-04): callers get the size they ask for */;
-    const where: any = {};
 
-    if (query.status && query.status !== 'ALL') where.status = query.status;
-    if (query.mine) where.requestedBy = ctx.userSub;
+    const scope: Prisma.BlockChangeRequestWhereInput[] = [];
+    if (query.mine) scope.push({ requestedBy: ctx.userSub });
+    if (query.from || query.to) {
+      const createdAt: { gte?: Date; lte?: Date } = {};
+      if (query.from) createdAt.gte = rangeStartOrThrow(query.from, 'from');
+      if (query.to) createdAt.lte = rangeEndOrThrow(query.to, 'to');
+      scope.push({ createdAt });
+    }
+    const term = query.search?.trim();
+    if (term) {
+      const statuses = enumValuesContaining(Object.values(BlockChangeStatus), term);
+      scope.push({
+        OR: [
+          { filterName: { contains: term, mode: 'insensitive' } },
+          { fromBlockName: { contains: term, mode: 'insensitive' } },
+          { toBlockName: { contains: term, mode: 'insensitive' } },
+          { requestedByName: { contains: term, mode: 'insensitive' } },
+          ...(statuses.length ? [{ status: { in: statuses } }] : []),
+        ],
+      });
+    }
+    const parts: Prisma.BlockChangeRequestWhereInput[] = [
+      ...scope,
+      ...(query.status && query.status !== 'ALL' ? [{ status: query.status as BlockChangeStatus }] : []),
+    ];
+    const where: Prisma.BlockChangeRequestWhereInput = parts.length ? { AND: parts } : {};
+    const scopeWhere: Prisma.BlockChangeRequestWhereInput = scope.length ? { AND: scope } : {};
 
-    const [data, total] = await Promise.all([
+    const [data, total, grouped] = await Promise.all([
       prisma.blockChangeRequest.findMany({
         where, skip: (page - 1) * limit, take: limit,
         orderBy: { createdAt: 'desc' },
       }),
       prisma.blockChangeRequest.count({ where }),
+      prisma.blockChangeRequest.groupBy({ by: ['status'], where: scopeWhere, _count: { _all: true } }),
     ]);
+    const statusCounts: Record<BlockChangeStatus | 'ALL', number> = { PENDING: 0, APPROVED: 0, REJECTED: 0, EXPIRED: 0, ALL: 0 };
+    for (const g of grouped) {
+      statusCounts[g.status] = g._count._all;
+      statusCounts.ALL += g._count._all;
+    }
 
-    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+    return { data, total, page, limit, totalPages: Math.ceil(total / limit), statusCounts };
   },
 
   async pendingCount(_ctx: RequestContext) {

@@ -14,7 +14,9 @@ const { mockPrisma, mockRepo, mockAudit, mockNotify } = vi.hoisted(() => ({
     systemConfig: { findUnique: vi.fn() },
     user: { findMany: vi.fn() },
     notification: { findFirst: vi.fn() },
-    session: { findMany: vi.fn(), update: vi.fn() },
+    session: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    // The sweep ends each session in its own transaction (2026-12-02); the tx is the mock itself.
+    $transaction: vi.fn(),
   },
   mockRepo: { getSessionConfig: vi.fn(), getPasswordPolicyConfig: vi.fn() },
   mockAudit: vi.fn(),
@@ -24,6 +26,8 @@ vi.mock('../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: mockAudit }));
 vi.mock('../auth.repository.js', () => ({ authRepository: mockRepo }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: mockNotify }));
+const authCache = vi.hoisted(() => ({ invalidateSessionAuthCache: vi.fn(), pruneAuthCaches: vi.fn() }));
+vi.mock('../../../plugins/auth.js', () => authCache);
 
 import { sweepExpiredSessions } from '../session-sweep.js';
 import { sweepPasswordExpiryNotifications } from '../password-expiry-sweep.js';
@@ -35,6 +39,8 @@ describe('sweepExpiredSessions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPrisma.session.findMany.mockResolvedValue([]);
+    mockPrisma.session.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.$transaction.mockImplementation(async (fn: any) => fn(mockPrisma));
   });
 
   const lastWhere = () => mockPrisma.session.findMany.mock.calls.at(-1)![0].where;
@@ -74,20 +80,46 @@ describe('sweepExpiredSessions', () => {
     expect(r).toEqual({ swept: 2 });
     // Auto-logout off: only the hard-expiry condition is queried.
     expect(lastWhere().OR).toHaveLength(1);
-    expect(mockPrisma.session.update.mock.calls.map((c) => c[0])).toEqual([
-      { where: { id: 's1' }, data: { isActive: false, terminationReason: 'session_timeout' } },
-      { where: { id: 's2' }, data: { isActive: false, terminationReason: 'session_timeout' } },
+    // 2026-12-02: ended only while STILL active and stale (the same OR), each in its own transaction.
+    expect(mockPrisma.session.updateMany.mock.calls.map((c) => c[0])).toEqual([
+      { where: { id: 's1', isActive: true, OR: lastWhere().OR }, data: { isActive: false, terminationReason: 'session_timeout' } },
+      { where: { id: 's2', isActive: true, OR: lastWhere().OR }, data: { isActive: false, terminationReason: 'session_timeout' } },
     ]);
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2);
     expect(mockAudit).toHaveBeenNthCalledWith(1, expect.objectContaining({
       userId: 'op1', userRole: 'OPERATOR', action: 'LOGOUT', targetType: 'session', targetId: 's1',
       afterValue: { username: 'op1', reason: 'session_timeout' }, ipAddress: '10.1.1.1', userAgent: 'Tablet', sessionId: 's1',
       signatureMeaning: 'Session for "op1" terminated by server timeout',
-    }));
+    }), mockPrisma);
     // A session whose user row is gone is still recorded, under its user id.
     expect(mockAudit).toHaveBeenNthCalledWith(2, expect.objectContaining({
       userId: 'u2', userRole: 'UNKNOWN', ipAddress: '127.0.0.1', userAgent: undefined,
       signatureMeaning: 'Session for "u2" terminated by server timeout',
-    }));
+    }), mockPrisma);
+    // Evicted from the auth cache after commit, then the caches are pruned.
+    expect(authCache.invalidateSessionAuthCache.mock.calls.map((c) => c[0])).toEqual(['s1', 's2']);
+    expect(authCache.pruneAuthCaches).toHaveBeenCalledTimes(1);
+  });
+
+  it('a session ended meanwhile (logout) or touched since the read writes no LOGOUT row and is not counted', async () => {
+    mockRepo.getSessionConfig.mockResolvedValue({});
+    mockRepo.getPasswordPolicyConfig.mockResolvedValue({ idleTimeoutMinutes: 10 });
+    mockPrisma.session.findMany.mockResolvedValue([
+      { id: 's1', userId: 'u1', ipAddress: null, userAgent: null, user: { username: 'op1', role: 'OPERATOR' } },
+      { id: 's2', userId: 'u2', ipAddress: null, userAgent: null, user: { username: 'op2', role: 'OPERATOR' } },
+    ]);
+    mockPrisma.session.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    expect(await sweepExpiredSessions()).toEqual({ swept: 1 });
+    expect(mockAudit).toHaveBeenCalledTimes(1);
+    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ targetId: 's2' }), mockPrisma);
+  });
+
+  it('an audit write that fails ends nothing: the error escapes the per-session transaction', async () => {
+    mockRepo.getSessionConfig.mockResolvedValue({});
+    mockRepo.getPasswordPolicyConfig.mockResolvedValue({ autoLogoutEnabled: false });
+    mockPrisma.session.findMany.mockResolvedValue([{ id: 's1', userId: 'u1', ipAddress: null, userAgent: null, user: null }]);
+    mockAudit.mockRejectedValueOnce(new Error('audit down'));
+    await expect(sweepExpiredSessions()).rejects.toThrow('audit down');
   });
 });
 

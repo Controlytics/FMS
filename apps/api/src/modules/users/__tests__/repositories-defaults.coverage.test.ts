@@ -1,9 +1,10 @@
 /**
  * Repository fallbacks when a config row is absent (coverage, 2026-10-21).
  *
- * `password-policy`, `login-security` and `session` always exist on the shared
- * test DB and must not be deleted there, so the "row missing" answers are
- * checked with the Prisma client mocked at the module boundary.
+ * `password-policy` and `session` always exist on the shared test DB and must
+ * not be deleted there, so the "row missing" answers are checked with the
+ * Prisma client mocked at the module boundary. (`login-security` is no longer
+ * read at all since 2026-12-02: a lock lasts until an administrator unlocks it.)
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
@@ -20,9 +21,8 @@ import { userRepository } from '../user.repository.js';
 describe('config-row fallbacks', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('auth repository: no row -> empty login-security / session config, built-in password policy', async () => {
+  it('auth repository: no row -> empty session config, built-in password policy', async () => {
     mockPrisma.systemConfig.findUnique.mockResolvedValue(null);
-    expect(await authRepository.getLoginSecurityConfig()).toEqual({});
     expect(await authRepository.getSessionConfig()).toEqual({});
     expect(await authRepository.getPasswordPolicyConfig()).toEqual({
       minLength: 8, maxLength: 128, requireUppercase: true, requireLowercase: true,
@@ -30,7 +30,7 @@ describe('config-row fallbacks', () => {
       minNumbers: 1, minSpecialChars: 1, preventReuseCount: 12, cannotBeUserId: true,
       cannotContainUserId: true,
     });
-    expect(mockPrisma.systemConfig.findUnique.mock.calls.map((c) => c[0].where.configKey)).toEqual(['login-security', 'session', 'password-policy']);
+    expect(mockPrisma.systemConfig.findUnique.mock.calls.map((c) => c[0].where.configKey)).toEqual(['session', 'password-policy']);
   });
 
   it('user repository: password expiry date is 90 days with no policy, none when expiry is 0 or negative', async () => {

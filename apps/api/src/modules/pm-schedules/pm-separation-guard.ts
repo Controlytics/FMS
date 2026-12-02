@@ -1,7 +1,8 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
-import { getDatetimeConfig, formatDateWith } from '../../lib/format-datetime.js';
+import { getDatetimeConfig } from '../../lib/format-datetime.js';
+import { formatDateColumnWith } from '../../lib/format-date-column.js';
 import { checkSeparation, type SeparationInput, type SeparationViolation } from './pm-separation.js';
 
 /**
@@ -12,7 +13,8 @@ import { checkSeparation, type SeparationInput, type SeparationViolation } from 
  */
 async function configuredMessage(input: SeparationInput[], pick: (v: SeparationViolation[]) => SeparationViolation | undefined): Promise<string> {
   const cfg = await getDatetimeConfig();
-  const v = pick(checkSeparation(input, (d) => formatDateWith(cfg, d)));
+  // Visit dates are DATE values: their own calendar day in every zone (2026-12-02).
+  const v = pick(checkSeparation(input, (d) => formatDateColumnWith(cfg, d)));
   return v?.message ?? '';
 }
 

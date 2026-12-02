@@ -64,8 +64,20 @@ describe('Filter Events tab — list', () => {
     expect(api.unmatched).toEqual([]);
   });
 
-  it('the Event Type filter is sent as eventType; search narrows by type and states', async () => {
-    const api = renderFdm(eventRoutes());
+  // 2026-12-02 (F-21): the search runs on the server (from / to state, or the
+  // event type by name); this stands in for its answer.
+  it('the Event Type filter is sent as eventType; search goes to the server and the page shows its answer', async () => {
+    const pick = (pred: (e: any) => boolean) => (ALL as any[]).filter(pred);
+    const answers: Record<string, any[]> = {
+      remark: pick((e) => e.eventType === 'REMARK_ADDED'),
+      storage_in: pick((e) => e.toState === 'STORAGE_IN' || e.fromState === 'STORAGE_IN'),
+      dry_in: pick((e) => e.toState === 'DRY_IN' || e.fromState === 'DRY_IN'),
+      zzz: [],
+    };
+    const api = renderFdm([{ path: EVENTS, body: (req: any) => {
+      const q = req.query.get('search');
+      return { data: q ? (answers[q] ?? []) : ALL };
+    } }]);
     await openTab('Filter Events');
     await screen.findByText('all good');
     const select = screen.getByText('Event Type', { selector: 'span' }).closest('label')!.querySelector('select')!;
@@ -77,15 +89,17 @@ describe('Filter Events tab — list', () => {
     await waitFor(() => expect(api.calls('GET', EVENTS).at(-1)!.query.has('eventType')).toBe(false));
 
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'remark' } });
+    await waitFor(() => expect(api.calls('GET', EVENTS).at(-1)!.query.get('search')).toBe('remark'));
+    expect(api.calls('GET', EVENTS).at(-1)!.query.get('page')).toBe('1');
+    await waitFor(() => expect(screen.queryByText('all good')).toBeNull());
     expect(screen.getByText('REMARK ADDED', { selector: 'span' })).toBeInTheDocument();
-    expect(screen.queryByText('all good')).toBeNull();
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'storage_in' } });
-    expect(screen.getByText('2026-07-01 11:00')).toBeInTheDocument();
+    expect(await screen.findByText('2026-07-01 11:00')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'dry_in' } });
-    expect(screen.getByText(/DRY IN \(Started\)/)).toBeInTheDocument();
-    expect(screen.queryByText('REMARK ADDED', { selector: 'span' })).toBeNull();
+    expect(await screen.findByText(/DRY IN \(Started\)/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('REMARK ADDED', { selector: 'span' })).toBeNull());
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'zzz' } });
-    expect(screen.getByText('No results found')).toBeInTheDocument();
+    expect(await screen.findByText('No results found')).toBeInTheDocument();
   });
 
   it('date range is widened to instants for the events endpoint (format: date-time)', async () => {

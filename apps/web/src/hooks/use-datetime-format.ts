@@ -122,7 +122,11 @@ export function useDatetimeFormat() {
   const formatIfDate = (value: unknown): string | null => {
     if (typeof value !== 'string') return null;
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return formatDateTime(value);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDate(value);
+    // A bare yyyy-mm-dd is a CALENDAR DAY: its own day in the configured format,
+    // never UTC midnight read in the configured zone (the day before west of
+    // UTC; 2026-12-02, A14). The same reading as lib/date-column's
+    // formatDateColumn (inlined: that module imports this one).
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDateValue(new Date(value), config.dateFormat, 'UTC');
     return null;
   };
 

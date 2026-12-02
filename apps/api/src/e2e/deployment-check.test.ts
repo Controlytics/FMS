@@ -150,8 +150,8 @@ describe('GET /api/deployment-check', () => {
       return;
     }
     expect(sub('Authentication', 'status').status).toBe(admin.status === 'ENABLED' ? 'PASS' : 'FAIL');
-    const locked = !!admin.lockoutUntil && admin.lockoutUntil > new Date();
-    expect(sub('Authentication', 'not_locked').status).toBe(locked ? 'FAIL' : 'PASS');
+    // 2026-12-02: a lock is the LOCKED status (a lock never expires), not lockoutUntil.
+    expect(sub('Authentication', 'not_locked').status).toBe(admin.status === 'LOCKED' ? 'FAIL' : 'PASS');
     expect(sub('Authentication', 'role').status).toBe(admin.role === 'SUPER_ADMIN' ? 'PASS' : 'FAIL');
   });
 
@@ -205,11 +205,13 @@ describe('GET /api/deployment-check', () => {
 
   it('Config Entries: required keys present, re-auth policy health reported', async () => {
     const present = (await prisma.systemConfig.findMany({
-      where: { configKey: { in: ['password-policy', 'login-security', 'session', 'datetime'] } }, select: { configKey: true },
+      where: { configKey: { in: ['password-policy', 'session', 'datetime'] } }, select: { configKey: true },
     })).map((c) => c.configKey);
-    for (const key of ['password-policy', 'login-security', 'session', 'datetime']) {
+    for (const key of ['password-policy', 'session', 'datetime']) {
       expect(sub('Config Entries', key).status).toBe(present.includes(key) ? 'PASS' : 'FAIL');
     }
+    // 2026-12-02: the login-security setting is gone; its row (if a DB still has one) is not required.
+    expect(check('Config Entries').subChecks.map((s) => s.name)).not.toContain('login-security');
     const health = await getReauthHealth();
     const r = sub('Config Entries', 'reauth-policy');
     if (health.legacyShape) expect(r.status).toBe('FAIL');

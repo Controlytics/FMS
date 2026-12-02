@@ -16,7 +16,11 @@ import { installFakeIndexedDB, openAppDb, type FakeIdb } from '@/routes/filter-m
  */
 vi.mock('../connectivity', () => ({ isOnline: () => true, onConnectivityChange: () => () => {} }));
 
-import { syncAllDataForOffline, filterIdsWithUnsyncedWork, buildIdentifierMap, type SyncProgress } from '../offline-sync-service';
+import {
+  syncAllDataForOffline, filterIdsWithUnsyncedWork, buildIdentifierMap, type SyncProgress,
+  __resetOfflineSyncForTest, runPaced, syncBackoffMs, isPartialList, isServerError,
+  SYNC_BACKOFF_BASE_MS, SYNC_BACKOFF_MAX_MS, STATE_FALLBACK_CONCURRENCY,
+} from '../offline-sync-service';
 import {
   getCachedData, getCachedFilters, getCachedBlocks, getCachedAreas, getCachedAhus, getCachedFiltersTyped,
   queueOperation, queueTombstone, cacheData,
@@ -38,6 +42,7 @@ const submitAction = {
 /** Every endpoint answers successfully. Individual tests override with api.add (which takes priority). */
 function happyRoutes(api: MockApi) {
   api.routes.push(
+    { path: '/api/ahu-state/running-map', body: { 'ahu-1': 'ON', 'ahu-2': 'OFF' } },
     { path: '/api/assets/templates', body: { data: tpl } },
     { path: '/api/assets/instances', body: { data: inst } },
     { path: '/api/hierarchy/blocks', body: { data: [{ id: 'b-1', name: 'B1' }] } },
@@ -64,6 +69,9 @@ const onProgress = (p: SyncProgress) => progress.push(p);
 const softWarnings = () => warn.mock.calls.map((c: any[]) => c[0]);
 
 beforeEach(async () => {
+  // Single-flight + back-off state lives in the module (F-04, 2026-12-02): a
+  // test that produced a 5xx would otherwise postpone the next test's run.
+  __resetOfflineSyncForTest();
   fake = installFakeIndexedDB();
   await openAppDb();
   sessionStorage.setItem('access_token', 'jwt');
@@ -73,21 +81,26 @@ beforeEach(async () => {
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   sessionStorage.clear();
 });
 
 describe('syncAllDataForOffline — every step succeeds', () => {
-  it('returns true, reports all 9 steps then "All data synced", and caches every dataset', async () => {
+  // 10 steps since 2026-12-02: the AHU running map is read FIRST (before the
+  // instances fetch, the one step that aborts the run).
+  it('returns true, reports all 10 steps then "All data synced", and caches every dataset', async () => {
     expect(await syncAllDataForOffline(onProgress)).toBe(true);
     expect(progress.map((p) => p.step)).toEqual([
-      'Syncing templates...', 'Syncing filters...', 'Syncing filter states...', 'Syncing cleaning reasons...',
+      'Syncing AHU status...', 'Syncing templates...', 'Syncing filters...', 'Syncing filter states...', 'Syncing cleaning reasons...',
       'Syncing equipment groups...', 'Syncing identifiers...', 'Syncing PM schedules...',
       'Syncing checklist profiles...', 'Syncing cleaning profiles...', 'All data synced',
     ]);
-    expect(progress.map((p) => p.current)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    expect(progress.at(-1)).toEqual({ step: 'All data synced', current: 9, total: 9, done: true, error: undefined, partialFailures: undefined });
+    expect(progress.map((p) => p.current)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(progress.at(-1)).toEqual({ step: 'All data synced', current: 10, total: 10, done: true, error: undefined, partialFailures: undefined });
+
+    expect(await getCachedData('ahu-running-map')).toEqual({ map: { 'ahu-1': 'ON', 'ahu-2': 'OFF' }, savedAt: expect.any(String) });
 
     expect(await getCachedData('templates')).toEqual(tpl);
     expect(await getCachedData('instances-raw')).toEqual(inst);
@@ -181,6 +194,7 @@ describe('syncAllDataForOffline — soft failures are recorded, never silent', (
   it('every optional step failing → returns false, final event lists each failed step, and each is logged', async () => {
     const fail = { status: 500, body: { error: 'INTERNAL', message: 'boom' } };
     api.add(
+      { path: '/api/ahu-state/running-map', ...fail },
       { path: '/api/assets/templates', ...fail },
       { path: '/api/hierarchy/areas', ...fail },
       { path: '/api/filters/reasons', status: 403, body: { error: 'FORBIDDEN', message: 'Permission denied' } },
@@ -192,9 +206,9 @@ describe('syncAllDataForOffline — soft failures are recorded, never silent', (
     );
     expect(await syncAllDataForOffline(onProgress)).toBe(false);
     const last = progress.at(-1)!;
-    expect(last).toMatchObject({ step: 'Synced with warnings: 8 step(s) failed', done: true, current: 9 });
+    expect(last).toMatchObject({ step: 'Synced with warnings: 9 step(s) failed', done: true, current: 10 });
     expect(last.partialFailures).toEqual([
-      'templates', 'typed-hierarchy-caches', 'cleaning-reasons', 'equipment-groups', 'identifier-map',
+      'ahu-running-map', 'templates', 'typed-hierarchy-caches', 'cleaning-reasons', 'equipment-groups', 'identifier-map',
       'pm-schedules', 'checklist-profiles', 'cleaning-profiles',
     ]);
     expect(softWarnings()).toContain('[offline-sync] soft failure on "cleaning-reasons":');
@@ -271,7 +285,7 @@ describe('syncAllDataForOffline — a hard failure aborts', () => {
       { path: '/api/assets/instances', status: 403, body: { error: 'FORBIDDEN', message: 'Permission denied' } },
     );
     expect(await syncAllDataForOffline(onProgress)).toBe(false);
-    expect(progress.at(-1)).toEqual({ step: 'Sync failed: Permission denied', current: 1, total: 9, done: false, error: 'Permission denied', partialFailures: ['templates'] });
+    expect(progress.at(-1)).toEqual({ step: 'Sync failed: Permission denied', current: 2, total: 10, done: false, error: 'Permission denied', partialFailures: ['templates'] });
     expect(api.calls('GET', '/api/filters/batch-states')).toHaveLength(0);
   });
 
@@ -294,5 +308,276 @@ describe('filterIdsWithUnsyncedWork (real store)', () => {
     await queueOperation({ type: 'advance', filterId: 'a', filterName: 'A', payload: {}, userId: null, userName: null });
     fake.dbs.get('digilog-offline')!.stores.delete('tombstones');
     expect([...await filterIdsWithUnsyncedWork()]).toEqual(['a']);
+  });
+});
+
+// ── F-04 (production-readiness 2026-11-17, fixed 2026-12-02) ────────────────
+// The full sync runs on open, on every return to the foreground and after every
+// queue drain. One run at a time; after a 5xx the next run waits; the per-filter
+// fallback only fills gaps, two at a time, and stops when the server fails.
+
+const FILTERS5 = ['f-1', 'f-2', 'f-3', 'f-4', 'f-5'].map((id) => ({ id, name: id.toUpperCase(), templateId: 't-filter', parentId: 'ahu-1', isActive: true, status: 'Active' }));
+const stateCalls = () => api.requests.filter((r) => r.path.endsWith('/current-state')).map((r) => r.path);
+const batchDown = { path: '/api/filters/batch-states', status: 503, body: { error: 'SERVICE_UNAVAILABLE', message: 'busy' } };
+
+describe('syncAllDataForOffline — one run at a time', () => {
+  it('a second call while a run is in flight joins it: every endpoint is read ONCE, both get the result and the progress', async () => {
+    const second: SyncProgress[] = [];
+    const a = syncAllDataForOffline(onProgress);
+    const b = syncAllDataForOffline((p) => second.push(p));
+    expect(b).toBe(a);
+    expect(await a).toBe(true);
+    expect(await b).toBe(true);
+    for (const path of ['/api/ahu-state/running-map', '/api/assets/instances', '/api/filters/batch-states', '/api/checklist-profiles']) {
+      expect(api.calls('GET', path)).toHaveLength(1);
+    }
+    // The joiner got the latest event at once, then the rest, ending with the same final event.
+    expect(second[0]).toEqual(progress[0]);
+    expect(second.at(-1)).toEqual(progress.at(-1));
+    expect(second.at(-1)).toMatchObject({ step: 'All data synced', done: true });
+  });
+
+  it('a call after the run has finished starts a new run', async () => {
+    await syncAllDataForOffline();
+    await syncAllDataForOffline();
+    expect(api.calls('GET', '/api/assets/instances')).toHaveLength(2);
+  });
+
+  it('another session (sign-out + sign-in during a run) does not join it: its own run starts after that one ends', async () => {
+    const first = syncAllDataForOffline();
+    sessionStorage.setItem('access_token', 'jwt-other-user');
+    const mine: SyncProgress[] = [];
+    const second = syncAllDataForOffline((p) => mine.push(p));
+    expect(second).not.toBe(first);
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(api.calls('GET', '/api/assets/instances')).toHaveLength(2);
+    // The second run's requests are the new session's.
+    expect(api.calls('GET', '/api/assets/instances')[1].headers.authorization).toBe('Bearer jwt-other-user');
+    expect(mine.at(-1)).toMatchObject({ step: 'All data synced', done: true });
+  });
+});
+
+describe('syncAllDataForOffline — back-off after a server error', () => {
+  it('after a run that met a 5xx, a call within 30 s sends nothing and reports "Sync postponed" with the last run state', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-02T08:00:00.000Z'));
+    api.add({ path: '/api/filters/reasons', status: 503, body: { error: 'SERVICE_UNAVAILABLE', message: 'busy' } });
+    expect(await syncAllDataForOffline()).toBe(false);
+    const before = api.requests.length;
+
+    vi.setSystemTime(new Date('2026-12-02T08:00:29.000Z'));
+    expect(await syncAllDataForOffline(onProgress)).toBe(false);
+    expect(api.requests.length).toBe(before);
+    expect(progress).toEqual([{
+      step: 'Sync postponed: the server answered with an error. Next try in 1 s',
+      current: 10, total: 10, done: true, error: 'SERVER_BUSY', partialFailures: ['cleaning-reasons'],
+    }]);
+
+    // At 30 s it runs again.
+    vi.setSystemTime(new Date('2026-12-02T08:00:30.000Z'));
+    expect(await syncAllDataForOffline()).toBe(false);
+    expect(api.requests.length).toBeGreaterThan(before);
+  });
+
+  it('the wait doubles per run that keeps failing (30 s, 60 s, ...) and a clean run resets it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let t = Date.parse('2026-12-02T08:00:00.000Z');
+    vi.setSystemTime(t);
+    const reasons = { path: '/api/filters/reasons', status: 500, body: { error: 'INTERNAL', message: 'x' } };
+    api.add(reasons);
+    await syncAllDataForOffline(); // 1st failing run -> 30 s
+    t += 30_000; vi.setSystemTime(t);
+    await syncAllDataForOffline(); // 2nd failing run -> 60 s
+    const afterSecond = api.calls('GET', '/api/assets/instances').length;
+    expect(afterSecond).toBe(2);
+    t += 59_000; vi.setSystemTime(t);
+    await syncAllDataForOffline();
+    expect(api.calls('GET', '/api/assets/instances').length).toBe(afterSecond); // still waiting
+    t += 1_000; vi.setSystemTime(t);
+    api.routes.splice(api.routes.indexOf(reasons), 1); // the server recovers
+    expect(await syncAllDataForOffline()).toBe(true);
+    // Clean -> no wait: an immediate call runs.
+    expect(await syncAllDataForOffline()).toBe(true);
+    expect(api.calls('GET', '/api/assets/instances').length).toBe(afterSecond + 2);
+  });
+
+  it('a hard failure with a 5xx (instances) also backs off', async () => {
+    api.add({ path: '/api/assets/instances', status: 503, body: { error: 'SERVICE_UNAVAILABLE', message: 'busy' } });
+    expect(await syncAllDataForOffline()).toBe(false);
+    await syncAllDataForOffline(onProgress);
+    expect(api.calls('GET', '/api/assets/instances')).toHaveLength(1);
+    expect(progress).toHaveLength(1);
+    expect(progress[0]).toMatchObject({ error: 'SERVER_BUSY', done: false });
+  });
+
+  it('a failure with no HTTP answer (lost link) or a 4xx never backs off: the reconnect sync must run', async () => {
+    api.add(
+      { path: '/api/filters/reasons', body: () => { throw new TypeError('Failed to fetch'); } },
+      { path: '/api/pm-schedules/due', status: 403, body: { error: 'FORBIDDEN', message: 'no' } },
+    );
+    expect(await syncAllDataForOffline()).toBe(false);
+    await syncAllDataForOffline();
+    expect(api.calls('GET', '/api/assets/instances')).toHaveLength(2);
+  });
+
+  it('a 5xx on the AHU map read counts too (and is a soft failure)', async () => {
+    api.add({ path: '/api/ahu-state/running-map', status: 502, body: { error: 'BAD_GATEWAY', message: 'x' } });
+    expect(await syncAllDataForOffline(onProgress)).toBe(false);
+    expect(progress.at(-1)!.partialFailures).toEqual(['ahu-running-map']);
+    await syncAllDataForOffline();
+    expect(api.calls('GET', '/api/assets/instances')).toHaveLength(1);
+  });
+});
+
+describe('syncAllDataForOffline — the per-filter fallback is paced', () => {
+  it('only filters with NO cached state are asked for', async () => {
+    api.add(batchDown, { path: /\/api\/filters\/f-\d\/current-state$/, body: { currentState: 'WASH_IN' } });
+    await cacheData('filter-state-f-1', { currentState: 'DRY_IN' });
+    await syncAllDataForOffline();
+    expect(stateCalls()).toEqual(['/api/filters/f-2/current-state']);
+    expect(await getCachedData('filter-state-f-1')).toEqual({ currentState: 'DRY_IN' }); // not overwritten
+  });
+
+  // A tablet back after a weekend: every row is past the cache time limit, and
+  // /batch-states fails once. A row of any age still works offline, so it is
+  // not "missing" — judging by age sent one /current-state per filter.
+  it('3,000 cached rows past the time limit and /batch-states failing → 0 per-filter requests', async () => {
+    const many = Array.from({ length: 3_000 }, (_, i) => ({ id: `w-${i}`, name: `W-${i}`, templateId: 't-filter', parentId: 'ahu-1', isActive: true, status: 'Active' }));
+    const longAgo = Date.parse('2026-11-27T08:00:00.000Z');
+    fake.seed('cache', many.map((f) => ({
+      key: `filter-state-${f.id}`, data: { currentState: 'WASH_IN' },
+      cachedAt: new Date(longAgo).toISOString(), lastAccessedAt: new Date(longAgo).toISOString(),
+      expiresAt: new Date(longAgo + 24 * 60 * 60 * 1000).toISOString(),
+    })));
+    api.add({ path: '/api/assets/instances', body: { data: many } }, batchDown);
+    // (online, these rows read as expired: getCachedData would call them missing)
+    expect(await getCachedData('filter-state-w-0')).toBeNull();
+    await syncAllDataForOffline(onProgress);
+    expect(stateCalls()).toEqual([]);
+    expect(progress.at(-1)!.partialFailures).toEqual(['filter-states-batch']);
+  });
+
+  it('5 filters with no row at all → exactly those 5 are asked for (rows of any age are not)', async () => {
+    const longAgo = new Date(Date.parse('2026-11-27T08:00:00.000Z')).toISOString();
+    const seven = [...FILTERS5, ...['f-6', 'f-7'].map((id) => ({ ...FILTERS5[0], id, name: id.toUpperCase() }))];
+    fake.seed('cache', ['f-6', 'f-7'].map((id) => ({ key: `filter-state-${id}`, data: { currentState: 'DRY_IN' }, cachedAt: longAgo, lastAccessedAt: longAgo, expiresAt: longAgo })));
+    api.add({ path: '/api/assets/instances', body: { data: seven } }, batchDown, { path: /\/api\/filters\/f-\d\/current-state$/, body: { currentState: 'WASH_IN' } });
+    await syncAllDataForOffline();
+    expect([...stateCalls()].sort()).toEqual(['f-1', 'f-2', 'f-3', 'f-4', 'f-5'].map((id) => `/api/filters/${id}/current-state`));
+  });
+
+  it(`at most ${STATE_FALLBACK_CONCURRENCY} requests in flight at once`, async () => {
+    let inFlight = 0;
+    let peak = 0;
+    api.add(
+      { path: '/api/assets/instances', body: { data: FILTERS5 } },
+      batchDown,
+    );
+    // Wrap the stubbed fetch to measure the concurrency of the /current-state calls.
+    const inner = globalThis.fetch as any;
+    vi.stubGlobal('fetch', async (input: any, init?: any) => {
+      const url = String(input);
+      if (!url.endsWith('/current-state')) return inner(input, init);
+      inFlight++; peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return new Response(JSON.stringify({ currentState: 'WASH_IN' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    await syncAllDataForOffline();
+    expect(peak).toBe(STATE_FALLBACK_CONCURRENCY);
+    for (const f of FILTERS5) expect(await getCachedData(`filter-state-${f.id}`)).toEqual({ currentState: 'WASH_IN' });
+  });
+
+  it('stops starting new requests at the first 5xx; the rest are reported "not fetched"', async () => {
+    api.add(
+      { path: '/api/assets/instances', body: { data: FILTERS5 } },
+      batchDown,
+      { path: /\/api\/filters\/f-\d\/current-state$/, status: 503, body: { error: 'SERVICE_UNAVAILABLE', message: 'busy' } },
+    );
+    await syncAllDataForOffline(onProgress);
+    expect(stateCalls()).toHaveLength(STATE_FALLBACK_CONCURRENCY); // was 5 (every filter, one after another)
+    expect(progress.at(-1)!.partialFailures).toEqual([
+      'filter-states-batch', 'filter-states-individual (2 misses)', 'filter-states-individual-stopped (3 not fetched)',
+    ]);
+  });
+
+  it('stops on a lost link (no HTTP answer) too', async () => {
+    api.add(
+      { path: '/api/assets/instances', body: { data: FILTERS5 } },
+      batchDown,
+      { path: /\/api\/filters\/f-\d\/current-state$/, body: () => { throw new TypeError('Failed to fetch'); } },
+    );
+    await syncAllDataForOffline();
+    expect(stateCalls()).toHaveLength(STATE_FALLBACK_CONCURRENCY);
+  });
+
+  it('a 4xx for one filter (e.g. deleted since) does not stop the others', async () => {
+    api.add(
+      { path: '/api/assets/instances', body: { data: FILTERS5 } },
+      batchDown,
+      { path: '/api/filters/f-1/current-state', status: 404, body: { error: 'NOT_FOUND', message: 'gone' } },
+      { path: /\/api\/filters\/f-\d\/current-state$/, body: { currentState: 'WASH_IN' } },
+    );
+    await syncAllDataForOffline(onProgress);
+    expect(stateCalls()).toHaveLength(5);
+    expect(progress.at(-1)!.partialFailures).toEqual(['filter-states-batch', 'filter-states-individual (1 miss)']);
+  });
+});
+
+describe('syncAllDataForOffline — checklist profiles (F-20)', () => {
+  it('a list answer that is one page of a longer list never overwrites the cached full list', async () => {
+    await cacheData('checklist-profiles', [{ id: 'cl-1' }, { id: 'cl-2' }, { id: 'cl-3' }]);
+    api.add({ path: '/api/checklist-profiles', body: { data: [{ id: 'cl-1' }], total: 3 } });
+    expect(await syncAllDataForOffline(onProgress)).toBe(false);
+    expect(await getCachedData('checklist-profiles')).toEqual([{ id: 'cl-1' }, { id: 'cl-2' }, { id: 'cl-3' }]);
+    expect(progress.at(-1)!.partialFailures).toEqual(['checklist-profiles (partial list: 1 of 3)']);
+  });
+
+  it('a whole list (total = rows) is written', async () => {
+    api.add({ path: '/api/checklist-profiles', body: { data: [{ id: 'cl-9' }], total: 1 } });
+    expect(await syncAllDataForOffline()).toBe(true);
+    expect(await getCachedData('checklist-profiles')).toEqual([{ id: 'cl-9' }]);
+  });
+});
+
+describe('F-04 helpers (pure)', () => {
+  it('syncBackoffMs: 0, then 30 s doubling, capped at 5 min', () => {
+    expect(syncBackoffMs(0)).toBe(0);
+    expect(syncBackoffMs(1)).toBe(SYNC_BACKOFF_BASE_MS);
+    expect(syncBackoffMs(2)).toBe(60_000);
+    expect(syncBackoffMs(3)).toBe(120_000);
+    expect(syncBackoffMs(4)).toBe(240_000);
+    expect(syncBackoffMs(5)).toBe(SYNC_BACKOFF_MAX_MS);
+    expect(syncBackoffMs(50)).toBe(SYNC_BACKOFF_MAX_MS);
+  });
+
+  it('isServerError: only an HTTP status of 500 or more', () => {
+    expect(isServerError({ status: 503 })).toBe(true);
+    expect(isServerError({ status: 500 })).toBe(true);
+    expect(isServerError({ status: 404 })).toBe(false);
+    expect(isServerError(new TypeError('Failed to fetch'))).toBe(false);
+    expect(isServerError(null)).toBe(false);
+  });
+
+  it('isPartialList: fewer rows than total; anything else is not a partial list', () => {
+    expect(isPartialList({ data: [1], total: 2 })).toBe(true);
+    expect(isPartialList({ data: [1, 2], total: 2 })).toBe(false);
+    expect(isPartialList({ data: [1] })).toBe(false);
+    expect(isPartialList([1, 2])).toBe(false);
+    expect(isPartialList({})).toBe(false);
+    expect(isPartialList(null)).toBe(false);
+  });
+
+  it('runPaced: in order, N at a time, counts misses, stops when told, reports what was never started', async () => {
+    const started: number[] = [];
+    const r1 = await runPaced([1, 2, 3, 4], async (n) => { started.push(n); if (n === 2) throw new Error('x'); }, 2, () => false);
+    expect(started).toEqual([1, 2, 3, 4]);
+    expect(r1).toEqual({ done: 3, misses: 1, skipped: 0, stopped: false });
+
+    const r2 = await runPaced([1, 2, 3, 4, 5], async (n) => { if (n === 1) throw Object.assign(new Error('busy'), { status: 503 }); }, 1, isServerError);
+    expect(r2).toEqual({ done: 0, misses: 1, skipped: 4, stopped: true });
+
+    expect(await runPaced([], async () => {}, 3, () => true)).toEqual({ done: 0, misses: 0, skipped: 0, stopped: false });
   });
 });

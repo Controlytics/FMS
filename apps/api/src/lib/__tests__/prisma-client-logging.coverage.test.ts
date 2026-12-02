@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach, type MockInstance } from 'vitest';
 
-const ENV_KEYS = ['SLOW_QUERY_MS', 'NODE_ENV'] as const;
+const ENV_KEYS = ['SLOW_QUERY_MS', 'NODE_ENV', 'DB_QUERY_TIMEOUTS', 'DB_STATEMENT_TIMEOUT_MS'] as const;
 const saved: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) saved[k] = process.env[k];
 const restore = () => { for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } };
@@ -45,6 +45,20 @@ describe('real client', () => {
     expect(out).toContain('database=digilog_test_db');
     expect(out).toContain('slowQueryThresholdMs=250');
     expect(out).toMatch(/server="PostgreSQL /);
+  });
+
+  // 2026-12-02 (F-03): the boot line states the limits the SERVER applied to the
+  // connection (read back with current_setting), not the ones asked for.
+  it('logs the database time limits the server applied, and warns about a setting it ignored', async () => {
+    const m = await fresh({ NODE_ENV: 'development', DB_QUERY_TIMEOUTS: undefined, DB_STATEMENT_TIMEOUT_MS: '45 seconds' });
+    live.push(m);
+    expect(await m.logDatabaseConnection()).toBe(true);
+    const out = printed();
+    expect(out).toContain('statementTimeout=30s');
+    expect(out).toContain('lockTimeout=6s');
+    expect(out).toContain('idleInTransactionTimeout=1min');
+    expect(out).toMatch(/Ignored database timeout setting\(s\)/);
+    expect(out).toContain('DB_STATEMENT_TIMEOUT_MS=45 seconds');
   });
 
   it('logs a query slower than SLOW_QUERY_MS as a warning, and not a fast one', async () => {
@@ -119,8 +133,17 @@ describe('client stand-in (failure paths and the production log definition)', ()
 
   it('in production subscribes to warn + error only (no per-query events)', async () => {
     const { handlers, ctorArgs } = fakeClient();
-    await fresh({ NODE_ENV: 'production' });
-    expect(ctorArgs[0]).toEqual({ log: [{ level: 'warn', emit: 'event' }, { level: 'error', emit: 'event' }] });
+    const before = process.env.DATABASE_URL;
+    // The limits are on unless switched off; unset here whatever the suite's env says.
+    await fresh({ NODE_ENV: 'production', DB_QUERY_TIMEOUTS: undefined });
+    expect(ctorArgs[0]).toEqual({
+      log: [{ level: 'warn', emit: 'event' }, { level: 'error', emit: 'event' }],
+      // 2026-12-02 (F-03): the client is built on DATABASE_URL plus the time limits
+      // (lib/database-url.ts) - DATABASE_URL itself is left exactly as it was.
+      datasourceUrl: expect.stringMatching(/[?&]options=[^&]*statement_timeout/),
+    });
+    expect(ctorArgs[0].datasourceUrl.startsWith(`${before}`)).toBe(true);
+    expect(process.env.DATABASE_URL).toBe(before);
     expect(Object.keys(handlers).sort()).toEqual(['error', 'warn']);
   });
 

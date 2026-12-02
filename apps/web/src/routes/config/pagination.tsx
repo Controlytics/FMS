@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { apiClient } from '@/lib/api-client';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthPrompt } from '@/components/reauth-prompt';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 interface PaginationConfig {
   limit: number;
@@ -36,7 +37,11 @@ function reconcileOptions(prev: number[], count: number, limit: number): number[
 }
 
 export function PaginationConfigPage() {
-  const { data, mutate } = useSWR<PaginationConfig>('/api/config/pagination', { revalidateOnMount: true, dedupingInterval: 0 });
+  const { data, error: loadError, mutate } = useSWR<PaginationConfig>('/api/config/pagination', { revalidateOnMount: true, dedupingInterval: 0 });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data, error: loadError, mutate }]);
   const [limit, setLimit] = useState(100);
   const [count, setCount] = useState(3);
   const [options, setOptions] = useState<number[]>([10, 25, 50]);
@@ -130,6 +135,8 @@ export function PaginationConfigPage() {
   };
 
   const sorted = [...options].sort((a, b) => a - b);
+
+  if (gate.failed) return <LoadError error={gate.failed} onRetry={gate.retry} what="the pagination settings" />;
 
   return (
     <div className="space-y-5 max-w-2xl">
@@ -236,7 +243,7 @@ export function PaginationConfigPage() {
             <Button variant="outline" onClick={handleReset}>
               Reset to Default
             </Button>
-            <Button onClick={handleSave} disabled={saving || !dirty}>
+            <Button onClick={handleSave} disabled={saving || !dirty || !gate.ready}>
               {saving ? 'Saving...' : 'Save Settings'}
             </Button>
           </div>

@@ -125,6 +125,15 @@ describe('Header', () => {
     expect(screen.queryByRole('link', { name: 'My Profile' })).toBeNull(); // menu closed on navigation
   });
 
+  // 2026-12-02: a company-directory (LDAP) account's password is changed in the
+  // directory; the server refuses it here, so the menu does not offer it.
+  it('a company-directory account gets no Change Password link (profile still there)', async () => {
+    await renderHeader({ ...alice, directoryManaged: true });
+    fireEvent.click(userMenuButton());
+    expect(screen.getByRole('link', { name: 'My Profile' })).toHaveAttribute('href', '/profile');
+    expect(screen.queryByRole('link', { name: 'Change Password' })).toBeNull();
+  });
+
   it('the menu omits email and department when the user has none, and shows a photo in its header', async () => {
     await renderHeader({ fullName: 'Bob', role: 'QA', username: 'bob', photoUrl: 'https://x/b.png' });
     fireEvent.click(userMenuButton2('Bob'));

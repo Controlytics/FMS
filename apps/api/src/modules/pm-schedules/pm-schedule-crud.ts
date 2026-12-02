@@ -12,7 +12,8 @@ import { getPmWorkflowConfig, assertPmRole } from './pm-workflow.js';
 import { nextScheduleVersion } from './pm-schedule-version.js';
 import { submissionApprovalFields, pmReviewSkippedBySuperAdmin } from './pm-submission.js';
 import { superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
-import { getDatetimeConfig, formatDateWith } from '../../lib/format-datetime.js';
+import { getDatetimeConfig } from '../../lib/format-datetime.js';
+import { formatDateColumnWith } from '../../lib/format-date-column.js';
 
 export async function getByEntity(_ctx: RequestContext, entityId: string, year?: number) {
   await checkPmEnabled();
@@ -172,7 +173,7 @@ export async function assertCanUpdate(ctx: RequestContext, id: string, data: any
     // The dates in the configured Date/Time format (2026-12-01; dayKey is only the comparison key).
     const dtCfg = await getDatetimeConfig();
     throw new AppError(409, 'PM_ENTRY_HAS_EVIDENCE',
-      `${dropped.length} visit(s) with an approval, write-off or execution would be removed (${dropped.map((e) => formatDateWith(dtCfg, e.plannedDate)).join(', ')}). Remove them individually instead.`);
+      `${dropped.length} visit(s) with an approval, write-off or execution would be removed (${dropped.map((e) => formatDateColumnWith(dtCfg, e.plannedDate)).join(', ')}). Remove them individually instead.`);
   }
 
   // Same separation check as create, and for the same reason the entry-count

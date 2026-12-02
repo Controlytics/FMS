@@ -12,12 +12,14 @@
  *    the period is a server filter (from / to on /due).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, configure, act } from '@testing-library/react';
+import { mutate as globalMutate } from 'swr';
 import { mockApi, renderPage, clearGlobalSwrCache, type MockRoute } from '@/test-utils/page-harness';
 import { baseRoutes, usePageTestLifecycle, role, allowConsoleError } from '../../filter-management/__tests__/fm-test-kit';
 import { DT_UTC, LocationProbe } from '../../cleaning-cycles/__tests__/cycles-fixtures';
 import { MyTasksPage } from '../index';
 import { OverdueAckDialog } from '../overdue-ack-dialog';
+import { dropConnection } from '@/test-utils/network-failure';
 
 usePageTestLifecycle();
 configure({ asyncUtilTimeout: 4000 });
@@ -280,10 +282,62 @@ describe('My Tasks — load errors', () => {
     expect(await screen.findByText(/Preventive Maintenance scheduling is disabled/)).toBeInTheDocument();
   });
 
-  it('a server failure says "Failed to load tasks" with the reason', async () => {
+  // F-07 (2026-12-02): a failed read is an error with Retry. The tiles show a
+  // dash, never "0 Due Now", and "Nothing due right now" is never said beside it.
+  it('a server failure names the reason, dashes the tiles, never says "Nothing due"; Retry re-reads', async () => {
     allowConsoleError(/\[SWR Error\]/);
-    open(PERFORMER, { path: '/api/pm-schedules/due', status: 500, body: { error: 'X', message: 'db down' } });
-    expect(await screen.findByText('Failed to load tasks: db down')).toBeInTheDocument();
+    const fail: MockRoute = { path: '/api/pm-schedules/due', status: 500, body: { error: 'X', message: 'db down' } };
+    const api = open(PERFORMER, dueRoute(), [fail]);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the PM tasks');
+    expect(alert).toHaveTextContent('db down');
+    for (const label of ['Due Now', 'Due Today', 'Completed', 'Overdue']) expect(stat(label)).toHaveTextContent('—');
+    expect(screen.queryByText('Nothing due right now')).toBeNull();
+    expect(screen.getByText(/some tasks could not be loaded/)).toBeInTheDocument();
+
+    api.routes.splice(api.routes.indexOf(fail), 1); // the server recovers
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('heading', { name: 'AHU-01' })).toBeInTheDocument();
+    expect(screen.queryByText('Could not load the PM tasks')).toBeNull();
+    expect(stat('Due Now')).toHaveTextContent(String(TASKS.length));
+  });
+
+  it('a dropped connection says the server could not be reached', async () => {
+    const api = mockApi([
+      dueRoute(),
+      { path: '/api/hierarchy/blocks', body: { data: BLOCKS } },
+      { path: '/api/hierarchy/areas', body: { data: AREAS } },
+      DT_UTC, ...baseRoutes(),
+    ]);
+    dropConnection(/^\/api\/pm-schedules\/due/);
+    renderPage(<MyTasksPage />, { user: PERFORMER, api, route: '/my-tasks' });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The server could not be reached');
+    expect(screen.queryByText('Nothing due right now')).toBeNull();
+  });
+});
+
+describe('My Tasks — a failed refresh (2026-12-02)', () => {
+  // The 30 s poll fails after a good load: the tasks stay (they are real), and
+  // the page says they may be out of date - it must not go quiet.
+  it('keeps the tasks and the counts, shows a "could not refresh" notice; Retry re-reads', async () => {
+    allowConsoleError(/\[SWR Error\]/);
+    await clearGlobalSwrCache();
+    const api = open(PERFORMER, dueRoute(), [], true);
+    await screen.findByRole('heading', { name: 'AHU-01' });
+    const fail: MockRoute = { path: '/api/pm-schedules/due', status: 503, body: { error: 'SERVICE_BUSY', message: 'Busy, try again' } };
+    api.add(fail);
+    await act(async () => { await globalMutate('/api/pm-schedules/due'); });
+    const notice = (await screen.findByText('Could not refresh the PM tasks')).closest('[role="status"]') as HTMLElement;
+    expect(notice).toHaveTextContent('Busy, try again');
+    expect(screen.getByRole('heading', { name: 'AHU-01' })).toBeInTheDocument();
+    expect(stat('Due Now')).toHaveTextContent(String(TASKS.length));
+    expect(screen.queryByText('Could not load the PM tasks')).toBeNull();
+
+    api.routes.splice(api.routes.indexOf(fail), 1);
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('Could not refresh the PM tasks')).toBeNull());
+    expect(screen.getByRole('heading', { name: 'AHU-01' })).toBeInTheDocument();
   });
 });
 
@@ -291,7 +345,9 @@ describe('My Tasks — load error without an error code', () => {
   it('a failure whose body carries only a message is still shown as a load failure', async () => {
     allowConsoleError(/\[SWR Error\]/);
     open(PERFORMER, { path: '/api/pm-schedules/due', status: 500, body: { message: 'gateway hiccup' } });
-    expect(await screen.findByText('Failed to load tasks: gateway hiccup')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the PM tasks');
+    expect(alert).toHaveTextContent('gateway hiccup');
   });
 });
 

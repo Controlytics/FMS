@@ -318,6 +318,10 @@ model AuditTrail {
   @@index([userId, timestamp(sort: Desc)])
   @@index([chainPosition])
   @@index([signatureAuditId])
+  // Audit Trail "sort by role" (2026-12-02, F-14: 8.1 s at one year without it).
+  // Also migration-only (not expressible here): audit_trail_replaced_new_filter_id_idx,
+  // (after_value->>'newFilterId') WHERE action = 'FILTER_REPLACED' (assets/filter-slots.ts).
+  @@index([userRole])
   @@map("audit_trail")
 }
 
@@ -1776,6 +1780,11 @@ model CleaningCycle {
   @@index([equipmentGroupId]) // audit 2026-06-08: FK scanned on group edit/delete
   @@index([profileId])        // audit 2026-06-08: FK scanned on profile in-use checks
   @@index([fcrItemId])        // FCR task progress (2026-12-01)
+  // 2026-12-02: the earliest PM completion at/after a window opening, one probe per
+  // (filter, visit) (pm-shared.ts readFirstPmCompletions, F-11) ...
+  @@index([filterId, status, completedAt])
+  // ... and the latest cycle per filter (pm-due-tasks.ts, F-19).
+  @@index([filterId, startedAt(sort: Desc)])
   @@map("cleaning_cycles")
 }
 
@@ -2096,7 +2105,9 @@ enum CleaningStageApprovalStatus {
   REJECTED
   // Closed WITHOUT a decision: the filter left the gated stage before the
   // approver acted, so approve/reject are permanently unsafe (assertFilterStillAtGate
-  // 409s). Set lazily by stageApprovalService.queue(). Appended last — ALTER TYPE
+  // 409s). Set by the write that ENDS the request's cycle (complete / terminate /
+  // retire / replace / manual lifecycle move, stage-approvals/supersede.ts) and by
+  // the boot clean-up; never by the queue read (2026-12-02). Appended last — ALTER TYPE
   // ADD VALUE appends in PG, and a mid-list order here reads as drift.
   SUPERSEDED
 

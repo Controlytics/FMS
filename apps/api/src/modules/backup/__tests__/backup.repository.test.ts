@@ -17,6 +17,7 @@ const { mockPrisma } = vi.hoisted(() => ({
 
 vi.mock('../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
 
+import { LIFT_QUERY_TIMEOUTS_SQL } from '../../../lib/query-timeouts.js';
 import {
   fetchAllTablesRaw,
   resyncSequencesAfterRestore,
@@ -106,6 +107,30 @@ describe('backup.repository', () => {
   });
 
   describe('fetchAllTablesRaw', () => {
+    // 2026-12-02 (F-03): each whole-table count and read is a batch transaction
+    // [lift the time limits, the statement] (lib/query-timeouts.ts). The fake runs
+    // a batch the way Prisma does: every statement, in order, results in order.
+    beforeEach(() => {
+      mockPrisma.$transaction.mockImplementation(async (arg: unknown) => (Array.isArray(arg) ? Promise.all(arg) : undefined));
+    });
+
+    it('runs every whole-table count and read with the database time limits lifted (a long, legitimate job)', async () => {
+      mockPrisma.$queryRawUnsafe
+        .mockResolvedValueOnce([{ tablename: 'roles' }, { tablename: 'users' }]) // pg_tables
+        .mockResolvedValueOnce([])            // foreign-keys
+        .mockResolvedValueOnce([{ c: 0n }])  // COUNT(*) "roles"
+        .mockResolvedValueOnce([{ c: 0n }])  // COUNT(*) "users"
+        .mockResolvedValueOnce([])           // information_schema.columns
+        .mockResolvedValueOnce([{ id: 1 }])  // SELECT * FROM "roles"
+        .mockResolvedValueOnce([{ id: 2 }]); // SELECT * FROM "users"
+      await fetchAllTablesRaw();
+      // 2 counts + 2 reads, each its own [lift, statement] batch; the catalog reads are not lifted.
+      const batches = mockPrisma.$transaction.mock.calls.filter((c: unknown[]) => Array.isArray(c[0]));
+      expect(batches).toHaveLength(4);
+      for (const [b] of batches) expect((b as unknown[]).length).toBe(2);
+      expect(mockPrisma.$executeRawUnsafe.mock.calls.filter((c: unknown[]) => c[0] === LIFT_QUERY_TIMEOUTS_SQL)).toHaveLength(4);
+    });
+
     it('queries every discovered table via $queryRawUnsafe', async () => {
       mockPrisma.$queryRawUnsafe
         .mockResolvedValueOnce([{ tablename: 'roles' }, { tablename: 'users' }]) // pg_tables

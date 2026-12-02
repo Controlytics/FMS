@@ -9,6 +9,7 @@ import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { AUDIT_TEMPLATE_DEFAULTS, AUDIT_TEMPLATE_CATEGORIES } from '@digilog/shared';
 import type { AuditTemplateDefinition } from '@digilog/shared';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 /**
  * Sample data for the live preview - one value for EVERY placeholder any
@@ -60,7 +61,11 @@ const renderPreview = (templateStr: string) =>
     (Object.prototype.hasOwnProperty.call(PREVIEW_SAMPLES, key) ? PREVIEW_SAMPLES[key] : match));
 
 export function AuditTemplatesConfigPage() {
-  const { data: saved, mutate } = useSWR<Record<string, string>>('/api/config/audit-templates');
+  const { data: saved, error: savedError, mutate } = useSWR<Record<string, string>>('/api/config/audit-templates');
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data: saved, error: savedError, mutate }]);
   const [templates, setTemplates] = useState<Record<string, string> | null>(null);
   const [saving, setSaving] = useState(false);
   const reauth = useReauth();
@@ -150,6 +155,8 @@ export function AuditTemplatesConfigPage() {
     if (!templates || !saved) return false;
     return JSON.stringify(templates) !== JSON.stringify(saved);
   }, [templates, saved]);
+
+  if (gate.failed) return <LoadError error={gate.failed} onRetry={gate.retry} what="the audit templates" />;
 
   if (!currentTemplates) {
     return (

@@ -174,6 +174,25 @@ $addrArgs = @{ InstallDir = $InstallDir; DataRoot = $DataRoot; ApiService = $Api
 if ($DryRun) { $addrArgs['DryRun'] = $true }
 & (Join-Path $PSScriptRoot 'apply-addresses.ps1') @addrArgs
 if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: server addresses were not applied (see above). Fix digilog-addresses.ini and use Start menu > FMS > Apply server addresses." -ForegroundColor Yellow }
+# 5d. Pin the Prisma connection pool in DATABASE_URL (F-03, 2026-12-02; condition
+#     3 of the 10-17 readiness report). Same values and reasons as install.ps1
+#     step 2 ($poolParams there): connection_limit=10 (provisional - tune it in
+#     digilog.env after measuring on this server), pool_timeout=5 (s). Added only
+#     when missing, so an operator's tuned value is never changed and nothing is
+#     added twice. The API reads the file at its start in step 6. The database
+#     time limits are NOT put here: pg_dump / migrate read this same URL.
+. (Join-Path $PSScriptRoot 'address-config.ps1')
+$poolParams = [ordered]@{ connection_limit = '10'; pool_timeout = '5' }
+$keptUrl = Get-DigilogEnvKey $envFile 'DATABASE_URL'
+$pinnedUrl = $keptUrl
+foreach ($k in $poolParams.Keys) {
+  if ($pinnedUrl -notmatch "[?&]$k=") { $pinnedUrl += $(if ($pinnedUrl.Contains('?')) { '&' } else { '?' }) + "$k=$($poolParams[$k])" }
+}
+if ($pinnedUrl -ne $keptUrl) {
+  if ($DryRun) { Write-Host "[dry-run] add the missing pool parameters to DATABASE_URL in $envFile" -ForegroundColor Yellow }
+  else { Set-DigilogEnvKey $envFile 'DATABASE_URL' $pinnedUrl; Write-Host "==> Pinned the database pool in DATABASE_URL (connection_limit / pool_timeout, where missing)" -ForegroundColor Cyan }
+}
+
 # The port the API will actually listen on (digilog.env PORT, now in step with the ini).
 $envPortNow = (Get-Content $envFile -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*PORT\s*=\s*(\d+)' } | Select-Object -First 1)
 if ($envPortNow -match '=\s*(\d+)') { $ApiPort = [int]$Matches[1] }

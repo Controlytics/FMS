@@ -36,6 +36,15 @@ vi.mock('../filter-fields.service.js', () => ({
   }),
 }));
 vi.mock('../identifier.service.js', () => ({ identifierService: { create: vi.fn() } }));
+// AHU ON/OFF in-transaction repeat (2026-12-02): covered against the real database by
+// ahu-state/__tests__/ahu-gate-in-transaction.e2e.test.ts; in these unit tests no AHU is ON.
+vi.mock('../../ahu-gate-targets.js', () => ({
+  assertAhuIdsNotRunningTx: vi.fn(async () => undefined),
+  lockFilterAndAssertAhuOffTx: vi.fn(async () => undefined),
+  ahuIdsOfFilters: vi.fn(async () => []),
+  onlyAhuIds: vi.fn(async () => []),
+  ahuIdsForInstanceWrite: vi.fn(async () => []),
+}));
 vi.mock('../../../../lib/audit.js', () => ({ auditLog: vi.fn() }));
 
 const ctx = { userId: 'superadmin', userRole: 'SUPER_ADMIN' } as any;

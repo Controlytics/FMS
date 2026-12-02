@@ -24,6 +24,7 @@ import { mintFilterQnns, filterSubmissionNote } from './filter-qnn.js';
 import { qnnReason } from '../pm-schedules/qnn-message.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { filterService } from './services/filter.service.js';
+import { lockFilterAndAssertAhuOffTx } from './ahu-gate-targets.js';
 import type { FilterEditFields } from './filter-edit-fields.js';
 
 /** Filters in the workflow, for the Filters page's review actions. */
@@ -279,6 +280,10 @@ export async function resubmitFilter(ctx: RequestContext, filterId: string, reas
   // typed reason), the status flip and the FILTER_RESUBMITTED row. Any refusal
   // rolls back the corrections with it.
   await prisma.$transaction(async (tx) => {
+    // AHU ON/OFF, repeated in the transaction (2026-12-02): the route refused a
+    // running AHU before the signature; an ON approval landing since is caught
+    // here (with or without carried corrections), before anything is written.
+    await lockFilterAndAssertAhuOffTx(tx, filterId);
     if (edit && changedFields.length > 0) {
       await filterService.applyUpdateTx(tx, filterId, edit, ctx, { reason: why });
     }

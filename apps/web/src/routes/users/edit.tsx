@@ -455,7 +455,11 @@ export function EditUserPage() {
 
           {/* Footer Actions — 2026-05-26 gated per-button */}
           <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between">
-            {canResetPassword ? (
+            {/* 2026-12-02: a company-directory (LDAP) account's password is the
+                directory's — the server refuses a reset (409), so none is offered. */}
+            {userData?.directoryManaged ? (
+              <span className="text-xs text-slate-500">Password managed by the company directory</span>
+            ) : canResetPassword ? (
               <Button
                 type="button"
                 variant="outline"

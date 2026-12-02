@@ -77,6 +77,7 @@ import { prisma } from '../../../lib/prisma.js';
 import filterOperationsRoutes from '../../filter-operations/routes.js';
 import stageApprovalRoutes from '../routes.js';
 import { FoFixture } from '../../filter-operations/__tests__/support/fo-fixtures.js';
+import { supersedeExistingOrphans } from '../supersede.js';
 
 const fx = new FoFixture('FSA');
 let app: FastifyInstance;
@@ -400,13 +401,51 @@ describe('orphans: a filter that moved past the gate offline', () => {
     expect((await prisma.filterDetails.findUnique({ where: { assetInstanceId: ctx.f } }))!.currentLifecycleState).toBe('DRY_IN');
   });
 
-  it('the queue closes it as SUPERSEDED, with an audit row saying why, and stops offering it', async () => {
+  // 2026-12-02: GET /queue is a pure read. It used to close the row as SUPERSEDED
+  // here (a GET that wrote an audit row, attributed to the approver who opened it).
+  it('GET /queue does not offer it and writes nothing; on the same cycle it stays PENDING (the filter may come back)', async () => {
+    const before = await prisma.auditTrail.count();
     const q = await call('GET', '/api/stage-approvals/queue', apr1H);
+    expect(q.statusCode).toBe(200);
     expect(q.json().data.some((r: any) => r.id === ctx.approvalId)).toBe(false);
+    expect(await prisma.auditTrail.count()).toBe(before);
+    expect((await prisma.cleaningStageApproval.findUnique({ where: { id: ctx.approvalId } }))!.status).toBe('PENDING');
+  });
+
+  it('the write that ENDS its cycle closes it as SUPERSEDED, in its transaction, by that write\'s author', async () => {
+    const res = await signed(`/api/filters/${ctx.f}/terminate-cycle`, opH, { justification: 'Filter damaged in the dryer', tapeVersion: (await state(ctx.f)).tapeVersion });
+    expect(res.statusCode, res.body).toBe(200);
     expect((await prisma.cleaningStageApproval.findUnique({ where: { id: ctx.approvalId } }))!.status).toBe('SUPERSEDED');
-    const audit = await prisma.auditTrail.findFirst({ where: { action: 'STAGE_APPROVAL_SUPERSEDED', targetId: ctx.approvalId } });
-    expect(audit!.afterValue).toMatchObject({ status: 'SUPERSEDED', currentState: 'DRY_IN', stageKey: 'WASH_OUT' });
-    expect(audit!.signatureMeaning).toBeNull();
+    const audits = await prisma.auditTrail.findMany({ where: { action: 'STAGE_APPROVAL_SUPERSEDED', targetId: ctx.approvalId } });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ userId: op.username });
+    expect(audits[0].afterValue).toMatchObject({ status: 'SUPERSEDED', stageKey: 'WASH_OUT' });
+    expect(audits[0].reason).toMatch(/cleaning cycle this approval belongs to ended/);
+    expect(audits[0].signatureMeaning).toBeNull();
+    expect((await signed(`/api/stage-approvals/${ctx.approvalId}/approve`, apr1H, APPROVE)).json().error).toBe('INVALID_STATUS');
+  });
+
+  it('a request whose cycle ended WITHOUT closing it (left by an older write) is withheld, refused, and closed at boot as SYSTEM', async () => {
+    const o = await atWashOut('ORPH2');
+    // As an older terminate left it: cycle over, request still PENDING.
+    await prisma.cleaningCycle.update({ where: { id: o.cycleId }, data: { status: 'TERMINATED', terminatedAt: new Date(), completedAt: new Date() } });
+    await prisma.filterDetails.update({ where: { assetInstanceId: o.f }, data: { currentLifecycleState: null, currentCycleId: null } });
+    const before = await prisma.auditTrail.count({ where: { action: 'STAGE_APPROVAL_SUPERSEDED' } });
+    const q = await call('GET', '/api/stage-approvals/queue', apr1H);
+    expect(q.json().data.some((r: any) => r.id === o.approvalId)).toBe(false);
+    expect(await prisma.auditTrail.count({ where: { action: 'STAGE_APPROVAL_SUPERSEDED' } })).toBe(before);
+    expect((await signed(`/api/stage-approvals/${o.approvalId}/approve`, apr1H, APPROVE)).json().error).toBe('APPROVAL_STALE');
+    const { closed, failed } = await supersedeExistingOrphans();
+    expect(closed).toBeGreaterThanOrEqual(1);
+    expect(failed).toBe(0);
+    expect((await prisma.cleaningStageApproval.findUnique({ where: { id: o.approvalId } }))!.status).toBe('SUPERSEDED');
+    const audit = await prisma.auditTrail.findFirst({ where: { action: 'STAGE_APPROVAL_SUPERSEDED', targetId: o.approvalId } });
+    expect(audit).toMatchObject({ userId: null, userRole: 'SYSTEM', ipAddress: '127.0.0.1' });
+    // A request on a cycle still running is left alone by the boot clean-up.
+    const live = await atWashOut('ORPH3');
+    await replay(live.f, 'advance', { targetState: 'DRY_IN', dryerAction: 'SET_DURATION', dryerDurationMinutes: 2 });
+    await supersedeExistingOrphans();
+    expect((await prisma.cleaningStageApproval.findUnique({ where: { id: live.approvalId } }))!.status).toBe('PENDING');
   });
 });
 
@@ -708,8 +747,10 @@ describe('approvals without a frozen filter snapshot (legacy rows), and SUPER_AD
 
   it('a legacy orphan is superseded with a null filter name', async () => {
     const o = await parked('LEGO');
-    await prisma.filterDetails.update({ where: { assetInstanceId: o.f }, data: { currentLifecycleState: 'DRY_IN' } });
-    await call('GET', '/api/stage-approvals/queue', apr1H);
+    // Its cycle ended (2026-12-02: only a request whose cycle ended is closed, and
+    // by the boot clean-up here — the queue is a read now).
+    await prisma.filterDetails.update({ where: { assetInstanceId: o.f }, data: { currentLifecycleState: 'DRY_IN', currentCycleId: null } });
+    await supersedeExistingOrphans();
     const audit = await prisma.auditTrail.findFirst({ where: { action: 'STAGE_APPROVAL_SUPERSEDED', targetId: o.id } });
     expect(audit!.afterValue).toMatchObject({ filterName: null, currentState: 'DRY_IN' });
   });
@@ -725,12 +766,38 @@ describe('re-entering a gated stage and notification outages on the operator sid
     const [first] = await approvals(f);
     // Offline the operator went back to Wash In (not gated), then online forward again.
     expect((await replay(f, 'bypass', { targetState: 'WASH_IN', justification: 'went back to rewash offline' })).statusCode).toBe(200);
+    // 2026-12-02: deterministic — leaving the gate on the same cycle never closes
+    // the request (before, an approver's queue poll in between closed it).
+    expect((await prisma.cleaningStageApproval.findUnique({ where: { id: first.id } }))!.status).toBe('PENDING');
     expect((await advance(f, { targetState: 'WASH_OUT' })).statusCode).toBe(200);
     const all = await approvals(f);
     expect(all.map((a) => a.id)).toEqual([first.id]);
     expect(all[0].status).toBe('PENDING');
     // …and that request is actionable again (the filter is back at the gate).
     expect((await signed(`/api/stage-approvals/${first.id}/approve`, apr1H, APPROVE)).statusCode).toBe(200);
+  });
+
+  // The dead end the 2026-12-02 rule avoids: back to rewash OFFLINE, then into the
+  // gate again OFFLINE (no new request is raised offline, and self-heal never
+  // raises one for a stage reached offline). Had leaving the gate closed the
+  // request, the online leave would answer 423 with nothing left to approve.
+  it('offline back to rewash and offline into the gate again: the open request is still there to decide, then the filter leaves', async () => {
+    const ahu = await fx.node('AHU', 'AHU-REOFF', B1);
+    const f = await fx.filter('REOFF', ahu, FP_BYP);
+    await start(f);
+    expect((await advance(f, { targetState: 'WASH_IN' })).statusCode).toBe(200);
+    expect((await advance(f, { targetState: 'WASH_OUT' })).statusCode).toBe(200);
+    const [first] = await approvals(f);
+    expect((await replay(f, 'bypass', { targetState: 'WASH_IN', justification: 'went back to rewash offline' })).statusCode).toBe(200);
+    expect((await replay(f, 'advance', { targetState: 'WASH_OUT' })).statusCode).toBe(200);
+    expect((await approvals(f)).map((a) => [a.id, a.status])).toEqual([[first.id, 'PENDING']]);
+    const blocked = await advance(f, { targetState: 'DRY_IN', dryerAction: 'SET_DURATION', dryerDurationMinutes: 2 });
+    expect([blocked.statusCode, blocked.json().error]).toEqual([423, 'STAGE_APPROVAL_PENDING']);
+    const q = await call('GET', '/api/stage-approvals/queue', apr1H);
+    expect(q.json().data.map((r: any) => r.id)).toContain(first.id);
+    expect((await signed(`/api/stage-approvals/${first.id}/approve`, apr1H, APPROVE)).statusCode).toBe(200);
+    const left = await advance(f, { targetState: 'DRY_IN', dryerAction: 'SET_DURATION', dryerDurationMinutes: 2 });
+    expect(left.statusCode, left.body).toBe(200);
   });
 
   it('an approver-notification outage never blocks entering the gated stage', async () => {

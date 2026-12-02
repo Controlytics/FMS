@@ -57,7 +57,8 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
 /**
  * How a date is written in a violation's message. The default is ISO, so this
  * module stays pure; every caller that shows the message to a person passes the
- * configured Date/Time format (2026-12-01: `formatDateWith(getDatetimeConfig())`,
+ * configured Date/Time format (2026-12-01: `formatDateWith(getDatetimeConfig())`; 2026-12-02:
+ * `formatDateColumnWith`, the DATE's own day in every zone,
  * see pm-separation-guard.ts and pm-import.ts).
  */
 export type SeparationDateFormatter = (d: Date) => string;

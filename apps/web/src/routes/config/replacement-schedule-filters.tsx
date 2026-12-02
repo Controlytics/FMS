@@ -4,6 +4,7 @@ import { ReauthPrompt } from '@/components/reauth-prompt';
 import useSWR from 'swr';
 import { apiClient } from '@/lib/api-client';
 import { useToast } from '@/hooks/use-toast';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 type Matrix = Record<string, boolean>; // role -> enabled
 
@@ -35,9 +36,13 @@ function Switch({ on, onClick, label }: { on: boolean; onClick: () => void; labe
 export function ReplacementScheduleFiltersPage() {
   const { toast } = useToast();
   const reauth = useReauth();
-  const { data: pmData, mutate: mutatePm } = useSWR<Matrix>('/api/config/pm-schedule-filters');
-  const { data: repData, mutate: mutateRep } = useSWR<Matrix>('/api/config/replacement-schedule-filters');
-  const { data: rolesData } = useSWR<Role[]>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
+  const { data: pmData, error: pmError, mutate: mutatePm } = useSWR<Matrix>('/api/config/pm-schedule-filters');
+  const { data: repData, error: repError, mutate: mutateRep } = useSWR<Matrix>('/api/config/replacement-schedule-filters');
+  const { data: rolesData, error: rolesError, mutate: mutateRoles } = useSWR<Role[]>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data: pmData, error: pmError, mutate: mutatePm }, { data: repData, error: repError, mutate: mutateRep }, { data: rolesData, error: rolesError, mutate: mutateRoles }]);
 
   const [pmDraft, setPmDraft] = useState<Matrix>({});
   const [repDraft, setRepDraft] = useState<Matrix>({});
@@ -80,6 +85,8 @@ export function ReplacementScheduleFiltersPage() {
     }
   };
 
+  if (gate.failed) return <div className="p-6 max-w-[760px] mx-auto"><LoadError error={gate.failed} onRetry={gate.retry} what="the schedule filter settings" /></div>;
+
   return (
     <div className="p-6 max-w-[760px] mx-auto">
       <ReauthPrompt reauth={reauth} />
@@ -92,7 +99,7 @@ export function ReplacementScheduleFiltersPage() {
             SUPER_ADMIN always sees them.
           </p>
         </div>
-        <button onClick={save} disabled={saving || !dirty}
+        <button onClick={save} disabled={saving || !dirty || !gate.ready}
           className="shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-xs disabled:opacity-50">
           {saving ? 'Saving…' : 'Save Changes'}
         </button>

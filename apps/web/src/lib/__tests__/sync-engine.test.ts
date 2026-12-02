@@ -46,12 +46,14 @@ const { mockApiClient, mockOfflineStore, mockConnectivity } = vi.hoisted(() => {
         const held = pending.filter((o: any) => !syncable.includes(o));
         return { syncable, held };
       }),
-      updateOperationStatus: vi.fn(async (id: string, status: string, error?: string) => {
+      // Same retry rule as the real store (offline-store.ts spendsRetry; the
+      // countAsRetry option, 2026-12-02).
+      updateOperationStatus: vi.fn(async (id: string, status: string, error?: string, opts?: { countAsRetry?: boolean }) => {
         const op = opsRegistry.find(o => o.id === id);
         if (op) {
           op.status = status;
           op.error = error;
-          if (status === 'failed' || (status === 'pending' && error)) op.retryCount = (op.retryCount ?? 0) + 1;
+          if (opts?.countAsRetry !== false && (status === 'failed' || (status === 'pending' && error))) op.retryCount = (op.retryCount ?? 0) + 1;
         }
       }),
       // 2026-05-17 chained-offline-ops fix: persists refreshed tape on the
@@ -222,7 +224,11 @@ describe('sync-engine — Phase 8.3 tape-version handling', () => {
     expect(result.failed).toBe(1);
     // Op status: still pending so the next tick will retry.
     expect(op.status).toBe('pending');
-    expect(op.retryCount).toBe(1); // bumped exactly once
+    // 2026-12-02: a 5xx is the server's failure, not the op's — no retry is
+    // spent (this asserted 1, i.e. the budget burn the 5xx branch's own comment
+    // said it avoided; see sync-engine-retry-budget.test.ts).
+    expect(op.retryCount).toBe(0);
+    expect((op as { error?: string }).error).toBe('Internal server error'); // the badge still shows why
   });
 
   it('4b. a 5xx (503 SERVICE_BUSY: server pool/transaction timeout) never spends the last retry — the op stays pending and the drain pauses', async () => {

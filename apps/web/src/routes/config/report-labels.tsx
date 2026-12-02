@@ -7,6 +7,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { REPORT_DEFS, type ReportLabelsConfig } from '@/lib/report-labels';
 import { Input } from '@/components/ui/input';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 export function ReportLabelsPage() {
   const { user } = useAuth();
@@ -15,7 +16,11 @@ export function ReportLabelsPage() {
   const canWrite = isSuperAdmin || perms.includes('CONFIG_UPDATE');
   const { toast } = useToast();
   const reauth = useReauth();
-  const { data, mutate } = useSWR<ReportLabelsConfig>('/api/config/report-labels/current', { revalidateOnMount: true });
+  const { data, error, mutate } = useSWR<ReportLabelsConfig>('/api/config/report-labels/current', { revalidateOnMount: true });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data, error, mutate }]);
   const [config, setConfig] = useState<ReportLabelsConfig>({});
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -61,6 +66,8 @@ export function ReportLabelsPage() {
     setDirty(true);
   };
 
+  if (gate.failed) return <LoadError error={gate.failed} onRetry={gate.retry} what="the report labels" />;
+
   return (
     <div className="space-y-5">
       <ReauthPrompt reauth={reauth} />
@@ -68,11 +75,11 @@ export function ReportLabelsPage() {
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <p className="text-sm text-slate-500 max-w-2xl">Customize report titles, subtitles, and table column headers — applied to both the on-screen view and the PDF. Leave a field blank to keep the built-in label. (Logo &amp; company name are set on the Identity tab / Branding.)</p>
         <div className="flex items-center gap-2 shrink-0">
-          <button onClick={handleReset} disabled={!canWrite}
+          <button onClick={handleReset} disabled={!canWrite || !gate.ready}
             className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-600 border border-slate-200 hover:bg-slate-50 transition-colors disabled:opacity-50">
             Reset all
           </button>
-          <button onClick={handleSave} disabled={saving || !dirty || !canWrite}
+          <button onClick={handleSave} disabled={saving || !dirty || !canWrite || !gate.ready}
             title={!canWrite ? 'CONFIG_UPDATE permission required' : undefined}
             className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
             {saving ? 'Saving…' : 'Save Changes'}
@@ -114,7 +121,7 @@ export function ReportLabelsPage() {
       })}
 
       <div className="flex justify-end">
-        <button onClick={handleSave} disabled={saving || !dirty || !canWrite}
+        <button onClick={handleSave} disabled={saving || !dirty || !canWrite || !gate.ready}
           className="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
           {saving ? 'Saving…' : 'Save Changes'}
         </button>

@@ -10,8 +10,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  * DB-free: the one database read (`prisma.$queryRaw`) returns rows built here
  * with the writer's own checksum functions. Everything after it runs for real.
  */
-const db = vi.hoisted(() => ({ walk: [] as unknown[], meta: [] as unknown[], queryRaw: vi.fn() }));
-vi.mock('../prisma.js', () => ({ prisma: { $queryRaw: db.queryRaw } }));
+const db = vi.hoisted(() => ({ walk: [] as unknown[], meta: [] as unknown[], queryRaw: vi.fn(), executeRawUnsafe: vi.fn(async (_sql: string) => 1), transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops)) }));
+// 2026-12-02 (F-03): each read is a batch [lift the time limits, read] (lib/query-timeouts.ts).
+vi.mock('../prisma.js', () => ({ prisma: { $queryRaw: db.queryRaw, $executeRawUnsafe: db.executeRawUnsafe, $transaction: db.transaction } }));
 
 import { verifyAuditChain, classifyLegacyKeyOrderRow, V2_WRITE_CUTOVER } from '../audit-verify.js';
 import { redactionSnapshot, REDACTION_META_ACTIONS } from '../audit-redaction.js';

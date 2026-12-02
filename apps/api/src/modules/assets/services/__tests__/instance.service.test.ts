@@ -84,6 +84,18 @@ vi.mock('../../helpers/cycle-detection.js', () => ({ hasContainsCycle: mockHasCy
 vi.mock('../../helpers/descendant-collector.js', () => ({ collectDescendantIds: mockCollectDescendants }));
 vi.mock('../../../../lib/audit.js', () => ({ auditLog: mockAuditLog }));
 vi.mock('../../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
+// AHU ON/OFF in-transaction repeat (2026-12-02): covered against the real database by
+// ahu-state/__tests__/ahu-gate-in-transaction.e2e.test.ts; in these unit tests no AHU is ON.
+vi.mock('../../ahu-gate-targets.js', () => ({
+  assertAhuIdsNotRunningTx: vi.fn(async () => undefined),
+  lockFilterAndAssertAhuOffTx: vi.fn(async () => undefined),
+  ahuIdsOfFilters: vi.fn(async () => []),
+  onlyAhuIds: vi.fn(async () => []),
+  ahuIdsForInstanceWrite: vi.fn(async () => []),
+}));
+// Orphaned stage approvals are closed by the lifecycle move (2026-12-02); covered end to end
+// by stage-approvals/__tests__/stage-approvals-flow.e2e.test.ts.
+vi.mock('../../../stage-approvals/supersede.js', () => ({ supersedeOrphanedApprovalsTx: vi.fn(async () => 0) }));
 
 import { instanceService } from '../instance.service.js';
 
@@ -176,15 +188,18 @@ describe('instanceService', () => {
   });
 
   describe('changeStatus', () => {
-    it('changes status and logs audit', async () => {
+    it('changes status and logs audit in ONE transaction (2026-12-02)', async () => {
       mockInstanceRepo.findByIdSimple.mockResolvedValue({ id: 'i1', status: 'ACTIVE', name: 'P1' });
-      mockInstanceRepo.update.mockResolvedValue({ id: 'i1', status: 'MAINTENANCE', name: 'P1' });
 
       const result = await instanceService.changeStatus('i1', 'MAINTENANCE', ctx, ' pump swap ');
       expect(result.status).toBe('MAINTENANCE');
+      // The change goes through the transaction (the mirror trigger writes the typed row),
+      // not the repository's own-transaction dual write.
+      expect(mockPrisma.assetInstance.update).toHaveBeenCalledWith({ where: { id: 'i1' }, data: { status: 'MAINTENANCE', updatedBy: ctx.userId } });
+      expect(mockInstanceRepo.update).not.toHaveBeenCalled();
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
         action: 'ASSET_STATUS_CHANGED', reason: 'pump swap — Status: "ACTIVE" → "MAINTENANCE"',
-      }));
+      }), expect.objectContaining({ assetInstance: mockPrisma.assetInstance })); // written through the tx
     });
 
     it('rejects empty status', async () => {

@@ -15,9 +15,9 @@ const {
     findByEmail: vi.fn(),
     findByUsernameOrEmail: vi.fn(),
     create: vi.fn(),
-    update: vi.fn(),
-    delete: vi.fn(),
-    deleteMany: vi.fn(),
+    updateAudited: vi.fn(),
+    clearLock: vi.fn(),
+    deleteAudited: vi.fn(),
     findManyByIds: vi.fn(),
     countByStatus: vi.fn(),
     addPasswordHistory: vi.fn(),
@@ -52,11 +52,27 @@ const ctx = { userId: 'admin', userSub: 'sub-1', userRole: 'ADMIN', ipAddress: '
 const R = "Test change reason";
 const NOTES = "Approved after identity check";
 
+/**
+ * 2026-12-02: every account change writes its audit row through the change's own
+ * transaction — the repository hands the service's `audit` callback a `tx`
+ * (the LAST argument). These stand-ins run that callback with `TXU`, as the real
+ * repository does, then answer `row`.
+ */
+const TXU = { tx: 'user-change' };
+const withRow = (row: Record<string, unknown>) => async (...args: any[]) => {
+  const audit = args[args.length - 1];
+  if (typeof audit === 'function') await audit(TXU, row);
+  return row;
+};
+
 describe('userService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAuditLog.mockResolvedValue(undefined);
     mockCreateNotification.mockResolvedValue(undefined);
+    for (const m of ['updateAudited', 'clearLock', 'unlockUser', 'resetPassword', 'approveResetRequest', 'rejectResetRequest'] as const) {
+      mockUserRepo[m].mockImplementation(withRow({ id: '1', username: 'u1', fullName: 'F' }));
+    }
   });
 
   // ── list ──
@@ -208,7 +224,7 @@ describe('userService', () => {
   describe('update', () => {
     it('updates user fields', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', fullName: 'Old', email: 'old@t.com', role: 'OP', status: 'ENABLED', department: 'QA', username: 'u1' });
-      mockUserRepo.update.mockResolvedValue({ id: '1', fullName: 'New', email: 'old@t.com', role: 'OP', status: 'ENABLED', username: 'u1' });
+      mockUserRepo.updateAudited.mockImplementation(withRow({ id: '1', fullName: 'New', email: 'old@t.com', role: 'OP', status: 'ENABLED', username: 'u1' }));
 
       const result = await userService.update('1', { fullName: 'New' }, ctx, R);
       expect(result.fullName).toBe('New');
@@ -221,13 +237,13 @@ describe('userService', () => {
 
     it('normalizes a blank email to null (no @unique collision across no-email users)', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', fullName: 'Old', email: 'old@t.com', role: 'OP', status: 'ENABLED', department: 'QA', username: 'u1' });
-      mockUserRepo.update.mockResolvedValue({ id: '1', fullName: 'Old', email: null, role: 'OP', status: 'ENABLED', username: 'u1' });
+      mockUserRepo.updateAudited.mockImplementation(withRow({ id: '1', fullName: 'Old', email: null, role: 'OP', status: 'ENABLED', username: 'u1' }));
 
       // The reported bug's core: an emailless user's edit form submits an empty
       // email. Update must succeed and store NULL, not '' (which would collide
       // on the @unique index across multiple no-email users).
       await userService.update('1', { email: '' }, ctx, R);
-      expect(mockUserRepo.update).toHaveBeenCalledWith('1', expect.objectContaining({ email: null }));
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ email: null }), expect.any(Function));
       // The blank email must NOT trigger the duplicate-email probe.
       expect(mockUserRepo.findByEmail).not.toHaveBeenCalled();
     });
@@ -235,31 +251,77 @@ describe('userService', () => {
 
   // ── delete ──
   describe('delete', () => {
-    it('deletes user and logs audit', async () => {
-      mockUserRepo.findByIdFull.mockResolvedValue({ id: '2', username: 'u2', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' });
-      mockUserRepo.delete.mockResolvedValue({});
+    // deleteAudited runs the service's audit callback inside its transaction
+    // with the rows it read there (F-17, 2026-12-02); `TX` stands for that tx.
+    const TX = { tx: true };
+    const runAuditWith = (rows: any[]) => mockUserRepo.deleteAudited.mockImplementation(async (_ids: string[], audit: any) => {
+      await audit(TX, rows);
+      return rows;
+    });
+
+    it('deletes the user and writes USER_DELETED through the delete\'s own transaction', async () => {
+      const u2 = { id: '2', username: 'u2', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' };
+      mockUserRepo.findByIdFull.mockResolvedValue(u2);
+      runAuditWith([u2]);
 
       await userService.delete('2', 'different-user', ctx, R);
-      expect(mockUserRepo.delete).toHaveBeenCalledWith('2');
+      expect(mockUserRepo.deleteAudited).toHaveBeenCalledWith(['2'], expect.any(Function));
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'USER_DELETED', targetId: '2', beforeValue: { username: 'u2', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' },
+      }), TX);
     });
 
     it('prevents self-deletion', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'me' });
       await expect(userService.delete('me', 'me', ctx, R)).rejects.toThrow('own account');
+      expect(mockUserRepo.deleteAudited).not.toHaveBeenCalled();
+    });
+
+    it('re-checks the row read inside the transaction: a user made SUPER_ADMIN meanwhile is refused, nothing audited', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: '2', username: 'u2', role: 'OP' });
+      runAuditWith([{ id: '2', username: 'u2', fullName: 'F', email: null, role: 'SUPER_ADMIN', status: 'ENABLED' }]);
+      await expect(userService.delete('2', 'other', ctx, R)).rejects.toThrow('Cannot delete SUPER_ADMIN users');
+      expect(mockAuditLog).not.toHaveBeenCalled();
+    });
+
+    it('a user deleted by someone else before the transaction is 404, nothing audited', async () => {
+      mockUserRepo.findByIdFull.mockResolvedValue({ id: '2', username: 'u2', role: 'OP' });
+      runAuditWith([]);
+      await expect(userService.delete('2', 'other', ctx, R)).rejects.toThrow('User not found');
+      expect(mockAuditLog).not.toHaveBeenCalled();
     });
   });
 
   // ── bulkDelete ──
   describe('bulkDelete', () => {
-    it('deletes multiple users', async () => {
-      mockUserRepo.findManyByIds.mockResolvedValue([
-        { id: '1', username: 'u1', fullName: 'F1', role: 'OP', status: 'ENABLED' },
-        { id: '2', username: 'u2', fullName: 'F2', role: 'OP', status: 'ENABLED' },
-      ]);
-      mockUserRepo.deleteMany.mockResolvedValue({ count: 2 });
+    const TX = { tx: true };
+
+    it('deletes multiple users, one BULK_USER_DELETED row each, through the delete\'s own transaction', async () => {
+      const rows = [
+        { id: '1', username: 'u1', fullName: 'F1', email: null, role: 'OP', status: 'ENABLED' },
+        { id: '2', username: 'u2', fullName: 'F2', email: null, role: 'OP', status: 'ENABLED' },
+      ];
+      mockUserRepo.findManyByIds.mockResolvedValue(rows);
+      mockUserRepo.deleteAudited.mockImplementation(async (_ids: string[], audit: any) => { await audit(TX, rows); return rows; });
 
       const result = await userService.bulkDelete(['1', '2'], 'admin-id', ctx, R);
-      expect(result.deletedCount).toBe(2);
+      expect(result).toEqual({ deletedCount: 2, deletedUsers: [{ id: '1', username: 'u1' }, { id: '2', username: 'u2' }] });
+      expect(mockAuditLog).toHaveBeenCalledTimes(2);
+      for (const call of mockAuditLog.mock.calls) {
+        expect(call[0]).toMatchObject({ action: 'BULK_USER_DELETED' });
+        expect(call[1]).toBe(TX);
+      }
+    });
+
+    it('answers with the rows deleted in the transaction, not the ones read before it', async () => {
+      mockUserRepo.findManyByIds.mockResolvedValue([
+        { id: '1', username: 'u1', role: 'OP' }, { id: '2', username: 'u2', role: 'OP' },
+      ]);
+      const inTx = [{ id: '2', username: 'u2', fullName: 'F2', email: null, role: 'OP', status: 'ENABLED' }];
+      mockUserRepo.deleteAudited.mockImplementation(async (_ids: string[], audit: any) => { await audit(TX, inTx); return inTx; });
+      const result = await userService.bulkDelete(['1', '2'], 'admin-id', ctx, R);
+      expect(result).toEqual({ deletedCount: 1, deletedUsers: [{ id: '2', username: 'u2' }] });
+      expect(mockAuditLog).toHaveBeenCalledTimes(1);
     });
 
     it('prevents deleting SUPER_ADMIN users', async () => {
@@ -277,10 +339,10 @@ describe('userService', () => {
   describe('enable', () => {
     it('enables user and creates notification', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', status: 'DISABLED' });
-      mockUserRepo.update.mockResolvedValue({});
+      mockUserRepo.updateAudited.mockImplementation(withRow({}));
 
       await userService.enable('1', ctx, R);
-      expect(mockUserRepo.update).toHaveBeenCalledWith('1', expect.objectContaining({ status: 'ENABLED' }));
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ status: 'ENABLED' }), expect.any(Function));
       expect(mockCreateNotification).toHaveBeenCalled();
     });
   });
@@ -288,7 +350,7 @@ describe('userService', () => {
   describe('disable', () => {
     it('disables user and terminates sessions', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', status: 'ENABLED' });
-      mockUserRepo.update.mockResolvedValue({});
+      mockUserRepo.updateAudited.mockImplementation(withRow({}));
       mockUserRepo.terminateSessions.mockResolvedValue({ count: 1 });
 
       await userService.disable('1', ctx, R);
@@ -302,7 +364,6 @@ describe('userService', () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', status: 'LOCKED', failedLoginAttempts: 5 });
       mockHashPassword.mockResolvedValue('new-hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
-      mockUserRepo.unlockUser.mockResolvedValue([]);
 
       await userService.unlock('1', 'TempPass@1', ctx, R);
       expect(mockUserRepo.unlockUser).toHaveBeenCalled();
@@ -312,7 +373,6 @@ describe('userService', () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', status: 'LOCKED', failedLoginAttempts: 5 });
       mockHashPassword.mockResolvedValue('new-hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
-      mockUserRepo.unlockUser.mockResolvedValue([]);
       mockUserRepo.terminateSessions.mockResolvedValue({ count: 2 });
 
       await userService.unlock('1', 'TempPass@1', ctx, R);
@@ -325,7 +385,6 @@ describe('userService', () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', status: 'ENABLED' });
       mockHashPassword.mockResolvedValue('new-hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
-      mockUserRepo.resetPassword.mockResolvedValue([]);
       mockUserRepo.terminateSessions.mockResolvedValue({ count: 1 });
 
       await userService.resetPassword('1', 'NewPass@1', ctx, R);
@@ -355,24 +414,24 @@ describe('userService', () => {
       for (const department of ['', '   ', null]) {
         await expect(userService.update('1', { department }, ctx, R)).rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_REQUIRED' });
       }
-      expect(mockUserRepo.update).not.toHaveBeenCalled();
+      expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
     });
 
     it('a role-only edit of a user with NO department on record is refused; supplying one lets it through, stored trimmed', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ ...user, department: null });
       await expect(userService.update('1', { role: 'OP' }, ctx, R))
         .rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_REQUIRED', message: expect.stringContaining('user "u1" has none on record') });
-      expect(mockUserRepo.update).not.toHaveBeenCalled();
-      mockUserRepo.update.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' });
+      expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
+      mockUserRepo.updateAudited.mockImplementation(withRow({ id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' }));
       await userService.update('1', { role: 'OP', department: '  Stores  ' }, ctx, R);
-      expect(mockUserRepo.update).toHaveBeenCalledWith('1', expect.objectContaining({ department: 'Stores' }));
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ department: 'Stores' }), expect.any(Function));
     });
 
     it('a role-only edit of a user WITH a department on record needs none in the body', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ ...user, department: 'QA' });
-      mockUserRepo.update.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' });
+      mockUserRepo.updateAudited.mockImplementation(withRow({ id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' }));
       await userService.update('1', { role: 'OP' }, ctx, R);
-      expect(mockUserRepo.update.mock.calls[0][1]).not.toHaveProperty('department');
+      expect(mockUserRepo.updateAudited.mock.calls[0][1]).not.toHaveProperty('department');
     });
   });
 
@@ -395,23 +454,23 @@ describe('userService', () => {
       mockUserRepo.findManyByIds.mockResolvedValue([target]);
       await expect(call()).rejects.toMatchObject({ code: 'REMARKS_REQUIRED', statusCode: 400 });
       expect(mockUserRepo.findByIdFull).not.toHaveBeenCalled();
-      expect(mockUserRepo.update).not.toHaveBeenCalled();
+      expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
       expect(mockAuditLog).not.toHaveBeenCalled();
     });
 
     it('enable writes the TRIMMED reason to the audit row', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue(target);
-      mockUserRepo.update.mockResolvedValue({});
+      mockUserRepo.updateAudited.mockImplementation(withRow({}));
       await userService.enable('1', ctx, '  Returned from leave  ');
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_ENABLED', reason: 'Returned from leave' }));
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_ENABLED', reason: 'Returned from leave' }), TXU);
     });
 
     it('update keeps `reason` out of the user row and puts it on USER_UPDATED', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ ...target, status: 'ENABLED' });
-      mockUserRepo.update.mockResolvedValue({ id: '1', username: 'u1', fullName: 'N', email: 'e', role: 'OP', status: 'ENABLED' });
+      mockUserRepo.updateAudited.mockImplementation(withRow({ id: '1', username: 'u1', fullName: 'N', email: 'e', role: 'OP', status: 'ENABLED' }));
       await userService.update('1', { fullName: 'N', reason: 'smuggled' } as any, ctx, 'Name corrected per HR');
-      expect(mockUserRepo.update.mock.calls[0][1]).not.toHaveProperty('reason');
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_UPDATED', reason: 'Name corrected per HR' }));
+      expect(mockUserRepo.updateAudited.mock.calls[0][1]).not.toHaveProperty('reason');
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_UPDATED', reason: 'Name corrected per HR' }), TXU);
     });
 
     it('processResetRequest refuses remarks under 3 characters and audits the notes on approve', async () => {
@@ -423,11 +482,10 @@ describe('userService', () => {
       mockUserRepo.findRole.mockResolvedValue({ name: 'OPERATOR', hierarchyLevel: 2, isActive: true });
       mockHashPassword.mockResolvedValue('hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(null);
-      mockUserRepo.approveResetRequest.mockResolvedValue([]);
       await userService.processResetRequest('req-1', 'approve', 'NewPass@1', '  Caller verified by phone  ', ctx);
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
         action: 'PASSWORD_RESET_REQUEST_APPROVED', reason: 'Caller verified by phone',
-      }));
+      }), TXU);
     });
   });
 
@@ -438,7 +496,6 @@ describe('userService', () => {
       mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'admin' });
       mockHashPassword.mockResolvedValue('hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(null);
-      mockUserRepo.approveResetRequest.mockResolvedValue([]);
 
       const result = await userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, ctx);
       expect(result.message).toContain('approved');
@@ -447,7 +504,6 @@ describe('userService', () => {
     it('rejects reset request', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'admin', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'admin' });
-      mockUserRepo.rejectResetRequest.mockResolvedValue({});
 
       const result = await userService.processResetRequest('req-1', 'reject', undefined, 'reason', ctx);
       expect(result.message).toContain('rejected');
@@ -473,9 +529,7 @@ describe('userService', () => {
       mockUserRepo.findRole.mockImplementation((n: string) => byLevel(n));
       mockHashPassword.mockResolvedValue('new-hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
-      mockUserRepo.resetPassword.mockResolvedValue([]);
-      mockUserRepo.unlockUser.mockResolvedValue([]);
-      mockUserRepo.update.mockResolvedValue({ id: 'sa', username: 'superadmin' });
+      mockUserRepo.updateAudited.mockImplementation(withRow({ id: 'sa', username: 'superadmin' }));
     });
 
     it('ADMIN cannot resetPassword a SUPER_ADMIN', async () => {
@@ -493,7 +547,7 @@ describe('userService', () => {
     it('ADMIN cannot disable a SUPER_ADMIN', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'sa', username: 'superadmin', fullName: 'SA', role: 'SUPER_ADMIN', status: 'ENABLED' });
       await expect(userService.disable('sa', adminCtx, R)).rejects.toThrow(/higher than yours/);
-      expect(mockUserRepo.update).not.toHaveBeenCalled();
+      expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
     });
 
     it('ADMIN CAN resetPassword a lower-level user', async () => {
@@ -523,7 +577,6 @@ describe('userService', () => {
     it('ADMIN CAN approve a reset request for a lower-level user', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'op', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'op', username: 'op1', role: 'OPERATOR' });
-      mockUserRepo.approveResetRequest.mockResolvedValue([]);
       await userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, adminCtx);
       expect(mockUserRepo.approveResetRequest).toHaveBeenCalled();
     });
@@ -544,9 +597,6 @@ describe('userService', () => {
       mockUserRepo.findRole.mockResolvedValue({ name: 'OPERATOR', hierarchyLevel: 2, isActive: true });
       mockHashPassword.mockResolvedValue('new-hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
-      mockUserRepo.unlockUser.mockResolvedValue([]);
-      mockUserRepo.resetPassword.mockResolvedValue([]);
-      mockUserRepo.approveResetRequest.mockResolvedValue([]);
     });
 
     it('unlock rejects a password that violates the policy', async () => {
@@ -581,6 +631,45 @@ describe('userService', () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OPERATOR', status: 'ENABLED' });
       await userService.resetPassword('1', 'NewPass@1', ctx, R);
       expect(mockUserRepo.resetPassword).toHaveBeenCalled();
+    });
+  });
+
+  // ── 2026-12-02: no account change commits without its audit row ──
+  // The rollback itself is proven against the real database in
+  // user-change-audit-atomic.e2e.test.ts; here: the row goes through the change's
+  // own transaction, and a failed audit write fails the call before anything that
+  // runs after the commit (ending sessions, notifications).
+  describe('audit rows ride the change\'s own transaction', () => {
+    const target = { id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'LOCKED', department: 'QA', failedLoginAttempts: 5, lockedAt: null, lockoutUntil: null };
+    const arrange = () => {
+      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findByIdFull.mockResolvedValue(target);
+      mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: '1', status: 'PENDING' });
+      mockUserRepo.findById.mockResolvedValue({ id: '1', username: 'u1', role: 'OP' });
+      mockHashPassword.mockResolvedValue('h');
+      mockUserRepo.getPasswordExpiresAt.mockResolvedValue(null);
+      mockUserRepo.terminateSessions.mockResolvedValue({ count: 0 });
+    };
+
+    it.each([
+      ['enable', 'USER_ENABLED', () => userService.enable('1', ctx, R)],
+      ['disable', 'USER_DISABLED', () => userService.disable('1', ctx, R)],
+      ['update', 'USER_UPDATED', () => userService.update('1', { fullName: 'New Name' }, ctx, R)],
+      ['unlock', 'ACCOUNT_UNLOCKED', () => userService.unlock('1', 'TempPass@1', ctx, R)],
+      ['resetPassword', 'PASSWORD_RESET', () => userService.resetPassword('1', 'NewPass@1', ctx, R)],
+      ['approve reset request', 'PASSWORD_RESET_REQUEST_APPROVED', () => userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, ctx)],
+      ['reject reset request', 'PASSWORD_RESET_REQUEST_REJECTED', () => userService.processResetRequest('req-1', 'reject', undefined, NOTES, ctx)],
+    ])('%s writes %s through the tx; a failed audit write fails it before any after-commit step', async (_name, action, call) => {
+      arrange();
+      await call();
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action }), TXU);
+
+      vi.clearAllMocks();
+      arrange();
+      mockAuditLog.mockRejectedValue(new Error('simulated: the audit write failed'));
+      await expect(call()).rejects.toThrow('simulated: the audit write failed');
+      expect(mockUserRepo.terminateSessions).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { mockApi, renderPage, type MockRoute } from '@/test-utils/page-harness';
-import { baseRoutes, usePageTestLifecycle, SA, role, passReauth, expectSigned, type BaseRouteOpts } from './fm-test-kit';
+import { baseRoutes, usePageTestLifecycle, SA, role, passReauth, expectSigned, allowConsoleError, type BaseRouteOpts } from './fm-test-kit';
 
 const pdf = { addTable: vi.fn(), save: vi.fn() };
 vi.mock('@/lib/pdf-report', () => ({ createReport: vi.fn(async () => pdf) }));
@@ -88,7 +88,7 @@ describe('Quality Notifications page', () => {
     await waitFor(() => expect(lastList(api).query.get('limit')).toBe('50'));
   });
 
-  it('Excel: reads up to 500 rows, logs first, then builds the sheet', async () => {
+  it('Excel: reads every page (200 at a time), logs first, then builds the sheet', async () => {
     const api = setup();
     vi.mocked(exportToExcel).mockImplementation(async () => {
       expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(1);
@@ -98,7 +98,7 @@ describe('Quality Notifications page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
-    expect(api.calls('GET', '/api/pm-schedules/qnn').some((r) => r.query.get('limit') === '500')).toBe(true);
+    expect(api.calls('GET', '/api/pm-schedules/qnn').some((r) => r.query.get('limit') === '200' && r.query.get('page') === '1')).toBe(true);
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'Quality Notifications', format: 'Excel', recordCount: 2, filters: {} });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.sheetName).toBe('QNN');
@@ -204,5 +204,54 @@ describe('Quality Notifications page — configured page size (D6)', () => {
     await waitFor(() => expect(lastList(api).query.get('limit')).toBe('50'));
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '100' } });
     await waitFor(() => expect(lastList(api).query.get('limit')).toBe('100'));
+  });
+});
+
+describe('Quality Notifications — every row exported, failed reads shown (2026-12-02, F-21 / F-07)', () => {
+  const MANY = Array.from({ length: 230 }, (_, i) => ({ ...ROWS[0], id: `m${i}`, qnn: `QN-2026-${String(i).padStart(6, '0')}` }));
+  const paged = (req: { query: URLSearchParams }) => {
+    const limit = Number(req.query.get('limit'));
+    const pg = Number(req.query.get('page'));
+    return { data: MANY.slice((pg - 1) * limit, pg * limit), total: MANY.length, page: pg, limit, totalPages: Math.ceil(MANY.length / limit) };
+  };
+
+  it('a selection larger than one page is read in full; the document says how many it holds', async () => {
+    const api = setup([], {}, paged);
+    renderPage(<QualityNotificationsPage />, { user: SA, api });
+    await screen.findByText('QN-2026-000000');
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
+    await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(1));
+    const reads = api.calls('GET', '/api/pm-schedules/qnn').filter((r) => ['200', '230'].includes(r.query.get('limit')!));
+    // a probe for the exact total, then one read of every row (the QNN list
+    // orders by createdAt alone, so OFFSET pages could repeat or skip tied rows)
+    expect(reads.map((r) => [r.query.get('page'), r.query.get('limit')])).toEqual([['1', '200'], ['1', '230']]);
+    expect(pdf.addTable.mock.calls[0][0].body).toHaveLength(230);
+    expect(pdf.addTable.mock.calls[0][0].body[229][0]).toBe('230');
+    expect(vi.mocked(createReport).mock.calls[0][0].subtitle).toBe('Period: All Time  |  Total: 230 notification(s)');
+  });
+
+  it('over the export limit it is refused on the first page\'s total', async () => {
+    const api = setup([], { exportLimit: { maxRecords: 100, message: 'Max {max}, asked {count}' } }, paged);
+    renderPage(<QualityNotificationsPage />, { user: SA, api });
+    await screen.findByText('QN-2026-000000');
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    expect(await screen.findByText('Max 100, asked 230')).toBeInTheDocument();
+    expect(api.calls('GET', '/api/pm-schedules/qnn').filter((r) => r.query.get('limit') === '200')).toHaveLength(1);
+    expect(exportToExcel).not.toHaveBeenCalled();
+  });
+
+  it('a failed list read shows the error and Retry, never "No Quality Notifications found"', async () => {
+    allowConsoleError(/\[SWR Error\]/);
+    const fail: MockRoute = { path: '/api/pm-schedules/qnn', status: 503, body: { error: 'SERVICE_BUSY', message: 'Busy' } };
+    const api = setup([fail]);
+    renderPage(<QualityNotificationsPage />, { user: SA, api });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the quality notifications');
+    expect(screen.queryByText('No Quality Notifications found for these filters.')).toBeNull();
+    api.routes.splice(api.routes.indexOf(fail), 1);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('QN-2026-000131')).toBeInTheDocument();
   });
 });

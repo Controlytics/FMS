@@ -12,8 +12,10 @@ import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { LoadError, loadFailure, refreshFailure, StaleDataNotice } from '@/components/ui/load-error';
 import { isTaskTerminal, needsOverdueAck } from './task-rules';
 import { OverdueAckDialog } from './overdue-ack-dialog';
+import { useDateColumnFormat } from '@/lib/date-column';
 
 interface FilterRow {
   filterId: string;
@@ -109,11 +111,25 @@ export function MyTasksPage() {
     return s ? `?${s}` : '';
   })();
   const dueKey = `/api/pm-schedules/due${rangeQs}`;
-  const { data, error, isLoading: pmLoading } = useSWR<DueResponse>(showPm ? dueKey : null, { refreshInterval: 30000 });
+  const { data, error, isLoading: pmLoading, mutate: reloadPm } = useSWR<DueResponse>(showPm ? dueKey : null, { refreshInterval: 30000 });
   const fcrKey = `/api/fcr/tasks${rangeQs}`;
-  const { data: fcrData, error: fcrError, isLoading: fcrLoading } = useSWR<{ tasks: FcrTask[] }>(showFcr ? fcrKey : null, { refreshInterval: 30000 });
+  const { data: fcrData, error: fcrError, isLoading: fcrLoading, mutate: reloadFcr } = useSWR<{ tasks: FcrTask[] }>(showFcr ? fcrKey : null, { refreshInterval: 30000 });
   // Until the signed-in user is known neither list can be chosen: that is loading, not "nothing due".
   const isLoading = (!user && userLoading) || pmLoading || fcrLoading;
+  // A failed read (nothing loaded) is an error with Retry, never "0 Due Now" /
+  // "Nothing due right now" (2026-12-02, F-07). PM switched off is configuration,
+  // not a failure: it keeps its own notice below.
+  const pmDisabled = !!error && (((error as any).code ?? (error as any).response?.data?.error) === 'PM_DISABLED'
+    || /pm scheduling module is not enabled/i.test(String((error as any).message ?? '')));
+  const pmFailed = pmDisabled ? undefined : loadFailure(error, data);
+  const fcrFailed = loadFailure(fcrError, fcrData);
+  // A failed 30 s refresh keeps the tasks already shown (they are real) and says
+  // they may be out of date: the banner used to show on ANY error, and dropping
+  // it for "error with no data" alone would let a dead poll go quiet.
+  const pmStale = pmDisabled ? undefined : refreshFailure(error, data);
+  const fcrStale = refreshFailure(fcrError, fcrData);
+  /** A stat tile's value: a dash, never a 0, when the PM read failed. */
+  const tile = (n: number) => (pmFailed ? '—' : n);
   // Block / Area dropdowns list ALL active blocks/areas (not just those with a
   // due task), so the operator always sees the full set. /areas carries blockId
   // for the cascade. Tasks are still filtered by id against these. They need
@@ -272,16 +288,16 @@ export function MyTasksPage() {
       {/* ─── Stat Cards (PM visits) ─── */}
       {showPm && (
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard label="Due Now" value={tasks.length} icon={
+        <StatCard label="Due Now" value={tile(tasks.length)} icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
         } />
-        <StatCard label="Due Today" value={stats.dueToday} iconBg="bg-amber-50" iconColor="text-amber-600" icon={
+        <StatCard label="Due Today" value={tile(stats.dueToday)} iconBg="bg-amber-50" iconColor="text-amber-600" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         } />
-        <StatCard label="Completed" value={stats.completed} iconBg="bg-emerald-50" iconColor="text-emerald-600" icon={
+        <StatCard label="Completed" value={tile(stats.completed)} iconBg="bg-emerald-50" iconColor="text-emerald-600" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
         } />
-        <StatCard label="Overdue" value={stats.overdue} iconBg="bg-rose-50" iconColor="text-rose-600" icon={
+        <StatCard label="Overdue" value={tile(stats.overdue)} iconBg="bg-rose-50" iconColor="text-rose-600" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
         } />
       </div>
@@ -346,32 +362,31 @@ export function MyTasksPage() {
           Showing <span className="font-semibold text-slate-600">{filteredTasks.length + filteredOverdue.length + filteredFcr.length}</span>
           {' '}of {tasks.length + overdueTasks.length + fcrTasks.length} task{tasks.length + overdueTasks.length + fcrTasks.length === 1 ? '' : 's'}
           {hasActiveFilters && <span className="text-cyan-600"> · filtered</span>}
+          {(pmFailed || fcrFailed) && <span className="text-rose-600"> · some tasks could not be loaded</span>}
         </div>
       </div>
 
       {/* ─── Error ─── */}
-      {error && (() => {
-        const code = (error as any).code ?? (error as any).response?.data?.error;
-        const msg = (error as any).message ?? 'unknown error';
-        if (code === 'PM_DISABLED' || /pm scheduling module is not enabled/i.test(msg)) {
-          return (
-            <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 text-sm">
-              Preventive Maintenance scheduling is disabled. Enable it in Configuration → PM Schedule Settings to start receiving tasks.
-            </div>
-          );
-        }
-        return (
-          <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-4 text-sm">
-            Failed to load tasks: {msg}
-          </div>
-        );
-      })()}
-
-      {fcrError && (
-        <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-4 text-sm">
-          Failed to load filter cleaning request tasks: {(fcrError as any)?.message ?? 'unknown error'}
+      {pmDisabled && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 text-sm">
+          Preventive Maintenance scheduling is disabled. Enable it in Configuration → PM Schedule Settings to start receiving tasks.
         </div>
       )}
+
+      {pmFailed && (
+        <div className="bg-white border border-rose-200 rounded-xl">
+          <LoadError compact error={pmFailed} onRetry={() => reloadPm()} what="the PM tasks" />
+        </div>
+      )}
+
+      {fcrFailed && (
+        <div className="bg-white border border-rose-200 rounded-xl">
+          <LoadError compact error={fcrFailed} onRetry={() => reloadFcr()} what="the filter cleaning request tasks" />
+        </div>
+      )}
+
+      {pmStale && <StaleDataNotice error={pmStale} onRetry={() => reloadPm()} what="the PM tasks" />}
+      {fcrStale && <StaleDataNotice error={fcrStale} onRetry={() => reloadFcr()} what="the filter cleaning request tasks" />}
 
       {/* ─── Loading skeleton ─── */}
       {isLoading && !data && !fcrData && (
@@ -383,7 +398,8 @@ export function MyTasksPage() {
       )}
 
       {/* ─── Main tasks list ─── */}
-      {!isLoading && filteredTasks.length === 0 && filteredOverdue.length === 0 && filteredFcr.length === 0 && (
+      {/* Never beside a failed read: "Nothing due" is a claim about data that did not load. */}
+      {!isLoading && !pmFailed && !fcrFailed && filteredTasks.length === 0 && filteredOverdue.length === 0 && filteredFcr.length === 0 && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
           <div className="p-16 text-center">
             <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-brand-50 flex items-center justify-center">
@@ -510,6 +526,9 @@ export function TaskCard({ task, expanded, onToggle, onPerform, canPerform = tru
   formatDateTime: (d: string | Date) => string;
 }) {
   const meta = STATUS_META[task.overallStatus];
+  // planned date + window are DATE columns: their own calendar day, never the
+  // configured zone's reading of UTC midnight (a day early west of UTC; A14).
+  const { formatDateColumn } = useDateColumnFormat();
   const progressPct = task.totalFilters > 0 ? Math.round((task.cleanedCount / task.totalFilters) * 100) : 0;
 
   return (
@@ -556,9 +575,9 @@ export function TaskCard({ task, expanded, onToggle, onPerform, canPerform = tru
                 )}
               </div>
               <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span>Scheduled: <strong className="text-slate-700">{formatDate(task.plannedDate)}</strong></span>
+                <span>Scheduled: <strong className="text-slate-700">{formatDateColumn(task.plannedDate)}</strong></span>
                 <span>·</span>
-                <span>Window: {formatDate(task.windowStart)} → {formatDate(task.windowEnd)}</span>
+                <span>Window: {formatDateColumn(task.windowStart)} → {formatDateColumn(task.windowEnd)}</span>
                 <span>·</span>
                 <span>{task.cleanedCount}/{task.totalFilters} cleaned</span>
               </div>

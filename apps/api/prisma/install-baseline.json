@@ -956,9 +956,6 @@
           "ADMIN"
         ],
         "pagination": [],
-        "login-security": [
-          "ADMIN"
-        ],
         "audit-templates": [
           "ADMIN"
         ],
@@ -1179,9 +1176,6 @@
         ],
         "UPDATE_FILTER_PROFILE": [
           "SUPERVISOR"
-        ],
-        "UPDATE_LOGIN_SECURITY": [
-          "ADMIN"
         ],
         "UPDATE_SESSION_CONFIG": [
           "ADMIN"
@@ -1547,15 +1541,6 @@
       },
       "configType": "filter-management",
       "requiresReauth": false
-    },
-    {
-      "configKey": "login-security",
-      "configValue": {
-        "lockoutType": "TEMPORARY",
-        "lockoutDurationMinutes": 45
-      },
-      "configType": "security",
-      "requiresReauth": true
     },
     {
       "configKey": "offline-cache",

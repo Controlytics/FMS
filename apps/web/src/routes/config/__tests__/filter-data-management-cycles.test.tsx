@@ -134,15 +134,31 @@ describe('Cleaning Cycles tab — list', () => {
     });
   });
 
-  it('search filters the loaded page by filter name or cycle code; empty states', async () => {
-    renderFdm(cycleRoutes());
+  // 2026-12-02 (F-21): /api/filters/cycles searches every page itself (cycle code
+  // or filter name; apps/api filter-operations cycles-events-search.e2e.test.ts).
+  // The box filtered the page on screen in the browser before.
+  it('search goes to the server once the typing settles (page 1); the page shows its answer as is', async () => {
+    const api = renderFdm([
+      { path: CYCLES, body: (req: any) => {
+        const s = req.query.get('search');
+        const rows = !s ? [C1, C2, C3, C4] : s === 'cyc-004' ? [C4] : [];
+        return { data: rows, total: rows.length };
+      } },
+      { path: '/api/hierarchy/filters', body: HIER },
+    ]);
     await openTab('Cleaning Cycles');
     await screen.findByText('FLT-100');
-    fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'cyc-004' } });
+    const box = screen.getByPlaceholderText('Search...');
+    for (const partial of ['c', 'cyc', 'cyc-004']) fireEvent.change(box, { target: { value: partial } });
+    await waitFor(() => expect(api.calls('GET', CYCLES).at(-1)!.query.get('search')).toBe('cyc-004'));
+    expect(api.calls('GET', CYCLES).filter((r) => r.query.has('search')).map((r) => r.query.get('search'))).toEqual(['cyc-004']);
+    const last = api.calls('GET', CYCLES).at(-1)!.query;
+    expect(last.get('page')).toBe('1');
+    expect(last.get('includeEvents')).toBe('true');
+    await waitFor(() => expect(screen.queryByText('FLT-100')).toBeNull());
     expect(screen.getByText('FLT-400')).toBeInTheDocument();
-    expect(screen.queryByText('FLT-100')).toBeNull();
-    fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'nothing-here' } });
-    expect(screen.getByText('No results found')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: 'nothing-here' } });
+    expect(await screen.findByText('No results found')).toBeInTheDocument();
   });
 
   it('shows "No cleaning cycles" for an empty feed, and falls back to the array length with no total', async () => {
@@ -152,11 +168,20 @@ describe('Cleaning Cycles tab — list', () => {
     expect(screen.getByText('Records').previousElementSibling).toHaveTextContent('0');
   });
 
-  it('a failed cycles load shows the empty table and a non-blocking load error', async () => {
-    renderFdm([{ path: CYCLES, status: 500, body: { error: 'INTERNAL', message: 'cycles exploded' } }, { path: '/api/hierarchy/filters', body: HIER }]);
+  // F-07 (2026-12-02): a failed read is an error with Retry, never "No cleaning
+  // cycles" and never "0" records in the header.
+  it('a failed cycles load shows the error with Retry, never the empty table; Retry re-reads', async () => {
+    const fail = { path: CYCLES, status: 500, body: { error: 'INTERNAL', message: 'cycles exploded' } };
+    const api = renderFdm([fail, ...cycleRoutes()]);
     await openTab('Cleaning Cycles');
-    expect(await screen.findByText('cycles exploded')).toBeInTheDocument();
-    expect(screen.getByText('No cleaning cycles')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load these records');
+    expect(within(alert).getByText('cycles exploded')).toBeInTheDocument();
+    expect(screen.queryByText('No cleaning cycles')).toBeNull();
+    expect(screen.getByText('Records').previousElementSibling).toHaveTextContent('—');
+    api.routes.splice(api.routes.indexOf(fail), 1);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('FLT-100')).toBeInTheDocument();
   });
 });
 

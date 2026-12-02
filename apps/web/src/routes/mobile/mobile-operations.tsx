@@ -12,7 +12,8 @@ import { ReauthDialog } from '../../components/reauth-dialog';
 import { onSyncEvent } from '../../lib/sync-engine';
 import { withStageAction, batchTargetState } from '../../lib/stage-reauth';
 import { normalizeRfidScan } from '@/lib/rfid-scan';
-import { buildIdentifierMap, filterIdsWithUnsyncedWork, type IdentifierMapEntry } from '../../lib/offline-sync-service';
+import { buildIdentifierMap, filterIdsWithUnsyncedWork, isPartialList, type IdentifierMapEntry } from '../../lib/offline-sync-service';
+import { ALL_ROWS } from '@/lib/page-size';
 // Dry In multi-select (2026-09-04): the Currently Drying panel is SHARED with the desktop page.
 import { DryingFiltersPanel } from '../filter-management/components/drying-filters-panel';
 import { formatByLeastCount, formatRecordedReading } from '@/lib/format-by-least-count';
@@ -588,8 +589,14 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, initialR
   // 2026-10-06: the `/current` read needs no permission — the CONFIG_READ list
   // 403'd for every operator and left the offline map empty.
   const { data: cleaningAssignmentData } = useSWR(online ? '/api/config/cleaning-profile-assignment/current' : null);
-  const { data: activeProfilesData } = useSWR(online ? '/api/filter-cleaning-profiles?status=ACTIVE&expand=stages,connections' : null);
-  const { data: checklistProfilesData } = useSWR(online ? '/api/checklist-profiles?expand=questions' : null);
+  // Both lists are read WHOLE (ALL_ROWS — small tables, lib/page-size.ts) and
+  // never written to the cache when the answer is one page of them (F-20,
+  // 2026-12-02). Without a limit the API answers its default page (checklists
+  // 50, cleaning profiles 20), and the checklist page then OVERWROTE the full
+  // `checklist-profiles` list the offline sync stores with the same query as
+  // here — above 50 profiles an offline checklist could not be resolved.
+  const { data: activeProfilesData } = useSWR(online ? `/api/filter-cleaning-profiles?limit=${ALL_ROWS}&status=ACTIVE&expand=stages,connections` : null);
+  const { data: checklistProfilesData } = useSWR(online ? `/api/checklist-profiles?limit=${ALL_ROWS}&isActive=true&expand=questions` : null);
   // Task 5: cache the server's blocked-filter set (AHU replacement overdue) so
   // the client-side offline gate can refuse to START a cleaning cycle on a
   // blocked filter even without a round trip. Server gate (Task 3) backstops
@@ -682,14 +689,17 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, initialR
   useEffect(() => {
     const list = (activeProfilesData as any)?.data ?? activeProfilesData;
     if (Array.isArray(list)) {
-      cache('active-profiles', list, 24 * 60 * 60 * 1000);
+      // The whole-list row only from a whole list (F-20); each profile's own
+      // row is complete either way.
+      if (!isPartialList(activeProfilesData)) cache('active-profiles', list, 24 * 60 * 60 * 1000);
       // Also store per-profile so resolveProfileForBlockOffline() can look up by id quickly
       for (const p of list) cache(`active-profile-${p.id}`, p, 24 * 60 * 60 * 1000);
     }
   }, [activeProfilesData, cache]);
   useEffect(() => {
     const list = (checklistProfilesData as any)?.data ?? checklistProfilesData;
-    if (Array.isArray(list)) cache('checklist-profiles', list, 24 * 60 * 60 * 1000);
+    // F-20: offline checklist resolution reads this key as EVERY active profile.
+    if (Array.isArray(list) && !isPartialList(checklistProfilesData)) cache('checklist-profiles', list, 24 * 60 * 60 * 1000);
   }, [checklistProfilesData, cache]);
   useEffect(() => {
     const ids = (blockedFiltersData as any)?.filterIds;

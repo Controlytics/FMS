@@ -21,7 +21,7 @@ import { identifierService } from '../assets/services/identifier.service.js';
 import { lockIdentifierScope } from '../assets/services/identifier-locks.js';
 import { instanceService } from '../assets/services/instance.service.js';
 import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot } from './manual-change.js';
-import { ahuGatePreHandler, ahuIdsForInstanceWrite } from '../assets/ahu-gate-targets.js';
+import { ahuGatePreHandler, ahuIdsForInstanceWrite, lockFiltersAndAssertAhusOffTx } from '../assets/ahu-gate-targets.js';
 import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 import { RFID_EVENT_ACTIONS, decideLiveTag, planRfidEventEdit, type RfidEventRow } from './rfid-event-edit.js';
 import { canonicalRfidValue, sameRfidValue } from '../../lib/rfid-canonical.js';
@@ -289,7 +289,12 @@ export default async function recordEditRoutes(app: FastifyInstance) {
       applied.push(...Object.keys(fieldInput));
     }
     if (body.filterSet === '' && before.filterSet !== null) {
-      await prisma.filterDetails.update({ where: { assetInstanceId: id }, data: { filterSet: null } });
+      // AHU ON/OFF, repeated in the write's own transaction (2026-12-02): the
+      // preHandler checked before the signature only.
+      await prisma.$transaction(async (tx) => {
+        await lockFiltersAndAssertAhusOffTx(tx, [id]);
+        await tx.filterDetails.update({ where: { assetInstanceId: id }, data: { filterSet: null } });
+      });
       applied.push('filterSet');
     }
 
@@ -299,6 +304,9 @@ export default async function recordEditRoutes(app: FastifyInstance) {
     //    use, so it is swapped in the same transaction.
     if (body.ahuId !== undefined && body.ahuId !== before.ahuId) {
       await prisma.$transaction(async (tx) => {
+        // AHU ON/OFF, repeated in the transaction (2026-12-02): the AHU it leaves
+        // and the AHU it moves into, under locks, before the move is written.
+        await lockFiltersAndAssertAhusOffTx(tx, [id], [body.ahuId]);
         await tx.filter.update({ where: { id }, data: { ahuId: body.ahuId, updatedBy: ctx.userId } });
         await tx.assetRelationship.deleteMany({
           where: { OR: [
@@ -448,6 +456,11 @@ export default async function recordEditRoutes(app: FastifyInstance) {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
+      // The filter's filter_details row first (2026-12-02): every other writer of
+      // a filter's approval rows (approve / reject, the writes that close them as
+      // SUPERSEDED) locks it before the approval row; this record edit must too,
+      // or it could deadlock with one of them.
+      await tx.$queryRaw`SELECT 1 FROM filter_details WHERE asset_instance_id = ${existing.filterId}::uuid FOR UPDATE`;
       const u = await tx.cleaningStageApproval.update({ where: { id }, data });
       await auditManualChange(req, {
         verb: 'UPDATED', targetType: 'cleaning_stage_approval', targetId: id,

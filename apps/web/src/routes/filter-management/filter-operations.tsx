@@ -11,6 +11,7 @@ import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { useRoleColors } from '../../hooks/use-role-colors';
 import { StageScanDialog } from './components/stage-scan-dialog';
 import { isAhuRunningError } from '@/lib/ahu-running-events';
+import { useAhuRunningCacheRefresh } from '@/lib/use-ahu-running-refresh';
 import { CleaningReasonDialog } from './components/cleaning-reason-dialog';
 import { EquipmentDialog } from './components/equipment-dialog';
 import { DryerDurationDialog } from './components/dryer-duration-dialog';
@@ -137,6 +138,11 @@ export function FilterOperationsPage() {
       gateAhuBeforeDeferredChecklist([filterId], targetState),
   });
   const { online, pendingCount, syncing, executeOrQueue, manualSync, clearQueue, cache, getCache } = useOffline();
+  // Which AHUs are ON, saved every 30 s while online (2026-12-02). This page
+  // works offline too (use-core and the drying panel refuse a filter of an ON
+  // AHU from this copy), but nothing on the web ever filled it, so a desktop
+  // browser that lost its link refused nothing. lib/use-ahu-running-refresh.ts.
+  useAhuRunningCacheRefresh(online);
   // Task 7: AHU completion mode (NONE / POPUP / INTERLOCK) from config.
   // A Super Admin's own completion is not held by the AHU interlock (2026-10-24): INTERLOCK reads as POPUP for them.
   const ahuMode = useAhuCompletionModeForOwnWork();
@@ -712,7 +718,12 @@ export function FilterOperationsPage() {
           // "AHU is ON" (2026-12-01): the popup names the AHU(s); this line names
           // the tag, so the operator knows which ones to take out of the batch.
           const ahus = ((e.connectionInfo?.ahus ?? []) as Array<{ name?: string }>).map((a) => a.name).filter(Boolean);
-          failed.push(`${item.filterName}: ${ahus.length ? ahus.join(', ') : 'its AHU'} is ON — not cleaned`);
+          // 2026-12-02: refused from the saved map after the link dropped
+          // mid-request (use-offline executeOrQueue) — the server may have
+          // received it, so never claim "not cleaned" for that one.
+          failed.push(e.connectionInfo?.mayBeRecorded
+            ? `${item.filterName}: ${ahus.length ? ahus.join(', ') : 'its AHU'} is ON — not queued (the connection dropped while sending; check this filter when back online)`
+            : `${item.filterName}: ${ahus.length ? ahus.join(', ') : 'its AHU'} is ON — not cleaned`);
         } else {
           failed.push(`${item.filterName}: ${e.message ?? 'failed'}`);
         }

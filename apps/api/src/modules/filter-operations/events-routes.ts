@@ -6,6 +6,7 @@ import { FilterOperationsService } from './filter-operations.service.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { prisma } from '../../lib/prisma.js';
+import { LIST_ANSWER_ROW_CAP } from './page-row-cap.js';
 
 export default async function filterEventsRoutes(app: FastifyInstance) {
   const service = new FilterOperationsService();
@@ -27,11 +28,16 @@ export default async function filterEventsRoutes(app: FastifyInstance) {
           eventType: { type: 'string' },
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
+          // 2026-12-02 (F-21): from / to state contains it (any case), or an event
+          // type whose name does. Filter Data Management searched one page in the browser.
+          search: { type: 'string' },
           // minimum added 2026-09-04 (audit): page=-1 / limit=0 reached Prisma as a
-          // negative skip / zero take and the route 500'd. NO maximum on purpose:
-          // the service honours any limit (no page-size cap, operator decision the
-          // same day), and a schema maximum turned the tablet's long-standing
-          // limit=200 into a 400 'load error' (operator report, same day).
+          // negative skip / zero take and the route 500'd. Still NO schema maximum:
+          // a schema maximum turned the tablet's long-standing limit=200 into a 400
+          // 'load error' (2026-09-04). Instead ONE answer may carry at most
+          // LIST_ANSWER_ROW_CAP rows (F-05, operator decision 2026-12-02,
+          // page-row-cap.ts): 400 PAGE_TOO_LARGE only when the page would really
+          // send more; a big limit over few matching rows still works.
           page: { type: 'integer', minimum: 1, default: 1 },
           limit: { type: 'integer', minimum: 1, default: 20 },
         },
@@ -41,7 +47,7 @@ export default async function filterEventsRoutes(app: FastifyInstance) {
     },
   }, async (req) => {
     const ctx = buildContext(req);
-    return service.getEvents(ctx, req.query);
+    return service.getEvents(ctx, req.query, { rowCap: LIST_ANSWER_ROW_CAP });
   });
 
   app.get('/cycles', {
@@ -62,11 +68,12 @@ export default async function filterEventsRoutes(app: FastifyInstance) {
           cleaningReasonKey: { type: 'string' },
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
+          // 2026-12-02 (F-21): the cycle code, or the filter's name, contains it (any case).
+          search: { type: 'string' },
           // minimum added 2026-09-04 (audit): page=-1 / limit=0 reached Prisma as a
-          // negative skip / zero take and the route 500'd. NO maximum on purpose:
-          // the service honours any limit (no page-size cap, operator decision the
-          // same day), and a schema maximum turned the tablet's long-standing
-          // limit=200 into a 400 'load error' (operator report, same day).
+          // negative skip / zero take and the route 500'd. No schema maximum (see
+          // /events above); one answer is capped at LIST_ANSWER_ROW_CAP rows
+          // (F-05, 2026-12-02) - 400 PAGE_TOO_LARGE only when it would really send more.
           page: { type: 'integer', minimum: 1, default: 1 },
           limit: { type: 'integer', minimum: 1, default: 20 },
           includeEvents: { type: 'string' },
@@ -76,7 +83,7 @@ export default async function filterEventsRoutes(app: FastifyInstance) {
     },
   }, async (req) => {
     const ctx = buildContext(req);
-    return service.getCycles(ctx, req.query);
+    return service.getCycles(ctx, req.query, { rowCap: LIST_ANSWER_ROW_CAP });
   });
 
   // Unified Filter Cleaning Record: cleaning cycles + manual status updates merged

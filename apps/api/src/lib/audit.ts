@@ -68,6 +68,7 @@ const SYSTEM_AUDIT_ACTIONS = new Set<string>([
   'DEVIATION_CLOSED',           // PM overdue sweep — auto-closes when filters cleaned (no user when cron-fired)
   'DEVIATION_OPEN_BLOCKED',     // PM overdue sweep — re-overdue task whose deviation row is already CLOSED (no user when cron-fired)
   'DEVIATION_UPDATED',          // PM overdue sweep — a deviation follows its visit's new date (no user when cron-fired)
+  'STAGE_APPROVAL_SUPERSEDED',  // boot clean-up of approvals whose cycle ended (stage-approvals/supersede.ts, 2026-12-02); no user principal. The online close keeps the writer's identity.
 ]);
 
 /**
@@ -84,6 +85,26 @@ export type AuditTx = Prisma.TransactionClient;
 // (= "AUDITCHN" if you squint at base32) — chosen for traceability + zero
 // chance of collision with application-domain advisory locks.
 const AUDIT_CHAIN_LOCK_ID = 7421151037n;
+
+/**
+ * Take the audit-chain lock in the caller's transaction (held until it commits or
+ * rolls back). Re-entrant: auditLog() taking it again later in the same
+ * transaction costs nothing.
+ *
+ * Exported 2026-12-02 (F-24) so a transaction that must lock audit_trail ROWS
+ * takes the chain lock FIRST - the one lock order every audit-trail change uses.
+ * Redact used to lock its rows (FOR UPDATE + UPDATE) and only then wait for the
+ * chain lock inside auditLog, while hard delete holds the chain lock and then
+ * needs `ALTER TABLE audit_trail` - opposite orders, so the two could deadlock.
+ * The key lives here only.
+ *
+ * $executeRaw because pg_advisory_xact_lock returns void; $queryRaw expects rows
+ * and Prisma's deserializer rejects the 'void' column type. A wait longer than
+ * lock_timeout (lib/database-url.ts) is cancelled (55P03 -> 503 SERVICE_BUSY).
+ */
+export async function lockAuditChain(tx: Pick<AuditTx, '$executeRaw'>): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${AUDIT_CHAIN_LOCK_ID})`;
+}
 
 /**
  * audit_trail.signature_meaning is varchar(255), and many meanings quote a name
@@ -209,9 +230,7 @@ async function writeAuditRow(
   signatureAuditId: string | null,
 ): Promise<string> {
   // Acquire the advisory lock. Released automatically on tx commit/rollback.
-  // Using $executeRaw because pg_advisory_xact_lock returns void; $queryRaw
-  // expects rows and Prisma's deserializer rejects 'void' column type.
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${AUDIT_CHAIN_LOCK_ID})`;
+  await lockAuditChain(tx);
 
   // Read the latest chain row's checksum to link this row to it.
   // Must stay `IS NOT NULL ... DESC`, never `DESC NULLS LAST`: the

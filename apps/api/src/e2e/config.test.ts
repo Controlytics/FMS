@@ -198,40 +198,21 @@ describe('Config endpoints', () => {
   // ===========================================================================
 
   // =============================================
-  // 1. Login Security — GET / PUT
+  // 1. Login Security — removed 2026-12-02
   // =============================================
-  describe('GET /api/config/login-security', () => {
-    it('returns login security config', async () => {
-      const res = await authGet(app, '/api/config/login-security', adminToken);
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.body);
-      expect(body.lockoutType).toBeDefined();
-    });
-  });
-
-  describe('PUT /api/config/login-security', () => {
-    it('updates login security config and restores', async () => {
-      // Read current
-      const getRes = await authGet(app, '/api/config/login-security', adminToken);
-      const original = JSON.parse(getRes.body);
-
-      // Update one field
-      const updated = {
-        ...original,
-        lockoutDurationMinutes: 45,
-        _currentPassword: ADMIN_PASSWORD,
-      };
-      const putRes = await authPut(app, '/api/config/login-security', adminToken, updated, ADMIN_PASSWORD);
-      expect(putRes.statusCode).toBe(200);
-      const putBody = JSON.parse(putRes.body);
-      expect(putBody.success).toBe(true);
-      expect(putBody.data.lockoutDurationMinutes).toBe(45);
-
-      // Restore original
-      await authPut(app, '/api/config/login-security', adminToken, {
-        ...original,
-        _currentPassword: ADMIN_PASSWORD,
-      }, ADMIN_PASSWORD);
+  // Operator decision: a locked account stays locked until an administrator
+  // unlocks it, a fixed rule. The setting that made locks TEMPORARY (and how
+  // long they lasted) is gone, with its endpoints and its manifest entry, so
+  // nobody can switch auto-unlock back on. (Its absence from the registry, and
+  // so from /registry/manifest, is asserted in config-discovery.coverage.test.ts:
+  // this file's app does not mount the dynamic config routes.)
+  describe('login-security setting (removed)', () => {
+    it('GET and PUT /api/config/login-security answer 404, and nothing is written', async () => {
+      const before = await prisma.systemConfig.findUnique({ where: { configKey: 'login-security' } });
+      expect((await authGet(app, '/api/config/login-security', adminToken)).statusCode).toBe(404);
+      const put = await authPut(app, '/api/config/login-security', adminToken, { lockoutType: 'TEMPORARY', lockoutDurationMinutes: 15 }, ADMIN_PASSWORD);
+      expect(put.statusCode).toBe(404);
+      expect(await prisma.systemConfig.findUnique({ where: { configKey: 'login-security' } })).toEqual(before);
     });
   });
 

@@ -1,5 +1,6 @@
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { getLogger } from './logger.js';
+import { appDatabaseUrl, resolveQueryTimeouts, type QueryTimeouts } from './database-url.js';
 
 /**
  * Log type 4 — the database channel.
@@ -35,7 +36,24 @@ const logDefinition: Prisma.LogDefinition[] = [
     : ([{ level: 'query', emit: 'event' }] as Prisma.LogDefinition[])),
 ];
 
-export const prisma = new PrismaClient({ log: logDefinition });
+/**
+ * Server-side time limits on this client's connections (F-03, 2026-12-02):
+ * statement / lock / idle-in-transaction timeouts, passed as Postgres startup
+ * `options` on the URL this client is CONSTRUCTED with. `process.env.DATABASE_URL`
+ * is left untouched on purpose - pg_dump / pg_restore, `prisma migrate deploy`,
+ * the seed and the restore scripts read it and must not inherit the limits
+ * (lib/database-url.ts). DB_QUERY_TIMEOUTS=off turns them off for a process that
+ * imports this file but is not the API.
+ */
+const resolvedTimeouts = resolveQueryTimeouts();
+export const QUERY_TIMEOUTS: Readonly<QueryTimeouts> = Object.freeze(resolvedTimeouts.timeouts);
+const rawDatabaseUrl = process.env.DATABASE_URL;
+
+export const prisma = new PrismaClient({
+  log: logDefinition,
+  // Without DATABASE_URL Prisma reports the missing variable itself on first use.
+  ...(rawDatabaseUrl ? { datasourceUrl: appDatabaseUrl(rawDatabaseUrl, QUERY_TIMEOUTS) } : {}),
+});
 
 prisma.$on('warn' as never, (e: Prisma.LogEvent) => {
   dbLog.warn({ target: e.target }, e.message);
@@ -71,10 +89,15 @@ if (process.env.NODE_ENV !== 'production') {
  */
 export async function logDatabaseConnection(): Promise<boolean> {
   const startedAt = Date.now();
+  if (resolvedTimeouts.ignored.length > 0) {
+    dbLog.warn({ ignored: resolvedTimeouts.ignored }, 'Ignored database timeout setting(s) - not a whole number of ms >= 0; the default applies');
+  }
   try {
     const rows = await prisma.$queryRaw<
-      Array<{ db: string; usr: string; version: string }>
-    >`SELECT current_database() AS db, current_user AS usr, version() AS version`;
+      Array<{ db: string; usr: string; version: string; st?: string; lt?: string; it?: string }>
+    >`SELECT current_database() AS db, current_user AS usr, version() AS version,
+             current_setting('statement_timeout') AS st, current_setting('lock_timeout') AS lt,
+             current_setting('idle_in_transaction_session_timeout') AS it`;
     const info = rows[0];
     dbLog.info(
       {
@@ -84,6 +107,11 @@ export async function logDatabaseConnection(): Promise<boolean> {
         server: info?.version?.split(' ').slice(0, 2).join(' '),
         connectMs: Date.now() - startedAt,
         slowQueryThresholdMs: SLOW_QUERY_MS,
+        // What the SERVER applied to this connection (2026-12-02), not what was
+        // asked for: proves the limits reached Postgres. '0' = no limit.
+        statementTimeout: info?.st,
+        lockTimeout: info?.lt,
+        idleInTransactionTimeout: info?.it,
       },
       `Database connected (${info?.db})`,
     );

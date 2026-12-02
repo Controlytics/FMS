@@ -414,6 +414,94 @@ describe('executeOrQueue — network failure queues the op', () => {
   });
 });
 
+// 2026-12-02 (operator: "offline also stop all activities when the AHU is ON"):
+// the queue path is the one door every offline write goes through, so it is
+// where a filter of an AHU the saved map says is ON is refused — never queued
+// (a queued copy is applied on replay, which is exempt from the AHU gate).
+describe('executeOrQueue — a filter of an ON AHU is never queued', () => {
+  const ROWS = [
+    { id: FID, name: 'F-1', templateId: 't', filterSet: null, currentLifecycleState: 'WASH_IN', currentCycleId: null, attributes: {}, parentId: 'ahu-1', isActive: true, status: 'Active' },
+    { id: 'ahu-1', name: 'AHU-01', templateId: 'a', filterSet: null, currentLifecycleState: null, currentCycleId: null, attributes: {}, parentId: null, isActive: true, status: 'Active' },
+  ];
+  const seed = async (state: 'ON' | 'OFF' | null) => {
+    const { cacheFilters } = await import('@/lib/offline-store');
+    await cacheFilters(ROWS as any);
+    if (state) await cacheData('ahu-running-map', { map: { 'ahu-1': state }, savedAt: '2026-12-02T10:29:00.000Z' });
+  };
+  const listen = async () => {
+    const { onAhuRunning } = await import('@/lib/ahu-running-events');
+    const seen: any[] = [];
+    const off = onAhuRunning((d) => seen.push(d));
+    return { seen, off };
+  };
+
+  it('offline from the start: refused with the AHU_RUNNING error and the popup; nothing queued, no optimistic cache write', async () => {
+    const { AHU_RUNNING_MESSAGE, isAhuRunningError } = await import('@/lib/ahu-running-events');
+    await seed('ON');
+    await cacheData(`filter-state-${FID}`, { currentState: 'WASH_IN', tapeVersion: 4 });
+    h.online = false;
+    api.add({ method: 'POST', path: '/api/filters/f-1/advance', body: netDown() });
+    const { seen, off } = await listen();
+    const { result } = await mountHook();
+    let caught: any;
+    await act(async () => { caught = await result.current.executeOrQueue('advance', FID, 'F-1', { targetState: 'WASH_OUT' }, 'WASH_OUT').catch((e) => e); });
+    off();
+    expect(isAhuRunningError(caught)).toBe(true);
+    expect(caught.connectionInfo).toEqual({ ahus: [{ id: 'ahu-1', name: 'AHU-01' }] });
+    expect(seen).toEqual([{ message: AHU_RUNNING_MESSAGE, ahus: [{ id: 'ahu-1', name: 'AHU-01' }], offline: true }]);
+    expect(await getAllOperations()).toEqual([]);
+    expect((await getCachedData<any>(`filter-state-${FID}`)).currentState).toBe('WASH_IN'); // not moved on
+    expect(result.current.pendingCount).toBe(0);
+  });
+
+  it('started ONLINE and the link dropped mid-request: still not queued, but the popup and error say the server may have recorded it', async () => {
+    const { AHU_RUNNING_LINK_DROPPED_MESSAGE } = await import('@/lib/ahu-running-cache');
+    await seed('ON');
+    api.add({ method: 'POST', path: '/api/filters/f-1/start-cycle', body: netDown() });
+    const { seen, off } = await listen();
+    const { result } = await mountHook();
+    let caught: any;
+    await act(async () => { caught = await result.current.executeOrQueue('start-cycle', FID, 'F-1', { reason: 'PM' }, 'WASH_IN').catch((e) => e); });
+    off();
+    // The request WAS sent (the server, if it got it, judged it with its own AHU gate).
+    expect(api.calls('POST', '/api/filters/f-1/start-cycle')).toHaveLength(1);
+    expect(caught.message).toBe(AHU_RUNNING_LINK_DROPPED_MESSAGE);
+    expect(caught.connectionInfo).toEqual({ ahus: [{ id: 'ahu-1', name: 'AHU-01' }], mayBeRecorded: true });
+    expect(seen).toEqual([{ message: AHU_RUNNING_LINK_DROPPED_MESSAGE, ahus: [{ id: 'ahu-1', name: 'AHU-01' }], offline: true }]);
+    expect(await getAllOperations()).toEqual([]);
+  });
+
+  it('an OFF AHU queues as before', async () => {
+    await seed('OFF');
+    api.add({ method: 'POST', path: '/api/filters/f-1/bypass', body: netDown() });
+    const { result } = await mountHook();
+    let out: any;
+    await act(async () => { out = await result.current.executeOrQueue('bypass', FID, 'F-1', {}); });
+    expect(out).toEqual({ executed: false });
+    expect(await getAllOperations()).toHaveLength(1);
+  });
+
+  it('with no saved map the write is queued (documented: a device that never saved a map refuses nothing)', async () => {
+    await seed(null);
+    api.add({ method: 'POST', path: '/api/filters/f-1/terminate-cycle', body: netDown() });
+    const { result } = await mountHook();
+    let out: any;
+    await act(async () => { out = await result.current.executeOrQueue('terminate', FID, 'F-1', { reason: 'x' }); });
+    expect(out).toEqual({ executed: false });
+    expect(await getAllOperations()).toHaveLength(1);
+  });
+
+  it('online, the server itself refusing (409 AHU_RUNNING) is thrown as the server sent it — the saved map is not consulted, nothing queued', async () => {
+    await seed('OFF'); // the map is stale; the server is the judge online
+    api.add({ method: 'POST', path: '/api/filters/f-1/advance', status: 409, body: { error: 'AHU_RUNNING', message: 'AHU is ON (server)', details: { ahus: [{ id: 'ahu-1', name: 'AHU-01' }] } } });
+    const { result } = await mountHook();
+    let caught: any;
+    await act(async () => { caught = await result.current.executeOrQueue('advance', FID, 'F-1', { targetState: 'WASH_OUT' }).catch((e) => e); });
+    expect(caught).toMatchObject({ status: 409, code: 'AHU_RUNNING', message: 'AHU is ON (server)' });
+    expect(await getAllOperations()).toEqual([]);
+  });
+});
+
 describe('queue utilities', () => {
   it('manualSync: offline → no drain; online → drains', async () => {
     const { result } = await mountHook();

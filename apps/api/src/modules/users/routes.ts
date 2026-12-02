@@ -128,6 +128,9 @@ export default async function userRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
     const reason = requireUserChangeReason(bodyReason(req.body));
+    // 2026-12-02 (D03-09): own account / nothing found / a SUPER_ADMIN target are
+    // refused before the signature too — the same check bulkDelete() re-runs.
+    await userService.assertCanBulkDelete(parsed.data.userIds, req.user.sub);
 
     const { ok } = await enforceReauthAlways('BULK_DELETE_USERS', req, reply);
     if (!ok) return;
@@ -155,6 +158,7 @@ export default async function userRoutes(app: FastifyInstance) {
                   processedBy: { type: 'string', nullable: true }, notes: { type: 'string', nullable: true },
                   requestedAt: { type: 'string', format: 'date-time' }, processedAt: { type: 'string', format: 'date-time', nullable: true },
                   userFullName: { type: 'string' }, userEmail: { type: 'string' }, userDepartment: { type: 'string' },
+                  directoryManaged: { type: 'boolean', description: 'The account\'s password belongs to the company directory: approving is refused (409), reject instead (2026-12-02).' },
                 },
               },
             },
@@ -206,6 +210,9 @@ export default async function userRoutes(app: FastifyInstance) {
     if (!body.action || !['approve', 'reject'].includes(body.action)) {
       return reply.code(400).send({ error: 'VALIDATION', message: 'Invalid action. Must be "approve" or "reject".' });
     }
+    // 2026-12-02: approving a reset for a company-directory account is refused
+    // before the signature (409 PASSWORD_MANAGED_BY_DIRECTORY); reject it instead.
+    if (body.action === 'approve') await userService.assertResetRequestApprovable(id, req.user.role);
 
     const { ok } = await enforceReauth('PROCESS_RESET_REQUEST', req, reply);
     if (!ok) return;
@@ -244,6 +251,7 @@ export default async function userRoutes(app: FastifyInstance) {
                   role: { type: 'string' }, status: { type: 'string' },
                   lastLogin: { type: 'string', format: 'date-time', nullable: true },
                   createdAt: { type: 'string', format: 'date-time' }, createdBy: { type: 'string', nullable: true },
+                  directoryManaged: { type: 'boolean', description: 'The password belongs to the company directory (LDAP account, LDAP on, not SUPER_ADMIN): unlock needs no temporary password, reset is refused (2026-12-02).' },
                 },
               },
             },
@@ -278,6 +286,7 @@ export default async function userRoutes(app: FastifyInstance) {
             passwordChangedAt: { type: 'string', format: 'date-time', nullable: true },
             createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' },
             createdBy: { type: 'string', nullable: true }, updatedBy: { type: 'string', nullable: true },
+            directoryManaged: { type: 'boolean', description: 'The password belongs to the company directory (LDAP account, LDAP on, not SUPER_ADMIN): reset is refused (2026-12-02).' },
           },
         },
         ...errorResponses,
@@ -351,10 +360,13 @@ export default async function userRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     const reason = requireUserChangeReason(reasonFromRequest(req));
+    const { id } = req.params as { id: string };
+    // 2026-12-02 (D03-09): an unknown user, the caller's own account or a
+    // SUPER_ADMIN is refused before the signature — the same check delete() re-runs.
+    await userService.assertCanDelete(id, req.user.sub);
     const { ok } = await enforceReauthAlways('DELETE_USER', req, reply);
     if (!ok) return;
 
-    const { id } = req.params as { id: string };
     await userService.delete(id, req.user.sub, buildContext(req), reason);
     return { success: true };
   });
@@ -398,19 +410,23 @@ export default async function userRoutes(app: FastifyInstance) {
     preHandler: [app.requirePermission('USER_UNLOCK')],
     schema: {
       tags: ['Users'], summary: 'Unlock user',
-      description: 'Unlock a locked user account with a temporary password. User must change password on next login.',
+      description: 'Unlock a locked user account with a temporary password. User must change password on next login. A company-directory (LDAP) account is unlocked WITHOUT one — its password belongs to the directory — and `newPassword` is then ignored (2026-12-02).',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
-      body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: 8 }, ...REASON_PROP } },
-      response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' } } }, ...errorResponses },
+      body: { type: 'object', properties: { newPassword: { type: 'string', minLength: 8, description: 'Temporary password. Required unless the account is a company-directory account.' }, ...REASON_PROP } },
+      response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' }, directoryManaged: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
     const reason = requireUserChangeReason(bodyReason(req.body));
+    const { id } = req.params as { id: string };
+    const { newPassword } = (req.body ?? {}) as { newPassword?: string };
+    // D03-09: a missing / weak temporary password is refused before the signature.
+    await userService.assertCanUnlock(id, newPassword, req.user.role);
     const { ok } = await enforceReauth('UNLOCK_USER', req, reply);
     if (!ok) return;
-    const { id } = req.params as { id: string };
-    const { newPassword } = req.body as { newPassword: string };
-    await userService.unlock(id, newPassword, buildContext(req), reason);
-    return { success: true, message: 'Account unlocked with temporary password. User must change password on next login.' };
+    const { directoryManaged } = await userService.unlock(id, newPassword, buildContext(req), reason);
+    return directoryManaged
+      ? { success: true, directoryManaged, message: 'Account unlocked. The user signs in with their company directory password.' }
+      : { success: true, directoryManaged, message: 'Account unlocked with temporary password. User must change password on next login.' };
   });
 
   // POST /api/users/:id/reset-password
@@ -430,6 +446,9 @@ export default async function userRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
     const reason = requireUserChangeReason(bodyReason(req.body));
+    // 2026-12-02: a company-directory account's password is refused here, before
+    // the signature (409 PASSWORD_MANAGED_BY_DIRECTORY).
+    await userService.assertPasswordSettable(id, req.user.role);
     const { ok } = await enforceReauth('RESET_PASSWORD', req, reply);
     if (!ok) return;
     await userService.resetPassword(id, parsed.data.newPassword, buildContext(req), reason);

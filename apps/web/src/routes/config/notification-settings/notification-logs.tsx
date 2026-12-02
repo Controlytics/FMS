@@ -11,6 +11,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Pagination } from '@/components/ui/pagination';
 import { useDatetimeFormat } from '../../../hooks/use-datetime-format';
 import { usePaginationConfig } from '../../../hooks/use-pagination-config';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 interface LogEntry {
   id: string;
@@ -60,7 +61,9 @@ export function NotificationLogsPage() {
   if (status) queryParams.set('status', status);
   if (search) queryParams.set('search', search);
 
-  const { data, mutate } = useSWR(`/api/notification-settings/logs?${queryParams}`);
+  const { data, error: logsError, mutate } = useSWR(`/api/notification-settings/logs?${queryParams}`);
+  // A failed read is an error with Retry, never "No notification logs found" (2026-12-02, F-07).
+  const logsFailed = loadFailure(logsError, data);
   const { data: stats } = useSWR('/api/notification-settings/logs/stats');
 
   const logs: LogEntry[] = data?.data ?? [];
@@ -178,7 +181,11 @@ export function NotificationLogsPage() {
               </tr>
             </thead>
             <tbody>
-              {logs.length === 0 && (
+              {logsFailed ? (
+                <tr><td colSpan={7}><LoadError compact error={logsFailed} onRetry={() => mutate()} what="the notification logs" /></td></tr>
+              ) : !data ? (
+                <tr><td colSpan={7} className="text-center py-12 text-slate-400">Loading notification logs...</td></tr>
+              ) : logs.length === 0 && (
                 <tr><td colSpan={7} className="text-center py-12 text-slate-400">No notification logs found</td></tr>
               )}
               {logs.map((log) => (

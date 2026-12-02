@@ -5,6 +5,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { REPORT_TYPES } from '@/lib/report-types';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 type Matrix = Record<string, Record<string, string>>; // role -> reportKey -> label
 
@@ -23,8 +24,12 @@ const LABEL_CLS: Record<string, string> = {
 export function ReportSignatoriesPage() {
   const { toast } = useToast();
   const reauth = useReauth();
-  const { data: matrixData, mutate } = useSWR<Matrix>('/api/config/report-signatories');
-  const { data: rolesData } = useSWR<Role[]>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
+  const { data: matrixData, error: matrixError, mutate } = useSWR<Matrix>('/api/config/report-signatories');
+  const { data: rolesData, error: rolesError, mutate: mutateRoles } = useSWR<Role[]>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data: matrixData, error: matrixError, mutate }, { data: rolesData, error: rolesError, mutate: mutateRoles }]);
 
   const [draft, setDraft] = useState<Matrix>({});
   const [saving, setSaving] = useState(false);
@@ -87,6 +92,8 @@ export function ReportSignatoriesPage() {
     }
   };
 
+  if (gate.failed) return <LoadError error={gate.failed} onRetry={gate.retry} what="the report signatories" />;
+
   return (
     <div className="space-y-5">
       <div className="flex items-start justify-between gap-4">
@@ -95,7 +102,7 @@ export function ReportSignatoriesPage() {
           bottom of the report. The User ID is always whoever generated it; this only changes the label.
           Unset cells default to <span className="font-semibold text-sky-700">Printed By</span>. SUPER_ADMIN always uses Printed By.
         </p>
-        <button onClick={save} disabled={saving || !dirty}
+        <button onClick={save} disabled={saving || !dirty || !gate.ready}
           className="shrink-0 px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
           {saving ? 'Saving…' : 'Save Changes'}
         </button>

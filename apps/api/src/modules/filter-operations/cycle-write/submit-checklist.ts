@@ -45,7 +45,7 @@ import type { FilterOperationsService } from '../filter-operations.service.js';
 import { assertAhuInterlockSatisfied } from '../ahu-completion-gate.js';
 import { isSuperAdminOwnWork, superAdminExemptionFields, type SuperAdminExemptGate } from '../../../lib/super-admin-own-work.js';
 import { getInterlockConfig, isInterlockStage, assertStageApprovedToLeave } from '../stage-interlock.js';
-import { assertAhusNotRunning } from '../../ahu-state/ahu-running-gate.js';
+import { assertAhusNotRunning, assertAhuNotRunningTx } from '../../ahu-state/ahu-running-gate.js';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -416,6 +416,14 @@ export async function executeChecklistTx(tx: TxClient, plan: ChecklistPlan): Pro
   // CYCLE_CHANGED on mismatch. The ALREADY_SUBMITTED guard below still runs
   // on top (it catches a duplicate same-stage submission, a different case).
   await lockAndVerifyFilterState(tx, filterId, stageKey, cycleId);
+
+  // AHU ON/OFF, repeated in the transaction (2026-12-02): the pre-check ran
+  // before the signature; an ON approval that landed since is caught here, under
+  // a share lock on the AHU row (lock order: the filter row above, then the AHU,
+  // then the audit chain). Online only: an offline replay is exempt from the
+  // gate, and what it skipped was recorded by the pre-check (the replay's event
+  // attributes and checksum are fixed before this transaction).
+  if (ctx.isOfflineReplay !== true) await assertAhuNotRunningTx(tx, filterId);
 
   // Check for duplicate submission (same stage, same cycle).
   //

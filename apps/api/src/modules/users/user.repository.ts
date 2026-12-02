@@ -1,7 +1,12 @@
 import { prisma } from '../../lib/prisma.js';
-import { invalidateUserAuthCache } from '../../plugins/auth.js';
+import { ConflictError } from '../../lib/errors.js';
+import { invalidateUserAuthCache, invalidateSessionAuthCache } from '../../plugins/auth.js';
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/** What a user delete records about each user (its audit beforeValue), read inside the delete's transaction. */
+const DELETABLE_USER_SELECT = { id: true, username: true, fullName: true, email: true, role: true, status: true } as const;
+export type DeletableUser = { id: string; username: string; fullName: string; email: string | null; role: string; status: string };
 
 /**
  * Remove every row that holds an ON DELETE RESTRICT foreign key to the users
@@ -31,6 +36,8 @@ export const userRepository = {
         select: {
           id: true, username: true, fullName: true, email: true, department: true,
           role: true, status: true, lastLogin: true, createdAt: true, createdBy: true,
+          // 2026-12-02: list() derives `directoryManaged` from it.
+          authSource: true,
         },
         orderBy: { createdAt: 'desc' },
         ...(limit ? { skip: (page - 1) * limit, take: limit } : {}),
@@ -48,6 +55,8 @@ export const userRepository = {
         role: true, status: true, failedLoginAttempts: true, forcePasswordChange: true,
         isTemporaryPassword: true, lastLogin: true, passwordChangedAt: true,
         createdAt: true, updatedAt: true, createdBy: true, updatedBy: true,
+        // 2026-12-02: getById derives `directoryManaged` from it.
+        authSource: true,
       },
     });
   },
@@ -101,28 +110,57 @@ export const userRepository = {
     });
   },
 
-  async update(id: string, data: Record<string, unknown>) {
-    const updated = await prisma.user.update({ where: { id }, data: data as any });
+  /**
+   * Change a user row and write its audit row in ONE transaction (2026-12-02,
+   * same class as F-17 / deleteAudited). Edit, Enable and Disable used to commit
+   * the change first and write the audit row afterwards, on its own: an audit
+   * write that then failed left a committed account change with no §11 record.
+   * `audit` writes through `tx` after the update (its afterValue needs the
+   * updated row); if it throws, the change rolls back. The auth-cache eviction
+   * runs after the commit, as before. (Replaces the unaudited `update`.)
+   */
+  async updateAudited(id: string, data: Record<string, unknown>, audit: (tx: Tx, updated: { username: string; fullName: string; email: string | null; role: string; status: string; id: string }) => Promise<unknown>) {
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.user.update({ where: { id }, data: data as any });
+      await audit(tx, row);
+      return row;
+    });
     invalidateUserAuthCache(id);
     return updated;
   },
 
-  async delete(id: string) {
-    const result = await prisma.$transaction(async (tx) => {
-      await clearUserDeleteBlockers(tx, [id]);
-      return tx.user.delete({ where: { id } });
+  /**
+   * Delete users and write their audit rows in ONE transaction (F-17, 2026-12-02).
+   *
+   * Before this the audit rows were committed one by one, BEFORE and outside the
+   * delete's transaction: a delete that then failed left the trail recording
+   * deletions that never happened (§11 integrity). Now:
+   *  - the rows are read inside the transaction and handed to `audit`, which
+   *    writes the audit rows through `tx` (their beforeValue needs the rows, so it
+   *    runs before they go) and may throw to refuse;
+   *  - the delete must remove exactly those rows — a count that differs (another
+   *    request deleted one meanwhile) throws 409 USER_DELETE_CONFLICT;
+   *  - any failure rolls the whole transaction back, audit rows included.
+   * Returns the deleted rows. Their user AND session auth-cache entries are
+   * evicted after commit (the sessions go with the user by cascade; until now a
+   * deleted user's session stayed in the 30 s session cache).
+   */
+  async deleteAudited(ids: string[], audit: (tx: Tx, users: DeletableUser[]) => Promise<void>): Promise<DeletableUser[]> {
+    const { users, sessionIds } = await prisma.$transaction(async (tx) => {
+      const users = await tx.user.findMany({ where: { id: { in: ids } }, select: DELETABLE_USER_SELECT });
+      await audit(tx, users);
+      const gone = users.map((u) => u.id);
+      const sessions = await tx.session.findMany({ where: { userId: { in: gone }, isActive: true }, select: { id: true } });
+      await clearUserDeleteBlockers(tx, gone);
+      const { count } = await tx.user.deleteMany({ where: { id: { in: gone } } });
+      if (count !== gone.length) {
+        throw new ConflictError('A user was changed or deleted by another request while this delete ran. Nothing was deleted; reload and try again.', 'USER_DELETE_CONFLICT');
+      }
+      return { users, sessionIds: sessions.map((s) => s.id) };
     });
-    invalidateUserAuthCache(id);
-    return result;
-  },
-
-  async deleteMany(ids: string[]) {
-    const result = await prisma.$transaction(async (tx) => {
-      await clearUserDeleteBlockers(tx, ids);
-      return tx.user.deleteMany({ where: { id: { in: ids } } });
-    });
-    for (const id of ids) invalidateUserAuthCache(id);
-    return result;
+    for (const u of users) invalidateUserAuthCache(u.id);
+    for (const id of sessionIds) invalidateSessionAuthCache(id);
+    return users;
   },
 
   async findManyByIds(ids: string[]) {
@@ -152,10 +190,17 @@ export const userRepository = {
   },
 
   async terminateSessions(userId: string, reason: string) {
-    return prisma.session.updateMany({
+    // 2026-12-02: evict the ended sessions from the 30 s session auth cache, as
+    // authRepository.terminateActiveSessions does. Without it a session ended by a
+    // disable / unlock / password reset / role change kept passing auth from the
+    // cache for up to 30 s (and its cache entry was never removed).
+    const sessions = await prisma.session.findMany({ where: { userId, isActive: true }, select: { id: true } });
+    const result = await prisma.session.updateMany({
       where: { userId, isActive: true },
       data: { isActive: false, terminationReason: reason },
     });
+    for (const s of sessions) invalidateSessionAuthCache(s.id);
+    return result;
   },
 
   async getPasswordExpiresAt(): Promise<Date | null> {
@@ -166,9 +211,33 @@ export const userRepository = {
     return new Date(Date.now() + days * 24 * 60 * 60 * 1000);
   },
 
-  async unlockUser(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string) {
-    const result = await prisma.$transaction([
-      prisma.user.update({
+  /**
+   * Unlock a company-directory account (2026-12-02): the lock is cleared and
+   * nothing else — its password belongs to the directory, so no local temporary
+   * password is issued and no change is forced (cf. unlockUser). Audited in the
+   * same transaction (see updateAudited).
+   */
+  async clearLock(id: string, updatedBy: string, audit: (tx: Tx) => Promise<unknown>) {
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.user.update({
+        where: { id },
+        data: { status: 'ENABLED', failedLoginAttempts: 0, lockedAt: null, lockoutUntil: null, updatedBy },
+      });
+      await audit(tx);
+      return row;
+    });
+    invalidateUserAuthCache(id);
+    return updated;
+  },
+
+  /**
+   * Unlock with a temporary password — the row, its password-history entry and
+   * the audit row (`audit`, written through `tx`) commit together or not at all
+   * (2026-12-02: the audit row used to be written after the commit, on its own).
+   */
+  async unlockUser(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string, audit: (tx: Tx) => Promise<unknown>) {
+    const result = await prisma.$transaction(async (tx) => {
+      const row = await tx.user.update({
         where: { id },
         data: {
           status: 'ENABLED',
@@ -182,16 +251,19 @@ export const userRepository = {
           passwordExpiresAt,
           updatedBy,
         },
-      }),
-      prisma.passwordHistory.create({ data: { userId: id, passwordHash: newHash } }),
-    ]);
+      });
+      await tx.passwordHistory.create({ data: { userId: id, passwordHash: newHash } });
+      await audit(tx);
+      return row;
+    });
     invalidateUserAuthCache(id);
     return result;
   },
 
-  async resetPassword(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string) {
-    const result = await prisma.$transaction([
-      prisma.user.update({
+  /** Administrator password reset — row, history entry and audit row in ONE transaction (as unlockUser). */
+  async resetPassword(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string, audit: (tx: Tx) => Promise<unknown>) {
+    const result = await prisma.$transaction(async (tx) => {
+      const row = await tx.user.update({
         where: { id },
         data: {
           passwordHash: newHash,
@@ -205,9 +277,11 @@ export const userRepository = {
           passwordExpiresAt,
           updatedBy,
         },
-      }),
-      prisma.passwordHistory.create({ data: { userId: id, passwordHash: newHash } }),
-    ]);
+      });
+      await tx.passwordHistory.create({ data: { userId: id, passwordHash: newHash } });
+      await audit(tx);
+      return row;
+    });
     invalidateUserAuthCache(id);
     return result;
   },
@@ -225,9 +299,10 @@ export const userRepository = {
     return prisma.passwordResetRequest.findUnique({ where: { id } });
   },
 
-  async approveResetRequest(requestId: string, userId: string, newHash: string, passwordExpiresAt: Date | null, processedBy: string, notes?: string) {
-    const result = await prisma.$transaction([
-      prisma.user.update({
+  /** Approve a reset request — row, history, request and audit row in ONE transaction (2026-12-02, as unlockUser). */
+  async approveResetRequest(requestId: string, userId: string, newHash: string, passwordExpiresAt: Date | null, processedBy: string, notes: string | undefined, audit: (tx: Tx) => Promise<unknown>) {
+    const result = await prisma.$transaction(async (tx) => {
+      const row = await tx.user.update({
         where: { id: userId },
         data: {
           passwordHash: newHash,
@@ -241,21 +316,28 @@ export const userRepository = {
           passwordExpiresAt,
           updatedBy: processedBy,
         },
-      }),
-      prisma.passwordHistory.create({ data: { userId, passwordHash: newHash } }),
-      prisma.passwordResetRequest.update({
+      });
+      await tx.passwordHistory.create({ data: { userId, passwordHash: newHash } });
+      await tx.passwordResetRequest.update({
         where: { id: requestId },
         data: { status: 'APPROVED', processedAt: new Date(), processedBy, notes },
-      }),
-    ]);
+      });
+      await audit(tx);
+      return row;
+    });
     invalidateUserAuthCache(userId);
     return result;
   },
 
-  async rejectResetRequest(requestId: string, processedBy: string, notes?: string) {
-    return prisma.passwordResetRequest.update({
-      where: { id: requestId },
-      data: { status: 'REJECTED', processedAt: new Date(), processedBy, notes },
+  /** Reject a reset request — the decision and its audit row in ONE transaction (2026-12-02). */
+  async rejectResetRequest(requestId: string, processedBy: string, notes: string | undefined, audit: (tx: Tx) => Promise<unknown>) {
+    return prisma.$transaction(async (tx) => {
+      const row = await tx.passwordResetRequest.update({
+        where: { id: requestId },
+        data: { status: 'REJECTED', processedAt: new Date(), processedBy, notes },
+      });
+      await audit(tx);
+      return row;
     });
   },
 
@@ -269,7 +351,8 @@ export const userRepository = {
   async findUsersByIds(ids: string[]) {
     return prisma.user.findMany({
       where: { id: { in: ids } },
-      select: { id: true, username: true, fullName: true, email: true, department: true },
+      // role + authSource (2026-12-02): listResetRequests derives `directoryManaged`.
+      select: { id: true, username: true, fullName: true, email: true, department: true, role: true, authSource: true },
     });
   },
 };

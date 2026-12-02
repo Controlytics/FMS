@@ -11,6 +11,7 @@ import { Select } from '@/components/ui/select';
 import { useAuth } from '@/hooks/use-auth';
 import { downloadReview, canDownloadReview, type ReviewSummary } from '@/lib/report-review';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 const STATUS_CHIP: Record<string, string> = {
   PENDING_REVIEW: 'bg-sky-50 text-sky-700 border-sky-200',
@@ -32,8 +33,8 @@ export function ReportReviewsPage() {
   const { formatDateTime } = useDatetimeFormat();
   const [tab, setTab] = useState<'queue' | 'all'>('queue');
 
-  const { data: queueData, mutate: mutateQueue } = useSWR<{ data: ReviewSummary[] }>('/api/report-reviews/queue', { refreshInterval: 30000 });
-  const { data: allData, mutate: mutateAll } = useSWR<{ data: ReviewSummary[] }>('/api/report-reviews');
+  const { data: queueData, error: queueError, mutate: mutateQueue } = useSWR<{ data: ReviewSummary[] }>('/api/report-reviews/queue', { refreshInterval: 30000 });
+  const { data: allData, error: allError, mutate: mutateAll } = useSWR<{ data: ReviewSummary[] }>('/api/report-reviews');
   const { data: rolesData } = useSWR<Role[]>('/api/roles/active');
   const roles = useMemo(() => (rolesData ?? []).filter((r) => r.name !== 'SUPER_ADMIN'), [rolesData]);
 
@@ -149,6 +150,9 @@ export function ReportReviewsPage() {
   };
 
   const list = tab === 'queue' ? queue : all;
+  // The open tab's read (2026-12-02, F-07): failed = error + Retry; not yet in = loading.
+  const listData = tab === 'queue' ? queueData : allData;
+  const listFailed = loadFailure(tab === 'queue' ? queueError : allError, listData);
 
   return (
     <div className="p-6 max-w-5xl mx-auto">
@@ -166,7 +170,14 @@ export function ReportReviewsPage() {
       </div>
 
       <div className="border border-slate-200 rounded-xl bg-white overflow-hidden divide-y divide-slate-100">
-        {list.length === 0 ? (
+        {/* A failed read is an error with Retry, and a loading one says so: both
+            read "Nothing awaiting your action." before (2026-12-02, F-07; B R10/R15). */}
+        {listFailed ? (
+          <LoadError error={listFailed} onRetry={() => (tab === 'queue' ? mutateQueue() : mutateAll())}
+            what={tab === 'queue' ? 'the reports awaiting you' : 'the reports'} />
+        ) : !listData ? (
+          <div className="text-sm text-slate-400 py-12 text-center">Loading reports...</div>
+        ) : list.length === 0 ? (
           <div className="text-sm text-slate-400 py-12 text-center">{tab === 'queue' ? 'Nothing awaiting your action.' : 'No reports yet.'}</div>
         ) : (
           list.map((r) => <Row key={r.id} r={r} inQueue={tab === 'queue'} />)

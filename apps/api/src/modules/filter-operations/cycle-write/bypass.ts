@@ -37,7 +37,7 @@ import { decideStageEntry } from './stage-entry.js';
 import { superAdminExemptionFields, type SuperAdminExemptGate } from '../../../lib/super-admin-own-work.js';
 import { prepareChecklist, executeChecklistTx } from './submit-checklist.js';
 import type { FilterOperationsService } from '../filter-operations.service.js';
-import { assertAhusNotRunning } from '../../ahu-state/ahu-running-gate.js';
+import { assertAhusNotRunning, assertAhuNotRunningTx } from '../../ahu-state/ahu-running-gate.js';
 
 /** @param data - Validated by Fastify JSON schema before reaching this method */
 export async function bypassImpl(
@@ -175,6 +175,14 @@ export async function bypassImpl(
     // bypass write would otherwise silently record BYPASS_DEVIATION against
     // the pre-lock cycle.
     await lockAndVerifyFilterState(tx, filterId, fromState, filterCurrentCycleId);
+
+    // AHU ON/OFF, repeated in the transaction (2026-12-02): the pre-check ran
+    // before the signature; an ON approval that landed since is caught here, under
+    // a share lock on the AHU row (lock order: the filter row above, then the AHU,
+    // then the audit chain). Online only: an offline replay is exempt from the
+    // gate, and what it skipped was recorded by the pre-check (the replay's event
+    // attributes and checksum are fixed before this transaction).
+    if (ctx.isOfflineReplay !== true) await assertAhuNotRunningTx(tx, filterId);
 
     await tx.filterEvent.create({
       data: {

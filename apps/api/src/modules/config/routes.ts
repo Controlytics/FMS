@@ -1,5 +1,5 @@
 import { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
-import { passwordPolicySchema, loginSecuritySchema, sessionConfigSchema, datetimeConfigSchema, paginationConfigSchema, exportLimitConfigSchema, backupFormatConfigSchema } from '@digilog/shared';
+import { passwordPolicySchema, sessionConfigSchema, datetimeConfigSchema, paginationConfigSchema, exportLimitConfigSchema, backupFormatConfigSchema } from '@digilog/shared';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { buildContext } from '../../lib/build-context.js';
@@ -32,9 +32,11 @@ import { blockChangeApprovalRoutes } from './static-routes/block-change-approval
 import { requestApprovalConfigRoutes } from './static-routes/request-approval.routes.js';
 
 // Map config keys to reauth action names (consumed by the generic configEndpoint factory).
+// ('login-security' / UPDATE_LOGIN_SECURITY removed 2026-12-02 with the setting:
+// a lock lasts until an administrator unlocks the account. GET/PUT
+// /api/config/login-security no longer exist and answer 404.)
 const CONFIG_KEY_TO_ACTION: Record<string, string> = {
   'password-policy': 'UPDATE_PASSWORD_POLICY',
-  'login-security': 'UPDATE_LOGIN_SECURITY',
   'session': 'UPDATE_SESSION_CONFIG',
   'datetime': 'UPDATE_DATETIME_CONFIG',
 };
@@ -63,7 +65,7 @@ export default async function configRoutes(app: FastifyInstance) {
   await requestApprovalConfigRoutes(app); // AHU ON/OFF + FCR role configs (2026-12-01)
 
   // Generic CRUD factory for configs whose only work is get/update a typed blob.
-  // Used for: password-policy, login-security, session, datetime, pagination.
+  // Used for: password-policy, session, datetime, pagination, export-limit, backup-format.
   //
   // `superAdminOnly` restricts BOTH the admin GET and the PUT to SUPER_ADMIN.
   // It does NOT touch the matching `/<key>/current` public read below — those
@@ -134,7 +136,7 @@ export default async function configRoutes(app: FastifyInstance) {
       }
 
       // Hardcoded re-auth: always required for sensitive config changes
-      // (password-policy, login-security, session, datetime), whatever the
+      // (password-policy, session, datetime), whatever the
       // admin-managed action-reauth policy says. Skip when the dynamic
       // enforceReauth above already verified the password — it wrote the
       // REAUTH_SUCCESS row, and re-checking would demand the password twice.
@@ -166,7 +168,6 @@ export default async function configRoutes(app: FastifyInstance) {
   };
 
   configEndpoint('password-policy', passwordPolicySchema, true);
-  configEndpoint('login-security', loginSecuritySchema, true);
   configEndpoint('session', sessionConfigSchema, true);
   // 2026-09-03 (operator request): Date/Time moved to SUPER_ADMIN. It sets the
   // date/time format every §11 record is READ in, so it is not an ADMIN-level

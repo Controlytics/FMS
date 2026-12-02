@@ -10,6 +10,12 @@
  * Volume: this file owns one filter and inserts PAGE cycles for it (createMany,
  * in chunks), lists them through the real route, and deletes them in afterAll
  * (FoFixture.cleanup deletes every cycle of its filters).
+ *
+ * 2026-12-02 (F-05, operator decision): one answer of GET /api/filters/cycles is
+ * now capped at 5,000 rows (page-row-cap.ts), so a 32,800-cycle page is refused
+ * there before anything is read. The bind-limit fix still matters: the cleaning
+ * record is NOT capped and lists a status-filtered page through the same
+ * getCycles - that is the route this guard now drives.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -69,9 +75,16 @@ afterAll(async () => {
 }, 300_000);
 
 describe('GET /api/filters/cycles with a page larger than one statement can bind', () => {
-  it(`lists all ${PAGE} cycles of the page, each with its performer resolved`, async () => {
+  it('is refused with 400 PAGE_TOO_LARGE (one answer may carry at most 5,000 rows)', async () => {
     internalErrors.length = 0;
     const res = await app.inject({ method: 'GET', url: `/api/filters/cycles?filterId=${FILTER}&limit=1000000`, headers: saH });
+    expect([res.statusCode, res.json().error]).toEqual([400, 'PAGE_TOO_LARGE']);
+    expect(internalErrors).toEqual([]);
+  });
+
+  it(`the cleaning record (uncapped, same getCycles) lists all ${PAGE} cycles of the page, each with its performer resolved`, async () => {
+    internalErrors.length = 0;
+    const res = await app.inject({ method: 'GET', url: `/api/filters/cleaning-record?filterId=${FILTER}&status=COMPLETED&limit=1000000`, headers: saH });
     expect([res.statusCode, res.statusCode === 200 ? undefined : res.json().error]).toEqual([200, undefined]);
     const body = res.json();
     expect(body.total).toBe(PAGE);

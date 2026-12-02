@@ -19,6 +19,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { ALL_ROWS } from '@/lib/page-size';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 interface Notification {
   id: string;
@@ -196,7 +197,10 @@ export function NotificationsPage() {
   if (readFilter) params.set('isRead', readFilter);
   if (searchQuery) params.set('search', searchQuery);
 
-  const { data, mutate } = useSWR(`/api/notifications?${params}`);
+  const { data, error, isLoading, mutate } = useSWR(`/api/notifications?${params}`);
+  // A failed read is an error with Retry, never "All caught up!" / "No
+  // notifications found" (2026-12-02, F-07); while loading, neither is said.
+  const failed = loadFailure(error, data);
 
   // Clear selection on page/filter change. Every filter belongs here: a
   // selection made before a search would otherwise survive into a list the
@@ -412,7 +416,11 @@ export function NotificationsPage() {
         title="Notifications"
         icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />}
         subtitle={
-          data?.unreadCount > 0 ? (
+          failed ? (
+            <span className="text-red-700">Notifications could not be loaded</span>
+          ) : !data ? (
+            'Loading notifications…'
+          ) : data.unreadCount > 0 ? (
             <span className="text-amber-600 font-medium">{data.unreadCount} unread notification{data.unreadCount > 1 ? 's' : ''}</span>
           ) : (
             'All caught up!'
@@ -773,8 +781,20 @@ export function NotificationsPage() {
           />
         )}
 
-        {/* Empty State */}
-        {(!data?.data || data.data.length === 0) && (
+        {failed && (
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs">
+            <LoadError error={failed} onRetry={() => mutate()} what="notifications" />
+          </div>
+        )}
+        {!failed && !data && isLoading && (
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-16 text-center">
+            <div className="w-8 h-8 border-2 border-brand-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+            <p className="text-sm text-slate-400">Loading notifications...</p>
+          </div>
+        )}
+
+        {/* Empty State — only for a list that LOADED empty */}
+        {data && (!data.data || data.data.length === 0) && (
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-16 text-center">
             <div className="flex flex-col items-center gap-4">
               <div className="p-4 rounded-2xl bg-slate-100">

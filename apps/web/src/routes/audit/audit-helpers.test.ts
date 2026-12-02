@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { getAuditSummary, formatActionLabel, friendlyTargetType, diffAuditValues, maskAuditValue, prettyFieldName, isRedacted, redactionDetail, redactionNote, getAuditStatus, auditDateFormatter } from './audit-helpers';
 import { formatDateValue, formatTimeValue } from '@/hooks/use-datetime-format';
+import { formatDateColumn } from '@/lib/date-column';
 import { getDefaultTemplates } from '@digilog/shared';
 
 const T = getDefaultTemplates();
@@ -443,5 +444,21 @@ describe('audit-helpers - dates inside audit values follow the configured format
     expect(real('2026-10-08T00:00:00.000Z')).toBe('08/10/2026');
     expect(real('2026-10-08')).toBe('08/10/2026');
     expect(real('2026-10-21T09:14:03.120Z')).toMatch(/^21\/10\/2026 0?2:44/);
+  });
+});
+
+// 2026-12-02 (A14): the bare-day and UTC-midnight branches format a CALENDAR DAY
+// (lib/date-column), so west of UTC a DATE value is not shown a day early.
+describe('audit-helpers - a DATE value west of UTC keeps its day', () => {
+  it('with the page formatters in New York: bare day and UTC midnight stay on their day; an instant moves to New York time', () => {
+    const ny = auditDateFormatter(
+      (v) => formatDateColumn(v, 'MM/DD/YYYY'),
+      (v) => `${formatDateValue(new Date(v), 'MM/DD/YYYY', 'America/New_York')} ${formatTimeValue(new Date(v), '24-hour', 'America/New_York')}`,
+    );
+    expect(ny('2026-10-08')).toBe('10/08/2026');
+    expect(ny('2026-10-08T00:00:00.000Z')).toBe('10/08/2026');
+    expect(ny('2026-10-08T00:00:00Z')).toBe('10/08/2026');
+    // a real instant is still a timestamp in the configured zone
+    expect(ny('2026-10-08T03:00:00.000Z')).toBe('10/07/2026 23:00');
   });
 });

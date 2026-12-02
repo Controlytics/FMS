@@ -18,6 +18,30 @@ import { checkPmEnabled, resolvePmReasonKeys, readPmSettings, PM_ENTRY_IN_FORCE,
 import { getDeviationContextForEntries } from './pm-deviations.js';
 import type { DueFilterRow, DueFilterStatus, DueOverallStatus, DueTaskRow } from './pm-types.js';
 
+/**
+ * The LATEST cycle (by started_at) of each filter, any status: one row per
+ * filter that has a cycle, none for a filter never cleaned.
+ *
+ * 2026-12-02 (F-19): one index probe per filter on cleaning_cycles
+ * (filter_id, started_at DESC) (migration 20261202090000), not
+ * `DISTINCT ON (filter_id) … ORDER BY filter_id, started_at DESC`, which read and
+ * sorted every cycle of every filter (569k rows, an on-disk sort, 948 ms at one
+ * year) to keep 3,038. Same row per filter. Exported for the equivalence test.
+ */
+export async function readLatestCycles(filterIds: string[]): Promise<Array<{ filter_id: string; completed_at: Date | null }>> {
+  if (filterIds.length === 0) return [];
+  return prisma.$queryRaw<Array<{ filter_id: string; completed_at: Date | null }>>`
+    SELECT f.id::text AS filter_id, c.completed_at
+    FROM unnest(${filterIds}::uuid[]) AS f(id)
+    CROSS JOIN LATERAL (
+      SELECT cc.completed_at
+      FROM cleaning_cycles cc
+      WHERE cc.filter_id = f.id
+      ORDER BY cc.started_at DESC
+      LIMIT 1
+    ) c`;
+}
+
 export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; to?: string }) {
   await checkPmEnabled();
 
@@ -198,13 +222,7 @@ export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; 
   }
   // `lastCycleCompletedAt` falls back to the filter's LATEST cycle whatever its
   // date, which the bounded fetch above may not hold — one row per filter.
-  const latestCycles = filterIds.length
-    ? await prisma.$queryRaw<Array<{ filter_id: string; completed_at: Date | null }>>`
-        SELECT DISTINCT ON (filter_id) filter_id, completed_at
-        FROM cleaning_cycles
-        WHERE filter_id = ANY(${filterIds}::uuid[])
-        ORDER BY filter_id, started_at DESC`
-    : [];
+  const latestCycles = await readLatestCycles(filterIds);
   const latestCompletedByFilter = new Map(latestCycles.map(r => [r.filter_id, r.completed_at]));
 
   // Which filters each visit covers, and which are PM-cleaned for it: THE done

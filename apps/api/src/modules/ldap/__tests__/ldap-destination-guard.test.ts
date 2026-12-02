@@ -107,8 +107,9 @@ describe('test-connection: the private LAN stays usable', () => {
     expect(ldap.instances.map((c) => c.opts)).toEqual([
       // ldap:// gets NO tlsOptions on the Client (they would make ldapts open with TLS);
       // it is upgraded with StartTLS before the bind instead — see ldap-transport-mode.test.ts.
-      { url: 'ldap://10.20.30.40:389', connectTimeout: 2000 },
-      { url: 'ldaps://192.168.10.20:636', connectTimeout: 2000, tlsOptions: { rejectUnauthorized: true, servername: 'dc01.cvl.lan' } },
+      // `timeout` (F-18, 2026-12-02): every LDAP request is bounded by the configured connection timeout.
+      { url: 'ldap://10.20.30.40:389', connectTimeout: 2000, timeout: 2000 },
+      { url: 'ldaps://192.168.10.20:636', connectTimeout: 2000, timeout: 2000, tlsOptions: { rejectUnauthorized: true, servername: 'dc01.cvl.lan' } },
     ]);
   });
 

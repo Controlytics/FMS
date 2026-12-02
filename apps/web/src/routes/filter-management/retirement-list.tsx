@@ -19,6 +19,7 @@ import { downloadName } from '@/lib/download-name';
 import { ExportMenu } from '@/components/ExportMenu';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 import { Input } from '@/components/ui/input';
 import { usePageSize } from '@/hooks/use-pagination-config';
 
@@ -64,7 +65,10 @@ export function RetirementListPage() {
   const reauth = useReauth();
   const exportLimit = useExportLimit();
   const can = useCan();
-  const { data, isLoading } = useSWR('/api/filters/retirements', { refreshInterval: 30000 });
+  const { data, error, isLoading, mutate: reload } = useSWR('/api/filters/retirements', { refreshInterval: 30000 });
+  // A failed read is an error with Retry, never "0 Total Retired" / "No retired
+  // filters yet" (2026-12-02, F-07).
+  const failed = loadFailure(error, data);
 
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -205,16 +209,16 @@ export function RetirementListPage() {
 
       {/* ─── Stat Cards ─── */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard label="Total Retired" value={stats.total} icon={
+        <StatCard label="Total Retired" value={failed ? '—' : stats.total} icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
         } />
-        <StatCard label="This Month" value={stats.month} iconBg="bg-amber-50" iconColor="text-amber-600" icon={
+        <StatCard label="This Month" value={failed ? '—' : stats.month} iconBg="bg-amber-50" iconColor="text-amber-600" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
         } />
-        <StatCard label="This Week" value={stats.week} iconBg="bg-brand-50" iconColor="text-brand-700" icon={
+        <StatCard label="This Week" value={failed ? '—' : stats.week} iconBg="bg-brand-50" iconColor="text-brand-700" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         } />
-        <StatCard label="Today" value={stats.today} iconBg="bg-rose-50" iconColor="text-rose-600" icon={
+        <StatCard label="Today" value={failed ? '—' : stats.today} iconBg="bg-rose-50" iconColor="text-rose-600" icon={
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
         } />
       </div>
@@ -246,7 +250,11 @@ export function RetirementListPage() {
       </div>
 
       {/* ─── Table / States ─── */}
-      {isLoading ? (
+      {failed ? (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+          <LoadError error={failed} onRetry={() => reload()} what="the retirement list" />
+        </div>
+      ) : isLoading ? (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
           <div className="p-4 space-y-3">
             {Array.from({ length: 5 }).map((_, i) => (

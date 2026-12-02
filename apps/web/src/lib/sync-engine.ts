@@ -151,6 +151,38 @@ type SyncListener = (event: SyncEvent) => void;
 
 const MAX_RETRIES = 5;
 
+/**
+ * The SERVER or the LINK failed, not this queued item (2026-10-17 load test:
+ * a 5xx — 503 SERVICE_BUSY on a pool/transaction timeout — or 429 is the
+ * server's state; 2026-10-22: the transport words count only when the server
+ * never answered, so a 4xx that merely mentions one is still the item's own
+ * answer). Shared by the operations and tombstone drains (2026-12-02).
+ */
+export function isServerOrLinkFailure(e: any): boolean {
+  const msg = String(e?.message ?? e?.error ?? '').toLowerCase();
+  const serverAnswered = typeof e?.status === 'number';
+  return (!serverAnswered && (msg.includes('fetch') || msg.includes('network')
+    || msg.includes('econnrefused') || msg.includes('load failed')
+    || msg.includes('abort')))
+    || (serverAnswered && (e.status >= 500 || e.status === 429));
+}
+
+/** The offline-replay grant was refused (missing / expired / wrong) — not this item's fault. */
+export function isReauthRejection(e: any): boolean {
+  const msg = String(e?.message ?? e?.error ?? '').toLowerCase();
+  return e?.error === 'REAUTH_REQUIRED' || e?.error === 'REAUTH_FAILED'
+    || msg.includes('reauth') || msg.includes('re-authentication') || msg.includes('re-auth');
+}
+
+/**
+ * Status-write option for a failure that is NOT the item's fault (2026-12-02):
+ * keep the error text for the badge, spend no retry. Before this, the 5xx and
+ * REAUTH branches passed the error and so spent one each, although their
+ * comments said "retry budget intact": after four 503s a real 4xx went straight
+ * to 'failed' with no retry left (offline-store spendsRetry).
+ */
+const NOT_A_RETRY = { countAsRetry: false } as const;
+
 let syncing = false;
 const listeners: Set<SyncListener> = new Set();
 
@@ -388,6 +420,13 @@ async function syncTombstones(): Promise<void> {
       await updateTombstoneStatus(t.id, 'synced');
     } catch (e: any) {
       const errMsg = e?.message ?? e?.error ?? 'Tombstone sync failed';
+      // 2026-12-02: a server / link / grant failure is not this tombstone's
+      // fault — it stays pending with its retries intact (it used to spend one
+      // each, so five 503s dropped an offline termination as 'failed').
+      if (isServerOrLinkFailure(e) || isReauthRejection(e)) {
+        await updateTombstoneStatus(t.id, 'pending', errMsg, NOT_A_RETRY);
+        continue;
+      }
       await updateTombstoneStatus(t.id, t.retryCount >= MAX_RETRIES - 1 ? 'failed' : 'pending', errMsg);
     }
   }
@@ -644,7 +683,6 @@ async function drainQueue(): Promise<{ synced: number; failed: number }> {
     } catch (e: any) {
       // Extract error message — apiClient throws plain objects for API errors
       const errMsg = e?.message ?? e?.error ?? 'Sync failed';
-      const msg = String(errMsg).toLowerCase();
 
       // Per-op replay hard timeout (OP_TIMEOUT): the request hung past
       // SYNC_OP_REPLAY_TIMEOUT_MS. A hang is not the op's fault (slow/dead
@@ -698,13 +736,11 @@ async function drainQueue(): Promise<{ synced: number; failed: number }> {
       // matched only when the server never answered. A 4xx that merely
       // mentioned one (a filter named NETWORK-F1) stopped every drain at that
       // op, and nothing queued behind it was ever sent.
-      const serverAnswered = typeof e?.status === 'number';
-      const isNetErr = (!serverAnswered && (msg.includes('fetch') || msg.includes('network')
-        || msg.includes('econnrefused') || msg.includes('load failed')
-        || msg.includes('abort')))
-        || (serverAnswered && (e.status >= 500 || e.status === 429));
-      if (isNetErr) {
-        await updateOperationStatus(op.id, 'pending', errMsg);
+      // 2026-12-02: the rule lives in isServerOrLinkFailure (shared with the
+      // tombstone drain), and the write now really keeps the budget intact
+      // (NOT_A_RETRY) — the error text is still stored for the badge.
+      if (isServerOrLinkFailure(e)) {
+        await updateOperationStatus(op.id, 'pending', errMsg, NOT_A_RETRY);
         failed++;
         notify({ type: 'interrupted', error: 'Sync interrupted — will retry in 30s' });
         break;
@@ -772,10 +808,8 @@ async function drainQueue(): Promise<{ synced: number; failed: number }> {
       // Treatment: stop the drain immediately, keep op + every subsequent
       // op in 'pending' state (retry budget intact). Emit a needs-reauth
       // event so the UI prompts for password — same recovery as the pre-flight.
-      const isReauthErr = e?.error === 'REAUTH_REQUIRED' || e?.error === 'REAUTH_FAILED'
-        || msg.includes('reauth') || msg.includes('re-authentication') || msg.includes('re-auth');
-      if (isReauthErr) {
-        await updateOperationStatus(op.id, 'pending', errMsg);
+      if (isReauthRejection(e)) {
+        await updateOperationStatus(op.id, 'pending', errMsg, NOT_A_RETRY);
         failed++;
         notifyStage('idle');
         notify({ type: 'needs-reauth', pendingCount: pending.length - synced, reason: 'rejected' });

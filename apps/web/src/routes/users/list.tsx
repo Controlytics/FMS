@@ -25,6 +25,7 @@ import { UserActionDialog } from './components/user-action-dialog';
 import { UserBulkDeleteDialog } from './components/user-bulk-delete-dialog';
 import { UserUnlockDialog } from './components/user-unlock-dialog';
 import { Pagination } from '@/components/ui/pagination';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 type PendingCount = { count: number };
 
@@ -45,7 +46,7 @@ export function UserListPage() {
   const [actionDialog, setActionDialog] = useState<{ type: string; userId: string; username: string; fullName?: string } | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDeleteDialog, setBulkDeleteDialog] = useState(false);
-  const [unlockDialog, setUnlockDialog] = useState<{ userId: string; username: string } | null>(null);
+  const [unlockDialog, setUnlockDialog] = useState<{ userId: string; username: string; directoryManaged: boolean } | null>(null);
   const [unlockPassword, setUnlockPassword] = useState('');
   const [showUnlockPassword, setShowUnlockPassword] = useState(false);
   const [unlockCopied, showUnlockCopied, resetUnlockCopied] = useCopiedFlag(false);
@@ -77,7 +78,10 @@ export function UserListPage() {
   if (roleFilter) params.set('role', roleFilter);
   if (statusFilter) params.set('status', statusFilter);
 
-  const { data: rawData, mutate } = useSWR(`${apiBase}/users?${params}`);
+  const { data: rawData, error: usersError, isLoading: usersLoading, mutate } = useSWR(`${apiBase}/users?${params}`);
+  // A failed read is an error with Retry, never "No users found"; a loading one
+  // says so (2026-12-02, F-07; report B R15).
+  const usersFailed = loadFailure(usersError, rawData);
   const { data: pendingData } = useSWR<PendingCount>('/api/users/reset-requests/pending');
   const { data: userStatsData, mutate: mutateStats } = useSWR<{ total: number; enabled: number; disabled: number; locked: number; expired: number }>('/api/users/stats');
   const { data: policyData } = useSWR<PasswordPolicyConfig>('/api/config/password-policy/current', { revalidateOnMount: true, dedupingInterval: 5000 });
@@ -200,18 +204,22 @@ export function UserListPage() {
     setSelectedIds(new Set());
   }, [page, search, roleFilter, statusFilter]);
 
-  const handleUnlockOpen = useCallback((userId: string, username: string) => {
-    const pwd = generatePassword(policy);
+  const handleUnlockOpen = useCallback((userId: string, username: string, directoryManaged: boolean) => {
+    // 2026-12-02: a company-directory account is unlocked WITHOUT a temporary
+    // password (its password is the directory's) — none is generated or shown.
+    const pwd = directoryManaged ? '' : generatePassword(policy);
     setUnlockPassword(pwd);
     setShowUnlockPassword(false);
     resetUnlockCopied();
-    setUnlockDialog({ userId, username });
+    setUnlockDialog({ userId, username, directoryManaged });
   }, [policy, resetUnlockCopied]);
 
   const handleUnlockConfirm = useCallback(async (reason: string) => {
     if (!unlockDialog) return;
-    const { userId, username } = unlockDialog;
+    const { userId, username, directoryManaged } = unlockDialog;
     const pwd = unlockPassword;
+    // A directory account's unlock sends no password; the server clears the lock only.
+    const body = directoryManaged ? { reason } : { newPassword: pwd, reason };
     setUnlockDialog(null);
 
     // This call site used to pass no options, unlike the other two reauth.execute
@@ -220,12 +228,14 @@ export function UserListPage() {
     // exactly like success — the admin would hand out a temp password for an
     // account that was still locked.
     await reauth.execute('UNLOCK_USER', async (password?) => {
-      if (password) await apiClient.postWithReauth(`/api/users/${userId}/unlock`, { newPassword: pwd, reason }, password);
-      else await apiClient.post(`/api/users/${userId}/unlock`, { newPassword: pwd, reason });
+      if (password) await apiClient.postWithReauth(`/api/users/${userId}/unlock`, body, password);
+      else await apiClient.post(`/api/users/${userId}/unlock`, body);
       setUnlockPassword('');
       mutate();
       mutateStats();
-      toast.success('Account unlocked', `User "${username}" can now sign in with the temporary password.`);
+      toast.success('Account unlocked', directoryManaged
+        ? `User "${username}" signs in with their company directory password.`
+        : `User "${username}" can now sign in with the temporary password.`);
     }, {
       onError: (err: any) => {
         toast.error('Unlock failed', err?.message || `Failed to unlock user "${username}".`);
@@ -338,6 +348,13 @@ export function UserListPage() {
       )}
 
       {/* Table */}
+      {usersFailed ? (
+        <div className="bg-white border border-slate-200 rounded-xl">
+          <LoadError error={usersFailed} onRetry={() => mutate()} what="the users" />
+        </div>
+      ) : usersLoading && !rawData ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-16 text-center text-sm text-slate-400">Loading users...</div>
+      ) : (
       <UserTable
         canDeleteUsers={canDeleteUsers}
         canEditUsers={canEditUsers}
@@ -360,6 +377,7 @@ export function UserListPage() {
         generatePassword={generatePassword}
         policy={policy}
       />
+      )}
 
       {/* Pagination — always rendered so the rows-per-page selector is available */}
       {data && data.total > 0 && (

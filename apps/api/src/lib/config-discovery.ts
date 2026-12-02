@@ -15,7 +15,8 @@ const discoveryLog = getLogger('config-discovery', 'application');
 export async function discoverAndRegisterConfigs(): Promise<void> {
   const modules = await Promise.all([
     import('../modules/config/defs/password-policy.def.js'),
-    import('../modules/config/defs/login-security.def.js'),
+    // login-security.def deleted 2026-12-02: a lock lasts until an admin unlocks
+    // the account, so its lockout type / duration settings no longer exist.
     import('../modules/config/defs/session.def.js'),
     import('../modules/config/defs/datetime.def.js'),
     import('../modules/config/defs/branding.def.js'),

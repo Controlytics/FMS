@@ -7,7 +7,6 @@ import { validateUserId } from '../../lib/user-id-validator.js';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '../../lib/errors.js';
 import { checkDepartment, assertDepartmentForEdit } from '../../lib/department.js';
 import { userRepository } from './user.repository.js';
-import { prisma } from '../../lib/prisma.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { dispatchNotification } from '../notification-delivery/notification-dispatcher.js';
 // Drop the per-user auth cache on every mutation so a role/status/password
@@ -15,6 +14,8 @@ import { dispatchNotification } from '../notification-delivery/notification-disp
 import { invalidateUserAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
 import { requireRemark } from '../../lib/remarks.js';
+import { ldapService } from '../ldap/ldap.service.js';
+import { isDirectoryManaged, isDirectoryManagedNow, assertNotDirectoryManaged } from '../auth/password-check.js';
 
 const userLog = getLogger('users', 'application');
 
@@ -70,6 +71,45 @@ export function hiddenAccountRoles(callerRole?: string): string[] {
   return ['SUPER_ADMIN', 'ADMIN'];
 }
 
+/**
+ * The delete rules, as pure checks on the rows (2026-12-02). Each runs before
+ * the signature (D03-09) and again on the rows read inside the delete's own
+ * transaction, so a role changed to SUPER_ADMIN in between is still refused.
+ */
+function assertDeletable(existing: { role: string } | null, id: string, callerSub: string): void {
+  if (!existing) throw new NotFoundError('User not found');
+  if (id === callerSub) throw new ValidationError('Cannot delete your own account');
+  if (existing.role === 'SUPER_ADMIN') throw new ForbiddenError('Cannot delete SUPER_ADMIN users');
+}
+
+function assertBulkDeletable(users: Array<{ role: string; username: string }>): void {
+  if (users.length === 0) throw new NotFoundError('No users found with the provided IDs');
+  const superAdmins = users.filter((u) => u.role === 'SUPER_ADMIN');
+  if (superAdmins.length > 0) {
+    throw new ForbiddenError(`Cannot delete SUPER_ADMIN users: ${superAdmins.map((u) => u.username).join(', ')}`);
+  }
+}
+
+/**
+ * LOCKED → ENABLED clears the lockout counters too (2026-12-02), as unlockUser()
+ * does. Since the operator's decision of 2026-12-02 a locked account never
+ * unlocks by itself, and Enable (or an edit to ENABLED) is how an administrator
+ * lets the person back in — but it used to flip the status only, leaving
+ * failedLoginAttempts at the threshold (and lockedAt / lockoutUntil set), so the
+ * very first wrong password locked the account again. Returns the fields to
+ * write and what they held, for the audit row's before / after.
+ */
+function lockResetOnEnable(
+  existing: { status: string; failedLoginAttempts: number; lockedAt: Date | null; lockoutUntil: Date | null },
+  nextStatus: string | undefined,
+): { clear: { failedLoginAttempts: 0; lockedAt: null; lockoutUntil: null }; before: Record<string, unknown> } | null {
+  if (existing.status !== 'LOCKED' || nextStatus !== 'ENABLED') return null;
+  return {
+    clear: { failedLoginAttempts: 0, lockedAt: null, lockoutUntil: null },
+    before: { failedLoginAttempts: existing.failedLoginAttempts, lockedAt: existing.lockedAt, lockoutUntil: existing.lockoutUntil },
+  };
+}
+
 export const userService = {
   async list(query: { page: number; limit?: number; role?: string; status?: string; search?: string; callerRole?: string }) {
     const where: Record<string, unknown> = {};
@@ -96,7 +136,12 @@ export const userService = {
       where.role = query.role;
     }
     const { users, total } = await userRepository.findMany(where, query.page, query.limit);
-    return { data: users, total, page: query.page, limit: query.limit ?? total, totalPages: query.limit ? Math.ceil(total / query.limit) : 1 };
+    // 2026-12-02: each row says whether its password belongs to the company
+    // directory, so the page offers Unlock without a temporary password and no
+    // Reset Password for it. The LDAP config is read only when a row needs it.
+    const ldapConfig = users.some((u) => u.authSource === 'ldap') ? await ldapService.getConfig() : { enabled: false };
+    const data = users.map(({ authSource, ...u }) => ({ ...u, directoryManaged: isDirectoryManaged({ role: u.role, authSource }, ldapConfig) }));
+    return { data, total, page: query.page, limit: query.limit ?? total, totalPages: query.limit ? Math.ceil(total / query.limit) : 1 };
   },
 
   async getStats(callerRole: string) {
@@ -115,7 +160,10 @@ export const userService = {
     if (callerRole !== undefined && hiddenAccountRoles(callerRole).includes(user.role)) {
       throw new NotFoundError('User not found');
     }
-    return user;
+    // 2026-12-02: whether its password belongs to the company directory (the
+    // edit page's reset is refused for such an account).
+    const { authSource, ...detail } = user;
+    return { ...detail, directoryManaged: await isDirectoryManagedNow({ role: user.role, authSource }) };
   },
 
   /**
@@ -301,104 +349,122 @@ export const userService = {
     // Stored trimmed (assertCanUpdate already refused a blank one).
     if (data.department !== undefined) data.department = checkDepartment(data.department);
 
-    const beforeValue = { fullName: existing.fullName, email: existing.email, department: existing.department, role: existing.role, status: existing.status };
+    // LOCKED → ENABLED through an edit clears the lockout counters (see lockResetOnEnable).
+    const lockReset = lockResetOnEnable(existing as any, data.status);
+    if (lockReset) Object.assign(data, lockReset.clear);
 
-    const user = await userRepository.update(id, {
-      ...data,
-      role: data.role as any,
-      status: data.status as any,
-      updatedBy: ctx.userId,
-    });
-
-    // If role changed, invalidate all active sessions so user gets fresh JWT on re-login
-    if (data.role && data.role !== existing.role) {
-      await prisma.session.updateMany({
-        where: { userId: id, isActive: true },
-        data: { isActive: false, terminationReason: 'role_changed' },
-      });
-    }
-
-    // If status changed to non-ENABLED, also invalidate sessions
-    if (data.status && data.status !== 'ENABLED' && data.status !== existing.status) {
-      await prisma.session.updateMany({
-        where: { userId: id, isActive: true },
-        data: { isActive: false, terminationReason: 'account_disabled' },
-      });
-    }
-
-    // Take role/status/password change effect immediately (not after the 30s cache TTL).
-    invalidateUserAuthCache(id);
+    const beforeValue = {
+      fullName: existing.fullName, email: existing.email, department: existing.department, role: existing.role, status: existing.status,
+      ...(lockReset ? lockReset.before : {}),
+    };
 
     // Never let a password reach the (immutable) audit trail. sanitizeStrings
     // only strips HTML from these keys; it does not remove them.
     const { password: _pw, passwordHash: _ph, ...auditData } = data;
-    await auditLog({
+    // 2026-12-02: the change and its USER_UPDATED row commit together (the row
+    // used to be written after the commit, on its own). Sessions and the auth
+    // cache are dealt with after the commit, as before.
+    const user = await userRepository.updateAudited(id, {
+      ...data,
+      role: data.role as any,
+      status: data.status as any,
+      updatedBy: ctx.userId,
+    }, (tx, updated) => auditLog({
       userId: ctx.userId, userRole: ctx.userRole,
       action: 'USER_UPDATED',
       targetType: 'user',
       targetId: id,
       beforeValue,
-      afterValue: { ...auditData, username: user.username, fullName: user.fullName },
+      afterValue: { ...auditData, username: updated.username, fullName: updated.fullName },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    }, tx));
+
+    // If role changed, invalidate all active sessions so user gets fresh JWT on re-login.
+    // Through terminateSessions (2026-12-02), which also evicts them from the 30 s
+    // session auth cache — the bare updateMany here left a role-changed session
+    // working, with its new role, until the cache entry aged out.
+    if (data.role && data.role !== existing.role) {
+      await userRepository.terminateSessions(id, 'role_changed');
+    }
+
+    // If status changed to non-ENABLED, also invalidate sessions
+    if (data.status && data.status !== 'ENABLED' && data.status !== existing.status) {
+      await userRepository.terminateSessions(id, 'account_disabled');
+    }
+
+    // Take role/status/password change effect immediately (not after the 30s cache TTL).
+    invalidateUserAuthCache(id);
 
     return { id: user.id, username: user.username, fullName: user.fullName, email: user.email, role: user.role, status: user.status };
   },
 
+  /**
+   * The single-delete rules (D03-09, 2026-12-02): the route runs this BEFORE the
+   * always-on signature, so an unknown user, the caller's own account or a
+   * SUPER_ADMIN costs no password; delete() runs it again, and once more on the
+   * row read inside the delete's transaction.
+   */
+  async assertCanDelete(id: string, callerSub: string) {
+    assertDeletable(await userRepository.findByIdFull(id), id, callerSub);
+  },
+
   async delete(id: string, callerSub: string, ctx: RequestContext, reason: string) {
     const why = changeReason(reason);
-    const existing = await userRepository.findByIdFull(id);
-    if (!existing) throw new NotFoundError('User not found');
-    if (id === callerSub) throw new ValidationError('Cannot delete your own account');
-    if ((existing as any).role === 'SUPER_ADMIN') throw new ForbiddenError('Cannot delete SUPER_ADMIN users');
+    await userService.assertCanDelete(id, callerSub);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'USER_DELETED',
-      targetType: 'user',
-      targetId: id,
-      beforeValue: { username: existing.username, fullName: existing.fullName, email: existing.email, role: existing.role, status: existing.status },
-      afterValue: { deleted: true },
-      reason: why,
-      signatureMeaning: 'User account permanently deleted by administrator',
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    // F-17 (2026-12-02): the audit row and the delete are ONE transaction — the
+    // row is written before the user goes (its beforeValue) and rolled back with
+    // a delete that fails. It used to commit on its own first.
+    await userRepository.deleteAudited([id], async (tx, users) => {
+      const existing = users[0] ?? null;
+      assertDeletable(existing, id, callerSub);
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'USER_DELETED',
+        targetType: 'user',
+        targetId: id,
+        beforeValue: { username: existing!.username, fullName: existing!.fullName, email: existing!.email, role: existing!.role, status: existing!.status },
+        afterValue: { deleted: true },
+        reason: why,
+        signatureMeaning: 'User account permanently deleted by administrator',
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
+  },
 
-    await userRepository.delete(id);
+  /** The bulk-delete rules — before the signature (D03-09), again in bulkDelete() and on the rows read in its transaction. */
+  async assertCanBulkDelete(userIds: string[], callerSub: string) {
+    if (userIds.includes(callerSub)) throw new ValidationError('Cannot delete your own account');
+    assertBulkDeletable(await userRepository.findManyByIds(userIds));
   },
 
   async bulkDelete(userIds: string[], callerSub: string, ctx: RequestContext, reason: string) {
     const why = changeReason(reason);
-    if (userIds.includes(callerSub)) throw new ValidationError('Cannot delete your own account');
+    await userService.assertCanBulkDelete(userIds, callerSub);
 
-    const users = await userRepository.findManyByIds(userIds);
-    if (users.length === 0) throw new NotFoundError('No users found with the provided IDs');
-
-    const superAdmins = users.filter((u: any) => u.role === 'SUPER_ADMIN');
-    if (superAdmins.length > 0) {
-      throw new ForbiddenError(`Cannot delete SUPER_ADMIN users: ${superAdmins.map((u: any) => u.username).join(', ')}`);
-    }
-
-    const validIds = users.map((u: any) => u.id);
-
-    for (const user of users) {
-      await auditLog({
-        userId: ctx.userId, userRole: ctx.userRole,
-        action: 'BULK_USER_DELETED',
-        targetType: 'user',
-        targetId: user.id,
-        beforeValue: { username: user.username, fullName: user.fullName, role: user.role, status: user.status },
-        afterValue: { deleted: true },
-        reason: why,
-        signatureMeaning: 'User account permanently deleted via bulk delete by administrator',
-        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-      });
-    }
-
-    await userRepository.deleteMany(validIds);
-    for (const uid of validIds) invalidateUserAuthCache(uid);
-    return { deletedCount: validIds.length, deletedUsers: users.map((u: any) => ({ id: u.id, username: u.username })) };
+    // F-17 (2026-12-02): every BULK_USER_DELETED row and the delete commit or roll
+    // back together. They used to be N standalone audit transactions committed
+    // BEFORE the delete — a failed delete left N records of deletions that never
+    // happened. The rows audited, deleted and answered are the ones read inside
+    // the transaction.
+    const deleted = await userRepository.deleteAudited(userIds, async (tx, users) => {
+      assertBulkDeletable(users);
+      for (const user of users) {
+        await auditLog({
+          userId: ctx.userId, userRole: ctx.userRole,
+          action: 'BULK_USER_DELETED',
+          targetType: 'user',
+          targetId: user.id,
+          beforeValue: { username: user.username, fullName: user.fullName, role: user.role, status: user.status },
+          afterValue: { deleted: true },
+          reason: why,
+          signatureMeaning: 'User account permanently deleted via bulk delete by administrator',
+          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+        }, tx);
+      }
+    });
+    return { deletedCount: deleted.length, deletedUsers: deleted.map((u) => ({ id: u.id, username: u.username })) };
   },
 
   async enable(id: string, ctx: RequestContext, reason: string) {
@@ -407,17 +473,17 @@ export const userService = {
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
 
-    await userRepository.update(id, { status: 'ENABLED', updatedBy: ctx.userId });
-    invalidateUserAuthCache(id);
-
-    await auditLog({
+    const lockReset = lockResetOnEnable(user as any, 'ENABLED');
+    // 2026-12-02: the change and its USER_ENABLED row commit together.
+    await userRepository.updateAudited(id, { status: 'ENABLED', updatedBy: ctx.userId, ...(lockReset ? lockReset.clear : {}) }, (tx) => auditLog({
       userId: ctx.userId, userRole: ctx.userRole, action: 'USER_ENABLED',
       targetType: 'user', targetId: id,
-      beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
-      afterValue: { username: user.username, status: 'ENABLED' },
+      beforeValue: { username: user.username, fullName: user.fullName, status: user.status, ...(lockReset ? lockReset.before : {}) },
+      afterValue: { username: user.username, status: 'ENABLED', ...(lockReset ? lockReset.clear : {}) },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    }, tx));
+    invalidateUserAuthCache(id);
 
     await createNotification({
       type: 'ACCOUNT_ENABLED', title: 'Account Enabled',
@@ -437,18 +503,18 @@ export const userService = {
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
 
-    await userRepository.update(id, { status: 'DISABLED', updatedBy: ctx.userId });
-    await userRepository.terminateSessions(id, 'account_disabled');
-    invalidateUserAuthCache(id); // revoke access immediately, not after the 30s TTL
-
-    await auditLog({
+    // 2026-12-02: the change and its USER_DISABLED row commit together; the
+    // sessions are ended after the commit, as before.
+    await userRepository.updateAudited(id, { status: 'DISABLED', updatedBy: ctx.userId }, (tx) => auditLog({
       userId: ctx.userId, userRole: ctx.userRole, action: 'USER_DISABLED',
       targetType: 'user', targetId: id,
       beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
       afterValue: { username: user.username, status: 'DISABLED' },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    }, tx));
+    await userRepository.terminateSessions(id, 'account_disabled');
+    invalidateUserAuthCache(id); // revoke access immediately, not after the 30s TTL
 
     await createNotification({
       type: 'ACCOUNT_DISABLED', title: 'Account Disabled',
@@ -462,27 +528,82 @@ export const userService = {
     });
   },
 
-  async unlock(id: string, newPassword: string, ctx: RequestContext, reason: string) {
-    const why = changeReason(reason);
+  /**
+   * Every refusal unlock() can give from the request alone, run by the route
+   * BEFORE the UNLOCK_USER signature (D03-09) and again by unlock(). A company-
+   * directory account (2026-12-02) needs no temporary password — its password
+   * belongs to the directory — so one is required only for the other accounts.
+   * With `callerRole` (the route) the hierarchy guard runs FIRST, so a caller
+   * cannot learn anything about an account above them from a 400 / 409.
+   */
+  async assertCanUnlock(id: string, newPassword: string | undefined, callerRole?: string): Promise<{ directoryManaged: boolean }> {
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
-    await assertCanManageTarget(ctx.userRole, (user as any).role);
+    if (callerRole !== undefined) await assertCanManageTarget(callerRole, user.role);
+    if (await isDirectoryManagedNow(user)) return { directoryManaged: true };
+    if (!newPassword) throw new ValidationError('A temporary password is required to unlock this account');
     // Administrator-set temporary passwords are held to the same configured
     // complexity policy as create()/self-service change. The route's minLength 8
     // is not the policy — it's a floor. (History reuse is deliberately not checked
     // here: the target is forced to change this password at next login anyway.)
     await validatePasswordPolicy(newPassword, user.username);
+    return { directoryManaged: false };
+  },
 
-    const newHash = await hashPassword(newPassword);
+  /**
+   * Refuse to set a company-directory account's password (2026-12-02, operator
+   * decision B: 409 PASSWORD_MANAGED_BY_DIRECTORY) — run by the reset routes
+   * BEFORE their signature (D03-09) and again by the writes. With `callerRole`
+   * the hierarchy guard runs first (no 409 about an account above the caller).
+   */
+  async assertPasswordSettable(id: string, callerRole?: string) {
+    const user = await userRepository.findByIdFull(id);
+    if (!user) throw new NotFoundError('User not found');
+    if (callerRole !== undefined) await assertCanManageTarget(callerRole, user.role);
+    await assertNotDirectoryManaged(user);
+  },
+
+  async assertResetRequestApprovable(requestId: string, callerRole?: string) {
+    const resetRequest = await userRepository.findResetRequestById(requestId);
+    if (!resetRequest) throw new NotFoundError('Reset request not found');
+    await userService.assertPasswordSettable(resetRequest.userId, callerRole);
+  },
+
+  async unlock(id: string, newPassword: string | undefined, ctx: RequestContext, reason: string): Promise<{ directoryManaged: boolean }> {
+    const why = changeReason(reason);
+    const user = await userRepository.findByIdFull(id);
+    if (!user) throw new NotFoundError('User not found');
+    await assertCanManageTarget(ctx.userRole, (user as any).role);
+
+    // A company-directory account (2026-12-02, operator decision B): the lock is
+    // cleared and nothing else. Its password belongs to the directory, so no
+    // local temporary password is issued and no change is forced — that hash
+    // was ignored at sign-in while LDAP is on, and the forced change it came
+    // with could never be completed.
+    // 2026-12-02: on both paths the change and its ACCOUNT_UNLOCKED row commit
+    // together (the row used to be written after the commit, on its own); the
+    // sessions and the auth cache are dealt with after the commit, as before.
+    if ((await userService.assertCanUnlock(id, newPassword)).directoryManaged) {
+      await userRepository.clearLock(id, ctx.userId, (tx) => auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'ACCOUNT_UNLOCKED',
+        targetType: 'user', targetId: id,
+        beforeValue: { username: user.username, fullName: user.fullName, status: user.status, failedLoginAttempts: user.failedLoginAttempts, lockedAt: user.lockedAt, lockoutUntil: user.lockoutUntil },
+        afterValue: { username: user.username, fullName: user.fullName, status: 'ENABLED', failedLoginAttempts: 0, lockedAt: null, lockoutUntil: null, passwordManagedBy: 'company directory' },
+        reason: why,
+        signatureMeaning: 'User account unlocked by administrator (company-directory account: password unchanged)',
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx));
+      // Same compromise-response as below: no session survives an unlock.
+      await userRepository.terminateSessions(id, 'account_unlocked');
+      invalidateUserAuthCache(id);
+      return { directoryManaged: true };
+    }
+    // assertCanUnlock above refused a missing temporary password and held it to
+    // the configured policy.
+    const newHash = await hashPassword(newPassword as string);
     const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
 
-    await userRepository.unlockUser(id, newHash, passwordExpiresAt, ctx.userId);
-    // Compromise-response: evict any live sessions/JWTs held for this user so a
-    // stolen session can't survive the reset (mirrors disable()).
-    await userRepository.terminateSessions(id, 'account_unlocked');
-    invalidateUserAuthCache(id);
-
-    await auditLog({
+    await userRepository.unlockUser(id, newHash, passwordExpiresAt, ctx.userId, (tx) => auditLog({
       userId: ctx.userId, userRole: ctx.userRole, action: 'ACCOUNT_UNLOCKED',
       targetType: 'user', targetId: id,
       beforeValue: { username: user.username, fullName: user.fullName, status: user.status, failedLoginAttempts: user.failedLoginAttempts },
@@ -490,7 +611,12 @@ export const userService = {
       reason: why,
       signatureMeaning: 'User account unlocked by administrator with temporary password',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    }, tx));
+    // Compromise-response: evict any live sessions/JWTs held for this user so a
+    // stolen session can't survive the reset (mirrors disable()).
+    await userRepository.terminateSessions(id, 'account_unlocked');
+    invalidateUserAuthCache(id);
+    return { directoryManaged: false };
   },
 
   async resetPassword(id: string, newPassword: string, ctx: RequestContext, reason: string) {
@@ -498,19 +624,16 @@ export const userService = {
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
     await assertCanManageTarget(ctx.userRole, (user as any).role);
+    // A company-directory account's password is the directory's (2026-12-02).
+    await assertNotDirectoryManaged(user);
     // Same policy parity as unlock()/create() — see note in unlock().
     await validatePasswordPolicy(newPassword, user.username);
 
     const newHash = await hashPassword(newPassword);
     const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
 
-    await userRepository.resetPassword(id, newHash, passwordExpiresAt, ctx.userId);
-    // Compromise-response: evict any live sessions/JWTs held for this user so a
-    // stolen session can't survive the reset (mirrors disable()).
-    await userRepository.terminateSessions(id, 'password_reset');
-    invalidateUserAuthCache(id);
-
-    await auditLog({
+    // 2026-12-02: the reset and its PASSWORD_RESET row commit together.
+    await userRepository.resetPassword(id, newHash, passwordExpiresAt, ctx.userId, (tx) => auditLog({
       userId: ctx.userId, userRole: ctx.userRole, action: 'PASSWORD_RESET',
       targetType: 'user', targetId: id,
       beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
@@ -518,7 +641,11 @@ export const userService = {
       reason: why,
       signatureMeaning: 'Administrator reset user password',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    }, tx));
+    // Compromise-response: evict any live sessions/JWTs held for this user so a
+    // stolen session can't survive the reset (mirrors disable()).
+    await userRepository.terminateSessions(id, 'password_reset');
+    invalidateUserAuthCache(id);
   },
 
   async listResetRequests() {
@@ -530,6 +657,9 @@ export const userService = {
     const userIds = [...new Set(requests.map((r: any) => r.userId))] as string[];
     const users = userIds.length > 0 ? await userRepository.findUsersByIds(userIds) : [];
     const userMap = new Map(users.map((u: any) => [u.id, u]));
+    // 2026-12-02: say which requests are for a company-directory account (their
+    // approval is refused); the LDAP config is read only when one could be.
+    const ldapConfig = users.some((u: any) => u.authSource === 'ldap') ? await ldapService.getConfig() : { enabled: false };
 
     return {
       data: requests.map((request: any) => {
@@ -544,6 +674,7 @@ export const userService = {
           userFullName: user?.fullName ?? user?.username ?? request.userId,
           userEmail: user?.email ?? '',
           userDepartment: user?.department ?? '',
+          directoryManaged: user ? isDirectoryManaged(user, ldapConfig) : false,
         };
       }),
     };
@@ -582,6 +713,9 @@ export const userService = {
     await assertCanManageTarget(ctx.userRole, (user as any).role);
 
     if (action === 'approve') {
+      // A company-directory account's password is the directory's (2026-12-02):
+      // approving would write a local hash nobody signs in with. Reject instead.
+      await userService.assertPasswordSettable(user.id);
       if (!newPassword) throw new ValidationError('New password is required');
       // Was a bare `length < 8` check, which ignored the configured policy —
       // same parity fix as unlock()/resetPassword().
@@ -590,9 +724,8 @@ export const userService = {
       const newHash = await hashPassword(newPassword);
       const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
 
-      await userRepository.approveResetRequest(id, user.id, newHash, passwordExpiresAt, ctx.userId, notes);
-
-      await auditLog({
+      // 2026-12-02: the approval and its audit row commit together.
+      await userRepository.approveResetRequest(id, user.id, newHash, passwordExpiresAt, ctx.userId, notes, (tx) => auditLog({
         userId: ctx.userId, userRole: ctx.userRole, action: 'PASSWORD_RESET_REQUEST_APPROVED',
         targetType: 'user', targetId: user.id,
         // 2026-12-01: the approver's remarks were stored on the request but never
@@ -600,7 +733,7 @@ export const userService = {
         afterValue: { requestId: id, username: user.username, notes },
         reason: notes,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-      });
+      }, tx));
 
       await createNotification({
         type: 'PASSWORD_RESET_APPROVED', title: 'Password Reset Approved',
@@ -615,15 +748,14 @@ export const userService = {
 
       return { message: 'Password reset approved and new password set.' };
     } else {
-      await userRepository.rejectResetRequest(id, ctx.userId, notes);
-
-      await auditLog({
+      // 2026-12-02: the decision and its audit row commit together.
+      await userRepository.rejectResetRequest(id, ctx.userId, notes, (tx) => auditLog({
         userId: ctx.userId, userRole: ctx.userRole, action: 'PASSWORD_RESET_REQUEST_REJECTED',
         targetType: 'password_reset_request', targetId: id,
         afterValue: { username: user.username, notes },
         reason: notes,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-      });
+      }, tx));
 
       await createNotification({
         type: 'PASSWORD_RESET_REJECTED', title: 'Password Reset Rejected',

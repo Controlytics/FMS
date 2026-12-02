@@ -24,7 +24,8 @@ import { checkSeparation } from './pm-separation.js';
 import { submissionApprovalFields, pmReviewSkippedBySuperAdmin } from './pm-submission.js';
 import { superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
 import { nextScheduleVersion } from './pm-schedule-version.js';
-import { getDatetimeConfig, formatDateWith } from '../../lib/format-datetime.js';
+import { getDatetimeConfig } from '../../lib/format-datetime.js';
+import { formatDateColumnWith } from '../../lib/format-date-column.js';
 
 interface ParsedRow {
   rowNum: number;
@@ -274,7 +275,7 @@ export async function importSchedules(ctx: RequestContext, rows: Array<Record<st
       for (const p of alreadyScheduled) {
         skipped.push({
           row: p.rowNum,
-          reason: `AHU "${ahu.name}": ${formatDateWith(dtCfg, p.plannedDate)} is already on the ${year} schedule — left unchanged.`,
+          reason: `AHU "${ahu.name}": ${formatDateColumnWith(dtCfg, p.plannedDate)} is already on the ${year} schedule — left unchanged.`,
           data: p.raw,
         });
       }
@@ -291,7 +292,7 @@ export async function importSchedules(ctx: RequestContext, rows: Array<Record<st
           toleranceDays: e.toleranceDays,
         })),
         ...toAdd.map((p) => ({ ref: p.rowNum, plannedDate: p.plannedDate, toleranceDays: p.toleranceDays })),
-      ], (d) => formatDateWith(dtCfg, d)); // the skipped-row reasons name dates in the configured format
+      ], (d) => formatDateColumnWith(dtCfg, d)); // the skipped-row reasons name dates in the configured format (DATE values: their own day)
       if (violations.length > 0) {
         // EVERY row of this AHU is reported, not just the offending ones.
         //

@@ -7,7 +7,6 @@ import { prisma } from '../../lib/prisma.js';
 import { UPLOADS_ROOT } from '../../lib/uploads-dir.js';
 import { getReauthHealth } from '../../lib/reauth-check.js';
 import { getLogger } from '../../lib/logger.js';
-import { getDatetimeConfig, formatDateTimeWith } from '../../lib/format-datetime.js';
 // TimescaleDB + MQTT checks removed with data-ingestion removal.
 
 const deployLog = getLogger('deployment-check', 'application');
@@ -216,12 +215,14 @@ async function checkAuth(): Promise<SubCheck[]> {
       : { name: 'status', status: 'FAIL', expected: 'ENABLED', found: admin.status },
   );
 
-  const isLocked = admin.lockoutUntil && new Date(admin.lockoutUntil) > new Date();
+  // 2026-12-02: a lock is the LOCKED status, not a time — a lock never expires
+  // (applyFailedPasswordAttempt writes no lockoutUntil any more), so judging it
+  // by `lockoutUntil > now` would read a lock as cleared, and a stale value
+  // left by an older lock as a lock. No end time to print.
   checks.push(
-    !isLocked
+    admin.status !== 'LOCKED'
       ? { name: 'not_locked', status: 'PASS' }
-      // In the configured Date/Time format (2026-12-01: it printed the Date's JavaScript default string).
-      : { name: 'not_locked', status: 'FAIL', message: `Locked until ${formatDateTimeWith(await getDatetimeConfig(), admin.lockoutUntil)}` },
+      : { name: 'not_locked', status: 'FAIL', message: 'Account is locked' },
   );
 
   checks.push(
@@ -413,7 +414,8 @@ async function checkRolePermissions(): Promise<SubCheck[]> {
 // ── Check 12: Config Entries ──────────────────────────────────────────
 async function checkConfigEntries(): Promise<SubCheck[]> {
   const checks: SubCheck[] = [];
-  const requiredKeys = ['password-policy', 'login-security', 'session', 'datetime'];
+  // 'login-security' dropped 2026-12-02 with the setting (no longer seeded or read).
+  const requiredKeys = ['password-policy', 'session', 'datetime'];
 
   const configs = await prisma.systemConfig.findMany({
     where: { configKey: { in: requiredKeys } },

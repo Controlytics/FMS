@@ -32,7 +32,6 @@ import { requireDecisionRemarks } from '../../lib/decision-remarks.js';
 import { requireRemark } from '../../lib/remarks.js';
 import * as executor from '@digilog/shared';
 import { computeChecksum, activeChecklistIdsAfterStage } from '../filter-operations/helpers.js';
-import { lockAndVerifyFilterState } from '../filter-operations/cycle-write/locking.js';
 import { completeCycleTx } from '../filter-operations/cycle-write/complete-cycle.js';
 import { loadLocalContext } from '../filter-operations/local-context.js';
 import { readFilterSetChoice } from '../filter-operations/cycle-write/stage-entry.js';
@@ -41,7 +40,9 @@ import { prettyStage, roleDisplayName } from '../filter-operations/stage-interlo
 import { createNotification } from '../notifications/notification.service.js';
 import { getLogger } from '../../lib/logger.js';
 import { collectStageDetails, type StageDetails } from './stage-details.js';
-import { assertAhusNotRunning, findRunningAhus } from '../ahu-state/ahu-running-gate.js';
+import { assertAhusNotRunning, assertAhuNotRunningTx, findRunningAhus } from '../ahu-state/ahu-running-gate.js';
+import { isFilterAtGate } from './supersede.js';
+import type { Prisma } from '@prisma/client';
 
 const stageApprovalLog = getLogger('stage-approvals', 'application');
 
@@ -128,18 +129,14 @@ async function withStageDetails<T extends { id: string; cycleId: string | null; 
 }
 
 type GateRow = { filterId: string; stageKey: string; cycleId: string | null };
-type LiveFilterState = { currentLifecycleState: string | null; currentCycleId: string | null } | null;
 
-/**
- * The staleness predicate, shared by the approve/reject guard and the queue()-side
- * close. Both MUST answer this question identically: a row the queue still offers
- * but the guard would 409 is exactly the stuck-forever bug.
- */
-function isFilterAtGate(fd: LiveFilterState, row: GateRow): boolean {
-  if (!fd) return false;
-  if (fd.currentLifecycleState !== row.stageKey) return false;
-  if (row.cycleId && fd.currentCycleId !== row.cycleId) return false;
-  return true;
+/** The 409 for an approval whose filter left the gate (pre-check and in-transaction re-check alike). */
+function approvalStaleError(): AppError {
+  return new AppError(
+    409,
+    'APPROVAL_STALE',
+    'This filter has already moved past the gated stage (it was completed offline). This approval is no longer actionable.',
+  );
 }
 
 /**
@@ -159,76 +156,39 @@ function isFilterAtGate(fd: LiveFilterState, row: GateRow): boolean {
  * to a different cycle). The legitimate online flow is unaffected — the filter
  * is still at the gate when its approver acts, so this passes.
  *
- * queue() closes such orphans as SUPERSEDED so they stop being offered here.
+ * Such orphans are closed as SUPERSEDED by the write that orphaned them
+ * (supersede.ts, 2026-12-02); queue() no longer offers them.
  */
 async function assertFilterStillAtGate(row: GateRow) {
   const fd = await prisma.filterDetails.findUnique({
     where: { assetInstanceId: row.filterId },
     select: { currentLifecycleState: true, currentCycleId: true },
   });
-  if (!isFilterAtGate(fd, row)) {
-    throw new AppError(
-      409,
-      'APPROVAL_STALE',
-      'This filter has already moved past the gated stage (it was completed offline). This approval is no longer actionable.',
-    );
-  }
+  if (!isFilterAtGate(fd, row)) throw approvalStaleError();
 }
 
 /**
- * Close an orphaned PENDING approval as SUPERSEDED — closed WITHOUT a decision.
- *
- * There is no honest decision available: the filter left the gate, so approve()
- * would release an operator who already moved on and reject() would yank a
- * progressed filter backwards. Recording an APPROVED/REJECTED here would forge an
- * e-signature no human gave. SUPERSEDED says what actually happened, and the audit
- * row carries WHY so an inspector can see why a §11 request ended undecided.
- *
- * Idempotent: the status predicate in the WHERE means a concurrent/retried queue
- * read matches zero rows and writes no second audit entry.
- * Returns true if THIS call closed the row.
+ * The same check INSIDE the decision's transaction, holding the filter's
+ * filter_details row FOR UPDATE until commit (2026-12-02). Taken FIRST in
+ * approve() and reject(), before the approval row is claimed: every other
+ * writer of this filter's approvals (the cycle writes, retire / replace, the
+ * manual lifecycle move — which now close orphaned approvals in their own
+ * transactions) locks the filter row first, so the decision must too, or the
+ * two would deadlock (decision holds the approval row and waits for the filter;
+ * the cycle write holds the filter and waits for the approval row). reject()
+ * used to lock after the claim and approve() only when completing — an approve
+ * of a non-final gate could release a filter that an offline replay had moved
+ * on between the pre-check and the claim.
  */
-async function supersedeOrphan(
-  ctx: RequestContext,
-  row: { id: string; stageKey: string; detailsSnapshot: unknown },
-  currentState: string | null,
-): Promise<boolean> {
-  const filterName = (row.detailsSnapshot as any)?.filterName ?? null;
-  const reason =
-    'the filter advanced past this gated stage before the approval was decided, so it can no longer be approved or rejected';
-  return prisma.$transaction(async (tx) => {
-    const claimed = await tx.cleaningStageApproval.updateMany({
-      where: { id: row.id, status: 'PENDING' },
-      data: { status: 'SUPERSEDED', decidedAt: new Date() },
-    });
-    if (claimed.count === 0) return false;
-
-    await auditLog(
-      {
-        userId: ctx.userId,
-        userRole: ctx.userRole,
-        action: 'STAGE_APPROVAL_SUPERSEDED',
-        targetType: 'cleaning_stage_approval',
-        targetId: row.id,
-        beforeValue: { status: 'PENDING' },
-        afterValue: {
-          status: 'SUPERSEDED',
-          stageKey: row.stageKey,
-          filterName,
-          currentState,
-          reason,
-        },
-        reason,
-        // Deliberately no signatureMeaning — nobody signed anything. This is the
-        // system closing an undecidable request, not an approver's decision.
-        ipAddress: ctx.ipAddress,
-        userAgent: ctx.userAgent,
-        sessionId: ctx.sessionId,
-      },
-      tx,
-    );
-    return true;
-  });
+async function lockFilterAtGate(tx: Prisma.TransactionClient, row: GateRow): Promise<void> {
+  const locked = await tx.$queryRaw<Array<{ current_lifecycle_state: string | null; current_cycle_id: string | null }>>`
+    SELECT current_lifecycle_state, current_cycle_id
+    FROM filter_details
+    WHERE asset_instance_id = ${row.filterId}::uuid
+    FOR UPDATE
+  `;
+  const fd = locked[0] ? { currentLifecycleState: locked[0].current_lifecycle_state, currentCycleId: locked[0].current_cycle_id } : null;
+  if (!isFilterAtGate(fd, row)) throw approvalStaleError();
 }
 
 /**
@@ -284,16 +244,13 @@ export const stageApprovalService = {
   /**
    * PENDING items the current user can act on (their role, or all for SUPER_ADMIN).
    *
-   * Orphaned rows are closed as SUPERSEDED here rather than merely hidden. The
-   * queue must not offer a row that approve()/reject() can only 409 on — but a
-   * hidden-yet-PENDING row is a §11 approval request left open forever with no
-   * record of why. Closing on detection is the honest end state, and it is the
-   * only write path available: both update sites sit behind the stale guard.
-   *
-   * Yes, this writes on a GET. Accepted because supersedeOrphan's status
-   * predicate makes it idempotent — a repeated or concurrent read closes nothing
-   * twice and emits no duplicate audit row. Each close gets its own transaction so
-   * one failure neither aborts the read nor the other closes.
+   * A pure read (2026-12-02). It used to close every row whose filter was not at
+   * the gate as SUPERSEDED itself — a GET that wrote one transaction and one audit
+   * row per row, under the global audit-chain lock, attributed to whichever
+   * approver opened the queue, and that also killed requests the filter could
+   * still come back to (supersede.ts, case 1). Now a request is closed by the
+   * write that ENDS its cycle; rows left before that are closed once at boot. A
+   * row the guard would 409 is still never offered: the same predicate filters it.
    */
   async queue(ctx: RequestContext) {
     const where =
@@ -313,22 +270,7 @@ export const stageApprovalService = {
       select: { assetInstanceId: true, currentLifecycleState: true, currentCycleId: true },
     });
     const stateByFilter = new Map(live.map((f) => [f.assetInstanceId, f]));
-
-    const actionable: typeof rows = [];
-    for (const row of rows) {
-      const fd = stateByFilter.get(row.filterId) ?? null;
-      if (isFilterAtGate(fd, row)) {
-        actionable.push(row);
-        continue;
-      }
-      try {
-        await supersedeOrphan(ctx, row, fd?.currentLifecycleState ?? null);
-      } catch (e) {
-        // Don't let a failed close blank the approver's queue — but don't hide it
-        // either, and don't re-offer a row that can only 409.
-        stageApprovalLog.error({ err: e, rowId: row.id }, 'Superseding an orphan stage approval failed');
-      }
-    }
+    const actionable = rows.filter((row) => isFilterAtGate(stateByFilter.get(row.filterId) ?? null, row));
     return withStageDetails(await withSelfFlag(ctx, actionable));
   },
 
@@ -419,10 +361,15 @@ export const stageApprovalService = {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      // Completing: lock the filter and re-verify it still sits at this gate in
-      // this cycle, as every cycle write does — a terminate that landed since the
-      // checks above must not be flipped back to COMPLETED.
-      if (completion) await lockAndVerifyFilterState(tx, row.filterId, row.stageKey, row.cycleId);
+      // Lock the filter and re-verify it still sits at this gate in this cycle,
+      // FIRST and on every approve (2026-12-02; was only when completing): a
+      // terminate or an offline replay that landed since the checks above must
+      // not be released or flipped back to COMPLETED. Lock order: filter, AHU,
+      // approval row, audit chain — the same as every cycle write.
+      await lockFilterAtGate(tx, row);
+      // The AHU check again, under a share lock on the AHU row (2026-12-02): an ON
+      // approval landing after the pre-check above cannot slip this decision in.
+      await assertAhuNotRunningTx(tx, row.filterId);
 
       // The PENDING check above is a check-then-act — it reads, then this used
       // to issue an UNCONDITIONAL update. Two holders of the same approverRole
@@ -556,6 +503,17 @@ export const stageApprovalService = {
     const clearsDryer = row.rejectToStateKey === 'DRY_IN';
 
     const updated = await prisma.$transaction(async (tx) => {
+      // Audit 2026-09-24 (F14): take the same FOR UPDATE row lock every cycle
+      // write takes and re-verify the filter is still at the gate INSIDE the
+      // tx — assertFilterStillAtGate above is a pre-tx read, so an offline
+      // replay racing this reject could be overwritten by the rollback below.
+      // 2026-12-02: taken FIRST, before the claim (was after it): the lock order
+      // every approval writer uses (lockFilterAtGate), else this reject and a
+      // cycle write closing this approval as orphaned could deadlock.
+      await lockFilterAtGate(tx, row);
+      // The AHU check again, in the transaction (2026-12-02; see approve()).
+      await assertAhuNotRunningTx(tx, row.filterId);
+
       // Same atomic claim as approve() above — without it, a reject that lost
       // the race still wrote its deviation event and dragged the filter's
       // lifecycle state backwards after the winning approve had released it.
@@ -574,12 +532,6 @@ export const stageApprovalService = {
           'Someone else decided this stage approval while you were deciding. Reload to see the current status.');
       }
       const u = await tx.cleaningStageApproval.findUniqueOrThrow({ where: { id } });
-
-      // Audit 2026-09-24 (F14): take the same FOR UPDATE row lock every cycle
-      // write takes and re-verify the filter is still at the gate INSIDE the
-      // tx — assertFilterStillAtGate above is a pre-tx read, so an offline
-      // replay racing this reject could be overwritten by the rollback below.
-      await lockAndVerifyFilterState(tx, row.filterId, row.stageKey, row.cycleId ?? null);
 
       // Immutable deviation entry: backward transition caused by QA rejection.
       const eventData = {

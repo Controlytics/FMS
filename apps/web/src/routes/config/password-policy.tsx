@@ -11,6 +11,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { PageHeader } from '@/components/ui/page-header';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 export function PasswordPolicyPage() {
   const navigate = useNavigate();
@@ -27,7 +28,11 @@ export function PasswordPolicyPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const reauth = useReauth();
-  const { data } = useSWR('/api/config/password-policy', { revalidateOnMount: true, dedupingInterval: 5000 });
+  const { data, error: loadError, mutate: reload } = useSWR('/api/config/password-policy', { revalidateOnMount: true, dedupingInterval: 5000 });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data, error: loadError, mutate: reload }]);
 
   const { register, handleSubmit, watch, reset, formState: { errors, isSubmitting, isDirty } } = useForm<PasswordPolicyConfig>({
     resolver: zodResolver(passwordPolicySchema),
@@ -52,6 +57,8 @@ export function PasswordPolicyPage() {
       onCancel: () => {},
     });
   };
+
+  if (gate.failed) return <div className="space-y-6 animate-fade-in"><LoadError error={gate.failed} onRetry={gate.retry} what="the password policy" /></div>;
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -135,11 +142,12 @@ export function PasswordPolicyPage() {
                   Max Failed Login Attempts
                 </label>
                 <Input id="pp-maxFailedAttempts" {...register('maxFailedAttempts', { valueAsNumber: true })} type="number" min={3} max={10} className="h-11" />
-                <p className="text-xs text-slate-500 flex items-center gap-1">
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                {/* 2026-12-02 (operator): a lock never lifts by itself — say so where the threshold is set. */}
+                <p className="text-xs text-slate-500 flex items-start gap-1">
+                  <svg className="w-3 h-3 mt-0.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
-                  Account locks after this many failed attempts (3-10)
+                  Account locks after this many failed attempts (3-10) and stays locked until an administrator unlocks it.
                 </p>
               </div>
             </div>
@@ -358,7 +366,7 @@ export function PasswordPolicyPage() {
           <Button type="button" variant="outline" onClick={() => navigate('/config')}>
             Cancel
           </Button>
-          <Button type="submit" disabled={!isDirty || isSubmitting || !canWrite}
+          <Button type="submit" disabled={!isDirty || isSubmitting || !canWrite || !gate.ready}
             title={!canWrite ? 'CONFIG_UPDATE permission required' : undefined}>
             {isSubmitting ? 'Saving...' : 'Save Changes'}
           </Button>

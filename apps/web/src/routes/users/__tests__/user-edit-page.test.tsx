@@ -291,6 +291,17 @@ describe('Edit User — permissions', () => {
     expect(screen.queryByRole('button', { name: /Generate Temporary Password/ })).toBeNull();
   });
 
+  // 2026-12-02: a company-directory (LDAP) account's password is the directory's;
+  // the server refuses a reset (409), so the page offers none — even to a SUPER_ADMIN.
+  it('a company-directory account: no Generate Temporary Password, a note instead', async () => {
+    const api = mockApi(routes({ user: { directoryManaged: true } }));
+    open(api);
+    expect(await screen.findByRole('heading', { name: 'Jane Doe' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Password managed by the company directory')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /Generate Temporary Password/ })).toBeNull();
+    expect(api.calls('POST', '/api/users/u-1/reset-password')).toHaveLength(0);
+  });
+
   it('ADMIN may change email/role but not the user-owned name and department', async () => {
     const api = mockApi(routes());
     open(api, { role: 'ADMIN', permissions: ['USER_READ', 'USER_UPDATE', 'USER_RESET_PASSWORD'] });

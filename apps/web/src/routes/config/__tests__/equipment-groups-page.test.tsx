@@ -492,7 +492,9 @@ describe('Equipment Groups page - edit', () => {
     await screen.findByRole('heading', { name: 'Edit Equipment Group', level: 2 });
     const q = api.calls('GET', CYCLES)[0].query;
     expect(q.get('status')).toBe('IN_PROGRESS');
-    expect(q.get('limit')).toBe('1000000');
+    // Paged (2026-12-02): never ALL_ROWS - one answer of the cycles list is capped at 5,000 rows.
+    expect(q.get('page')).toBe('1');
+    expect(q.get('limit')).toBe('1000');
     // No block picker when editing; auto-fetch is on because instruments auto-fetch.
     expect(within(dialog()).queryByRole('combobox')).toBeNull();
     expect(autoSwitch()).toHaveAttribute('aria-pressed', 'true');
@@ -520,6 +522,20 @@ describe('Equipment Groups page - edit', () => {
     await act(async () => { fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Edit' })); });
     fireEvent.click(await screen.findByRole('button', { name: 'Proceed with edit' }));
     expect(screen.getByRole('heading', { name: 'Edit Equipment Group', level: 2 })).toBeInTheDocument();
+  });
+
+  it('counts active cycles across every page of the in-progress list (F-05 page cap, 2026-12-02)', async () => {
+    // 1,000 per page: the group's cycles sit on page 1 AND page 2, so a one-page read would undercount.
+    const pageOf = (n: number, offset: number) => Array.from({ length: n }, (_, i) => ({ id: `c${offset + i}`, equipmentGroupId: (offset + i) % 500 === 0 ? 'g1' : 'other' }));
+    const api = setup({ cycles: (r: MockRequest) => (r.query.get('page') === '1'
+      ? { data: pageOf(1000, 0), total: 1200 }
+      : r.query.get('page') === '2' ? { data: pageOf(200, 1000), total: 1200 } : { data: [], total: 1200 }) });
+    await screen.findByRole('heading', { name: 'EG Alpha' });
+    await act(async () => { fireEvent.click(within(groupCard('EG Alpha')).getByRole('button', { name: 'Edit' })); });
+    // c0, c500 (page 1) and c1000 (page 2) belong to g1.
+    expect(await screen.findByText(/in use by 3 active cycles\./)).toBeInTheDocument();
+    const pages = api.calls('GET', CYCLES).map((c) => [c.query.get('page'), c.query.get('limit')]);
+    expect(pages).toEqual([['1', '1000'], ['2', '1000']]);
   });
 
   it('one active cycle reads in the singular', async () => {

@@ -6,6 +6,134 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-02 - "Fix everything": the 11-17 performance/reliability report fixed, offline AHU status, lockout never auto-unlocks
+
+Operator: "fix everything" (plan `tasks/FIX-EVERYTHING-2026-12-02-PLAN.md`, report
+`docs/production-readiness/2026-11-17-delta/README.md`), then "go". Decisions: B1 = cap ONE answer of the two heavy
+lists at 5,000 rows + a 30 s statement limit; B2 = offline items F-04, F-20 and the desktop offline AHU refusal; B3 =
+AHU/FCR export permission left as is; B4 = commit + new APK, no Setup.exe; B5 = AHU status saved before going offline.
+Later the same day: "once an account is locked out it should not unlock automatically" (fixed rule, not a setting).
+
+**Database time limits and outages (F-03, F-16; `lib/database-url.ts`, `lib/query-timeouts.ts`, `lib/health-db.ts`):**
+- The API's own connections run with `statement_timeout` 30 s, `lock_timeout` 6 s and
+  `idle_in_transaction_session_timeout` 60 s, set as `options` on the URL the PrismaClient is built with.
+  `process.env.DATABASE_URL` is unchanged, so migrate, pg_dump/pg_restore, the seed and the PS scripts never inherit
+  them. Env: `DB_QUERY_TIMEOUTS=off`, `DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS`,
+  `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` (0 = that one off). The boot line in `logs/app/database/` shows what the server
+  applied. Off for the test suite (`vitest.env.ts`), the restore helper and perf data generation; ON for the perf API.
+- Long legitimate jobs lift them for their own transaction only (SET LOCAL): verify-chain, the Audit Trail export's
+  exact count, backup export reads, JSON/BAK restore, the pg_dump restore's park copy / schema reset / carry-over.
+  The Audit Trail search and its capped count are deliberately NOT lifted.
+- `/api/health` has its own single connection (2 s limits): it answers in under 1 s with the app pool saturated and
+  503 in about 2 s with the database down.
+- New 503 answers, never the SYSTEM_ERROR page: `DATABASE_UNAVAILABLE` ("The database cannot be reached at the
+  moment. Please try again shortly." — P1001/P1002/P1017, 57P01-03, every PrismaClientInitializationError),
+  `QUERY_TIMEOUT` (57014; GET: "This took too long and was stopped. Narrow the date range or the search and try
+  again."), `SERVICE_BUSY` (55P03 lock wait incl. the audit-chain lock, 40P01, 40001, 25P03, 53300, P2034, P1008,
+  P2024/P2028).
+- Installed `DATABASE_URL` gains `connection_limit=10&pool_timeout=5` (install + upgrade step 5d; added only when
+  missing, never overwritten). Provisional: measure on the client's server.
+- The tablet sync engine keeps an op pending through 503s without spending a retry (see offline below).
+
+**One list answer capped at 5,000 rows (F-05, B1; reverses 2026-09-04 for these two routes only):**
+`GET /api/filters/cycles` and `/api/filters/events` refuse 400 `PAGE_TOO_LARGE` (`details.maxRows`) when one page
+would really carry more than 5,000 rows (bounded count on the same filter before the read). Normal pages never pay
+for the check; the cleaning record and every other list are uncapped. ⚠ Tablet APKs built before 2026-10-23 ask
+`limit=1000000` and are refused once more than 5,000 cycles match — install the new APK.
+`routes/config/equipment-groups.tsx` now pages at 1,000. Both lists take an optional `search` (cycle code / filter
+name; from/to state / event type) that narrows the cap's count too.
+
+**Audit Trail (F-02, F-24):** the page and the FDM Audit tab open on the last 31 days (From = local midnight 30
+days ago, To empty = now; "Records from the last 31 days…"); Clear All = all time; an untouched export covers that
+range. Sorting is now total (chosen column, then `chain_position`, then `id`): paging and the export no longer
+repeat or skip rows that share a timestamp (proven 8/11 before). The export pins its end to the instant it started.
+Redact / bulk redact take the audit-chain lock first (one lock order everywhere).
+
+**PM, dashboard and indexes (F-10–F-14, F-19, A14):**
+- The missed-PM gate and the tablet's pending map share one definition of "pending"; the map is one pass over all
+  AHUs (~10 queries total, was ~10 per AHU); PM credit reads only the first PM completion per filter and window.
+  Answers proven identical to 05fb59f on the same rows (`e2e/pm-read-equivalence.test.ts`).
+- Overdue-PM sweeps run one at a time (a manual run waits); its close half is one batch.
+- Dashboard: at most 3 queries at once; the two all-time tiles (top reasons, average duration) cached 10 min.
+- Debug Traces counts to "10,000+" (`totalCapped`).
+- Migration `20261202090000_pm_and_audit_read_indexes` (additive, 4 indexes; one partial expression index on
+  `FILTER_REPLACED` rows is migration-only). Deployed on digilog_db, digilog_test_db and both perf DBs; drift guard PASS.
+- DATE columns (`@db.Date`: PM planned / window, deviations, replacement schedule) show and save their stored
+  calendar day in every zone — pages, PDF/xlsx, QNN and notification text, the tablet, the PM-pending dialog, the
+  Super Admin deviation dialog (new `'date'` field type) and FDM PM Entries. In India the console saved the PREVIOUS
+  day before. The console's DATE fields now accept only a bare `yyyy-mm-dd` (400 `INVALID_VALUE`, before the signature).
+  Helpers: API `lib/format-date-column.ts`, web `lib/date-column.ts` (twins).
+
+**Writes that must not commit without their audit row (F-17 and same class):** user delete / bulk delete
+(`USER_DELETE_CONFLICT` 409 on a race; refusals before the signature), filter create, Block/Area/AHU create and
+update, PATCH instance status, session sweep (end + LOGOUT), and every Super Admin console write (cycles, events,
+retirements, notifications, deviations, QNNs, admin requests, block-change requests, PM entries, the API-access
+switch) now write the change and its audit row in ONE transaction. Known limits: the FDM filter edit composite's
+`MANUAL_RECORD_UPDATED` marker is written after its steps (each step is audited in its own transaction); the
+configuration saves (`config.service.ts`, `static-routes/*`, e.g. access-matrix) and other modules still write
+their audit row after the commit — found today (196 `auditLog` call sites to classify), left for a dedicated sweep.
+
+**AHU ON check inside the write transaction (A15):** every gated write (RFID, filter create/edit/move/delete,
+status/lifecycle, cycle writes online, retire/replace, stage approvals, the console) repeats the AHU check in its
+transaction after locking filter_details → AHU rows; one lock order. Retire/replace work from the locked cycle (a
+cycle started in between was left running on a retired filter).
+
+**Stage approvals (A11):** `GET /api/stage-approvals/queue` writes nothing. A pending request is SUPERSEDED by the
+write that ends its cycle, attributed to its author; leftovers are closed once at boot (`stage_approval_orphans`,
+system action, `STAGE_APPROVAL_SUPERSEDED` added to `SYSTEM_AUDIT_ACTIONS`). Approve/reject lock the filter first;
+a race answers 409 `APPROVAL_STALE`.
+
+**Scheduler and sessions (F-22, F-25, A11):** `password_expiry_check` and `pm_overdue_check` also run once at boot
+(not awaited, same in-flight guard); `PM_DISABLED` is logged as a skip. A swept / ended / deleted user's session
+leaves the 30 s auth cache at once (disable, unlock, reset, role change too). A failed backup temp-dir clean-up is
+logged, not a process crash. LDAP: the Connection Timeout also bounds every request and the TLS handshake (F-18).
+
+**Web: failures are shown, not hidden (F-07, F-08, F-09, F-21):** list pages show an error with Retry and "—" tiles
+instead of "no records"/0; a failed refresh keeps the rows with a "could not refresh" notice; 15 config FORMS show
+the error instead of defaults and keep Save off until loaded (User ID had Save enabled on defaults). One
+`/api/hierarchy/tree` cache shape; the crash screen keeps the sidebar, resets on navigation, "Try again". FDM
+search is server-side on every tab; Approvals tiles count all pages; RFID / QNN exports carry every row up to the
+export limit (were cut at 500).
+
+**Offline (B2, B5; protected surface, operator-approved):**
+- AHU ON/OFF status is saved with its time and refreshed every 30 s while online (tablet shell + desktop Filter
+  Operations), first in every full sync, after every queue drain. Offline, a step on a filter whose AHU was saved ON
+  is refused with the server's popup ("Offline: checked against the AHU status this device saved on {date time}.
+  Nothing was queued on this device.") at the ONE door every offline write passes (`use-offline.ts`
+  `executeOrQueue`) — desktop browser included. A write whose link dropped mid-request is not queued and says the
+  server may have recorded it.
+- Root-cause fix: `evictLruCache` counted the exempt `filter-state-*` rows, so above ~1,000 filters EVERY other
+  cache row (the AHU map and the missed-PM map included) was deleted after every queue drain. The cap now counts
+  evictable rows only, and the four offline gate caches are exempt.
+- F-04: one full sync at a time per session; back-off after a 5xx (30 s doubling to 5 min); the per-filter fallback
+  asks only for filters with no cached row at all, 2 at a time, stopping at the first 5xx or lost link.
+- F-20: tablet checklist / cleaning-profile lists are read whole; a partial answer never overwrites the cache.
+- A 5xx, 429, lost link or refused replay grant no longer spends one of a queued op's (or tombstone's) 5 retries.
+- Tablet My Tasks shows the same error / stale states as the web page; offline unchanged.
+
+**Lockout never unlocks by itself (operator 2026-12-02):** a locked account (any role but SUPER_ADMIN, which stays
+exempt) stays LOCKED until an administrator unlocks / re-enables it, resets its password or approves a reset/unlock
+request; accounts already locked stay locked. The `login-security` setting (Temporary/Permanent + duration; it had no
+web page) is removed: config def, `/api/config/login-security`, `loginSecuritySchema`, reauth action
+`UPDATE_LOGIN_SECURITY`, seed and install-baseline entries (stored rows stay, inert). Enable on a LOCKED account also
+clears the failed-attempt counter. Password Policy help: "…and stays locked until an administrator unlocks it."
+LDAP (pre-existing bugs): one password check (`auth/password-check.ts`) for login, every re-auth gate, `/verify`,
+offline-grant and change-password. A directory account (`isDirectoryManaged`: `authSource ldap`, not SUPER_ADMIN,
+LDAP on) is verified against the directory — it could never sign anything before, every attempt counted toward the
+lock — and a directory refusal never counts (the answer stays the same "incorrect password"; the cause goes to the
+audit row only). For such an account: change-password, Reset Password, approving its reset request or Forgot Password
+admin request answer 409 `PASSWORD_MANAGED_BY_DIRECTORY` (admin paths before the signature); Unlock clears the lock
+without a temporary password; password expiry and the forced change are skipped (it no longer writes a false
+"expired at login" row after 90 days) and expiry reminders stop. `directoryManaged` on login, `/api/auth/me`, the
+users list / detail / reset requests; the header hides "Change Password", the change-password page explains, the
+Unlock dialog / edit page / reset-requests page offer no temporary password. Unlock and reset check the role
+hierarchy first. Enable / disable / edit / unlock / reset password / reset-request approve + reject now write their
+audit row inside the change's transaction.
+
+**Tooling (A12, A13):** dev `LOG_DIR` outside OneDrive; perf logs under `%LOCALAPPDATA%\DigiLog-perf`;
+`restart-under-load.ps1` no longer hangs; `build-site-apk.ps1` builds outside the OneDrive repo (Gradle init script)
+and still restores `rootca.pem` + proves the diff.
+
 ### 2026-12-01 (evening) - AHU ON/OFF requests + FCR (Filter Cleaning Request): two new sidebar pages
 
 The operator asked for two new pages, "AHU" and "FCR", each with a request → approve workflow. Plan, decisions

@@ -390,6 +390,27 @@ describe('Admin Requests — details panel', () => {
     expect(screen.queryByRole('dialog', { name: 'Request processed' })).toBeNull();
   });
 
+  // 2026-12-02: an Unlock for a company-directory (LDAP) account issues NO
+  // temporary password — the result says how the user signs in, and nothing
+  // invites the approver to share a password.
+  it('approving an Unlock for a company-directory account shows the server message and no password', async () => {
+    const pending = REQS().map((r) => (r.id === 'r3' ? { ...r, status: 'PENDING', processedAt: undefined } : r));
+    const msg = 'Account "101011" unlocked. The user signs in with their company directory password.';
+    const api = mockApi([
+      { method: 'POST', path: '/api/admin-requests/r3/process', body: { username: '101011', actionTaken: true, message: msg } },
+      ...routes(pending),
+    ]);
+    renderPage(<AdminRequestsPage />, { user: APPROVER, api });
+    fireEvent.click(await screen.findByRole('button', { name: /Unlock Account request from carol/ }));
+    fireEvent.change(screen.getByPlaceholderText(/Enter notes/), { target: { value: 'verified by phone' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    const result = await screen.findByRole('dialog', { name: 'Request processed' });
+    expect(within(result).getByText(msg)).toBeInTheDocument();
+    expect(within(result).queryByText(/Share these credentials/)).toBeNull();
+    expect(within(result).queryByText('Temporary Password')).toBeNull();
+    expect(within(result).queryByRole('button', { name: 'Copy temporary password' })).toBeNull();
+  });
+
   it('an approval with no credentials toasts the server message; a rejection names the request type', async () => {
     const api = mockApi([
       { method: 'POST', path: '/api/admin-requests/r6/process', body: (req: MockRequest) => (req.json.action === 'approve' ? { message: 'Email updated' } : {}) },

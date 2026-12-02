@@ -11,6 +11,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import { usePageSize } from '@/hooks/use-pagination-config';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; dot: string }> = {
   PENDING: { label: 'Pending', bg: 'bg-amber-50', text: 'text-amber-700', dot: 'bg-amber-500' },
@@ -40,8 +41,10 @@ export function ApprovalsPage() {
   // backend lets them through unconditionally.
   const isApprover = user?.role === 'SUPER_ADMIN' || user?.permissions?.includes('BLOCK_CHANGE_APPROVE');
   const swrKey = `/api/block-change-requests?page=${page}&limit=${pageSize}&status=${filter}${!isApprover ? '&mine=true' : ''}`;
-  const { data, isLoading } = useSWR(swrKey);
+  const { data, error, isLoading, mutate: reload } = useSWR(swrKey);
   const { data: pendingData } = useSWR(isApprover ? '/api/block-change-requests/pending-count' : null);
+  // A failed read is an error with Retry, never "No pending requests" (2026-12-02, F-07).
+  const failed = loadFailure(error, data);
 
   // Decision remarks are required (>= 3 once trimmed, max 500 — the API's rule).
   const commentOk = (id: string) => processingId === id && isRemarkValid(processComment, 'remark', 500);
@@ -69,6 +72,13 @@ export function ApprovalsPage() {
 
   const requests = data?.data ?? [];
   const pendingCount = pendingData?.count ?? 0;
+  // The tiles are real totals (2026-12-02, F-21): the list answers with a count
+  // per status in this page's scope (yours, for a requester; all, for an
+  // approver), whichever status tab is open. They counted the rows of the page
+  // on screen, so "Approved" read 0 on the Pending tab, and "Total" was the
+  // open tab's total. A dash, never a 0, until the counts arrive.
+  const counts: Record<string, number> | undefined = data?.statusCounts;
+  const tile = (key: 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED') => (counts ? (counts[key] ?? 0) : '—');
 
   return (
     <div className="p-6 space-y-6">
@@ -88,26 +98,26 @@ export function ApprovalsPage() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
           label="Total Requests"
-          value={data?.total ?? 0}
+          value={tile('ALL')}
           icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />}
         />
         <StatCard
           label="Pending"
-          value={pendingCount}
+          value={tile('PENDING')}
           iconBg="bg-amber-50"
           iconColor="text-amber-600"
           icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />}
         />
         <StatCard
           label="Approved"
-          value={requests.filter((r: any) => r.status === 'APPROVED').length}
+          value={tile('APPROVED')}
           iconBg="bg-emerald-50"
           iconColor="text-emerald-600"
           icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />}
         />
         <StatCard
           label="Rejected"
-          value={requests.filter((r: any) => r.status === 'REJECTED').length}
+          value={tile('REJECTED')}
           iconBg="bg-red-50"
           iconColor="text-red-500"
           icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />}
@@ -131,7 +141,11 @@ export function ApprovalsPage() {
       </div>
 
       {/* Requests List */}
-      {isLoading ? (
+      {failed ? (
+        <div className="bg-white border border-slate-200 rounded-xl">
+          <LoadError error={failed} onRetry={() => reload()} what="the block change requests" />
+        </div>
+      ) : isLoading ? (
         <div className="flex justify-center py-20">
           <div className="w-8 h-8 border-3 border-brand-600 border-t-transparent rounded-full animate-spin" />
         </div>

@@ -201,19 +201,12 @@ async function main() {
         // Password expiry
         passwordExpiryDays: 90,
         expiryNotificationDays: 0,
-        // Login security settings
+        // Login security: lock after this many failed attempts. The lock lasts
+        // until an administrator unlocks the account (2026-12-02) — the
+        // `login-security` row (lockout type / duration) is no longer seeded.
         maxFailedAttempts: 5,
         // Session settings
         autoLogoutEnabled: true, idleTimeoutMinutes: 15, warningMinutes: 2,
-      },
-      configType: 'security',
-      requiresReauth: true,
-    },
-    {
-      configKey: 'login-security',
-      configValue: {
-        lockoutType: 'TEMPORARY',
-        lockoutDurationMinutes: 30,
       },
       configType: 'security',
       requiresReauth: true,

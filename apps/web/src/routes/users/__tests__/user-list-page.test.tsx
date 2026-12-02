@@ -539,6 +539,32 @@ describe('User list — unlock with a temporary password', () => {
     expect(await screen.findByText('User "locked1" can now sign in with the temporary password.')).toBeInTheDocument();
   });
 
+  // 2026-12-02: a company-directory (LDAP) account's password is the directory's —
+  // Unlock clears the lock only. No temporary password is generated, shown, sent
+  // or announced.
+  it('a company-directory account: no temporary password anywhere; POSTs only the reason; says how they sign in', async () => {
+    const dir = { ...U.lock, directoryManaged: true };
+    const api = mockApi(routes({ users: [U.jane, dir], extra: [{ method: 'POST', path: '/api/users/u-3/unlock', body: { success: true, directoryManaged: true } }] }));
+    renderPage(<UserListPage />, { user: SA, api });
+    await screen.findByText('Lena Locke');
+    fireEvent.click(within(rowOf('Lena Locke')).getByRole('button', { name: 'Unlock' }));
+    expect(await screen.findByText(/Their password is managed by the company directory/)).toBeInTheDocument();
+    expect(screen.queryByText(/with a temporary password/)).toBeNull();
+    expect(screen.queryByLabelText('Temporary Password')).toBeNull();
+    expect(document.querySelector('input[readonly]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Copy/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Regenerate/ })).toBeNull();
+    expect(screen.queryByText(/share this temporary password/)).toBeNull();
+
+    await giveReason();
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock Account' }));
+    await waitFor(() => expect(api.calls('POST', '/api/users/u-3/unlock')).toHaveLength(1));
+    expect(api.calls('POST', '/api/users/u-3/unlock')[0].json).toEqual({ reason: REASON });
+    expect(await screen.findByText('User "locked1" signs in with their company directory password.')).toBeInTheDocument();
+    expect(screen.queryByText(/temporary password/)).toBeNull();
+    expect(con.errors).toEqual([]);
+  });
+
   it('falls back to execCommand("copy") when the clipboard API refuses, and the Copied state resets', async () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) }, configurable: true });
     const exec = vi.fn().mockReturnValue(true);

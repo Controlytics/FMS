@@ -50,7 +50,7 @@ import { isOnline as connIsOnline } from './connectivity';
 export const OFFLINE_TTL_MS = 24 * 60 * 60 * 1000; // 24h — legacy default (kept for static callers)
 export const SHORT_TTL_MS = 30 * 60 * 1000;        // 30 min — for non-critical UI caches
 export const SYNCED_OP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-export const CACHE_LRU_CAP = 1000; // max entries in `cache` store before LRU eviction
+export const CACHE_LRU_CAP = 1000; // max EVICTABLE entries in `cache` (exempt keys never count) — see evictLruCache
 
 // W2 (offline-safety series): runtime-mutable cache TTL driven by the
 // SUPER_ADMIN `cacheStalenessHours` config (see offline-cache.def.ts +
@@ -383,6 +383,31 @@ export async function deleteFilterStatesExcept(keepIds: ReadonlySet<string>): Pr
   return removed;
 }
 
+/**
+ * The filter ids that have a `filter-state-<id>` row in the cache, whatever its
+ * age (2026-12-02, F-04): the time limit is ignored on purpose — a row past it
+ * still works offline, so it is not "missing". Reads keys only (no row bodies,
+ * no LRU touch). The offline sync's per-filter fallback asks the server only for
+ * filters NOT in this set, so a tablet back after a weekend, whose every row is
+ * past the limit, does not send one /current-state per filter when /batch-states
+ * fails once.
+ */
+export async function getCachedFilterStateIds(): Promise<Set<string>> {
+  const db = await openDB();
+  const tx = db.transaction('cache', 'readonly');
+  const req = tx.objectStore('cache').getAllKeys();
+  const ids = new Set<string>();
+  req.onsuccess = () => {
+    for (const key of (req.result ?? []) as IDBValidKey[]) {
+      if (typeof key === 'string' && key.startsWith('filter-state-') && key.length > 'filter-state-'.length) {
+        ids.add(key.slice('filter-state-'.length));
+      }
+    }
+  };
+  await txCommitted(tx);
+  return ids;
+}
+
 export async function cacheData(key: string, data: any, ttlMs?: number): Promise<void> {
   const db = await openDB();
   const tx = db.transaction('cache', 'readwrite');
@@ -440,8 +465,49 @@ export async function getCachedData<T>(key: string): Promise<T | null> {
 }
 
 /**
- * LRU eviction — caps `cache` store at CACHE_LRU_CAP entries.
- * Filter-state-* and identifier-map are exempt because they're operationally critical.
+ * Cache keys the LRU never evicts: the rows offline work runs on, and the
+ * offline GATE caches — the ones whose absence turns an offline refusal into
+ * "allowed" (fail open). Pure; exported for the tests.
+ *
+ *   - `filter-state-*`, `identifier-map`, `cleaning-profile-assignment`,
+ *     `active-profile-*`: what an offline scan resolves and runs on.
+ *   - `tablet-access-<userId>` (OQ-04, 2026-10-19): the offline allowlist —
+ *     losing it makes the tablet fall back to "no config = everything allowed".
+ *   - 2026-12-02, each read by an offline gate that refuses nothing without it:
+ *     `ahu-running-map` (a filter of an ON AHU, lib/ahu-running-cache.ts),
+ *     `pm-pending-tasks-map` (the missed-PM question before a PM start,
+ *     lib/pm-pending-cache.ts), `blocked-filter-ids` (a START on a filter whose
+ *     AHU replacement is overdue, mobile-operations) and `block-change-mode`
+ *     (without it APPROVAL falls back to CONFIRM, a self-confirm).
+ *
+ * Plain data caches (templates, reasons, equipment groups, checklist lists, …)
+ * stay evictable: losing one makes offline work stop or wait, never pass a gate.
+ */
+export function isLruExemptKey(key: string): boolean {
+  return key.startsWith('filter-state-')
+    || key === 'identifier-map'
+    || key === 'cleaning-profile-assignment'
+    || key.startsWith('active-profile-')
+    || key.startsWith('tablet-access-')
+    || key === 'ahu-running-map'
+    || key === 'pm-pending-tasks-map'
+    || key === 'blocked-filter-ids'
+    || key === 'block-change-mode';
+}
+
+/**
+ * LRU eviction — caps the EVICTABLE rows of the `cache` store (every key
+ * `isLruExemptKey` does not protect) at CACHE_LRU_CAP: when there are more, the
+ * least-recently-used beyond the cap are deleted. Exempt rows are never deleted
+ * and never count toward the cap.
+ *
+ * 2026-12-02 (production-readiness F-04 follow-up): the cap used to be applied
+ * to ALL rows (`target = items.length − CAP`) while only evictable rows could
+ * go. A plant has one exempt `filter-state-*` row per filter, so above ~1,000
+ * filters (~3,000 here) the target exceeded the evictable count and EVERY
+ * evictable row was deleted after every queue drain (sync-engine runs this after
+ * each one) — the AHU running map and the missed-PM map included, so a tablet
+ * that then went offline refused nothing.
  */
 export async function evictLruCache(): Promise<{ evicted: number; total: number }> {
   const db = await openDB();
@@ -451,14 +517,10 @@ export async function evictLruCache(): Promise<{ evicted: number; total: number 
   let outcome = { evicted: 0, total: 0 };
   req.onsuccess = () => {
     const items = (req.result ?? []) as CachedData[];
-    if (items.length <= CACHE_LRU_CAP) { outcome = { evicted: 0, total: items.length }; return; }
-    // `tablet-access-<userId>` (OQ-04, 2026-10-19): the offline allowlist —
-    // losing it makes the tablet fall back to "no config = everything allowed".
-    const exempt = (key: string) => key.startsWith('filter-state-') || key === 'identifier-map' || key === 'cleaning-profile-assignment' || key.startsWith('active-profile-') || key.startsWith('tablet-access-');
     const evictable = items
-      .filter(i => !exempt(i.key))
+      .filter(i => !isLruExemptKey(i.key))
       .sort((a, b) => new Date(a.lastAccessedAt ?? a.cachedAt).getTime() - new Date(b.lastAccessedAt ?? b.cachedAt).getTime());
-    const target = items.length - CACHE_LRU_CAP;
+    const target = Math.max(0, evictable.length - CACHE_LRU_CAP);
     const toEvict = evictable.slice(0, target);
     for (const item of toEvict) store.delete(item.key);
     outcome = { evicted: toEvict.length, total: items.length };
@@ -810,7 +872,31 @@ export async function getAllOperations(): Promise<OfflineOperation[]> {
   });
 }
 
-export async function updateOperationStatus(id: string, status: OfflineOperation['status'], error?: string): Promise<void> {
+/**
+ * Options for a status write (2026-12-02).
+ * `countAsRetry: false` — the failure was not this operation's fault (the
+ * server answered 5xx / 429, the link dropped, the offline-replay grant was
+ * refused): keep the error text for the queue badge but do NOT spend one of the
+ * op's retries. Default: a failure counts, as before.
+ */
+export interface StatusWriteOptions { countAsRetry?: boolean }
+
+/**
+ * Whether a status write spends one retry: a failure ('failed', or 'pending'
+ * WITH an error) counts unless the caller says it was not the op's fault. Pure;
+ * the operations and tombstones writers share it.
+ */
+export function spendsRetry(status: string, error: string | undefined, opts?: StatusWriteOptions): boolean {
+  if (opts?.countAsRetry === false) return false;
+  return status === 'failed' || (status === 'pending' && !!error);
+}
+
+export async function updateOperationStatus(
+  id: string,
+  status: OfflineOperation['status'],
+  error?: string,
+  opts?: StatusWriteOptions,
+): Promise<void> {
   const db = await openDB();
   const tx = db.transaction('operations', 'readwrite');
   const store = tx.objectStore('operations');
@@ -821,8 +907,12 @@ export async function updateOperationStatus(id: string, status: OfflineOperation
       op.status = status;
       if (status === 'synced') op.syncedAt = new Date().toISOString();
       if (error) op.error = error;
-      // Increment retry count on every failure (pending retry or final failure)
-      if (status === 'failed' || (status === 'pending' && error)) {
+      // A failure spends one retry (pending retry or final failure) — unless the
+      // caller says the server / link / grant was at fault (2026-12-02: the
+      // sync-engine's 5xx and REAUTH branches said "retry budget intact" but
+      // passed the error, so every 503 burned a retry and a later real 4xx
+      // went straight to 'failed').
+      if (spendsRetry(status, error, opts)) {
         op.retryCount = (op.retryCount ?? 0) + 1;
       }
       store.put(op);
@@ -950,7 +1040,12 @@ export async function getPendingTombstones(): Promise<Tombstone[]> {
   });
 }
 
-export async function updateTombstoneStatus(id: string, status: Tombstone['status'], error?: string): Promise<void> {
+export async function updateTombstoneStatus(
+  id: string,
+  status: Tombstone['status'],
+  error?: string,
+  opts?: StatusWriteOptions,
+): Promise<void> {
   const db = await openDB();
   const tx = db.transaction('tombstones', 'readwrite');
   const store = tx.objectStore('tombstones');
@@ -960,7 +1055,7 @@ export async function updateTombstoneStatus(id: string, status: Tombstone['statu
     if (t) {
       t.status = status;
       if (error) t.error = error;
-      if (status === 'failed' || (status === 'pending' && error)) {
+      if (spendsRetry(status, error, opts)) {
         t.retryCount = (t.retryCount ?? 0) + 1;
       }
       store.put(t);

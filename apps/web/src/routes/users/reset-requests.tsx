@@ -16,6 +16,7 @@ import { useCopiedFlag } from '@/hooks/use-copied-flag';
 import { copyText, COPY_FAILED } from '@/lib/clipboard';
 import { useToast } from '@/hooks/use-toast';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 interface ResetRequest {
   id: string;
@@ -28,12 +29,17 @@ interface ResetRequest {
   processedAt?: string;
   processedBy?: string;
   notes?: string;
+  /** 2026-12-02: the account's password is the company directory's — approval is refused. */
+  directoryManaged?: boolean;
 }
 
 export function ResetRequestsPage() {
   const { formatDate, formatTime, formatDateTime } = useDatetimeFormat();
   const reauth = useReauth();
-  const { data, mutate } = useSWR<{ data: ResetRequest[] }>('/api/users/reset-requests');
+  const { data, error: loadError, mutate } = useSWR<{ data: ResetRequest[] }>('/api/users/reset-requests');
+  // A failed read is an error with Retry, never "All caught up!" / "No history yet"
+  // (2026-12-02, F-07; report B R15).
+  const failed = loadFailure(loadError, data);
   const { data: policyData } = useSWR<PasswordPolicyConfig>('/api/config/password-policy/current', { revalidateOnMount: true, dedupingInterval: 5000 });
   const policy = { ...DEFAULT_PASSWORD_POLICY, ...policyData };
 
@@ -210,7 +216,11 @@ export function ResetRequestsPage() {
           </div>
         </div>
         <div className="p-6">
-          {pendingRequests.length === 0 ? (
+          {failed ? (
+            <LoadError error={failed} onRetry={() => mutate()} what="the password reset requests" />
+          ) : !data ? (
+            <div className="text-center py-12 text-sm text-slate-400">Loading requests...</div>
+          ) : pendingRequests.length === 0 ? (
             <div className="text-center py-12">
               <div className="w-16 h-16 mx-auto rounded-2xl bg-slate-100 flex items-center justify-center mb-4">
                 <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -279,16 +289,22 @@ export function ResetRequestsPage() {
                       </svg>
                       Reject
                     </Button>
-                    <Button
-                      size="sm"
-                      className="bg-emerald-700 hover:bg-emerald-800"
-                      onClick={() => openApproveDialog(request)}
-                    >
-                      <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                      </svg>
-                      Approve & Reset
-                    </Button>
+                    {/* 2026-12-02: a company-directory (LDAP) account's password is the
+                        directory's — the server refuses the approval (409); reject it. */}
+                    {request.directoryManaged ? (
+                      <span className="self-center text-xs text-slate-500">Password managed by the company directory: reject this request</span>
+                    ) : (
+                      <Button
+                        size="sm"
+                        className="bg-emerald-700 hover:bg-emerald-800"
+                        onClick={() => openApproveDialog(request)}
+                      >
+                        <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                        </svg>
+                        Approve & Reset
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -310,7 +326,11 @@ export function ResetRequestsPage() {
           </div>
         </div>
         <div className="p-6">
-          {processedRequests.length === 0 ? (
+          {failed ? (
+            <LoadError compact error={failed} onRetry={() => mutate()} what="the request history" />
+          ) : !data ? (
+            <div className="text-center py-12 text-sm text-slate-400">Loading history...</div>
+          ) : processedRequests.length === 0 ? (
             <div className="text-center py-12">
               <div className="w-16 h-16 mx-auto rounded-2xl bg-slate-100 flex items-center justify-center mb-4">
                 <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">

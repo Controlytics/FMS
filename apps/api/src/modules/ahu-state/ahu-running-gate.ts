@@ -109,26 +109,48 @@ export async function assertAhusNotRunning(
 }
 
 /**
- * The same check INSIDE a write transaction, holding a SHARE lock on the
- * filter's AHU row until the transaction ends. An approval that switches the
- * AHU ON takes `FOR UPDATE` on that row (ahu-state.service.ts) and so waits for
- * this transaction — and this one waits for it — so a cycle START and an ON
- * approval can never both pass their checks (the REFUSE policy's invariant: no
- * cycle in progress under an ON AHU).
+ * The same check INSIDE a write transaction, holding a lock on the AHU row(s)
+ * until the transaction ends. An approval that switches an AHU ON takes
+ * `FOR UPDATE` on its row (ahu-state.service.ts) and so waits for this
+ * transaction — and this one waits for it — so a write and an ON approval can
+ * never both pass their checks: the write either commits before the AHU goes ON
+ * or sees it ON here and is refused.
+ *
+ * `target`: a filter id, filter ids (each resolved to its AHU, the same rule as
+ * the pre-check), or `{ ahuIds }`. Since 2026-12-02 (known limit "AHU check vs
+ * transaction") every write the AHU gate refuses repeats it here — RFID
+ * assign/remove, filter create/edit/move/status/delete, the cycle writes,
+ * retire/replace and the stage-approval decisions — still also before the
+ * signature (no password for a refused request).
+ *
+ * Lock order — the same in every transaction: the filter_details row first
+ * (where the transaction locks one), then the AHU rows in id order, then
+ * everything else, and always BEFORE the first audit row (the audit-chain lock):
+ * the ON approval holds the AHU row and then audits, so a writer that audited
+ * first and then waited here would deadlock with it.
+ * `lock: 'update'` is for a write that will itself UPDATE the AHU rows (a delete
+ * that deactivates them): two FOR SHARE holders that both upgrade deadlock.
  */
 export async function assertAhuNotRunningTx(
   tx: Prisma.TransactionClient,
-  filterId: string,
-  opts: Omit<AhuGateOpts, 'db'> = {},
+  target: string | AhuGateTarget,
+  opts: Omit<AhuGateOpts, 'db'> & { lock?: 'share' | 'update' } = {},
 ): Promise<{ running: RunningAhu[]; exempt: boolean }> {
-  const rows = await tx.$queryRaw<Array<{ id: string; name: string; running_state: string }>>`
-    SELECT a.id, a.name, a.running_state
-    FROM asset_instances f
-    JOIN ahus a ON a.id = f.parent_id
-    WHERE f.id = ${filterId}::uuid
-    FOR SHARE OF a
-  `;
-  const running = rows.filter((r) => r.running_state === 'ON').map((r) => ({ id: r.id, name: r.name }));
+  const t: AhuGateTarget = typeof target === 'string' ? [target] : target;
+  const ahuIds = Array.isArray(t)
+    ? await ahuIdsOfFilters(t as readonly string[], tx)
+    : uniq((t as { ahuIds: readonly string[] }).ahuIds);
+  if (ahuIds.length === 0) return { running: [], exempt: false };
+  const sorted = [...ahuIds].sort();
+  const rows = opts.lock === 'update'
+    ? await tx.$queryRaw<Array<{ id: string; name: string; running_state: string }>>`
+        SELECT id, name, running_state FROM ahus WHERE id = ANY(${sorted}::uuid[]) ORDER BY id FOR UPDATE`
+    : await tx.$queryRaw<Array<{ id: string; name: string; running_state: string }>>`
+        SELECT id, name, running_state FROM ahus WHERE id = ANY(${sorted}::uuid[]) ORDER BY id FOR SHARE`;
+  const running = rows
+    .filter((r) => r.running_state === 'ON')
+    .map((r) => ({ id: r.id, name: r.name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   if (running.length === 0) return { running, exempt: false };
   if (opts.isOfflineReplay === true) {
     recordReplayExemption(opts.replayExemptGates);

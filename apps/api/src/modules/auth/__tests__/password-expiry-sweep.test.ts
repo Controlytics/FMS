@@ -1,16 +1,19 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const { mockPrisma, createNotification } = vi.hoisted(() => ({
+const { mockPrisma, createNotification, mockLdapConfig } = vi.hoisted(() => ({
   mockPrisma: {
     systemConfig: { findUnique: vi.fn() },
     user: { findMany: vi.fn() },
     notification: { findFirst: vi.fn() },
   },
   createNotification: vi.fn(),
+  mockLdapConfig: vi.fn(),
 }));
 
 vi.mock('../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification }));
+// Read only when an LDAP account is in the batch (2026-12-02).
+vi.mock('../../ldap/ldap.service.js', () => ({ ldapService: { getConfig: mockLdapConfig } }));
 
 import { sweepPasswordExpiryNotifications } from '../password-expiry-sweep.js';
 
@@ -59,6 +62,33 @@ describe('sweepPasswordExpiryNotifications', () => {
     const where = mockPrisma.user.findMany.mock.calls[0][0].where;
     expect(where.status).toBe('ENABLED');
     expect(where.role).toEqual({ not: 'SUPER_ADMIN' });
+  });
+
+  // 2026-12-02: a company-directory account's password is the directory's — the
+  // app neither expires it nor lets it be changed here, so no reminder. With LDAP
+  // off the same account is local again and is reminded like anyone else.
+  it('skips a company-directory account (LDAP on); reminds it like a local one when LDAP is off', async () => {
+    policy(90, 5);
+    mockPrisma.user.findMany.mockResolvedValue([
+      { username: 'LDAP01', fullName: 'Dir', role: 'OPERATOR', authSource: 'ldap', passwordChangedAt: daysAgo(87), createdAt: daysAgo(87) },
+      { username: 'LOCAL1', fullName: 'Loc', role: 'OPERATOR', authSource: 'local', passwordChangedAt: daysAgo(87), createdAt: daysAgo(87) },
+    ]);
+    mockLdapConfig.mockResolvedValue({ enabled: true });
+    expect(await sweepPasswordExpiryNotifications()).toEqual({ warned: 1, expired: 0 });
+    expect(createNotification.mock.calls.map((c) => c[0].forUserId)).toEqual(['LOCAL1']);
+    expect(mockPrisma.user.findMany.mock.calls[0][0].select).toMatchObject({ role: true, authSource: true });
+
+    vi.clearAllMocks();
+    mockPrisma.notification.findFirst.mockResolvedValue(null);
+    mockLdapConfig.mockResolvedValue({ enabled: false });
+    expect(await sweepPasswordExpiryNotifications()).toEqual({ warned: 2, expired: 0 });
+  });
+
+  it('a batch without an LDAP account never reads the LDAP config', async () => {
+    policy(90, 5);
+    users([{ username: 'RB0001', changedDaysAgo: 87 }]);
+    await sweepPasswordExpiryNotifications();
+    expect(mockLdapConfig).not.toHaveBeenCalled();
   });
 
   it('warns a user inside the window, targeted to that user only', async () => {

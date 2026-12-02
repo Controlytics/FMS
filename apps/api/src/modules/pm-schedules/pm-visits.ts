@@ -27,7 +27,8 @@ import type { RequestContext } from '../../types/context.js';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
-import { getDatetimeConfig, formatDateWith } from '../../lib/format-datetime.js';
+import { getDatetimeConfig } from '../../lib/format-datetime.js';
+import { formatDateColumnWith } from '../../lib/format-date-column.js';
 import { checkPmEnabled, readPmSettings, assertLiveAhu, assertPmYear, requirePmReason } from './pm-shared.js';
 import { getPmWorkflowConfig, assertPmRole, generateQnn } from './pm-workflow.js';
 import { qnnDay, qnnNextStep } from './qnn-message.js';
@@ -96,7 +97,7 @@ export async function assertCanAddVisit(ctx: RequestContext, data: AddVisitInput
   const year = y;
   assertPmYear(year);
   const dtCfg = await getDatetimeConfig();
-  const shown = formatDateWith(dtCfg, plannedDate);
+  const shown = formatDateColumnWith(dtCfg, plannedDate);
   await visitSlot(prisma, ahu, { year, plannedDate, toleranceDays, shown });
   const reason = requirePmReason(data.reason);
   return { wf, ahu, plannedDate, year, month: m, toleranceDays, shown, reason };

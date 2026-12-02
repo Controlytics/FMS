@@ -33,6 +33,25 @@ vi.mock('../pg-tools.js', async (importOriginal) => ({
 import { restoreFromBackup, preserveUnbackedAuditRows } from '../backup.repository.js';
 import { restoreDump } from '../backup.service.js';
 import { PgToolError } from '../pg-tools.js';
+import { LIFT_QUERY_TIMEOUTS_SQL } from '../../../lib/query-timeouts.js';
+
+/**
+ * Prisma's $transaction: an ARRAY is a batch - since 2026-12-02 the long restore
+ * statements run as [lift the time limits, statement] (lib/query-timeouts.ts) - and
+ * runs every statement in order; a FUNCTION is the interactive form.
+ */
+const batchOr = (interactive: (fn: any, o?: unknown) => unknown) =>
+  async (arg: unknown, o?: unknown) => (Array.isArray(arg) ? Promise.all(arg) : interactive(arg, o));
+/**
+ * A statement that runs only when awaited - like a PrismaPromise. A batch's
+ * statements are BUILT before the batch (the lift is built last, inside
+ * withoutQueryTimeouts) but RUN in array order, lift first; a lazy fake records
+ * the order they run in.
+ */
+const lazy = <T>(run: () => Promise<T>) => ({ then: (res: (v: T) => unknown, rej: (e: unknown) => unknown) => run().then(res, rej) });
+/** How a lift shows in a recorded statement order. */
+const LIFT = 'LIFT TIME LIMITS';
+const note = (sql: string) => (sql === LIFT_QUERY_TIMEOUTS_SQL ? LIFT : sql);
 
 const SENTINEL = '__BACKUP_STRIPPED__';
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -72,7 +91,7 @@ function wire(opts: { keepCount?: number; keepCols?: string[]; dbCols?: Record<s
     }),
     $executeRawUnsafe: vi.fn(async (sql: string, ...args: unknown[]) => { log.push({ kind: 'x', sql, args }); return 0; }),
   };
-  m.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown, o?: unknown) => { log.push({ kind: 'x', sql: `TX ${JSON.stringify(o)}`, args: [] }); return fn(tx); });
+  m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown, o?: unknown) => { log.push({ kind: 'x', sql: `TX ${JSON.stringify(o)}`, args: [] }); return fn(tx); }));
   const idx = (pred: (s: string) => boolean) => log.findIndex(e => pred(e.sql));
   const all = (pred: (s: string) => boolean) => log.filter(e => pred(e.sql));
   return { log, tx, idx, all };
@@ -103,6 +122,9 @@ function fullBackup(extra: Record<string, any[]> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations: start every test from a batch-aware transaction.
+  m.prisma.$transaction.mockImplementation(batchOr(async () => undefined));
+  m.prisma.$executeRawUnsafe.mockImplementation(async () => 0);
 });
 
 describe('restoreFromBackup — inside the transaction', () => {
@@ -112,6 +134,8 @@ describe('restoreFromBackup — inside the transaction', () => {
     expect(preserved).toBe(3);
 
     expect(w.log[0].sql).toBe('TX {"timeout":300000,"maxWait":30000}');
+    // 2026-12-02 (F-03): the first statement lifts the database time limits for this transaction only.
+    expect(w.log[1].sql).toBe(LIFT_QUERY_TIMEOUTS_SQL);
     // 1) every user trigger on the restored tables is disabled, then re-enabled
     const disables = w.all(s => s.includes('DISABLE TRIGGER')).map(e => e.sql);
     const enables = w.all(s => s.includes('ENABLE TRIGGER') && !s.includes('DISABLE')).map(e => e.sql);
@@ -316,7 +340,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       if (sql.includes('FROM pg_namespace')) return [...schemas].sort().map(nspname => ({ nspname }));
       throw new Error(`unexpected: ${sql}`);
     });
-    m.prisma.$executeRawUnsafe.mockImplementation(async (sql: string) => { order.push(sql); track(sql); return 0; });
+    m.prisma.$executeRawUnsafe.mockImplementation((sql: string) => lazy(async () => { order.push(note(sql)); track(sql); return 0; }));
     m.runPgDump.mockImplementation(async (path: string) => {
       order.push(`pg_dump ${path.endsWith('pre-restore-safety.dump') ? 'safety' : path}`);
       if (opts.dumpFails) throw new PgToolError('PG_TOOL_NOT_FOUND', 'pg_dump.exe was not found.', null, '');
@@ -331,12 +355,12 @@ describe('restoreDump (pg_dump archive restore)', () => {
       if (which === 'upload') for (const p of opts.archiveParks ?? []) schemas.add(p);
       return { stderr: '' };
     });
-    m.prisma.$transaction.mockImplementation(async () => {
+    m.prisma.$transaction.mockImplementation(batchOr(async () => {
       order.push('preserve audit rows');
       // a Prisma failure: its text embeds source paths and must never reach the client
       if (opts.preserveFails) throw new Error('Invalid `tx.$executeRawUnsafe()` invocation in C:/app/backup.repository.ts:772');
       return 7;
-    });
+    }));
     return () => restoreCalls;
   }
 
@@ -352,10 +376,14 @@ describe('restoreDump (pg_dump archive restore)', () => {
     const res = await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
     expect(res).toMatchObject({ success: true, message: 'Database restored successfully from pg_dump archive.', backupVersion: 'pg_dump' });
     expect(park).toMatch(/^digilog_keep_[0-9a-f]{16}$/);
+    // 2026-12-02 (F-03): the trail copy and the schema reset each run in one
+    // transaction with the database time limits lifted.
     expect(order).toEqual([
       'pg_dump safety',
       `CREATE SCHEMA ${park}`,
+      LIFT,
       `CREATE TABLE ${park}.audit_trail AS SELECT * FROM public.audit_trail`,
+      LIFT,
       'DROP SCHEMA public CASCADE',
       'CREATE SCHEMA public',
       'pg_restore upload',
@@ -411,7 +439,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       }),
       $executeRawUnsafe: vi.fn(async () => 0),
     };
-    m.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tx); });
+    m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tx); }));
     await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
     const first = park;
     // the rows are brought back from THIS run's park, which no archive can name
@@ -452,7 +480,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     wireDump({ liveParks: ['digilog_keep', 'digilog_keep_00000000000000aa'], archiveParks: ['digilog_keep'] });
     const keepQueries: unknown[][] = [];
     const deletionChecks: string[] = [];
-    m.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tracingTx(keepQueries, deletionChecks)); });
+    m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tracingTx(keepQueries, deletionChecks)); }));
     await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
 
     // renamed after the safety dump and before anything destructive, to names no archive holds
@@ -507,9 +535,11 @@ describe('restoreDump (pg_dump archive restore)', () => {
       }),
       $executeRawUnsafe: vi.fn(async (q: string) => { sql.push(q); return 0; }),
     };
-    m.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+    m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown) => fn(tx)));
     const res = await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
     expect(res.success).toBe(true);
+    // The carry-over transaction lifts the database time limits first (2026-12-02).
+    expect(sql[0]).toBe(LIFT_QUERY_TIMEOUTS_SQL);
     const insertAt = sql.findIndex(s => s.startsWith('INSERT INTO "audit_trail"'));
     const setvalAt = sql.findIndex(s => s.includes("setval('audit_trail_chain_position_seq'"));
     expect(insertAt).toBeGreaterThan(-1);
@@ -546,16 +576,17 @@ describe('restoreDump (pg_dump archive restore)', () => {
 
   it('a failure while parking the audit trail drops the half-built digilog_keep and touches nothing else', async () => {
     wireDump();
-    m.prisma.$executeRawUnsafe.mockImplementation(async (sql: string) => {
-      order.push(sql);
+    m.prisma.$executeRawUnsafe.mockImplementation((sql: string) => lazy(async () => {
+      order.push(note(sql));
       track(sql);
       if (sql.startsWith(`CREATE TABLE ${park}.audit_trail`)) throw new Error('could not extend file: No space left on device');
       return 0;
-    });
+    }));
     await expect(restoreDump(archive, sa, { reason: 'Unit test restore reason' })).rejects.toThrow('No space left on device');
     expect(order).toEqual([
       'pg_dump safety',
       `CREATE SCHEMA ${park}`,
+      LIFT,
       `CREATE TABLE ${park}.audit_trail AS SELECT * FROM public.audit_trail`,
       `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
     ]);

@@ -53,6 +53,10 @@ export function bootstrapPerfEnv(): { url: string; dbName: string } {
   process.env.DATABASE_URL = url;
   process.env.NODE_ENV = 'production';            // no per-query Prisma event subscription
   process.env.LOG_DIR = process.env.LOG_DIR ?? path.join(RESULTS_DIR, 'logs', 'data-generation');
+  // Bulk generation is a maintenance job, not the live server: no database time
+  // limits (lib/database-url.ts, 2026-12-02). The perf API (start-perf-api.ps1)
+  // keeps them ON — the retests measure them.
+  process.env.DB_QUERY_TIMEOUTS ??= 'off';
 
   const req = createRequire(path.join(API_DIR, 'package.json'));
   const dotenv = req('dotenv') as typeof import('dotenv');

@@ -149,10 +149,11 @@ GET    /api/roles/permissions/all      Permission: ROLE_MANAGE
 GET /api/config/<key>                  Permission: CONFIG_READ
 PUT /api/config/<key>                  Permission: CONFIG_UPDATE
 
-Keys: password-policy, login-security, session, datetime, pagination,
+Keys: password-policy, session, datetime, pagination,
       branding, user-id, report-config, tablet-access, cleaning-profile-assignment,
       audit-templates, action-reauth
-      (alarm-columns removed 2026-05-17 with the alarm subsystem)
+      (alarm-columns removed 2026-05-17 with the alarm subsystem; login-security removed
+      2026-12-02 — a lockout never expires, only an administrator unlocks)
 
 SUPER_ADMIN only (GET and PUT), whatever CONFIG_* a role holds:
   datetime        (2026-09-03)
@@ -314,6 +315,10 @@ GET /api/filters/cycles/:cycleId       Permission: ASSET_READ
 GET /api/filters/events                Permission: ASSET_READ
 GET /api/filters/events/:eventId       Permission: ASSET_READ
 ```
+
+Since 2026-12-02 one answer of `/cycles` or `/events` carries at most 5,000 rows: a page that would really
+send more answers 400 `PAGE_TOO_LARGE` (`details.maxRows: 5000`). Both take an optional `search` (cycles: cycle
+code or filter name; events: from/to state or event type), which narrows that count too.
 
 ---
 
@@ -601,6 +606,13 @@ Common error codes:
 - `VALIDATION_ERROR` (400) — invalid request body
 - `SESSION_CONFLICT` (409) — another session exists
 - `TABLET_ACCESS_DENIED` (403) — `POST /api/auth/login` with `client: 'tablet'` for a role whose tablet access has no `login` (checked before any existing session is touched)
+- `ACCOUNT_LOCKED` (403) — the account is locked; since 2026-12-02 it stays locked until an administrator unlocks it (no timer)
+- `PASSWORD_MANAGED_BY_DIRECTORY` (409) — change-password / reset on a company-directory (LDAP) account (2026-12-02)
+- `PAGE_TOO_LARGE` (400) — one `/api/filters/cycles` or `/events` page over 5,000 rows (2026-12-02)
+- `USER_DELETE_CONFLICT` (409) — a user changed or was deleted by another request during a delete; nothing deleted (2026-12-02)
+- `DATABASE_UNAVAILABLE` (503) — the database cannot be reached (2026-12-02; was 500)
+- `QUERY_TIMEOUT` (503) — a statement passed the API's 30 s limit (2026-12-02)
+- `SERVICE_BUSY` (503) — pool / transaction / lock wait timeout, deadlock, serialization failure
 - `INTERNAL_ERROR` (500) — server error
 
 ---

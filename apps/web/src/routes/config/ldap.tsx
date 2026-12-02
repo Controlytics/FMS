@@ -8,6 +8,7 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 import { PageHeader } from '@/components/ui/page-header';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 interface RoleMappingRow {
   ldapGroup: string;
@@ -60,8 +61,12 @@ export default function LdapConfigPage() {
   const perms = (user?.permissions as string[] | undefined) ?? [];
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const canWrite = isSuperAdmin || perms.includes('CONFIG_UPDATE');
-  const { data: savedConfig, mutate } = useSWR<LdapConfig>('/api/ldap/config');
-  const { data: rolesData } = useSWR<Array<{ name: string; displayName: string }>>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
+  const { data: savedConfig, error: configError, mutate } = useSWR<LdapConfig>('/api/ldap/config');
+  const { data: rolesData, error: rolesError, mutate: mutateRoles } = useSWR<Array<{ name: string; displayName: string }>>('/api/roles/active', { revalidateOnMount: true, dedupingInterval: 0 });
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data: savedConfig, error: configError, mutate }, { data: rolesData, error: rolesError, mutate: mutateRoles }]);
   const reauth = useReauth();
 
   const [config, setConfig] = useState<LdapConfig>(DEFAULTS);
@@ -88,9 +93,8 @@ export default function LdapConfigPage() {
 
   // Audit 2026-05-04 fix #5 (web-routes review H2): LDAP config edits
   // (bind credentials + base-DN) can redirect every login to an attacker-
-  // controlled directory. Distinct UPDATE_LDAP_CONFIG action key (vs
-  // UPDATE_LOGIN_SECURITY) so the audit trail makes the source-of-trust
-  // change explicit.
+  // controlled directory. Its own UPDATE_LDAP_CONFIG action key (not a generic
+  // config row) so the audit trail makes the source-of-trust change explicit.
   const handleSave = () => {
     setSaving(true);
     setSaveMsg(null);
@@ -143,6 +147,8 @@ export default function LdapConfigPage() {
   const removeRoleMapping = (index: number) => {
     updateField('roleMappings', config.roleMappings.filter((_, i) => i !== index));
   };
+
+  if (gate.failed) return <div className="p-6 space-y-6 animate-fade-in max-w-4xl mx-auto"><LoadError error={gate.failed} onRetry={gate.retry} what="the LDAP settings" /></div>;
 
   return (
     <div className="p-6 space-y-6 animate-fade-in max-w-4xl mx-auto">
@@ -219,6 +225,9 @@ export default function LdapConfigPage() {
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">Connection Timeout (ms)</label>
               <Input disabled={!canWrite} type="number" value={config.connectionTimeout} onChange={e => updateField('connectionTimeout', Number(e.target.value))} />
+              {/* 2026-12-02 (F-18): the API also uses this as the limit for every LDAP
+                  request and the TLS handshake after StartTLS (ldap.service.ts clientOptions). */}
+              <p className="text-xs text-slate-400 mt-1">Also the longest wait for each directory reply, including the TLS handshake</p>
             </div>
             <div className="flex items-end pb-1">
               <label className="flex items-center gap-2 cursor-pointer">
@@ -371,7 +380,7 @@ export default function LdapConfigPage() {
         <Link to="/config">
           <button className="px-5 py-2.5 text-sm font-medium text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50">Cancel</button>
         </Link>
-        <button onClick={handleSave} disabled={saving || !canWrite || !dirty}
+        <button onClick={handleSave} disabled={saving || !canWrite || !dirty || !gate.ready}
           title={!canWrite ? 'CONFIG_UPDATE permission required' : undefined}
           className="inline-flex items-center gap-2 px-6 py-2.5 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-xl text-sm font-medium hover:from-green-600 hover:to-emerald-700 disabled:opacity-50 shadow-lg">
           {saving ? 'Saving...' : 'Save Configuration'}

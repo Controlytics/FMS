@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { Select } from '@/components/ui/select';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 type AssignmentMode = 'BY_FILTER_SIZE' | 'BY_ENTITY' | 'BY_AHU' | 'BY_BLOCK' | 'BY_FILTER_SET';
 
@@ -43,8 +44,8 @@ const MODE_OPTIONS: { value: AssignmentMode; label: string; description: string 
 export function CleaningProfileAssignmentPage() {
   const { toast } = useToast();
 
-  const { data: configData } = useSWR<AssignmentConfig>('/api/config/cleaning-profile-assignment');
-  const { data: profilesData } = useSWR<{ data: CleaningProfile[] }>(`/api/filter-cleaning-profiles?limit=${ALL_ROWS}`);
+  const { data: configData, error: configError, mutate: mutateConfig } = useSWR<AssignmentConfig>('/api/config/cleaning-profile-assignment');
+  const { data: profilesData, error: profilesError, mutate: mutateProfiles } = useSWR<{ data: CleaningProfile[] }>(`/api/filter-cleaning-profiles?limit=${ALL_ROWS}`);
   // A-01 Wave 5 (2026-05-29): migrated off /api/assets/instances + /api/assets/templates
   // to the typed-table /api/hierarchy/* endpoints. Removes the template-kind
   // detection + Set-membership filtering that this file previously needed.
@@ -52,10 +53,18 @@ export function CleaningProfileAssignmentPage() {
   // filtering by kind is needed. AHUs / Blocks / Areas / Filters are
   // separate calls (SWR dedupes per-key) — cheaper than one nested expand
   // because each piece is consumed in a different `useMemo`.
-  const { data: blocksData }  = useSWR<{ data: any[] }>('/api/hierarchy/blocks');
-  const { data: areasData }   = useSWR<{ data: any[] }>('/api/hierarchy/areas');
-  const { data: ahusData }    = useSWR<{ data: any[] }>('/api/hierarchy/ahus');
-  const { data: filtersData } = useSWR<{ data: any[] }>('/api/hierarchy/filters');
+  const blocksFeed  = useSWR<{ data: any[] }>('/api/hierarchy/blocks');
+  const areasFeed   = useSWR<{ data: any[] }>('/api/hierarchy/areas');
+  const ahusFeed    = useSWR<{ data: any[] }>('/api/hierarchy/ahus');
+  const filtersFeed = useSWR<{ data: any[] }>('/api/hierarchy/filters');
+  const blocksData = blocksFeed.data;
+  const areasData = areasFeed.data;
+  const ahusData = ahusFeed.data;
+  const filtersData = filtersFeed.data;
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([{ data: configData, error: configError, mutate: mutateConfig }, { data: profilesData, error: profilesError, mutate: mutateProfiles }, blocksFeed, areasFeed, ahusFeed, filtersFeed]);
 
   const [mode, setMode] = useState<AssignmentMode>('BY_ENTITY');
   const [rules, setRules] = useState<AssignmentRule[]>([]);
@@ -335,6 +344,8 @@ export function CleaningProfileAssignmentPage() {
     }
   };
 
+  if (gate.failed) return <LoadError error={gate.failed} onRetry={gate.retry} what="the cleaning profile assignment" />;
+
   return (
     <div className="space-y-5">
       <div className="space-y-6">
@@ -343,7 +354,7 @@ export function CleaningProfileAssignmentPage() {
           <p className="text-sm text-slate-500 max-w-2xl">Configure how cleaning profiles are automatically assigned to filters.</p>
           <button
             onClick={handleSave}
-            disabled={saving || !dirty}
+            disabled={saving || !dirty || !gate.ready}
             className="shrink-0 px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {saving ? 'Saving…' : 'Save Configuration'}

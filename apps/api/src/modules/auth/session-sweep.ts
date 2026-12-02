@@ -21,6 +21,7 @@
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { authRepository } from './auth.repository.js';
+import { invalidateSessionAuthCache, pruneAuthCaches } from '../../plugins/auth.js';
 
 export async function sweepExpiredSessions(): Promise<{ swept: number }> {
   const raw = (await authRepository.getSessionConfig()) as any;
@@ -54,21 +55,40 @@ export async function sweepExpiredSessions(): Promise<{ swept: number }> {
 
   let swept = 0;
   for (const s of stale) {
-    await prisma.session.update({ where: { id: s.id }, data: { isActive: false, terminationReason: 'session_timeout' } });
-    await auditLog({
-      userId: s.user?.username ?? s.userId,
-      userRole: s.user?.role ?? 'UNKNOWN',
-      action: 'LOGOUT',
-      targetType: 'session',
-      targetId: s.id,
-      afterValue: { username: s.user?.username, reason: 'session_timeout' },
-      reason: 'Session ended by server (idle/expiry) — app closed, timed out, or connection lost',
-      signatureMeaning: `Session for "${s.user?.username ?? s.userId}" terminated by server timeout`,
-      ipAddress: s.ipAddress ?? '127.0.0.1',
-      userAgent: s.userAgent ?? undefined,
-      sessionId: s.id,
+    // 2026-12-02 (F-25 / C §6): the end of the session and its LOGOUT row are
+    // ONE transaction. They were two writes: an audit failure left a session
+    // ended with no LOGOUT row. The end is conditional on the session STILL being
+    // active and stale — a logout that landed since the read above already wrote
+    // its own LOGOUT row (no second one), and a request that touched the session
+    // since keeps it alive.
+    const ended = await prisma.$transaction(async (tx) => {
+      const { count } = await tx.session.updateMany({
+        where: { id: s.id, isActive: true, OR: or },
+        data: { isActive: false, terminationReason: 'session_timeout' },
+      });
+      if (count === 0) return false;
+      await auditLog({
+        userId: s.user?.username ?? s.userId,
+        userRole: s.user?.role ?? 'UNKNOWN',
+        action: 'LOGOUT',
+        targetType: 'session',
+        targetId: s.id,
+        afterValue: { username: s.user?.username, reason: 'session_timeout' },
+        reason: 'Session ended by server (idle/expiry) — app closed, timed out, or connection lost',
+        signatureMeaning: `Session for "${s.user?.username ?? s.userId}" terminated by server timeout`,
+        ipAddress: s.ipAddress ?? '127.0.0.1',
+        userAgent: s.userAgent ?? undefined,
+        sessionId: s.id,
+      }, tx);
+      return true;
     });
-    swept++;
+    // After commit: the auth plugin's 30 s session cache would otherwise keep
+    // accepting the ended session (and the entry was never removed).
+    invalidateSessionAuthCache(s.id);
+    if (ended) swept++;
   }
+  // Entries the sweep did not end itself (sessions ended elsewhere, users that
+  // went quiet) age out here, so the auth caches stay bounded (F-25).
+  pruneAuthCaches();
   return { swept };
 }

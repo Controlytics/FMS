@@ -13,6 +13,7 @@ import { StatCard } from '@/components/ui/stat-card';
 import { Input } from '@/components/ui/input';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import type { CleaningProfile, PaginatedResponse } from '../../types/filter';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 const FLOW_COLORS: Record<string, { bg: string; text: string }> = {
   STRICT: { bg: 'bg-red-50', text: 'text-red-700' },
@@ -64,7 +65,9 @@ export function CleaningProfileListPage() {
   const [reason, setReason] = useState('');
   const reasonOk = isRemarkValid(reason, 'changeReason');
   const swrKey = `/api/filter-cleaning-profiles?page=${page}&limit=${perPage}&status=${status}${debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ''}`;
-  const { data, isLoading } = useSWR<PaginatedResponse<CleaningProfile>>(swrKey);
+  const { data, error, isLoading, mutate: reload } = useSWR<PaginatedResponse<CleaningProfile>>(swrKey);
+  // A failed read is an error with Retry, never "No active profiles" (2026-12-02, F-07).
+  const failed = loadFailure(error, data);
 
   // Audit 2026-05-09 fix: DELETE endpoint exists with reauth gate
   // (DELETE_CLEANING_PROFILE) but no FE button rendered. Backend
@@ -197,7 +200,11 @@ export function CleaningProfileListPage() {
       </div>
 
       {/* Grid */}
-      {isLoading ? (
+      {failed ? (
+        <div className="bg-white border border-slate-200 rounded-xl">
+          <LoadError error={failed} onRetry={() => reload()} what="the cleaning profiles" />
+        </div>
+      ) : isLoading ? (
         <div className="flex justify-center py-20">
           <div className="w-8 h-8 border-3 border-t-transparent rounded-full animate-spin" style={{ borderColor: 'var(--theme-primary)', borderTopColor: 'transparent' }} />
         </div>

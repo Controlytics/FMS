@@ -162,6 +162,10 @@ describe('My Tasks — FCR tasks', () => {
   it('a feed failure is shown, not read as "nothing due"', async () => {
     allowConsoleError(/\[SWR Error\] database down/);
     open(CLEANER, [{ path: '/api/fcr/tasks', status: 500, body: { error: 'BOOM', message: 'database down' } }]);
-    expect(await screen.findByText(/Failed to load filter cleaning request tasks/)).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the filter cleaning request tasks');
+    expect(alert).toHaveTextContent('database down');
+    expect(within(alert).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('Nothing due right now')).toBeNull();
   });
 });

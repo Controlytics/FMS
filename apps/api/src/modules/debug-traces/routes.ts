@@ -5,6 +5,7 @@ import { auditVisibilityScope } from '../../lib/audit-visibility.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
 import { auditLog } from '../../lib/audit.js';
+import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
 
 /**
  * Debug Traces — repointed onto audit_trail (2026-06-12).
@@ -87,7 +88,7 @@ export default async function debugTraceRoutes(app: FastifyInstance) {
     // audit_trail has only SUCCESS / API / no-error rows. Any filter that
     // selects failures, a non-API transport, or an error code yields nothing.
     if ((q.status && q.status !== 'SUCCESS') || (q.transport && q.transport !== 'API') || q.errorCode) {
-      return { data: [], total: 0, page, limit, totalPages: 1 };
+      return { data: [], total: 0, totalCapped: false, page, limit, totalPages: 1 };
     }
 
     // This endpoint reads audit_trail directly and `toTrace` hands back the
@@ -129,22 +130,27 @@ export default async function debugTraceRoutes(app: FastifyInstance) {
       ? { AND: [...filters, where] }
       : where;
 
-    const [rows, total] = await Promise.all([
+    // Counted to LIST_TOTAL_CAP, like the Audit Trail list ("10,000+", operator
+    // decision 2026-10-22). This page polls every 10 s and, with no date range,
+    // its exact COUNT(*) walked the whole audit trail on every poll (2026-12-02,
+    // F-14: 7.4 M rows at one year). Below the cap the total is exact.
+    const [rows, counted] = await Promise.all([
       prisma.auditTrail.findMany({
         where: scopedWhere,
         orderBy: { chainPosition: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
       }),
-      prisma.auditTrail.count({ where: scopedWhere }),
+      cappedCount((take) => prisma.auditTrail.count({ where: scopedWhere, take })),
     ]);
 
     return {
       data: (rows as AuditRow[]).map(toTrace),
-      total,
+      total: counted.total,
+      totalCapped: counted.totalCapped,
       page,
       limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
+      totalPages: Math.max(1, cappedTotalPages(counted, page, limit, rows.length)),
     };
   });
 

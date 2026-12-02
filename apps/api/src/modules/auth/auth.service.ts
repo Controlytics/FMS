@@ -15,11 +15,10 @@ import { dispatchNotification } from '../notification-delivery/notification-disp
 import { invalidateSessionAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
 import { resolveTabletAccess, tabletLoginAllowed } from '../../lib/tablet-access.js';
+import { checkUserPassword, countsTowardLock, assertNotDirectoryManaged, isDirectoryManagedNow, DUMMY_HASH } from './password-check.js';
 
 /** Log type 7 — who logged in, who was refused, who was locked out. */
 const authLog = getLogger('auth', 'security');
-
-const DUMMY_HASH = '$2b$12$7fXFzVUc/0SLHtxesM41PODN09mcQBJ0QB/uy7BQHDWzsklxK9yh6';
 
 /**
  * Record a failed password verification and apply the account-lockout policy.
@@ -34,6 +33,15 @@ const DUMMY_HASH = '$2b$12$7fXFzVUc/0SLHtxesM41PODN09mcQBJ0QB/uy7BQHDWzsklxK9yh6
  * whether the account is now LOCKED. Emits the ACCOUNT_LOCKED audit + notifications
  * only when the threshold trips; the caller owns its own action-specific audit
  * (LOGIN_FAILED / reauth) for the non-locking case.
+ *
+ * 2026-12-02 (operator decision, a FIXED rule — not a setting): a lock never
+ * expires. It used to read `login-security` (lockoutType TEMPORARY by default,
+ * lockoutDurationMinutes) and stamp `lockoutUntil`, after which the next
+ * correct password silently re-ENABLED the account. Now the account stays
+ * LOCKED until an administrator acts — Unlock, Reset Password, an approved
+ * password-reset request or an approved Unlock admin request — and no
+ * `lockoutUntil` is written. The column stays (no migration); those admin paths
+ * still clear it, and login ignores whatever an older lock left there.
  */
 export async function applyFailedPasswordAttempt(
   user: { id: string; username: string; fullName: string | null; role: string; failedLoginAttempts: number },
@@ -42,11 +50,8 @@ export async function applyFailedPasswordAttempt(
 ): Promise<{ locked: boolean }> {
   if (user.role === 'SUPER_ADMIN') return { locked: false };
 
-  const loginSecurity = await authRepository.getLoginSecurityConfig();
   const passwordPolicy = await authRepository.getPasswordPolicyConfig();
   const maxAttempts = (passwordPolicy.maxFailedAttempts as number) ?? 5;
-  const lockoutType = loginSecurity.lockoutType ?? 'TEMPORARY';
-  const lockoutDurationMinutes = loginSecurity.lockoutDurationMinutes ?? 30;
   const newAttempts = user.failedLoginAttempts + 1;
 
   if (newAttempts < maxAttempts) {
@@ -54,13 +59,9 @@ export async function applyFailedPasswordAttempt(
     return { locked: false };
   }
 
-  const lockoutData: Record<string, unknown> = {
+  await authRepository.updateUser(user.id, {
     failedLoginAttempts: newAttempts, status: 'LOCKED' as const, lockedAt: new Date(),
-  };
-  if (lockoutType === 'TEMPORARY') {
-    lockoutData.lockoutUntil = new Date(Date.now() + lockoutDurationMinutes * 60 * 1000);
-  }
-  await authRepository.updateUser(user.id, lockoutData);
+  });
 
   await auditLog({
     userId: user.username, userRole: user.role, action: 'ACCOUNT_LOCKED',
@@ -125,43 +126,36 @@ export const authService = {
     // a caller who has proved the password may learn the account's state;
     // nobody else may.
 
-    // LDAP authentication for LDAP-sourced users
-    let skipPasswordCheck = false;
-    if ((user as any).authSource === 'ldap' && user.role !== 'SUPER_ADMIN') {
+    // The password decision — directory bind for LDAP-sourced users, local hash
+    // otherwise — is checkUserPassword (password-check.ts, 2026-12-02), the SAME
+    // function every re-authentication uses, so the two can never disagree about
+    // whose password counts. Login maps its outcomes exactly as it always has:
+    //  - directory refusal → the unified 401, no attempt counted (Audit API-1:
+    //    do not distinguish LDAP vs local credential failure);
+    //  - directory error (or a failed attribute sync) → 401 LDAP_ERROR;
+    //  - SECURITY (audit C1): a sentinel-hash user has NO local password and is
+    //    refused unless a bind succeeded THIS request (LDAP off, or a SUPER_ADMIN,
+    //    whom the directory branch deliberately excludes) — the sentinel is never
+    //    a free pass;
+    //  - a wrong local password → the shared lockout policy below.
+    const check = await checkUserPassword(user, password);
+    if (check.ok && check.via === 'directory') {
       try {
-        const ldapConfig = await ldapService.getConfig();
-        if (ldapConfig.enabled) {
-          const ldapResult = await ldapService.authenticateUser(username, password);
-          if (ldapResult) {
-            skipPasswordCheck = true;
-            // Sync attributes from LDAP
-            await ldapService.syncUserAttributes(user.id, ldapResult, ldapConfig);
-          } else {
-            // Audit API-1: unified error — do not distinguish LDAP vs local credential failure
-            throw new AppError(401, 'INVALID_CREDENTIALS', 'User ID or password is incorrect.');
-          }
-        }
+        await ldapService.syncUserAttributes(user.id, check.ldapResult, check.ldapConfig);
       } catch (err: any) {
-        if (err instanceof AppError) throw err;
         authLog.error({ err }, 'LDAP authentication failed');
         throw new AppError(401, 'LDAP_ERROR', 'LDAP authentication failed. Contact administrator.');
       }
     }
-
-    // SECURITY (audit C1): a sentinel-hash user has NO local password — they can
-    // ONLY be authenticated by a successful LDAP bind THIS request (the block
-    // above sets skipPasswordCheck on a successful bind). The sentinel must NEVER
-    // be a free pass: if no bind succeeded — LDAP disabled, bind failed, or the
-    // user is SUPER_ADMIN (whom the LDAP branch above deliberately excludes) —
-    // deny, because otherwise `verifyPassword(anything, sentinel)` combined with a
-    // stale sentinel would let ANY password log them in. Previously this block
-    // unconditionally set skipPasswordCheck = true, which was the bypass.
-    if (user.passwordHash === 'LDAP_EXTERNAL_AUTH' && !skipPasswordCheck) {
-      await verifyPassword(password, DUMMY_HASH); // keep timing shape constant
+    if (!check.ok && check.reason === 'DIRECTORY_ERROR') {
+      // (checkUserPassword has already logged the directory's error.)
+      throw new AppError(401, 'LDAP_ERROR', 'LDAP authentication failed. Contact administrator.');
+    }
+    if (!check.ok && (check.reason === 'DIRECTORY_REFUSED' || check.reason === 'NO_LOCAL_PASSWORD')) {
       throw new AppError(401, 'INVALID_CREDENTIALS', 'User ID or password is incorrect.');
     }
 
-    const valid = skipPasswordCheck || await verifyPassword(password, user.passwordHash);
+    const valid = check.ok;
     if (!valid) {
       // Shared lockout policy. SUPER_ADMIN is exempt (applyFailedPasswordAttempt
       // returns locked:false for it), so a SUPER_ADMIN just gets a LOGIN_FAILED and
@@ -195,12 +189,13 @@ export const authService = {
 
     // Account status — only now, with the password proven (F7, see above).
     // SUPER_ADMIN is lockout-exempt and auto-unlocks — it can never be locked
-    // out of the system.
+    // out of the system. Every other LOCKED account stays locked until an
+    // administrator unlocks it (2026-12-02, see applyFailedPasswordAttempt):
+    // the old "lockoutUntil has passed → re-ENABLE" branch is gone, so a lock
+    // stamped with a lockoutUntil before this change does not lift either.
     if (user.status === 'LOCKED') {
       if (user.role === 'SUPER_ADMIN') {
         // Auto-unlock SUPER_ADMIN accounts
-        await authRepository.updateUser(user.id, { status: 'ENABLED', failedLoginAttempts: 0, lockoutUntil: null, lockedAt: null });
-      } else if (user.lockoutUntil && user.lockoutUntil < new Date()) {
         await authRepository.updateUser(user.id, { status: 'ENABLED', failedLoginAttempts: 0, lockoutUntil: null, lockedAt: null });
       } else {
         throw new AppError(403, "ACCOUNT_LOCKED", "Account locked due to multiple failed login attempts. Contact administrator.");
@@ -222,17 +217,26 @@ export const authService = {
       }
     }
 
+    // A directory sign-in (2026-12-02, operator decision B): the password belongs
+    // to the company directory (password-check.ts isDirectoryManaged), so the
+    // app's expiry and forced-change rules do not apply to it — the directory
+    // has its own. The stored forcePasswordChange / isTemporaryPassword flags are
+    // left as they are (the auth plugin skips its gates for such an account too)
+    // and are reported false, so neither the web nor the tablet sends the user
+    // to a change-password page that would only refuse them.
+    const directorySignIn = check.ok && check.via === 'directory';
+
     // Check password expiry (derived from passwordChangedAt + live policy,
     // floored at policy save time). SUPER_ADMIN is exempt — same posture as
     // the auto-unlock / auto-recover / lockout-exempt branches above. This
     // weakens 21 CFR Part 11 §11.10(g) for privileged accounts; documented
     // trade-off per user request 2026-05-25. The legacy `passwordExpiresAt`
     // column is a frozen-at-write snapshot and is no longer authoritative.
-    const policyRow = user.role === 'SUPER_ADMIN'
+    const policyRow = user.role === 'SUPER_ADMIN' || directorySignIn
       ? null
       : await authRepository.getPasswordPolicyRow();
     const expiryDays = (policyRow?.configValue as { passwordExpiryDays?: number } | null)?.passwordExpiryDays;
-    if (user.role !== 'SUPER_ADMIN'
+    if (user.role !== 'SUPER_ADMIN' && !directorySignIn
         && isPasswordExpired(user.passwordChangedAt, user.createdAt, expiryDays, policyRow?.updatedAt ?? null)
         && !user.forcePasswordChange) {
       await authRepository.updateUser(user.id, { forcePasswordChange: true });
@@ -330,7 +334,9 @@ export const authService = {
       success: true, token,
       user: {
         id: user.id, username: user.username, fullName: user.fullName, role: user.role,
-        forcePasswordChange: user.forcePasswordChange, isTemporaryPassword: user.isTemporaryPassword,
+        forcePasswordChange: directorySignIn ? false : user.forcePasswordChange,
+        isTemporaryPassword: directorySignIn ? false : user.isTemporaryPassword,
+        directoryManaged: directorySignIn,
       },
       expiresIn: `${sessionDurationHours}h`,
     };
@@ -373,7 +379,18 @@ export const authService = {
     const user = await authRepository.findUserByIdSelect(userId);
     if (!user) return null;
     const permissions = await authRepository.getRolePermissions(user.role);
-    return { ...user, permissions };
+    // 2026-12-02: a directory account's password is the directory's — the web and
+    // tablet hide Change password, and its stale local flags must not send the
+    // user to a change-password page (the auth plugin skips those gates too).
+    const { authSource, ...profile } = user;
+    const directoryManaged = await isDirectoryManagedNow({ role: user.role, authSource });
+    return {
+      ...profile,
+      forcePasswordChange: directoryManaged ? false : profile.forcePasswordChange,
+      isTemporaryPassword: directoryManaged ? false : profile.isTemporaryPassword,
+      directoryManaged,
+      permissions,
+    };
   },
 
   /**
@@ -445,13 +462,24 @@ export const authService = {
     const user = await authRepository.findUserById(userId);
     if (!user) throw new NotFoundError('User not found');
 
+    // 2026-12-02 (operator decision B): a directory account's password belongs to
+    // the company directory. This wrote a LOCAL hash for it (after an admin
+    // unlock / reset gave it a temporary password) that login then ignored, and
+    // otherwise compared the current password with the sentinel — always wrong,
+    // each try counted toward a lock that no longer lifts. Refused first, before
+    // any comparison, so it never counts.
+    await assertNotDirectoryManaged(user);
+
     if (!user.isTemporaryPassword) {
       if (!currentPassword) throw new AppError(400, 'INVALID_PASSWORD', 'Current password is required');
-      const valid = await verifyPassword(currentPassword, user.passwordHash);
-      if (!valid) {
-        // Current-password guesses count toward the SAME lockout as login/reauth,
+      // The same password decision as login and every re-auth (password-check.ts).
+      const check = await checkUserPassword(user, currentPassword);
+      if (!check.ok) {
+        // A wrong stored password counts toward the SAME lockout as login/reauth,
         // so this endpoint isn't a non-locking brute-force oracle for a session holder.
-        const { locked } = await applyFailedPasswordAttempt(user, ip, userAgent);
+        const { locked } = countsTowardLock(check)
+          ? await applyFailedPasswordAttempt(user, ip, userAgent)
+          : { locked: false };
         if (locked) throw new AppError(403, 'ACCOUNT_LOCKED', 'Account locked due to multiple failed attempts. Contact administrator.');
         throw new AppError(400, 'INVALID_PASSWORD', 'Current password is incorrect');
       }
@@ -529,18 +557,27 @@ export const authService = {
   async verify(userId: string, password: string, ip: string, userAgent: string | undefined) {
     const user = await authRepository.findUserById(userId);
     if (!user) throw new NotFoundError('User not found');
-    const valid = await verifyPassword(password, user.passwordHash);
-    if (!valid) {
-      // Reauth password guesses count toward the SAME lockout as login.
-      const { locked } = await applyFailedPasswordAttempt(user, ip, userAgent);
+    // 2026-12-02: the same password decision as login and every re-auth
+    // (password-check.ts) — a directory account signs with its directory password.
+    const check = await checkUserPassword(user, password);
+    if (!check.ok) {
+      // A wrong local password counts toward the SAME lockout as login; a
+      // directory refusal does not (countsTowardLock says why).
+      const { locked } = countsTowardLock(check)
+        ? await applyFailedPasswordAttempt(user, ip, userAgent)
+        : { locked: false };
       await auditLog({
         userId: user.username, userRole: user.role, action: 'REAUTH_FAILED',
         targetType: 'user', targetId: user.id,
-        afterValue: { username: user.username, reauthAction: 'VERIFICATION_TOKEN', accountLocked: locked },
+        afterValue: {
+          username: user.username, reauthAction: 'VERIFICATION_TOKEN', accountLocked: locked,
+          ...(check.reason === 'WRONG_PASSWORD' ? {} : { refusal: check.reason }),
+        },
         signatureMeaning: 'Electronic signature attempt FAILED for VERIFICATION_TOKEN',
         ipAddress: ip, userAgent,
       });
       if (locked) throw new AppError(403, 'ACCOUNT_LOCKED', 'Account locked due to multiple failed attempts. Contact administrator.');
+      // One answer whatever the reason (no oracle, SEC-08); the reason is on the audit row.
       throw new AppError(401, 'INVALID_PASSWORD', 'Password is incorrect');
     }
     // Successful password proof clears the consecutive-failure streak (guarded

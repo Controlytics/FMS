@@ -5,7 +5,10 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 const si = args.indexOf('--since');
 const since = si >= 0 ? args.splice(si, 2)[1] : '';
-const dir = path.join(import.meta.dirname, '../results/logs-profile/app/database');
+// start-perf-api.ps1 -Profile logs outside the OneDrive repo since 2026-12-02 (F-06).
+const dir = process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, 'DigiLog-perf', 'logs-profile', 'app', 'database')
+  : path.join(import.meta.dirname, '../results/logs-profile/app/database');
 const file = args[0] ?? path.join(dir, fs.readdirSync(dir).sort().pop());
 const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
 const groups = new Map();

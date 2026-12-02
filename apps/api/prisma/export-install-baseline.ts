@@ -38,8 +38,9 @@ const SETTINGS_ALLOWLIST = [
   // Access + e-signature (what the OQ scripts verify)
   'access-matrix', 'action-reauth', 'tablet-access', 'dashboard-cards', 'export-options',
   'super-admin-api-access',
-  // Security
-  'password-policy', 'login-security', 'session', 'user-id',
+  // Security ('login-security' dropped 2026-12-02: the setting no longer exists —
+  // a lock lasts until an administrator unlocks the account.)
+  'password-policy', 'session', 'user-id',
   // Workflows
   'filter-approval', 'pm-schedule-approval', 'replacement-schedule-approval', 'stage-interlock',
   'block-change-approval', 'pm-schedule-settings', 'qnn-notifications', 'guest-cleaning-requests',
@@ -61,6 +62,9 @@ const TEST_RESIDUE = {
   // A test run left a timestamp in this label; the report default is "By:".
   performedByLabel: { bad: /\(\d{6,}\)/, replacement: 'By:' },
 };
+
+/** Config modules removed from the code whose keys may linger in a source DB's access-matrix. */
+const REMOVED_CONFIG_MODULES = ['login-security'];
 
 /** A value that looks like a credential or a host must never be shipped. */
 const SECRET_KEY = /pass(word)?|secret|token|api[-_]?key|smtp|host|ldap|bind/i;
@@ -97,6 +101,11 @@ function scrub(key: string, value: any): any {
   if (key === 'action-reauth' && value && typeof value === 'object') {
     // Drop actions that no longer exist (e.g. SIGN_REPORT, removed 2026-07-04).
     return Object.fromEntries(Object.entries(value).filter(([a]) => a in REAUTH_ACTIONS));
+  }
+  if (key === 'access-matrix' && value && typeof value === 'object') {
+    // 2026-12-02: the source DB still names the removed login-security page; a
+    // re-export must not ship that dead row back into a new install.
+    return Object.fromEntries(Object.entries(value).filter(([m]) => !REMOVED_CONFIG_MODULES.includes(m)));
   }
   return value;
 }

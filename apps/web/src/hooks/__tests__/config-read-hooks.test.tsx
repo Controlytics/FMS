@@ -217,6 +217,16 @@ describe('useDatetimeFormat', () => {
     expect(result.current.formatDateTime(new Date('x'))).toBe('');
   });
 
+  // 2026-12-02 (A14): a bare yyyy-mm-dd is a calendar day; in a zone west of UTC
+  // formatDate read it as UTC midnight there - the day before.
+  it('formatIfDate: a bare day stays on its own day in New York; an instant is New York time', async () => {
+    const { result } = setup({ dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'America/New_York' });
+    await waitFor(() => expect(result.current.config.timezone).toBe('America/New_York'));
+    expect(result.current.formatIfDate('2026-06-15')).toBe('06/15/2026');
+    expect(result.current.formatDate('2026-06-15')).toBe('06/14/2026'); // why: the instant reading
+    expect(result.current.formatIfDate('2026-06-15T03:00:00.000Z')).toBe('06/14/2026 23:00');
+  });
+
   it('formatIfDate formats ISO strings only, by value not key name', async () => {
     const { result } = setup({ dateFormat: 'DD/MM/YYYY', timeFormat: '12-hour', timezone: 'UTC' });
     await waitFor(() => expect(result.current.config.timezone).toBe('UTC'));

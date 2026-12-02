@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { onAhuRunning, type AhuRunningDetail, type RunningAhu } from '@/lib/ahu-running-events';
+import { getAhuRunningSnapshot } from '@/lib/ahu-running-cache';
 import { onSessionEnded } from '@/lib/session-events';
+import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 
 /**
  * The "AHU is ON" popup (2026-12-01, operator: "Show the popup 'AHU is ON,
@@ -34,6 +36,22 @@ export function AhuRunningDialog() {
   const [detail, setDetail] = useState<AhuRunningDetail | null>(null);
   const openRef = useRef(false);
   openRef.current = detail !== null;
+  const { formatDateTime } = useDatetimeFormat();
+
+  // An OFFLINE refusal says when this device saved the AHU states it judged by
+  // (2026-12-02): a map saved minutes ago and one saved yesterday are different
+  // answers, and the operator must be able to tell. Read from the cache itself,
+  // so every offline refusal (use-core, the drying panel, the tablet batch)
+  // gets it without passing it along. Date AND time, in the configured format:
+  // "saved 10:29" would mislead for a map saved the day before.
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const offlineOpen = detail?.offline === true;
+  useEffect(() => {
+    if (!offlineOpen) { setSavedAt(null); return; }
+    let live = true;
+    void getAhuRunningSnapshot().then((snap) => { if (live && snap?.savedAt) setSavedAt(snap.savedAt); });
+    return () => { live = false; };
+  }, [offlineOpen]);
 
   useEffect(() => onAhuRunning((next) => {
     setDetail((prev) => {
@@ -90,8 +108,13 @@ export function AhuRunningDialog() {
             </div>
           )}
           {detail.offline && (
-            <p className="text-xs text-slate-500">
-              Checked against the AHU states this device last received. Nothing was recorded or queued.
+            <p className="text-xs text-slate-500" data-testid="ahu-running-offline-note">
+              {/* "Nothing was queued on this device", not "nothing was recorded"
+                  (2026-12-02): a write whose link dropped mid-request may have
+                  reached the server, and its message says so. */}
+              {savedAt
+                ? <>Offline: checked against the AHU status this device saved on {formatDateTime(savedAt)}. Nothing was queued on this device.</>
+                : <>Checked against the AHU states this device last received. Nothing was queued on this device.</>}
             </p>
           )}
         </div>

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { useDateColumnFormat } from '@/lib/date-column';
 
 /**
  * "A previous scheduled PM was not carried out" (2026-08-27).
@@ -32,7 +33,13 @@ export interface PmPendingTasksDialogProps {
   /** Minimum reason length the server will accept. */
   minReasonLength?: number;
   busy?: boolean;
-  formatDate: (d: string) => string;
+  /**
+   * Not used any more (2026-12-02, A14): planned date and window are DATE
+   * columns, shown on their own calendar day through lib/date-column. A
+   * timestamp formatter (what callers pass) showed them a day early west of UTC.
+   * Kept optional so callers need not change.
+   */
+  formatDate?: (d: string) => string;
   onCancel: () => void;
   onConfirm: (skips: Array<{ entryId: string; reason: string }>) => void;
 }
@@ -41,12 +48,12 @@ export function PmPendingTasksDialog({
   tasks,
   minReasonLength = 5,
   busy = false,
-  formatDate,
   onCancel,
   onConfirm,
 }: PmPendingTasksDialogProps) {
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const titleId = useId();
+  const { formatDateColumn } = useDateColumnFormat();
 
   // Reset when a different set of tasks arrives, so a reason typed for one AHU
   // can never be submitted against another.
@@ -96,13 +103,13 @@ export function PmPendingTasksDialog({
               <div key={t.entryId} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                 <div className="mb-2 flex flex-wrap items-center gap-2">
                   <span className="text-[13px] font-semibold text-slate-800">
-                    {formatDate(t.plannedDate)}
+                    {formatDateColumn(t.plannedDate)}
                   </span>
                   <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700">
                     {t.overdueDays} day{t.overdueDays === 1 ? '' : 's'} overdue
                   </span>
                   <span className="text-[11px] text-slate-400">
-                    window {formatDate(t.windowStart)} – {formatDate(t.windowEnd)}
+                    window {formatDateColumn(t.windowStart)} – {formatDateColumn(t.windowEnd)}
                   </span>
                 </div>
                 {/* A visible label with the red asterisk (2026-12-01: every reason
@@ -117,7 +124,7 @@ export function PmPendingTasksDialog({
                   onChange={(e) => setReasons((p) => ({ ...p, [t.entryId]: e.target.value }))}
                   rows={2}
                   placeholder="Why was this scheduled cleaning not done?"
-                  aria-label={`Reason the ${formatDate(t.plannedDate)} PM was not performed`}
+                  aria-label={`Reason the ${formatDateColumn(t.plannedDate)} PM was not performed`}
                   aria-required
                   maxLength={2000}
                   className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-700 outline-none transition-all focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15"

@@ -22,6 +22,7 @@ const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
 
 import { auditLog } from '../../lib/audit.js';
 import { prisma } from '../../lib/prisma.js';
+import { liftQueryTimeouts, withoutQueryTimeouts } from '../../lib/query-timeouts.js';
 import { restoreNeutralizedFormula } from '../../lib/spreadsheet-safe.js';
 import type { RequestContext } from '../../types/context.js';
 import {
@@ -754,7 +755,10 @@ export async function exportDump(
     });
 
     handedOff = true;
-    return { filePath, filename, cleanup: () => rm(dir, { recursive: true, force: true }) };
+    // maxRetries (2026-12-02, F-22): Node retries EBUSY / EPERM with a short
+    // back-off - on Windows antivirus or the indexer briefly holds a file that was
+    // just streamed. A removal that still fails is logged by the route.
+    return { filePath, filename, cleanup: () => rm(dir, { recursive: true, force: true, maxRetries: 5 }) };
   } finally {
     if (!handedOff) {
       // The export's own error is what the caller must see; a failed cleanup is logged, not thrown.
@@ -862,14 +866,20 @@ export async function restoreDump(
       await prisma.$executeRawUnsafe(`ALTER SCHEMA "${p.was}" RENAME TO ${p.now}`);
     }
     await prisma.$executeRawUnsafe(`CREATE SCHEMA ${park}`);
-    await prisma.$executeRawUnsafe(`CREATE TABLE ${park}.audit_trail AS SELECT * FROM public.audit_trail`);
+    // A copy of the WHOLE trail (7.4 M rows at one year): the database time limits
+    // are lifted for this one statement (2026-12-02, lib/query-timeouts.ts).
+    await withoutQueryTimeouts(
+      prisma.$executeRawUnsafe(`CREATE TABLE ${park}.audit_trail AS SELECT * FROM public.audit_trail`),
+    );
 
     // 2 + 3. Empty, then load.
     try {
       await resetPublicSchema();
       await runPgRestore(archivePath);
       auditRowsPreserved = await prisma.$transaction(
-        async (tx: unknown) => {
+        async (tx: any) => {
+          // Long job: limits lifted for this transaction only (2026-12-02); the 300 s below still bounds it.
+          await liftQueryTimeouts(tx);
           let kept = await preserveUnbackedAuditRows(tx, `${park}.audit_trail`);
           // Then each earlier park, with the same dedupe: only rows the restored
           // trail (and this run's park) do not already hold come back — and never

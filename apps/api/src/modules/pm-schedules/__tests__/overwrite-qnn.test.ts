@@ -31,10 +31,13 @@ vi.mock('../pm-shared.js', async (importOriginal) => ({
   requirePmReason: (await importOriginal<typeof import('../pm-shared.js')>()).requirePmReason,
 }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn(async () => {}) }));
-vi.mock('../../../lib/format-datetime.js', () => ({
+vi.mock('../../../lib/format-datetime.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../lib/format-datetime.js')>()),
   formatConfiguredDateTime: vi.fn(async () => '16 Jul 2026, 18:00'),
-  // QNN messages name their dates (qnn-message.ts): dd/mm/yyyy of the UTC day.
-  formatConfiguredDate: vi.fn(async (v: Date | string) => new Date(v).toISOString().slice(0, 10).split('-').reverse().join('/')),
+  // QNN messages name their dates (qnn-message.ts): a DATE's own day in the
+  // configured format (lib/format-date-column.ts, 2026-12-02), here dd/mm/yyyy.
+  // The configured zone is WEST of UTC on purpose: the day must not move.
+  getDatetimeConfig: vi.fn(async () => ({ dateFormat: 'DD/MM/YYYY', timeFormat: '12-hour', timezone: 'America/New_York' })),
 }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: vi.fn(async () => ({})) }));
 

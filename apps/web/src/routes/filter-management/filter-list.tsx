@@ -54,6 +54,8 @@ import { apiUrl } from '@/lib/url-utils';
 import { downloadName } from '@/lib/download-name';
 import { PageHeader } from '@/components/ui/page-header';
 import { Input } from '@/components/ui/input';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
+import { useHierarchy } from '@/hooks/use-hierarchy';
 
 // Filter creation workflow (2026-09-04). A filter that has not been APPROVED
 // exists and is listed, but CANNOT be operated — so it has to be visibly
@@ -273,14 +275,19 @@ export function FilterListPage() {
   const [deletingBlock, setDeletingBlock] = useState(false);
 
   const { data: templatesData } = useSWR('/api/assets/templates');
-  const { data: instancesData, isLoading } = useSWR('/api/hierarchy/tree', { refreshInterval: 30000 });
+  // Through useHierarchy, the tree's one reader (2026-12-02, F-08): this page
+  // cached the bare array under the key the hierarchy preview cached as
+  // `{ blocks }`, and whichever page opened second crashed.
+  const { data: tree, error: treeError, isLoading, mutate: reloadTree } = useHierarchy({ refreshInterval: 30000, revalidateOnFocus: true });
+  // A failed tree read is an error with Retry, never "No blocks found" (F-07).
+  const treeFailed = loadFailure(treeError, tree);
 
   // Fetch all identifiers to show RFID tags on filters
   const { data: identifiersData } = useSWR('/api/assets/identifiers');
 
   const templates = (templatesData?.data ?? []) as any[];
   // Flattened typed hierarchy (A-01 T2.2) — replaces the legacy flat instance list.
-  const instances = useMemo(() => flattenTypedTree((instancesData ?? []) as any[]), [instancesData]);
+  const instances = useMemo(() => flattenTypedTree(tree?.blocks ?? []), [tree]);
 
   // Resolve canonical templates by kind, NOT by name. This decouples the
   // page from human-editable template names — admins can rename "Block" to
@@ -1868,7 +1875,11 @@ export function FilterListPage() {
       {/* ── Block Selection Grid ── */}
       {!selectedBlock && (
         <>
-          {isLoading ? (
+          {treeFailed ? (
+            <div className="bg-white border border-slate-200 rounded-xl">
+              <LoadError error={treeFailed} onRetry={() => reloadTree()} what="the filter hierarchy" />
+            </div>
+          ) : isLoading ? (
             <div className="bg-white border border-slate-200 rounded-xl p-20 text-center">
               <div className="w-8 h-8 border-2 border-t-transparent rounded-full animate-spin mx-auto mb-3" style={{ borderColor: 'var(--theme-primary)', borderTopColor: 'transparent' }} />
               <p className="text-sm text-slate-400">Loading blocks...</p>

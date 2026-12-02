@@ -79,6 +79,22 @@ describe('Reset requests — lists', () => {
   });
 });
 
+// 2026-12-02: a company-directory (LDAP) account's password is the directory's —
+// the server refuses the approval (409); only Reject is offered, with the reason.
+describe('Reset requests — company-directory account', () => {
+  it('offers no Approve, says why, and still allows Reject', async () => {
+    const api = mockApi(routes({ data: [{ ...PENDING_FULL, directoryManaged: true }, PENDING_BARE] }));
+    renderPage(<ResetRequestsPage />, { user: SA, api });
+    await screen.findByText('Asha Rao');
+    expect(within(card('Asha Rao')).queryByRole('button', { name: /Approve/ })).toBeNull();
+    expect(within(card('Asha Rao')).getByText('Password managed by the company directory: reject this request')).toBeInTheDocument();
+    expect(within(card('Asha Rao')).getByRole('button', { name: /Reject/ })).toBeInTheDocument();
+    // a local account's request is unchanged
+    expect(within(card('emp2002')).getByRole('button', { name: /Approve/ })).toBeInTheDocument();
+    expect(con.errors).toEqual([]);
+  });
+});
+
 describe('Reset requests — approve', () => {
   beforeEach(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true });

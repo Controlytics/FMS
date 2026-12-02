@@ -4,6 +4,8 @@ import { mockApi, renderPage, type MockRequest } from '@/test-utils/page-harness
 import { captureConsole, type ConsoleCapture } from '@/routes/users/__tests__/support/page-findings';
 import { VIEWER, EXPORTER, SA, REC, ROWS, page, auditRoutes, type AuditRouteOpts, listCalls, lastList, myActionsLoaded, rowOf, ack } from './audit-page-fixtures';
 import { AuditTrailPage } from '../index';
+import { auditDefaultFromDateTime } from '../default-range';
+import { dropConnection } from '@/test-utils/network-failure';
 
 // Full-page renders through the real SWR/auth/re-auth stack; under a loaded machine the
 // default 5 s budget is too tight for the multi-step flows (budget only, no behaviour change).
@@ -250,8 +252,19 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     expect(fetched).toEqual(['1', '2']);
     const log = api.calls('POST', '/api/audit/report-export-log');
     expect(log).toHaveLength(1);
-    expect(log[0].json).toMatchObject({ reportType: 'Audit Trail', format: 'PDF', recordCount: 5, period: 'All Time' });
-    expect(log[0].json.filters).toEqual({}); // nothing applied, and the record says so
+    // Untouched, the page covers its opening range (F-02, 2026-12-02): the last
+    // 31 days to now. The record names that range, not "All Time".
+    expect(log[0].json).toMatchObject({ reportType: 'Audit Trail', format: 'PDF', recordCount: 5, startDate: new Date(auditDefaultFromDateTime()).toISOString() });
+    expect(log[0].json.period).toMatch(/ to Now$/);
+    expect(log[0].json.endDate).toBeUndefined();
+    expect(log[0].json.filters).toEqual({ From: auditDefaultFromDateTime() }); // only the opening range, and the record says so
+    // every export read carries the opening From and ONE end pinned to the moment
+    // the export started (To is empty), so its pages cannot shift (2026-12-02)
+    const reads = api.calls('GET', '/api/audit').filter((r) => r.query.get('limit') === '200');
+    expect(reads.every((r) => r.query.get('startDate') === new Date(auditDefaultFromDateTime()).toISOString())).toBe(true);
+    expect(new Set(reads.map((r) => r.query.get('endDate'))).size).toBe(1);
+    expect(reads[0].query.get('endDate')).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(new Date(reads[0].query.get('endDate')!).getTime()).toBeLessThanOrEqual(Date.now());
 
     expect(pdf.configs[0]).toMatchObject({ reportKey: 'audit-trail', title: 'Audit Trail', orientation: 'landscape' });
     expect(pdf.configs[0].subtitle).toContain('Total: 5 record(s)');
@@ -441,6 +454,9 @@ describe('Audit Trail — export (AUDIT_EXPORT)', () => {
     await myActionsLoaded(api);
     await screen.findByText('User "101020" updated by 101010');
     fireEvent.change(screen.getByPlaceholderText('Search by user, action, target...'), { target: { value: 'pm' } });
+    // The page opens with a From (the last 31 days, F-02): remove it first.
+    fireEvent.click(within(screen.getByText(/^From:/)).getByRole('button'));
+    await waitFor(() => expect(lastList(api).query.get('startDate')).toBeNull());
     const [, toInput] = dateBoxes();
     fireEvent.change(toInput, { target: { value: '2026-10-05T18:00' } });
     await waitFor(() => expect(lastList(api).query.get('search')).toBe('pm'));
@@ -497,5 +513,99 @@ describe('Audit Trail — dialogs and sort indicators', () => {
       expect(q.get('sortOrder')).toBe('desc');
     });
     expect(await screen.findByRole('button', { name: /^Performed By/ })).toHaveTextContent('↓');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Audit Trail — the export pages over a fixed end (2026-12-02)', () => {
+  // The trail is written to all the time, newest first. Rows written while an
+  // open-ended export pages pushed every later page down: one row printed twice.
+  it('a row written mid-export is not counted in and no row repeats', async () => {
+    const base = Date.now() - 60 * 60_000;
+    const store = Array.from({ length: 250 }, (_, i) => REC({ id: `r${i}`, userId: `user-${String(i).padStart(3, '0')}`, timestamp: new Date(base - i * 60_000).toISOString() }));
+    let exportReads = 0;
+    const list = (req: MockRequest) => {
+      if (req.query.get('limit') !== '200') return page(ROWS);
+      // after the first export page, someone writes a newer row
+      if (++exportReads === 2) store.unshift(REC({ id: 'late', userId: 'late-writer', timestamp: new Date().toISOString() }));
+      const end = req.query.get('endDate');
+      const rows = store.filter((r) => !end || new Date(r.timestamp).getTime() <= new Date(end).getTime());
+      const n = Number(req.query.get('page'));
+      return { data: rows.slice((n - 1) * 200, n * 200), total: rows.length };
+    };
+    const api = mockApi([{ method: 'POST', path: '/api/audit/report-export-log', body: { ok: true } }, ...routes({ list })]);
+    renderPage(<AuditTrailPage />, { user: EXPORTER, api });
+    await myActionsLoaded(api);
+    fireEvent.click(await screen.findByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    await waitFor(() => expect(xls.calls).toHaveLength(1));
+    const users = xls.calls[0].rows.map((r: string[]) => r[2]);
+    expect(users).toHaveLength(250);
+    expect(new Set(users).size).toBe(250);
+    expect(users).not.toContain('late-writer');
+  });
+});
+
+describe('Audit Trail — opening range (F-02) and failed loads (F-07), 2026-12-02', () => {
+  it('opens on the last 31 days (From = local midnight 30 days ago, To empty = now); Clear All goes back to all time', async () => {
+    const api = mockApi(routes());
+    renderPage(<AuditTrailPage />, { user: VIEWER, api });
+    await screen.findByText('User "101020" updated by 101010');
+    // Every list read so far carried the opening range — none went out unbounded.
+    const first = listCalls(api)[0].query;
+    expect(first.get('startDate')).toBe(new Date(auditDefaultFromDateTime()).toISOString());
+    expect(first.get('endDate')).toBeNull();
+    expect(listCalls(api).every((r) => r.query.get('startDate') !== null)).toBe(true);
+    expect(screen.getByText(/Records from the last 31 days/)).toBeInTheDocument();
+    expect(screen.getByText(/^From:/)).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Clear All/ }));
+    await waitFor(() => expect(lastList(api).query.get('startDate')).toBeNull());
+    expect(screen.queryByText(/Records from the last 31 days/)).toBeNull();
+  });
+
+  it('a widened range drops the "last 31 days" note', async () => {
+    const api = mockApi(routes());
+    renderPage(<AuditTrailPage />, { user: VIEWER, api });
+    await screen.findByText('User "101020" updated by 101010');
+    fireEvent.change(dateBoxes()[0], { target: { value: '2026-01-01T00:00' } });
+    await waitFor(() => expect(lastList(api).query.get('startDate')).toBe(new Date('2026-01-01T00:00').toISOString()));
+    expect(screen.queryByText(/Records from the last 31 days/)).toBeNull();
+  });
+
+  it('a server failure shows the error with Retry, never "No audit records found"; Retry re-reads', async () => {
+    const fail = { path: '/api/audit', status: 503, body: { error: 'SERVICE_BUSY', message: 'The server is busy. Try again in a moment.' } };
+    const api = mockApi([fail, ...routes()]);
+    renderPage(<AuditTrailPage />, { user: VIEWER, api });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the audit trail');
+    expect(alert).toHaveTextContent('The server is busy. Try again in a moment.');
+    expect(screen.queryByText('No audit records found')).toBeNull();
+    expect(screen.queryByText('Total Records')).toBeNull();
+
+    api.routes.splice(api.routes.indexOf(fail), 1); // the server recovers
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('User "101020" updated by 101010')).toBeInTheDocument();
+    expect(screen.queryByText('Could not load the audit trail')).toBeNull();
+  });
+
+  it('a dropped connection says the server could not be reached', async () => {
+    const api = mockApi(routes());
+    dropConnection(/^\/api\/audit\?/);
+    renderPage(<AuditTrailPage />, { user: VIEWER, api });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the audit trail');
+    expect(alert).toHaveTextContent('The server could not be reached');
+    expect(screen.queryByText('No audit records found')).toBeNull();
+  });
+
+  it('a 403 says so and offers no Retry', async () => {
+    const api = mockApi([{ path: '/api/audit', status: 403, body: { error: 'FORBIDDEN', message: 'Insufficient permissions' } }, ...routes()]);
+    renderPage(<AuditTrailPage />, { user: VIEWER, api });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('You do not have permission to view this.');
+    expect(within(alert).queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText('No audit records found')).toBeNull();
   });
 });

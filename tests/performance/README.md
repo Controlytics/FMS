@@ -13,7 +13,8 @@ runner refuses any target that is not `localhost` or that is port 3000.
 | any `*_perf` | profiling instance (dev mode, slow-query log ON; **never quote its latencies**) | `start-perf-api.ps1 -NoBuild -Profile -Port 3101 [-SlowQueryMs 100]` |
 
 `start-perf-api.ps1` builds `apps/api/dist` (unless `-NoBuild`) and starts a production-mode process
-with `LOG_DIR=tests/performance/results/logs` (`logs-profile` for `-Profile`). `stop-perf-api.ps1 -Port N`
+with `LOG_DIR=%LOCALAPPDATA%\DigiLog-perf\logs` (`logs-profile` for `-Profile`; `-LogDir` overrides) - outside
+the repo, because the repo is in OneDrive and syncing every log line skewed runs (F-06, fixed 2026-12-02). `stop-perf-api.ps1 -Port N`
 kills only the node process listening on that port. Users: `results/perf-users.json`
 (`perf_user_001..300`, password `PerfTest@2026!`; 001–220 OPERATOR = tablet personas).
 

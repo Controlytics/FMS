@@ -1,12 +1,13 @@
 import type { TraceStats } from '../types';
 import { formatDuration } from '../helpers';
 import { StatCard } from '@/components/ui/stat-card';
+import { formatListTotal } from '@/components/ui/pagination';
 
 // ---------------------------------------------------------------------------
 // Stats Cards
 // ---------------------------------------------------------------------------
 
-export function StatsCards({ stats, total }: { stats: TraceStats | undefined; total: number }) {
+export function StatsCards({ stats, total, totalCapped }: { stats: TraceStats | undefined; total: number; totalCapped?: boolean }) {
   const statItems = [
     {
       label: 'Success Rate (1h)',
@@ -40,7 +41,8 @@ export function StatsCards({ stats, total }: { stats: TraceStats | undefined; to
     },
     {
       label: 'Total Traces',
-      value: total.toLocaleString(),
+      // "10,000+" when the server stopped counting (2026-12-02, F-14).
+      value: formatListTotal(total, totalCapped),
       iconBg: 'bg-brand-50',
       iconColor: 'text-brand-600',
       icon: (

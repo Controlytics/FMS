@@ -54,8 +54,14 @@ export default async function backupRoutes(app: FastifyInstance) {
         // exports and must not be buffered into the API's heap. The temp dir is
         // removed once the response has finished either way.
         const stream = createReadStream(filePath);
-        stream.on('close', () => { void cleanup(); });
-        stream.on('error', () => { void cleanup(); });
+        // F-22 (2026-12-02): a failed removal (Windows EBUSY / EPERM - antivirus or
+        // the indexer holding the fresh .dump) was an unhandled rejection, and
+        // app.ts exits the process on those. Logged instead; the dump is in %TEMP%.
+        const removeTemp = () => {
+          cleanup().catch((err) => req.log.warn({ err, filePath }, 'Could not remove the temp directory of a downloaded dump'));
+        };
+        stream.on('close', removeTemp);
+        stream.on('error', removeTemp);
         return reply.send(stream);
       }
       if (format === 'sql') {

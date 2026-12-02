@@ -4,7 +4,7 @@ const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
     user: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
     userConfig: { deleteMany: vi.fn() },
-    session: { updateMany: vi.fn() },
+    session: { updateMany: vi.fn(), findMany: vi.fn() },
     role: { findUnique: vi.fn() },
     systemConfig: { findUnique: vi.fn() },
     passwordHistory: { findMany: vi.fn(), create: vi.fn() },
@@ -15,6 +15,8 @@ const { mockPrisma } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
+const authCache = vi.hoisted(() => ({ invalidateUserAuthCache: vi.fn(), invalidateSessionAuthCache: vi.fn() }));
+vi.mock('../../../plugins/auth.js', () => authCache);
 
 import { userRepository } from '../user.repository.js';
 
@@ -75,11 +77,25 @@ describe('user.repository', () => {
     });
   });
 
-  describe('update', () => {
-    it('updates user fields', async () => {
-      mockPrisma.user.update.mockResolvedValue({ id: 'u1', fullName: 'Updated' });
-      const result = await userRepository.update('u1', { fullName: 'Updated' });
+  // 2026-12-02: the unaudited `update` became `updateAudited` — the change and its
+  // audit row in one transaction; the auth cache is evicted only after the commit.
+  describe('updateAudited', () => {
+    it('updates through the transaction, hands the audit the same tx + the updated row, then evicts the cache', async () => {
+      const tx = { user: { update: vi.fn().mockResolvedValue({ id: 'u1', fullName: 'Updated' }) } };
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+      const audit = vi.fn(async () => { expect(authCache.invalidateUserAuthCache).not.toHaveBeenCalled(); });
+      const result = await userRepository.updateAudited('u1', { fullName: 'Updated' }, audit);
       expect(result.fullName).toBe('Updated');
+      expect(tx.user.update).toHaveBeenCalledWith({ where: { id: 'u1' }, data: { fullName: 'Updated' } });
+      expect(audit).toHaveBeenCalledWith(tx, { id: 'u1', fullName: 'Updated' });
+      expect(authCache.invalidateUserAuthCache).toHaveBeenCalledWith('u1');
+    });
+
+    it('a failing audit fails the call and evicts nothing (the transaction rolls back)', async () => {
+      const tx = { user: { update: vi.fn().mockResolvedValue({ id: 'u1' }) } };
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+      await expect(userRepository.updateAudited('u1', { status: 'DISABLED' }, async () => { throw new Error('audit down'); })).rejects.toThrow('audit down');
+      expect(authCache.invalidateUserAuthCache).not.toHaveBeenCalled();
     });
   });
 
@@ -99,9 +115,20 @@ describe('user.repository', () => {
 
   describe('terminateSessions', () => {
     it('terminates all active sessions', async () => {
+      mockPrisma.session.findMany.mockResolvedValue([{ id: 's1' }, { id: 's2' }, { id: 's3' }]);
       mockPrisma.session.updateMany.mockResolvedValue({ count: 3 });
       const result = await userRepository.terminateSessions('u1', 'admin_action');
       expect(result.count).toBe(3);
+      expect(mockPrisma.session.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1', isActive: true }, data: { isActive: false, terminationReason: 'admin_action' },
+      });
+    });
+
+    it('evicts each ended session from the session auth cache (2026-12-02)', async () => {
+      mockPrisma.session.findMany.mockResolvedValue([{ id: 's1' }, { id: 's2' }]);
+      mockPrisma.session.updateMany.mockResolvedValue({ count: 2 });
+      await userRepository.terminateSessions('u1', 'role_changed');
+      expect(authCache.invalidateSessionAuthCache.mock.calls.map((c) => c[0])).toEqual(['s1', 's2']);
     });
   });
 });

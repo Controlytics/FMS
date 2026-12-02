@@ -48,4 +48,17 @@ describe('site APK certificate wiring', () => {
     expect(ps).toMatch(/CA:TRUE/);
     expect(ps).toMatch(/finally \{[\s\S]*WriteAllBytes\(\$rawFile, \$original\)/);
   });
+
+  // 2026-12-02: the repo is in OneDrive, which locks the folders Gradle creates, so an in-repo
+  // `gradlew clean assembleDebug` failed ("Unable to delete directory"). Gradle must build into a
+  // folder outside the repo (init script + project cache dir), never `clean` inside it.
+  it('the script builds outside the OneDrive repo and still proves the APK', () => {
+    const ps = readFileSync(scriptPath, 'utf8');
+    expect(ps).toMatch(/\$buildRoot\s*=\s*Join-Path \$env:LOCALAPPDATA/);
+    expect(ps).toMatch(/gradlew\.bat --init-script \$initScript --project-cache-dir/);
+    expect(ps).not.toMatch(/gradlew\.bat[^\n]*\bclean\b/);
+    expect(ps).toMatch(/\$builtApk\s*=\s*Join-Path \$buildRoot/);
+    // the proof that only the certificate + signature differ is still there
+    expect(ps).toMatch(/\$k -eq \$rawEntry -or \$k -like 'META-INF\/\*'/);
+  });
 });

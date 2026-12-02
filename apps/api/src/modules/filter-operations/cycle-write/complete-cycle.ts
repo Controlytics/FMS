@@ -23,6 +23,7 @@ import { auditLog } from '../../../lib/audit.js';
 import { withClientOpId } from '../../../lib/idempotency.js';
 import { computeChecksum, toLocalDateString } from '../helpers.js';
 import { recordFcrCycleCompleted } from '../../fcr/fcr-cycle.js';
+import { supersedeOrphanedApprovalsTx } from '../../stage-approvals/supersede.js';
 
 export async function completeCycleTx(
   tx: Prisma.TransactionClient,
@@ -54,6 +55,10 @@ export async function completeCycleTx(
     where: { assetInstanceId: filterId },
     data: { currentCycleId: null, currentLifecycleState: 'CLEANING_CYCLE_COMPLETED' },
   });
+  // Every completion (advance, bypass, checklist, the completing approval)
+  // closes the cycle's still-PENDING approvals here: the cycle they belong to
+  // just ended (stage-approvals/supersede.ts, 2026-12-02).
+  await supersedeOrphanedApprovalsTx(tx, [filterId], ctx);
   // "Last Cleaned" = the completion day. LOCAL calendar day (not UTC) so a
   // completion near local midnight isn't stamped a day early. jsonb_set merges;
   // the filters → asset_instances mirror keeps the legacy row in sync.

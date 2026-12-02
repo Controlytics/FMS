@@ -18,6 +18,8 @@ export const authRepository = {
         id: true, username: true, fullName: true, email: true, department: true,
         photoUrl: true, role: true, status: true, forcePasswordChange: true,
         isTemporaryPassword: true, lastLogin: true, createdAt: true,
+        // 2026-12-02: getProfile derives `directoryManaged` from it (not sent as such).
+        authSource: true,
       },
     });
   },
@@ -119,11 +121,6 @@ export const authRepository = {
         expiresAt: new Date(Date.now() + durationHours * 60 * 60 * 1000),
       },
     });
-  },
-
-  async getLoginSecurityConfig() {
-    const config = await prisma.systemConfig.findUnique({ where: { configKey: 'login-security' } });
-    return (config?.configValue as { lockoutType?: string; lockoutDurationMinutes?: number }) ?? {};
   },
 
   async getSessionConfig() {

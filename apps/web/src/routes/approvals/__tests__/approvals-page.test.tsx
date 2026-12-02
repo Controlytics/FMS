@@ -211,3 +211,57 @@ describe('Approvals page — accessibility + console', () => {
     expect(api.unmatched).toEqual([]);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2026-12-02: the tiles are the server's per-status totals (F-21), and a failed
+// read is an error with Retry, never "No pending requests" (F-07).
+
+/** A stat tile's number, found by its label (the tab buttons share the words). */
+const tileValue = (label: string) => {
+  const el = screen.getAllByText(label).find((n) => n.tagName === 'DIV' && n.className.includes('text-xs'))!;
+  return el.previousElementSibling as HTMLElement;
+};
+
+describe('Approvals page — tiles and failed reads (2026-12-02)', () => {
+  it('the tiles show the server\'s totals per status, whatever tab and page is open', async () => {
+    const counts = { PENDING: 7, APPROVED: 41, REJECTED: 3, EXPIRED: 2, ALL: 53 };
+    // One pending row on screen; the tiles must not count the page.
+    const api = mockApi(baseRoutes({ data: [REQ()], total: 7, statusCounts: counts }, 7));
+    renderPage(<ApprovalsPage />, { user: APPROVER, api });
+    await screen.findByText('FLT-0001');
+    expect(tileValue('Total Requests')).toHaveTextContent('53');
+    expect(tileValue('Pending')).toHaveTextContent('7');
+    expect(tileValue('Approved')).toHaveTextContent('41');
+    expect(tileValue('Rejected')).toHaveTextContent('3');
+  });
+
+  it('a requester\'s tiles count their own requests (Pending was 0 for them before)', async () => {
+    const api = mockApi(baseRoutes({ data: [REQ()], total: 1, statusCounts: { PENDING: 1, APPROVED: 2, REJECTED: 0, EXPIRED: 0, ALL: 3 } }, 9));
+    renderPage(<ApprovalsPage />, { user: { role: 'OPERATOR', permissions: ['ASSET_READ'] }, api });
+    await screen.findByText('FLT-0001');
+    expect(tileValue('Pending')).toHaveTextContent('1');
+    expect(tileValue('Total Requests')).toHaveTextContent('3');
+  });
+
+  it('without counts (an older server) the tiles show a dash, never a page count', async () => {
+    const api = mockApi(baseRoutes({ data: [REQ({ status: 'APPROVED' })], total: 1 }, 0));
+    renderPage(<ApprovalsPage />, { user: APPROVER, api });
+    await screen.findByText('FLT-0001');
+    expect(tileValue('Approved')).toHaveTextContent('—');
+  });
+
+  it('a failed read shows the error and Retry, dashes the tiles, never "No pending requests"', async () => {
+    const fail = { path: '/api/block-change-requests', status: 503, body: { error: 'SERVICE_BUSY', message: 'The server is busy.' } };
+    const api = mockApi([fail, ...baseRoutes({ data: [REQ()], total: 1, statusCounts: { PENDING: 1, APPROVED: 0, REJECTED: 0, EXPIRED: 0, ALL: 1 } }, 1)]);
+    renderPage(<ApprovalsPage />, { user: APPROVER, api });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the block change requests');
+    expect(alert).toHaveTextContent('The server is busy.');
+    expect(screen.queryByText(/No pending requests/)).toBeNull();
+    expect(tileValue('Total Requests')).toHaveTextContent('—');
+    api.routes.splice(api.routes.indexOf(fail), 1);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('FLT-0001')).toBeInTheDocument();
+    expect(tileValue('Pending')).toHaveTextContent('1');
+  });
+});

@@ -35,7 +35,8 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { createNotification } from '../notifications/notification.service.js';
-import { formatConfiguredDate } from '../../lib/format-datetime.js';
+// scheduledDate / plannedDate are DATE columns: their own calendar day in every zone (2026-12-02).
+import { formatConfiguredDateColumn } from '../../lib/format-date-column.js';
 import { checkPmEnabled, requirePmReason, resolvePmReasonKeys, readPmSettings, settlePmVisits, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, type CountedAhu, type PmVisitProgress } from './pm-shared.js';
 import { toDateColumnDay, dateColumnDayStart } from '../../lib/date-range-guard.js';
 
@@ -114,7 +115,7 @@ async function notifyOverdue(dev: any, ahu: CountedAhu, roles: string[], now: Da
   const title = `AHU ${ahu.ahuName} cleaning overdue`;
   const message =
     `${ahu.ahuName} filters are overdue by ${overdueDays} day(s) — ${ahu.filters.length} filter(s) pending. ` +
-    `Please complete cleaning. Scheduled ${await formatConfiguredDate(dev.scheduledDate)}.`;
+    `Please complete cleaning. Scheduled ${await formatConfiguredDateColumn(dev.scheduledDate)}.`;
   const metadata = {
     deviationId: dev.id, deviationNumber: dev.deviationNumber, kind: 'PM_OVERDUE',
     ahuId: ahu.ahuId, ahuName: ahu.ahuName, pmScheduleEntryId: dev.pmScheduleEntryId,
@@ -174,8 +175,10 @@ async function recordBlockedDeviation(
   roles: string[],
   now: Date,
   ctx?: RequestContext,
+  /** The entry's deviation, when the caller has just read it (the sweep's one read, 2026-12-02). */
+  known?: NonNullable<Awaited<ReturnType<typeof prisma.deviation.findUnique>>>,
 ): Promise<boolean> {
-  const existing = await prisma.deviation.findUnique({ where: { pmScheduleEntryId: entry.id } });
+  const existing = known ?? await prisma.deviation.findUnique({ where: { pmScheduleEntryId: entry.id } });
   if (!existing || existing.status !== 'CLOSED') return false; // still open → genuine idempotent skip
   const overdueDays = dayDiff(now, entry.plannedDate);
   const title = `PM deviation could NOT be opened — ${ahu.ahuName}`;
@@ -215,8 +218,25 @@ async function recordBlockedDeviation(
  * `blocked` counts re-overdue entries whose deviation could not be recorded
  * because a CLOSED deviation already occupies the task — see
  * recordBlockedDeviation. Non-zero means an operator must intervene.
+ *
+ * One sweep at a time in this process (2026-12-02, C §6 "Overlap"): a call made
+ * while one runs waits for it, then runs on what is there then. The cron's own
+ * in-flight guard (app.ts runSweep) only stops a tick overlapping the previous
+ * tick; the manual POST /deviations/sweep went around it, and two CLOSE halves
+ * at once both closed the same deviation — two DEVIATION_CLOSED rows and two
+ * completion notifications (its update is unconditional and the
+ * completionNotifiedAt read was stale). Waiting, not refusing: the manual run
+ * still happens, on the state after the other one, and the cron logs no error.
  */
-export async function sweepOverdueDeviations(ctx?: RequestContext): Promise<{ opened: number; closed: number; blocked: number }> {
+let sweepTail: Promise<unknown> = Promise.resolve();
+
+export function sweepOverdueDeviations(ctx?: RequestContext): Promise<{ opened: number; closed: number; blocked: number }> {
+  const run = sweepTail.then(() => sweepOnce(ctx));
+  sweepTail = run.catch(() => undefined); // a failed sweep must not stop the next one
+  return run;
+}
+
+async function sweepOnce(ctx?: RequestContext): Promise<{ opened: number; closed: number; blocked: number }> {
   await checkPmEnabled();
   const now = new Date();
   const roles = await readNotifyRoles();
@@ -247,12 +267,48 @@ export async function sweepOverdueDeviations(ctx?: RequestContext): Promise<{ op
     pmReasonKeys,
     now,
   );
+  // The candidates' existing deviations, in ONE read (2026-12-02). The sweep used
+  // to try a create for every overdue visit and lean on the UNIQUE
+  // pm_schedule_entry_id (P2002) to skip the ones already on record — the usual
+  // case, an OPEN deviation. Prisma logs every failed statement at ERROR, so each
+  // sweep (every boot since F-25, and 03:00) wrote one "Unique constraint failed"
+  // block per still-open deviation into logs/app/error, the "what broke?" file.
+  // A visit gets a create only when it has no row; the P2002 catch below stays
+  // for the real race (a row created between this read and the create) and takes
+  // the same branches. A change another writer makes to a deviation while the
+  // sweep runs is seen by the next sweep, as before.
+  const existingByEntry = new Map(
+    (candidates.length
+      ? await prisma.deviation.findMany({ where: { pmScheduleEntryId: { in: candidates.map((c) => c.id) } } })
+      : []
+    ).map((d) => [d.pmScheduleEntryId, d]),
+  );
+  /**
+   * A visit that already has a deviation: idempotent while it is open; one
+   * closed as RESCHEDULED follows the visit to its new date and reopens
+   * (syncDeviationWithVisit); any other closed one is a silently-unrecordable §11
+   * record, made loud (recordBlockedDeviation).
+   */
+  const onExisting = async (
+    entry: (typeof candidates)[number],
+    ahu: CountedAhu,
+    existing: NonNullable<Awaited<ReturnType<typeof prisma.deviation.findUnique>>>,
+  ) => {
+    if (existing.status !== 'CLOSED') return;
+    if (existing.closureKind === 'RESCHEDULED') {
+      if (await syncDeviationWithVisit(entry, ctx, { now, known: existing, roles }) === 'reopened') opened++;
+      return;
+    }
+    if (await recordBlockedDeviation(entry, ahu, roles, now, ctx, existing)) blocked++;
+  };
   for (const entry of candidates) {
     const visit = visits.get(entry.id);
     if (!visit || visit.ahu.mode === 'DISABLED' || visit.ahu.filters.length === 0) continue;
     if (visit.completedAt) continue; // PM-cleaned → not an open deviation
     const ahu = visitAhu(visit);
     const filterIds = ahu.filters.map((f) => f.id);
+    const known = existingByEntry.get(entry.id);
+    if (known) { await onExisting(entry, ahu, known); continue; }
     try {
       const dev = await prisma.deviation.create({
         data: {
@@ -276,16 +332,9 @@ export async function sweepOverdueDeviations(ctx?: RequestContext): Promise<{ op
       });
     } catch (e: any) {
       if (e?.code === 'P2002') {
-        // A deviation row already exists for this entry. Idempotent when it's
-        // still open; one closed as RESCHEDULED follows the visit to its new
-        // date and reopens (syncDeviationWithVisit); any other closed one is a
-        // silently-unrecordable §11 record, made loud (recordBlockedDeviation).
+        // Created since the read above (another writer): the same branches, on a fresh read.
         const existing = await prisma.deviation.findUnique({ where: { pmScheduleEntryId: entry.id } });
-        if (existing?.status === 'CLOSED' && existing.closureKind === 'RESCHEDULED') {
-          if (await syncDeviationWithVisit(entry, ctx, { now, known: existing, roles }) === 'reopened') opened++;
-          continue;
-        }
-        if (await recordBlockedDeviation(entry, ahu, roles, now, ctx)) blocked++;
+        if (existing) await onExisting(entry, ahu, existing);
         continue;
       }
       throw e;
@@ -306,6 +355,18 @@ export async function sweepOverdueDeviations(ctx?: RequestContext): Promise<{ op
   );
   const writtenOff = new Map(
     [...openEntries.values()].filter((e) => e.skippedAt != null).map((e) => [e.id, e.skipReason]),
+  );
+  // Done = the visit's rule (settlePmVisits), for every open deviation's visit in
+  // ONE call (2026-12-02, F-25): it was one call per deviation, ~7 queries each,
+  // growing with the backlog. Settling them all up front gives the same answers:
+  // the loop below writes only deviations, notifications and DEVIATION_* audit
+  // rows, none of which the rule reads, and the visit (the entry's own window) is
+  // what it settles, not the deviation's copy of it.
+  const toSettle = [...openEntries.values()].filter((e) => e.skippedAt == null);
+  const closeVisits = await settlePmVisits(
+    toSettle.map((e) => ({ id: e.id, ahuId: e.schedule.entityId, windowStart: e.windowStart, windowEnd: e.windowEnd })),
+    pmReasonKeys,
+    now,
   );
   for (let dev of open) {
     if (writtenOff.has(dev.pmScheduleEntryId)) {
@@ -348,12 +409,11 @@ export async function sweepOverdueDeviations(ctx?: RequestContext): Promise<{ op
     let filterIds: string[];
     let latestAt: Date;
     if (entry) {
-      const visit = (await settlePmVisits(
-        [{ id: entry.id, ahuId: entry.schedule.entityId, windowStart: entry.windowStart, windowEnd: entry.windowEnd }],
-        pmReasonKeys,
-        now,
-      )).get(entry.id);
+      const visit = closeVisits.get(entry.id);
       if (!visit?.completedAt) continue; // not done yet (a visit with no filters of its own closes only by write-off)
+      // Settled with the others, a lineage may reach further back than this
+      // visit alone would walk; those filters were replaced before its window
+      // opened, so latestCompleter (events since the window opened) never picks them.
       filterIds = [...new Set(visit.members.flatMap((m) => m.lineage))];
       latestAt = visit.completedAt;
     } else {
@@ -452,7 +512,7 @@ export async function syncDeviationWithVisit(
     windowEnd: isoDay(dev.windowEnd), overdueDaysAtOpen: dev.overdueDaysAtOpen,
     closureKind: dev.closureKind, closureReason: dev.closureReason,
   };
-  const to = await formatConfiguredDate(entry.plannedDate);
+  const to = await formatConfiguredDateColumn(entry.plannedDate);
 
   if (overdue) {
     if (isOpen && sameVisit) return 'none';
@@ -489,7 +549,7 @@ export async function syncDeviationWithVisit(
   }
 
   // Not overdue on the new date.
-  const from = await formatConfiguredDate(dev.scheduledDate);
+  const from = await formatConfiguredDateColumn(dev.scheduledDate);
   const by = opts.movedBy ? ` by ${opts.movedBy}` : '';
   // "Moved", not "Rescheduled": the Deviations PDF wraps this at 15mm and
   // "Rescheduled" (15.3mm at 7.5pt) would split mid-word.

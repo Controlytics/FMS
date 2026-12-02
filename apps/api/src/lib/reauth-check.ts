@@ -1,7 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from './prisma.js';
-import { verifyPassword } from './password.js';
 import { applyFailedPasswordAttempt } from '../modules/auth/auth.service.js';
+import { checkUserPassword, countsTowardLock } from '../modules/auth/password-check.js';
 import type { ActionReauthConfig } from '@digilog/shared';
 import { getLogger } from './logger.js';
 import { auditLog } from './audit.js';
@@ -33,6 +33,16 @@ const reauthLog = getLogger('reauth', 'security');
  *
  * `action` names WHAT was signed; a bare "Re-authentication successful" tells an
  * inspector nothing.
+ *
+ * ## Whose password (2026-12-02)
+ *
+ * The decision is `checkUserPassword` — the one login uses — so a directory
+ * (LDAP) account signs with its directory password. This compared the typed
+ * password with the stored hash, which for an LDAP account is the sentinel: an
+ * LDAP user could never sign anything, and each try counted toward a lock that
+ * no longer lifts by itself. Only a wrong STORED password counts
+ * (`countsTowardLock`, operator decision 2026-12-02); every refusal is still
+ * audited, and every refusal answers the same "incorrect password".
  */
 async function verifyReauthPassword(
   req: FastifyRequest,
@@ -42,24 +52,34 @@ async function verifyReauthPassword(
   const user = await prisma.user.findUnique({ where: { id: req.user.sub } });
   if (!user) return { error: 'REAUTH_FAILED', message: 'User not found.' };
   const userAgent = req.headers['user-agent'];
-  const valid = await verifyPassword(password, user.passwordHash);
-  if (!valid) {
-    const { locked } = await applyFailedPasswordAttempt(user, req.ip, userAgent);
+  const check = await checkUserPassword(user, password);
+  if (!check.ok) {
+    const { locked } = countsTowardLock(check)
+      ? await applyFailedPasswordAttempt(user, req.ip, userAgent)
+      : { locked: false };
     // Written whether or not the attempt locked the account: the lock row says
-    // the threshold tripped, not which signature was being attempted.
+    // the threshold tripped, not which signature was being attempted. A refusal
+    // that is not a wrong local password names its kind (e.g. DIRECTORY_REFUSED).
     await auditLog({
       userId: user.username, userRole: user.role, action: 'REAUTH_FAILED',
       targetType: 'user', targetId: user.id,
-      afterValue: { username: user.username, reauthAction: action, accountLocked: locked },
+      afterValue: {
+        username: user.username, reauthAction: action, accountLocked: locked,
+        ...(check.reason === 'WRONG_PASSWORD' ? {} : { refusal: check.reason }),
+      },
       signatureMeaning: `Electronic signature attempt FAILED for ${action}`,
       ipAddress: req.ip, userAgent, sessionId: req.user.sessionId,
     });
     reauthLog.warn(
-      { username: user.username, role: user.role, reauthAction: action, locked, ip: req.ip },
+      {
+        username: user.username, role: user.role, reauthAction: action, locked, ip: req.ip, refusal: check.reason,
+        ...(check.reason === 'DIRECTORY_ERROR' ? { err: check.err } : {}),
+      },
       'Re-authentication FAILED',
     );
     return locked
       ? { error: 'ACCOUNT_LOCKED', message: 'Account locked due to multiple failed attempts. Contact administrator.' }
+      // One answer whatever the reason (no oracle, SEC-08); the reason is on the audit row.
       : { error: 'REAUTH_FAILED', message: 'Incorrect password. Please try again.' };
   }
   // Clear the consecutive-failure streak on a successful password proof

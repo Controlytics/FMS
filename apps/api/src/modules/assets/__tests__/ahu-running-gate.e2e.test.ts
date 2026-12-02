@@ -21,11 +21,12 @@
  * record corrections are not; an AHU / Area / Block rename or status edit is
  * not gated, its DELETE is (the cascade reaches filters).
  *
- * Accepted race window (lead decision 2026-12-01): these routes check the AHU
- * state before the signature only. An ON approval that lands in the few
- * milliseconds between that check and the write is not caught. Only the manual
- * lifecycle move re-checks inside its transaction (assertAhuNotRunningTx, a
- * SHARE lock on the AHU row), because it can start or complete a cycle.
+ * The race window between this check (before the signature) and the write is
+ * closed since 2026-12-02: every one of these writes repeats the check inside its
+ * transaction under a lock on the AHU row (assertAhuNotRunningTx). That half is
+ * covered by ahu-state/__tests__/ahu-gate-in-transaction.e2e.test.ts. (Until
+ * then only the manual lifecycle move re-checked; the window was an accepted
+ * limit, lead decision 2026-12-01.)
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import ExcelJS from 'exceljs';

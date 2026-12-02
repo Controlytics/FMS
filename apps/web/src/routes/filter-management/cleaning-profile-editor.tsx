@@ -8,6 +8,7 @@ import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
 /* ── Constants ─────────────────────────────────────────────── */
 const NODE_W = 160, NODE_H = 64, PORT_R = 6;
@@ -49,8 +50,12 @@ export function CleaningProfileEditorPage() {
   const navigate = useNavigate();
   const reauth = useReauth();
   const isNew = id === 'new';
-  const { data: profile } = useSWR(!isNew && id ? `/api/filter-cleaning-profiles/${id}` : null);
-  const { data: checklistsData } = useSWR(`/api/checklist-profiles?limit=${ALL_ROWS}&isActive=true`);
+  const { data: profile, error: profileError, mutate: mutateProfile } = useSWR(!isNew && id ? `/api/filter-cleaning-profiles/${id}` : null);
+  const { data: checklistsData, error: checklistsError, mutate: mutateChecklists } = useSWR(`/api/checklist-profiles?limit=${ALL_ROWS}&isActive=true`);
+  // A failed read shows the error, never the built-in defaults, and Save waits
+  // for the saved settings: on a failed load the form held the defaults with Save
+  // enabled, and one click wrote them over the real settings (2026-12-02).
+  const gate = formLoadGate([...(isNew ? [] : [{ data: profile, error: profileError, mutate: mutateProfile }]), { data: checklistsData, error: checklistsError, mutate: mutateChecklists }]);
   const canvasRef = useRef<HTMLDivElement>(null);
 
   const [name, setName] = useState('');
@@ -302,6 +307,8 @@ export function CleaningProfileEditorPage() {
     return { incoming, outgoing };
   };
 
+  if (gate.failed) return <div className="p-6"><LoadError error={gate.failed} onRetry={gate.retry} what="the cleaning profile" /></div>;
+
   return (
     <div className="h-screen flex flex-col bg-slate-50">
       {/* Toast */}
@@ -333,7 +340,7 @@ export function CleaningProfileEditorPage() {
         )}
         <div className="flex-1" />
         {!isNew && profile && <span className="text-[11px] text-slate-400">v{profile.version}</span>}
-        <button onClick={save} disabled={saving} className="px-5 py-1.5 bg-cyan-600 text-white rounded-lg text-sm font-medium hover:bg-cyan-500 disabled:opacity-50">
+        <button onClick={save} disabled={saving || !gate.ready} className="px-5 py-1.5 bg-cyan-600 text-white rounded-lg text-sm font-medium hover:bg-cyan-500 disabled:opacity-50">
           {saving ? 'Saving...' : 'Save'}
         </button>
       </div>

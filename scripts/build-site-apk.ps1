@@ -72,7 +72,14 @@ $androidDir = Join-Path $repoRoot 'apps\android\android'
 $rawRel     = 'apps/android/android/app/src/main/res/raw/rootca.pem'
 $rawFile    = Join-Path $repoRoot ($rawRel -replace '/', '\')
 $baseApk    = Join-Path $repoRoot 'DigiLog-FilterOps.apk'
-$builtApk   = Join-Path $androidDir 'app\build\outputs\apk\debug\app-debug.apk'
+# Gradle builds OUTSIDE the repo (2026-12-02). The repo lives in OneDrive since 2026-11-17, and
+# OneDrive grabs every folder Gradle creates to sync it, so `gradlew clean` and even a plain
+# assembleDebug failed with "Unable to delete directory ...\build\...". An init script moves every
+# project's build directory (and the project cache) to this folder, which is emptied before each
+# build - that is the clean build, without deleting anything inside OneDrive.
+$buildRoot  = Join-Path $env:LOCALAPPDATA 'DigiLog-site-apk-build'
+$initScript = Join-Path $buildRoot 'outside-repo.init.gradle'
+$builtApk   = Join-Path $buildRoot 'out\_app\outputs\apk\debug\app-debug.apk'
 if (-not $OutDir) { $OutDir = Join-Path $repoRoot 'dist\site-apks' }
 
 function Fail($msg) { throw $msg }
@@ -205,11 +212,21 @@ try {
     $env:JAVA_HOME = $JavaHome
     $env:ANDROID_HOME = $AndroidHome
     $env:PATH = "$JavaHome\bin;$env:PATH"
+    if (Test-Path $buildRoot) { Remove-Item $buildRoot -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $buildRoot | Out-Null
+    $outRoot = (Join-Path $buildRoot 'out') -replace '\\', '/'
+    [System.IO.File]::WriteAllLines($initScript, @(
+      '// Written by scripts/build-site-apk.ps1: every project builds outside the OneDrive repo.'
+      "def buildRoot = new File('$outRoot')"
+      'allprojects { p ->'
+      "    def name = p.path == ':' ? '_root' : p.path.replace(':', '_')"
+      '    p.layout.buildDirectory.set(new File(buildRoot, name))'
+      '}'
+    ))
     Push-Location $androidDir
     try {
       & .\gradlew.bat --stop | Out-Null
-      if (Test-Path $builtApk) { Remove-Item $builtApk -Force }
-      & .\gradlew.bat clean assembleDebug --no-daemon
+      & .\gradlew.bat --init-script $initScript --project-cache-dir (Join-Path $buildRoot 'project-cache') assembleDebug --no-daemon
       if ($LASTEXITCODE -ne 0) { Fail "Gradle build failed (exit $LASTEXITCODE)." }
     } finally { Pop-Location }
     if (-not (Test-Path $builtApk)) { Fail "Gradle reported success but $builtApk is missing." }

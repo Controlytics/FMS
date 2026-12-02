@@ -1,8 +1,11 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { resetEnv, signReauth, cancelReauth, ackMessage, reauthRequired } from './config-test-helpers';
 import { renderFdm, modal, field, setField, typeReason, click, row, waitForCalls, openTab } from './fdm-helpers';
 import { getDefaultTemplates } from '@digilog/shared';
+import type { MockRequest } from '@/test-utils/page-harness';
+import { pinTimeZone } from '@/test-utils/pin-time-zone';
+import { auditDefaultFromDay } from '../../audit/default-range';
 
 afterEach(resetEnv);
 
@@ -44,8 +47,10 @@ describe('PM Entries tab', () => {
     const c1 = pmCard(/^Mar/);
     expect(c1).toHaveTextContent('Manual entry');
     expect(c1).toHaveTextContent('Completed');
-    expect(c1).toHaveTextContent('Planned: 2026-03-10 00:00');
-    expect(c1).toHaveTextContent('Window: 2026-03-01 00:00 - 2026-03-20 00:00');
+    // A DATE column: the day only (2026-12-02, A14), no time nobody recorded.
+    expect(c1).toHaveTextContent('Planned: 2026-03-10');
+    expect(c1).not.toHaveTextContent('Planned: 2026-03-10 00:00');
+    expect(c1).toHaveTextContent('Window: 2026-03-01 - 2026-03-20');
     expect(c1).toHaveTextContent('Tolerance: 0 days');
     expect(c1).toHaveTextContent('Started: 2026-03-21 08:00');
     expect(c1).toHaveTextContent('Done: 2026-03-21 09:00');
@@ -77,8 +82,14 @@ describe('PM Entries tab', () => {
     expect(api.unmatched).toEqual([]);
   });
 
-  it('the Approval filter and date range go to the server; search matches month, status and people', async () => {
-    const api = renderFdm(routes());
+  // 2026-12-02 (F-21): the search runs on the server too (month label, status,
+  // submitter, approver, notes; apps/api e2e/list-search-server-side.test.ts).
+  it('the Approval filter, date range and search go to the server; the page shows its answer as is', async () => {
+    const api = renderFdm([{ path: PM, body: (req: MockRequest) => {
+      const q = req.query.get('search');
+      if (!q) return { data: [PM1, PM2, PM3, PM4, PM5, PM6] };
+      return { data: q === 'mar' ? [PM1] : q === 'rejected' ? [PM2] : [] };
+    } }]);
     await openTab('PM Entries');
     await screen.findByText(/Sup One/);
     const select = screen.getByText('Approval', { selector: 'span' }).closest('label')!.querySelector('select')!;
@@ -90,19 +101,19 @@ describe('PM Entries tab', () => {
     await waitFor(() => expect(api.calls('GET', PM).at(-1)!.query.get('from')).toBe(new Date('2026-03-01T00:00:00.000').toISOString()));
 
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'mar' } });
+    await waitFor(() => {
+      const last = api.calls('GET', PM).at(-1)!.query;
+      expect(last.get('search')).toBe('mar');
+      expect(last.get('approvalStatus')).toBe('PENDING_REVIEW'); // ANDed, not replaced
+      expect(last.get('page')).toBe('1');
+    });
+    await waitFor(() => expect(screen.queryByText(/^Apr/, { selector: 'span.text-lg' })).toBeNull());
     expect(pmCard(/^Mar/)).toBeInTheDocument();
-    expect(screen.queryByText(/^Apr/, { selector: 'span.text-lg' })).toBeNull();
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'rejected' } });
-    expect(pmCard(/^Apr/)).toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'qa lead' } });
-    expect(pmCard(/^Mar/)).toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'ANNUAL' } });
-    expect(pmCard(/^Mar/)).toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'sup one' } });
-    expect(pmCard(/^Mar/)).toBeInTheDocument();
-    expect(screen.queryByText(/^Jun/, { selector: 'span.text-lg' })).toBeNull();
+    expect(await screen.findByText(/^Apr/, { selector: 'span.text-lg' })).toBeInTheDocument();
+    expect(screen.queryByText(/^Mar/, { selector: 'span.text-lg' })).toBeNull();
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'nothing' } });
-    expect(screen.getByText('No results found')).toBeInTheDocument();
+    expect(await screen.findByText('No results found')).toBeInTheDocument();
   });
 
   it('empty feed', async () => {
@@ -119,20 +130,21 @@ describe('PM Entries tab', () => {
     const dlg = modal('Edit PM Entry');
     expect(dlg).toHaveTextContent('Mar 2026');
     expect(field(dlg, 'Month (1-12)').value).toBe('3');
-    expect(field(dlg, 'Planned Date').dataset.value).toBe('2026-03-10T00:00');
+    // The stored DAY in a date box (2026-12-02, A14), sent back as that day.
+    expect(field(dlg, 'Planned Date').dataset.value).toBe('2026-03-10');
     expect(field(dlg, 'Tolerance Days').value).toBe('0');
     expect(field(dlg, 'Approval Status').value).toBe('APPROVED');
     expect(field(dlg, 'Approval Remarks').value).toBe('ok');
     expect(dlg).toHaveTextContent('execution status (Completed / In Progress / Overdue / Due) is computed');
     setField(dlg, 'Month (1-12)', '4');
     setField(dlg, 'Tolerance Days', '7');
-    setField(dlg, 'Window End', '2026-03-25T00:00');
+    setField(dlg, 'Window End', '2026-03-25');
     setField(dlg, 'Notes', '');
     typeReason(dlg, 'Window extended by QA');
     await click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     const [put] = await waitForCalls(api, 'PUT', `${PM}/pm1`, 1);
     expect(put.json).toEqual({
-      month: 4, plannedDate: '2026-03-10T00:00:00.000Z', windowStart: '2026-03-01T00:00:00.000Z', windowEnd: '2026-03-25T00:00:00.000Z',
+      month: 4, plannedDate: '2026-03-10', windowStart: '2026-03-01', windowEnd: '2026-03-25',
       toleranceDays: 7, approvalStatus: 'APPROVED', approvalRemarks: 'ok', _changeReason: 'Window extended by QA',
     });
     expect(await ackMessage('Updated')).toContain('PM entry updated and audited');
@@ -183,9 +195,9 @@ describe('PM Entries tab', () => {
     expect(within(field(dlg, 'PM Schedule') as any).getByRole('option', { name: 'Entity abcdef12 — 2025' })).toBeInTheDocument();
     setField(dlg, 'PM Schedule', 's1');
     setField(dlg, 'Month (1-12)', '8');
-    setField(dlg, 'Planned Date', '2026-08-15T00:00');
-    setField(dlg, 'Window Start', '2026-08-10T00:00');
-    setField(dlg, 'Window End', '2026-08-20T00:00');
+    setField(dlg, 'Planned Date', '2026-08-15');
+    setField(dlg, 'Window Start', '2026-08-10');
+    setField(dlg, 'Window End', '2026-08-20');
     setField(dlg, 'Tolerance Days', '5');
     setField(dlg, 'Approval Status', 'APPROVED');
     setField(dlg, 'Approval Remarks', 'pre-approved');
@@ -194,8 +206,8 @@ describe('PM Entries tab', () => {
     await click(within(dlg).getByRole('button', { name: 'Create Record' }));
     const [post] = await waitForCalls(api, 'POST', PM, 1);
     expect(post.json).toEqual({
-      scheduleId: 's1', month: 8, plannedDate: '2026-08-15T00:00:00.000Z', windowStart: '2026-08-10T00:00:00.000Z',
-      windowEnd: '2026-08-20T00:00:00.000Z', toleranceDays: 5, approvalStatus: 'APPROVED', approvalRemarks: 'pre-approved',
+      scheduleId: 's1', month: 8, plannedDate: '2026-08-15', windowStart: '2026-08-10',
+      windowEnd: '2026-08-20', toleranceDays: 5, approvalStatus: 'APPROVED', approvalRemarks: 'pre-approved',
       notes: 'from paper', _changeReason: 'Add missed visit',
     });
     expect(await ackMessage('Created')).toContain('PM entry added');
@@ -214,11 +226,11 @@ describe('PM Entries tab', () => {
     await waitFor(() => expect(field(dlg, 'PM Schedule ID')).toHaveAttribute('placeholder', 'No PM schedules exist yet — paste a schedule UUID'));
     setField(dlg, 'PM Schedule ID', 'sched-uuid');
     setField(dlg, 'Month (1-12)', '2');
-    setField(dlg, 'Planned Date', '2026-02-01T00:00');
+    setField(dlg, 'Planned Date', '2026-02-01');
     typeReason(dlg, 'Add missed visit');
     await click(within(dlg).getByRole('button', { name: 'Create Record' }));
     const [post] = await waitForCalls(api, 'POST', PM, 1);
-    expect(post.json).toEqual({ scheduleId: 'sched-uuid', month: 2, plannedDate: '2026-02-01T00:00:00.000Z', _changeReason: 'Add missed visit' });
+    expect(post.json).toEqual({ scheduleId: 'sched-uuid', month: 2, plannedDate: '2026-02-01', _changeReason: 'Add missed visit' });
   });
 });
 
@@ -251,10 +263,21 @@ describe('Audit Trail tab', () => {
     expect(api.unmatched).toEqual([]);
   });
 
-  it('date range is sent as startDate/endDate; search covers action, user id, user name and target type', async () => {
-    const api = renderFdm(routes());
+  // 2026-12-02: the tab opens on the last 31 days like the Audit Trail page
+  // (F-02), and its search runs on the server over the whole range (F-21).
+  it('opens on the last 31 days; the date range is sent as startDate/endDate; search goes to the server', async () => {
+    const api = renderFdm([
+      { path: AUDIT, body: (req: MockRequest) => {
+        const q = req.query.get('search');
+        return { data: !q ? [A1, A2, A3] : q === 'login' ? [A2] : q === 'admin user' ? [A1] : [] };
+      } },
+      { path: '/api/config/audit-templates/current', body: getDefaultTemplates() },
+    ]);
     await openTab('Audit Trail');
     await screen.findByText('USER_CREATED');
+    const opening = api.calls('GET', AUDIT)[0].query;
+    expect(opening.get('startDate')).toBe(new Date(`${auditDefaultFromDay()}T00:00:00.000`).toISOString());
+    expect(opening.has('endDate')).toBe(false);
     fireEvent.change(screen.getByLabelText('Records from date'), { target: { value: '2026-07-01' } });
     fireEvent.change(screen.getByLabelText('Records to date'), { target: { value: '2026-07-05' } });
     await waitFor(() => {
@@ -265,16 +288,17 @@ describe('Audit Trail tab', () => {
     });
     const search = screen.getByPlaceholderText('Search...');
     fireEvent.change(search, { target: { value: 'login' } });
+    await waitFor(() => {
+      const last = api.calls('GET', AUDIT).at(-1)!.query;
+      expect(last.get('search')).toBe('login');
+      expect(last.get('startDate')).toBe(new Date('2026-07-01T00:00:00.000').toISOString());
+    });
+    await waitFor(() => expect(screen.queryByText('USER_CREATED')).toBeNull());
     expect(screen.getByText('LOGIN_FAILED')).toBeInTheDocument();
-    expect(screen.queryByText('USER_CREATED')).toBeNull();
     fireEvent.change(search, { target: { value: 'admin user' } });
-    expect(screen.getByText('USER_CREATED')).toBeInTheDocument();
-    fireEvent.change(search, { target: { value: 'config' } });
-    expect(screen.getByText('CONFIG_UPDATED')).toBeInTheDocument();
-    fireEvent.change(search, { target: { value: 'SA' } });
-    expect(screen.getByText('CONFIG_UPDATED')).toBeInTheDocument();
+    expect(await screen.findByText('USER_CREATED')).toBeInTheDocument();
     fireEvent.change(search, { target: { value: 'qqq' } });
-    expect(screen.getByText('No results found')).toBeInTheDocument();
+    expect(await screen.findByText('No results found')).toBeInTheDocument();
   });
 
   it('empty feed', async () => {
@@ -433,5 +457,50 @@ describe('Audit Trail tab', () => {
     expect(within(row('USER_CREATED')).getByRole('button', { name: 'Redact' })).toBeInTheDocument();
     expect(within(row('USER_CREATED')).getByRole('button', { name: 'Edit' })).toBeInTheDocument();
     expect(api.unmatched).toEqual([]);
+  });
+});
+
+// 2026-12-02 (A14): planned date and window are DATE columns (UTC midnight). The
+// card printed them with formatDateTime ("05:30" in India, the day before in New
+// York) and the edit box seeded an instant read in the configured zone.
+describe('PM Entries tab — DATE columns west of UTC', () => {
+  let restore: () => void = () => {};
+  beforeEach(() => { restore = pinTimeZone('America/New_York'); });
+  afterEach(() => restore());
+
+  it('New York: the card and the edit box keep the stored day; saving unchanged sends the same day', async () => {
+    const api = renderFdm([
+      { path: '/api/config/datetime/current', body: { dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'America/New_York' } },
+      { path: PM, body: { data: [PM1] } },
+      { method: 'PUT', path: `${PM}/pm1`, body: {} },
+    ]);
+    await openTab('PM Entries');
+    const card = (await screen.findByText('03/10/2026')).closest('div.group') as HTMLElement;
+    expect(card).toHaveTextContent('Planned: 03/10/2026');
+    expect(card).toHaveTextContent('Window: 03/01/2026 - 03/20/2026');
+    expect(card).not.toHaveTextContent('03/09/2026');
+    await click(within(card).getByRole('button', { name: /Edit/ }));
+    const dlg = modal('Edit PM Entry');
+    expect(field(dlg, 'Planned Date').dataset.value).toBe('2026-03-10');
+    expect(field(dlg, 'Window Start').dataset.value).toBe('2026-03-01');
+    typeReason(dlg, 'Notes only change');
+    await click(within(dlg).getByRole('button', { name: 'Save Changes' }));
+    const [put] = await waitForCalls(api, 'PUT', `${PM}/pm1`, 1);
+    expect(put.json).toMatchObject({ plannedDate: '2026-03-10', windowStart: '2026-03-01', windowEnd: '2026-03-20' });
+  });
+
+  it('New York: a 1 January visit is titled with its own year, not the year before', async () => {
+    const jan = { ...PM1, id: 'pmj', month: 1, plannedDate: '2027-01-01T00:00:00.000Z', windowStart: '2026-12-25T00:00:00.000Z', windowEnd: '2027-01-08T00:00:00.000Z' };
+    renderFdm([
+      { path: '/api/config/datetime/current', body: { dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'America/New_York' } },
+      { path: PM, body: { data: [jan] } },
+    ]);
+    await openTab('PM Entries');
+    const card = (await screen.findByText('01/01/2027')).closest('div.group') as HTMLElement;
+    await click(within(card).getByRole('button', { name: /Edit/ }));
+    const dlg = modal('Edit PM Entry');
+    expect(dlg).toHaveTextContent('Jan 2027');
+    expect(dlg).not.toHaveTextContent('Jan 2026');
+    expect(field(dlg, 'Planned Date').dataset.value).toBe('2027-01-01');
   });
 });

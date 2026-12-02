@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { mockApi, renderPage, type MockRoute } from '@/test-utils/page-harness';
-import { baseRoutes, usePageTestLifecycle, SA, role, passReauth, expectSigned, type BaseRouteOpts } from './fm-test-kit';
+import { baseRoutes, usePageTestLifecycle, SA, role, passReauth, expectSigned, allowConsoleError, type BaseRouteOpts } from './fm-test-kit';
 
 const pdf = { addTable: vi.fn(), save: vi.fn() };
 vi.mock('@/lib/pdf-report', () => ({ createReport: vi.fn(async () => pdf) }));
@@ -133,7 +133,7 @@ describe('RFID Track Record page', () => {
     expect(screen.queryByRole('button', { name: /^Export$/ })).toBeNull();
   });
 
-  it('Excel: re-reads up to 500 rows with the current filters, logs, then builds the sheet', async () => {
+  it('Excel: reads every page with the current filters (open end pinned to the export start), logs, then builds the sheet', async () => {
     const api = setup();
     vi.mocked(exportToExcel).mockImplementation(async () => {
       expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(1);
@@ -145,9 +145,12 @@ describe('RFID Track Record page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
-    const exportRead = api.calls('GET', '/api/assets/identifiers/track-record').find((r) => r.query.get('limit') === '500')!;
+    const exportRead = api.calls('GET', '/api/assets/identifiers/track-record').find((r) => r.query.get('limit') === '200')!;
     expect(exportRead.query.get('rfid')).toBe('E2');
     expect(exportRead.query.get('page')).toBe('1');
+    // No To on the page: the export pins it to the moment it started (an ISO
+    // instant), so rows written while it pages cannot shift between pages.
+    expect(exportRead.query.get('to')).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toEqual({ reportType: 'RFID Track Record', format: 'Excel', recordCount: 2, filters: { RFID: 'E2' } });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
     expect(arg.head).toEqual(['S.No', 'Date & Time', 'Event', 'RFID Number', 'Filter', 'AHU', 'User', 'Reason']);
@@ -204,7 +207,7 @@ describe('RFID Track Record page', () => {
   });
 
   it('a failed export read is reported; a gated export is signed', async () => {
-    const api = setup([{ path: /track-record\?.*limit=500/, status: 500, times: 1, body: { error: 'X', message: 'Query timed out' } }], { reauthActions: ['EXPORT_RFID_TRACK_RECORD'] });
+    const api = setup([{ path: /track-record\?.*limit=200/, status: 500, times: 1, body: { error: 'X', message: 'Query timed out' } }], { reauthActions: ['EXPORT_RFID_TRACK_RECORD'] });
     renderPage(<RfidTrackRecordPage />, { user: SA, api });
     await screen.findByText('E2000017');
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
@@ -255,5 +258,67 @@ describe('RFID Track Record page', () => {
     expect(await screen.findByText('RFID record updated')).toBeInTheDocument();
     expect(screen.getByText('Recorded in the audit trail')).toBeInTheDocument();
     expect(api.calls('PUT', '/api/super-admin/filter-data/rfid-events/ev2')[0].json).toEqual({ event: 'ASSIGN', _changeReason: 'Event recorded wrong' });
+  });
+});
+
+describe('RFID Track Record — every row exported, failed reads shown (2026-12-02, F-21 / F-07)', () => {
+  /** 450 events, served 200 at a time like the API (exact total on every page). */
+  const MANY = Array.from({ length: 450 }, (_, i) => ({ ...ROWS[0], id: `m${i}`, rfidNumber: `E3${String(i).padStart(6, '0')}` }));
+  const paged = (req: { query: URLSearchParams }) => {
+    const limit = Number(req.query.get('limit'));
+    const pg = Number(req.query.get('page'));
+    return page(MANY.slice((pg - 1) * limit, pg * limit), MANY.length, Math.ceil(MANY.length / limit));
+  };
+
+  it('a selection larger than one page is read in full (a probe for the total, then one read); S.No runs on', async () => {
+    const api = setup([], {}, paged);
+    renderPage(<RfidTrackRecordPage />, { user: SA, api });
+    await screen.findByText('E3000000');
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    const reads = api.calls('GET', '/api/assets/identifiers/track-record').filter((r) => ['200', '450'].includes(r.query.get('limit')!));
+    // a probe of 200 gives the exact total, then ONE read of all 450: no OFFSET
+    // paging, so rows tied on the sort key can never repeat or go missing
+    expect(reads.map((r) => [r.query.get('page'), r.query.get('limit')])).toEqual([['1', '200'], ['1', '450']]);
+    // both reads of one export ask for the same pinned end
+    expect(new Set(reads.map((r) => r.query.get('to'))).size).toBe(1);
+    const rows = vi.mocked(exportToExcel).mock.calls[0][0].rows;
+    expect(rows).toHaveLength(450);
+    expect(rows[449][0]).toBe('450');
+    expect(rows[449][3]).toBe('E3000449');
+    expect(api.calls('POST', '/api/audit/report-export-log')[0].json.recordCount).toBe(450);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
+    await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(createReport).mock.calls[0][0].subtitle).toBe('Period: All Time  |  Total: 450 event(s)');
+    expect(pdf.addTable.mock.calls[0][0].body).toHaveLength(450);
+  });
+
+  it('over the export limit it is refused on the first page\'s total, before reading the rest', async () => {
+    const api = setup([], { exportLimit: { maxRecords: 300, message: 'Limit {max}, got {count}' } }, paged);
+    renderPage(<RfidTrackRecordPage />, { user: SA, api });
+    await screen.findByText('E3000000');
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    expect(await screen.findByText('Limit 300, got 450')).toBeInTheDocument();
+    expect(api.calls('GET', '/api/assets/identifiers/track-record').filter((r) => r.query.get('limit') === '200')).toHaveLength(1);
+    expect(exportToExcel).not.toHaveBeenCalled();
+    expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(0);
+  });
+
+  it('a failed list read shows the error and Retry, never "No RFID activity found"', async () => {
+    allowConsoleError(/\[SWR Error\]/);
+    const fail: MockRoute = { path: '/api/assets/identifiers/track-record', status: 500, body: { error: 'X', message: 'Query timed out' } };
+    const api = setup([fail]);
+    renderPage(<RfidTrackRecordPage />, { user: SA, api });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the RFID track record');
+    expect(alert).toHaveTextContent('Query timed out');
+    expect(screen.queryByText('No RFID activity found for these filters.')).toBeNull();
+    api.routes.splice(api.routes.indexOf(fail), 1);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('E2000017')).toBeInTheDocument();
   });
 });

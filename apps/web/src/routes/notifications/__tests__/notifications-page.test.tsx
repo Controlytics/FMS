@@ -523,7 +523,10 @@ describe('Notifications — filters', () => {
     await waitFor(() => expect(lastList(api).query.get('search')).toBe('locked'));
     expect(screen.getByText('1 active')).toBeInTheDocument();
     expect(screen.getByText('"locked"')).toBeInTheDocument();
-    expect(screen.getByText('Nothing matches "locked"')).toBeInTheDocument();
+    // The empty state renders only once the searched list has ARRIVED: since 2026-12-02 (F-07) the page
+    // shows a loading state while a read is in flight, never "nothing matches". The request being sent
+    // (above) is not that precondition, so wait for the answer to render instead of reading it at once.
+    expect(await screen.findByText('Nothing matches "locked"')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     await waitFor(() => expect(lastList(api).query.get('search')).toBeNull());

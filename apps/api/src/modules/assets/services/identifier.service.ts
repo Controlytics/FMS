@@ -8,6 +8,7 @@ import { prisma } from '../../../lib/prisma.js';
 import { Prisma } from '@prisma/client';
 import { canonicalRfidValue, sameRfidValue } from '../../../lib/rfid-canonical.js';
 import { lockIdentifierScope } from './identifier-locks.js';
+import { assertAhuIdsNotRunningTx, ahuIdsOfFilters } from '../ahu-gate-targets.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../../lib/date-range-guard.js';
 import { requireRemark } from '../../../lib/remarks.js';
 import { withSystemSentence } from '../master-data-reason.js';
@@ -108,6 +109,10 @@ export const identifierService = {
       // Lock order and key space: identifier-locks.ts, the one rule every
       // asset_identifiers writer follows.
       await lockIdentifierScope(tx, { assetIds: [data.assetId], tagValues: [data.identifierValue] });
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): the route refused a
+      // running AHU before the signature; an ON approval landing since is caught
+      // here, under a share lock on the AHU row, before anything is written.
+      await assertAhuIdsNotRunningTx(tx, await ahuIdsOfFilters([data.assetId], tx));
 
       // Only one identifier per entity. 2026-10-05: re-tagging is a real field
       // operation (a damaged or lost tag, or a tag scanned onto the wrong filter
@@ -228,6 +233,8 @@ export const identifierService = {
     // row is re-read under the lock; the audit row commits with the delete.
     await prisma.$transaction(async (tx) => {
       await lockIdentifierScope(tx, { assetIds: [found.assetId], tagValues: [found.identifierValue] });
+      // AHU ON/OFF, repeated in the transaction (2026-12-02) — see create().
+      await assertAhuIdsNotRunningTx(tx, await ahuIdsOfFilters([found.assetId], tx));
       const existing = await tx.assetIdentifier.findUnique({ where: { id } });
       if (!existing) throw new NotFoundError('Identifier not found');
       await tx.assetIdentifier.delete({ where: { id } });

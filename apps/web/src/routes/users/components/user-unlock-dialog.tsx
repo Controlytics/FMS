@@ -7,6 +7,11 @@ import type { PasswordPolicyConfig } from '@digilog/shared';
 interface UnlockDialogData {
   userId: string;
   username: string;
+  /**
+   * 2026-12-02: the account's password belongs to the company directory (LDAP).
+   * Unlock then clears the lock only — no temporary password is issued or shown.
+   */
+  directoryManaged?: boolean;
 }
 
 interface UserUnlockDialogProps {
@@ -37,6 +42,7 @@ export function UserUnlockDialog({
   const [reason, setReason] = useState('');
   useEffect(() => { setReason(''); }, [unlockDialog?.userId]);
   const reasonOk = isRemarkValid(reason, 'changeReason');
+  const directory = !!unlockDialog?.directoryManaged;
   return (
     <Dialog open={!!unlockDialog} onClose={onClose}>
       <DialogHeader>
@@ -50,10 +56,19 @@ export function UserUnlockDialog({
         </DialogTitle>
       </DialogHeader>
       <div className="py-4 space-y-4">
-        <p className="text-slate-600">
-          Unlock user <strong className="text-slate-800">@{unlockDialog?.username}</strong> with a temporary password. The user must change their password on next login.
-        </p>
+        {directory ? (
+          <p className="text-slate-600">
+            Unlock user <strong className="text-slate-800">@{unlockDialog?.username}</strong>. Their password is managed by the
+            company directory, so no temporary password is issued: the lock is cleared and they sign in with their company
+            directory password.
+          </p>
+        ) : (
+          <p className="text-slate-600">
+            Unlock user <strong className="text-slate-800">@{unlockDialog?.username}</strong> with a temporary password. The user must change their password on next login.
+          </p>
+        )}
 
+        {!directory && (<>
         <div className="space-y-3">
           <label htmlFor="unlock-temp-password" className="block text-sm font-semibold text-slate-700">Temporary Password</label>
           <div className="flex items-center gap-2">
@@ -127,6 +142,7 @@ export function UserUnlockDialog({
             Please copy and share this temporary password with the user securely. They will be required to set a new password upon login.
           </p>
         </div>
+        </>)}
 
         <RemarksField
           value={reason}

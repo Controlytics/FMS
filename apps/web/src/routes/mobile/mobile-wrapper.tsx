@@ -5,6 +5,8 @@ import { apiClient, api } from '../../lib/api-client';
 import { useAuth } from '../../hooks/use-auth';
 import { useBranding } from '@/hooks/use-branding';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
+import { useDateColumnFormat } from '@/lib/date-column';
+import { LoadError, loadFailure, refreshFailure, StaleDataNotice } from '@/components/ui/load-error';
 import { useOffline } from '../../hooks/use-offline';
 import { useReauth } from '@/hooks/use-reauth';
 import { useAndroidBackButton } from '@/hooks/use-android-back-button';
@@ -45,6 +47,7 @@ import { closeOpenDatePopover } from '@/components/ui/date-input';
 import { AhuRunningDialog, closeAhuRunningDialog } from '@/components/ahu-running-dialog';
 import { isAhuRunningError, announceAhuRunning, type RunningAhu } from '@/lib/ahu-running-events';
 import { refreshAhuRunningCache, getCachedAhuRunningMap, runningAhusForFilters, distinctAhus } from '@/lib/ahu-running-cache';
+import { useAhuRunningCacheRefresh } from '@/lib/use-ahu-running-refresh';
 // FCR (2026-12-01): the ONE task card the web My Tasks renders too.
 import { FcrTaskCard, fcrTaskTitle, type FcrTask } from '@/components/fcr-task-card';
 import { resolveTaskFirstStage } from './task-first-stage';
@@ -139,6 +142,10 @@ function MobileShell() {
   const { user, isLoading: authLoading, logout: authLogout } = useAuth();
   const { branding } = useBranding();
   const { formatTime, formatDate, formatDateTime, formatDayMonth, formatIfDate, config: datetimeConfig } = useDatetimeFormat();
+  // A PM visit's planned date / window and a replacement row's window are DATE
+  // columns (calendar days): shown on their own day in every zone, never read as
+  // an instant — UTC midnight is the day before west of UTC (A14, 2026-12-02).
+  const { formatDateColumn } = useDateColumnFormat();
   // W2: mobile entry point bypasses AppLayout, so wire the offline-cache
   // config bootstrap here too. The hook is a no-op when the user isn't
   // authenticated yet (SWR doesn't fire on null key inside it).
@@ -327,6 +334,11 @@ function MobileShell() {
   // Re-sync after operations are synced back to server (keeps cache fresh)
   useEffect(() => {
     const cleanup = onSyncEvent((event) => {
+      // Which AHUs are ON, re-read after EVERY queue drain (2026-12-02): the
+      // drain ends with the cache's LRU eviction (sync-engine), which can drop
+      // the saved map, and a tablet that then loses its link would refuse
+      // nothing. One small GET; shared with the full sync's own read if both run.
+      if (event.type === 'complete' && online && !tabletDenied) void refreshAhuRunningCache();
       if (event.type === 'complete' && event.synced && event.synced > 0 && online && !tabletDenied) {
         // Full re-sync after successful operation sync
         syncAllDataForOffline((progress) => {
@@ -337,6 +349,13 @@ function MobileShell() {
     });
     return cleanup;
   }, [online, tabletDenied]);
+
+  // Which AHUs are ON, saved for offline use every 30 s while online, on every
+  // tablet screen (2026-12-02, operator: "before going offline check the AHUs
+  // status ON or OFF"). Was read only by the operations screen and a few
+  // actions, so a tablet that lost its link on another screen could hold a map
+  // hours old. lib/use-ahu-running-refresh.ts.
+  useAhuRunningCacheRefresh(shellReads);
 
   // SWR for live data while online (refresh intervals for real-time updates)
   // May 16 H19 tuning (2026-05-20): bumped intervals to halve API load.
@@ -366,7 +385,7 @@ function MobileShell() {
     const s = qs.toString();
     return `/api/pm-schedules/due${s ? `?${s}` : ''}`;
   })();
-  const { data: dueTasksData, mutate: mutateDueTasks, isLoading: dueTasksLoading } =
+  const { data: dueTasksData, error: dueTasksError, mutate: mutateDueTasks, isLoading: dueTasksLoading } =
     useSWR(dueKey, { refreshInterval: view === 'my-tasks' ? 30000 : 120000 });
 
   // FCR tasks (2026-12-01, D4): approved filter cleaning requests, for every
@@ -382,7 +401,7 @@ function MobileShell() {
     const s = qs.toString();
     return `/api/fcr/tasks${s ? `?${s}` : ''}`;
   })();
-  const { data: fcrTasksData, isLoading: fcrTasksLoading } =
+  const { data: fcrTasksData, error: fcrTasksError, mutate: mutateFcrTasks, isLoading: fcrTasksLoading } =
     useSWR<{ tasks: FcrTask[] }>(fcrTasksKey, { refreshInterval: 30000 });
 
   // Notifications (overdue deviations etc.) — bell badge + center view. The
@@ -638,7 +657,25 @@ function MobileShell() {
   // updating the counts.
   useEffect(() => { refreshOfflineData(); }, [pendingCount]);
 
-  const tasksSource = (online ? dueTasksData : null) ?? offlineTasks;
+  // Online, the cached "due now" snapshot stands in only for the unfiltered
+  // view: with a period chosen it is the wrong set (2026-12-02 — it used to
+  // flash under a period read too). Offline: unchanged, the cached list.
+  const tasksSource = online
+    ? (dueTasksData ?? (!taskFrom && !taskTo ? offlineTasks : null))
+    : offlineTasks;
+
+  // A failed read is an error with Retry, never "Nothing due right now" or a 0
+  // in the toggles (2026-12-02, the web My Tasks rule — A3 / F-07,
+  // components/ui/load-error.tsx). Online only: offline, the cached list IS the
+  // answer, and the connection notice already says so. A failed 30 s refresh,
+  // or a failed read with the cached list still shown, keeps the rows and says
+  // they may be out of date. PM switched off is configuration, not a failure.
+  const pmDisabled = online && !!dueTasksError && ((dueTasksError as any).code === 'PM_DISABLED'
+    || /pm scheduling module is not enabled/i.test(String((dueTasksError as any).message ?? '')));
+  const pmFailed = online && !pmDisabled ? loadFailure(dueTasksError, tasksSource ?? undefined) : undefined;
+  const pmStale = online && !pmDisabled ? refreshFailure(dueTasksError, tasksSource ?? undefined) : undefined;
+  const fcrFailed = online ? loadFailure(fcrTasksError, fcrTasksData) : undefined;
+  const fcrStale = online ? refreshFailure(fcrTasksError, fcrTasksData) : undefined;
 
   // ── My Tasks filtering (mirrors desktop my-tasks/index.tsx) ──
   const allDueTasks = (tasksSource?.tasks ?? []) as any[];
@@ -2016,11 +2053,13 @@ function MobileShell() {
               <div className="space-y-2">
                 {/* Status category toggle */}
                 <div className="grid grid-cols-4 gap-1.5">
+                  {/* A dash, never a 0, for a count whose list failed to load
+                      (2026-12-02): Overdue is PM only; the others add FCR. */}
                   {([
-                    ['all', 'All', taskCounts.all],
-                    ['pending', 'Pending', taskCounts.pending],
-                    ['completed', 'Completed', taskCounts.completed],
-                    ['overdue', 'Overdue', taskCounts.overdue],
+                    ['all', 'All', pmFailed || fcrFailed ? '—' : taskCounts.all],
+                    ['pending', 'Pending', pmFailed || fcrFailed ? '—' : taskCounts.pending],
+                    ['completed', 'Completed', pmFailed || fcrFailed ? '—' : taskCounts.completed],
+                    ['overdue', 'Overdue', pmFailed ? '—' : taskCounts.overdue],
                   ] as const).map(([key, label, count]) => {
                     const active = taskStatus === key;
                     return (
@@ -2119,6 +2158,24 @@ function MobileShell() {
               </div>
             )}
 
+            {pmDisabled && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 text-sm">
+                Preventive Maintenance scheduling is disabled. Enable it in Configuration → PM Schedule Settings to start receiving tasks.
+              </div>
+            )}
+            {pmFailed && (
+              <div className="bg-white border border-rose-200 rounded-xl">
+                <LoadError compact error={pmFailed} onRetry={() => { void mutateDueTasks(); }} what="the PM tasks" />
+              </div>
+            )}
+            {fcrFailed && (
+              <div className="bg-white border border-rose-200 rounded-xl">
+                <LoadError compact error={fcrFailed} onRetry={() => { void mutateFcrTasks(); }} what="the filter cleaning request tasks" />
+              </div>
+            )}
+            {pmStale && <StaleDataNotice error={pmStale} onRetry={() => { void mutateDueTasks(); }} what="the PM tasks" />}
+            {fcrStale && <StaleDataNotice error={fcrStale} onRetry={() => { void mutateFcrTasks(); }} what="the filter cleaning request tasks" />}
+
             {online && dueTasksLoading && (
               <div className="space-y-3">
                 {Array.from({ length: 3 }).map((_, i) => (
@@ -2127,7 +2184,8 @@ function MobileShell() {
               </div>
             )}
 
-            {!dueTasksLoading && !fcrTasksLoading && visibleDueTasks.length === 0 && visibleOverdueTasks.length === 0 && visibleFcrTasks.length === 0 && (
+            {!dueTasksLoading && !fcrTasksLoading && !pmFailed && !fcrFailed && !pmDisabled
+              && visibleDueTasks.length === 0 && visibleOverdueTasks.length === 0 && visibleFcrTasks.length === 0 && (
               <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
                 <div className="h-1.5 bg-gradient-to-r from-teal-400 to-cyan-500" />
                 <div className="p-10 text-center">
@@ -2163,7 +2221,7 @@ function MobileShell() {
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-1">
-                            {formatDate(task.plannedDate)} {'\u2022'} {task.cleanedCount}/{task.totalFilters} cleaned
+                            {formatDateColumn(task.plannedDate)} {'\u2022'} {task.cleanedCount}/{task.totalFilters} cleaned
                           </div>
                           {task.totalFilters > 0 && (
                             <div className="mt-2 h-1.5 bg-slate-100 rounded-full overflow-hidden">
@@ -2253,7 +2311,7 @@ function MobileShell() {
                         <div className="min-w-0 flex-1">
                           <h3 className="text-base font-bold text-slate-800 truncate">{task.ahuName}</h3>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            Window closed {formatDate(task.windowEnd)} {'\u2022'} {task.cleanedCount}/{task.totalFilters} cleaned
+                            Window closed {formatDateColumn(task.windowEnd)} {'\u2022'} {task.cleanedCount}/{task.totalFilters} cleaned
                           </div>
                         </div>
                         <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold border bg-rose-50 text-rose-700 border-rose-100">
@@ -3760,7 +3818,7 @@ function MobileShell() {
                                 <span className={`text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full border shrink-0 ${meta.cls}`}>{meta.label}</span>
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5">micron {naText(t.filterMicron)} · dimensions {naText(t.filterSize)}</div>
-                              <div className="text-[10.5px] text-slate-400 mt-0.5">{isCompleted ? 'scheduled' : 'due by'} {t.windowEnd ? formatDate(t.windowEnd) : '—'}</div>
+                              <div className="text-[10.5px] text-slate-400 mt-0.5">{isCompleted ? 'scheduled' : 'due by'} {t.windowEnd ? formatDateColumn(t.windowEnd) : '—'}</div>
                             </div>
                             <span className={`text-[11px] font-bold rounded-full px-2.5 py-1 shrink-0 border ${isCompleted ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-rose-600 bg-rose-50 border-rose-200'}`}>
                               {isCompleted ? `${t.replaced}/${t.total} done` : `${t.qtyRemaining} of ${t.qty} left`}

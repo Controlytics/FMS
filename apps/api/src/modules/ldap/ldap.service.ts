@@ -4,6 +4,7 @@ import { auditLog } from '../../lib/audit.js';
 import { invalidateUserAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
 import { isIP } from 'node:net';
+import type tls from 'node:tls';
 import { checkOutboundHost } from '../../lib/ssrf.js';
 
 /** Log type 6 — an external system we depend on; its failures are ops events. */
@@ -103,15 +104,59 @@ function tlsOptionsFor(cfg: LdapTransport, dest: CheckedDestination) {
   };
 }
 
+/**
+ * How long the directory may take over any ONE step (F-18, 2026-12-02).
+ *
+ * ldapts bounded only the TCP connect (`connectTimeout`); its operation
+ * `timeout` defaults to "no timeout". A directory that accepted the connection
+ * and then went silent on StartTLS, the bind or the search held the request —
+ * and so the user's LOGIN — open forever. No new setting (config keys are fixed):
+ * the configured Connection Timeout now also bounds each LDAP request (StartTLS,
+ * bind, search, unbind) and the TLS handshake after StartTLS. It is never longer
+ * than test-connection's failure floor when the floor applies, so a silent port
+ * answers in the same time as a closed one (SEC-08).
+ */
+export function ldapOperationTimeoutMs(cfg: Pick<LdapConfig, 'connectionTimeout'>): number {
+  return cfg.connectionTimeout || 5000;
+}
+
 /** ldapts options for a checked destination — the pinned address, the typed name for TLS. */
 function clientOptions(cfg: LdapTransport, dest: CheckedDestination) {
   return {
     url: dest.connectUrl,
     connectTimeout: cfg.connectionTimeout || 5000,
+    timeout: ldapOperationTimeoutMs(cfg),
     // Only ldaps:// gets tlsOptions on the Client: on an ldap:// Client they
     // would turn the plain connect into a TLS one (see above).
     ...(isLdaps(dest.connectUrl) ? { tlsOptions: tlsOptionsFor(cfg, dest) } : {}),
   };
+}
+
+/**
+ * StartTLS with a deadline (F-18, 2026-12-02). ldapts' operation timeout covers
+ * the StartTLS REQUEST, but after the server says yes it runs the TLS handshake
+ * (`tls.connect({ socket })`) with no timer at all: a server that agrees and then
+ * never shakes hands hung the bind forever. The deadline covers the connect, the
+ * request and the handshake (each gets one timeout); when it passes, the plain
+ * socket ldapts wrote into the options is destroyed, which fails the handshake
+ * and closes the client. Promise.race keeps a handler on the losing promise, so
+ * its later rejection is never an unhandled rejection (which exits the process).
+ */
+async function startTlsWithin(client: Client, cfg: LdapTransport, options: tls.ConnectionOptions): Promise<void> {
+  const step = ldapOperationTimeoutMs(cfg);
+  const budget = (cfg.connectionTimeout || 5000) + 2 * step;
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      options.socket?.destroy();
+      reject(new Error(`LDAP StartTLS did not complete within ${budget} ms`));
+    }, budget);
+  });
+  try {
+    await Promise.race([client.startTLS(options), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -131,8 +176,9 @@ async function releaseClient(client: Client): Promise<void> {
 /** Bind on a client built by clientOptions, upgrading an ldap:// connection with StartTLS first unless switched off. */
 async function secureBind(client: Client, cfg: LdapTransport, dest: CheckedDestination, dn: string, password: string): Promise<void> {
   if (!isLdaps(dest.connectUrl) && cfg.startTls !== false) {
-    // A plain object: ldapts adds the plain socket to the options it is given.
-    await client.startTLS({ ...tlsOptionsFor(cfg, dest), host: new URL(dest.connectUrl).hostname.replace(/^\[(.*)\]$/, '$1') });
+    // A plain object: ldapts adds the plain socket to the options it is given
+    // (startTlsWithin destroys that socket when the handshake overruns).
+    await startTlsWithin(client, cfg, { ...tlsOptionsFor(cfg, dest), host: new URL(dest.connectUrl).hostname.replace(/^\[(.*)\]$/, '$1') });
   }
   await client.bind(dn, password);
 }
@@ -258,6 +304,34 @@ function matchesLdapGroup(group: string, ldapGroupLower: string): boolean {
   });
 }
 
+/** The attributes a login reads from the directory entry it found. */
+function readEntry(entry: Record<string, unknown> & { dn: string }, cfg: LdapConfig): { userDn: string; attributes: LdapAuthResult['attributes']; groups: string[] } {
+  const getAttribute = (attr: string): string => {
+    const val = entry[attr];
+    if (!val) return '';
+    if (Array.isArray(val)) return String(val[0] || '');
+    return String(val);
+  };
+  const groupVal = entry[cfg.groupAttribute];
+  const groups: string[] = [];
+  if (groupVal) {
+    if (Array.isArray(groupVal)) {
+      groups.push(...groupVal.map(String));
+    } else {
+      groups.push(String(groupVal));
+    }
+  }
+  return {
+    userDn: entry.dn,
+    attributes: {
+      fullName: getAttribute(cfg.fullNameAttribute),
+      email: getAttribute(cfg.emailAttribute),
+      department: getAttribute(cfg.departmentAttribute),
+    },
+    groups,
+  };
+}
+
 export const ldapService = {
   async getConfig(): Promise<LdapConfig> {
     const config = await prisma.systemConfig.findFirst({ where: { configKey: 'ldap' } });
@@ -357,8 +431,12 @@ export const ldapService = {
       return null;
     }
 
+    // Steps 1-2 on the service account's connection. It is released in `finally`
+    // on every path (2026-12-02): an unbind that failed AFTER a successful search
+    // used to fall into the catch below and turn a valid login into null, and the
+    // no-entry path unbound outside any finally.
     const client = new Client(clientOptions(cfg, dest));
-
+    let found: { userDn: string; attributes: LdapAuthResult['attributes']; groups: string[] } | null;
     try {
       // Step 1: Bind as service account
       await secureBind(client, cfg, dest, cfg.bindDN, cfg.bindPassword);
@@ -382,75 +460,43 @@ export const ldapService = {
           'dn',
         ],
       });
-
-      if (searchEntries.length === 0) {
-        await client.unbind();
-        return null;
-      }
-
-      const entry = searchEntries[0];
-      const userDn = entry.dn;
-
-      // Extract attributes
-      const getAttribute = (attr: string): string => {
-        const val = entry[attr];
-        if (!val) return '';
-        if (Array.isArray(val)) return String(val[0] || '');
-        return String(val);
-      };
-
-      const fullName = getAttribute(cfg.fullNameAttribute);
-      const email = getAttribute(cfg.emailAttribute);
-      const department = getAttribute(cfg.departmentAttribute);
-
-      // Extract groups
-      const groupVal = entry[cfg.groupAttribute];
-      const groups: string[] = [];
-      if (groupVal) {
-        if (Array.isArray(groupVal)) {
-          groups.push(...groupVal.map(String));
-        } else {
-          groups.push(String(groupVal));
-        }
-      }
-
-      await client.unbind();
-
-      // Step 3: Verify user's password by binding as the user
-      const userClient = new Client(clientOptions(cfg, dest));
-
-      let userBound = false;
-      try {
-        await secureBind(userClient, cfg, dest, userDn, password);
-        userBound = true;
-      } catch {
-        // Invalid password (or a refused StartTLS) — the answer is null either way.
-      } finally {
-        // A wrong password used to leave this connection open on the directory.
-        await releaseClient(userClient);
-      }
-      if (!userBound) return null;
-
-      return {
-        success: true,
-        userDn,
-        attributes: { fullName, email, department },
-        groups,
-      };
+      found = searchEntries.length === 0 ? null : readEntry(searchEntries[0], cfg);
     } catch (err: any) {
+      // A stalled directory now lands here too (F-18: operation timeout), so a
+      // login fails in bounded time with the caller's usual generic answer.
       ldapLog.error({ err }, 'LDAP authentication error');
-      // Best-effort unbind. If the socket is already torn down by the
-      // server (common on auth failures), unbind() rejects with "client
-      // is not connected" — that's not an actionable error for the caller,
-      // but log so a flood of unbind failures (a real server-side issue)
-      // is still visible.
-      try {
-        await client.unbind();
-      } catch (unbindErr: any) {
-        ldapLog.warn({ err: unbindErr }, 'LDAP unbind after auth error failed');
-      }
       return null;
+    } finally {
+      await releaseClient(client);
     }
+    if (!found) return null;
+
+    // Step 3: Verify user's password by binding as the user
+    const userClient = new Client(clientOptions(cfg, dest));
+
+    let userBound = false;
+    try {
+      await secureBind(userClient, cfg, dest, found.userDn, password);
+      userBound = true;
+    } catch (err) {
+      // Invalid password (or a refused StartTLS) — the answer is null either way.
+      // A failure that is not an LDAP result (timeout, reset, TLS) is the
+      // directory's problem, not the user's: logged for the operator (2026-12-02).
+      if (typeof (err as { code?: unknown } | null)?.code !== 'number') {
+        ldapLog.warn({ err }, 'LDAP user bind failed below the LDAP protocol');
+      }
+    } finally {
+      // A wrong password used to leave this connection open on the directory.
+      await releaseClient(userClient);
+    }
+    if (!userBound) return null;
+
+    return {
+      success: true,
+      userDn: found.userDn,
+      attributes: found.attributes,
+      groups: found.groups,
+    };
   },
 
   matchesLdapGroup,

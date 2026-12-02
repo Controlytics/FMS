@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { mockPrisma, notify } = vi.hoisted(() => {
   const m: any = {
     systemConfig: { findUnique: vi.fn() },
-    blockChangeRequest: { findFirst: vi.fn(), create: vi.fn(), findMany: vi.fn(), count: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
+    blockChangeRequest: { findFirst: vi.fn(), create: vi.fn(), findMany: vi.fn(), count: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), groupBy: vi.fn().mockResolvedValue([]) },
     $queryRaw: vi.fn().mockResolvedValue([]),
   };
   m.$transaction = vi.fn(async (fn: (tx: any) => unknown) => fn(m));
@@ -87,8 +87,47 @@ describe('list defaults', () => {
   it('page 1, 20 per page, no filters when called with nothing', async () => {
     mockPrisma.blockChangeRequest.findMany.mockResolvedValue([]);
     mockPrisma.blockChangeRequest.count.mockResolvedValue(41);
+    mockPrisma.blockChangeRequest.groupBy.mockResolvedValueOnce([{ status: 'PENDING', _count: { _all: 40 } }, { status: 'EXPIRED', _count: { _all: 1 } }]);
     const r = await blockChangeService.list(ctx, {});
-    expect(r).toEqual({ data: [], total: 41, page: 1, limit: 20, totalPages: 3 });
+    expect(r).toEqual({
+      data: [], total: 41, page: 1, limit: 20, totalPages: 3,
+      statusCounts: { PENDING: 40, APPROVED: 0, REJECTED: 0, EXPIRED: 1, ALL: 41 },
+    });
     expect(mockPrisma.blockChangeRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {}, skip: 0, take: 20 }));
+    expect(mockPrisma.blockChangeRequest.groupBy).toHaveBeenCalledWith({ by: ['status'], where: {}, _count: { _all: true } });
+  });
+
+  // F-21 (2026-12-02): the counts share the list's scope but never its status tab.
+  it('mine + range + search narrow rows AND counts; the status tab narrows the rows only', async () => {
+    mockPrisma.blockChangeRequest.findMany.mockResolvedValue([]);
+    mockPrisma.blockChangeRequest.count.mockResolvedValue(0);
+    await blockChangeService.list(ctx, { mine: true, status: 'APPROVED', from: '2026-11-01', to: '2026-11-30', search: 'pend' });
+    const where = mockPrisma.blockChangeRequest.findMany.mock.calls[0][0].where;
+    const scopeWhere = mockPrisma.blockChangeRequest.groupBy.mock.calls[0][0].where;
+    expect(where.AND).toHaveLength(4);
+    expect(where.AND[3]).toEqual({ status: 'APPROVED' });
+    expect(scopeWhere.AND).toEqual(where.AND.slice(0, 3));
+    expect(where.AND[0]).toEqual({ requestedBy: 'sub-approver' });
+    // a bare day is the local day at both ends
+    expect(where.AND[1].createdAt.gte).toEqual(new Date('2026-11-01T00:00:00.000'));
+    expect(where.AND[1].createdAt.lte).toEqual(new Date('2026-11-30T23:59:59.999'));
+    // "pend" matches the PENDING status by name as well as the text columns
+    expect(where.AND[2].OR).toEqual([
+      { filterName: { contains: 'pend', mode: 'insensitive' } },
+      { fromBlockName: { contains: 'pend', mode: 'insensitive' } },
+      { toBlockName: { contains: 'pend', mode: 'insensitive' } },
+      { requestedByName: { contains: 'pend', mode: 'insensitive' } },
+      { status: { in: ['PENDING'] } },
+    ]);
+  });
+
+  it('a search that names no status searches the text columns only; an unreadable date is a 400', async () => {
+    mockPrisma.blockChangeRequest.findMany.mockResolvedValue([]);
+    mockPrisma.blockChangeRequest.count.mockResolvedValue(0);
+    await blockChangeService.list(ctx, { search: '  Block A ' });
+    const or = mockPrisma.blockChangeRequest.findMany.mock.calls[0][0].where.AND[0].OR;
+    expect(or).toHaveLength(4);
+    expect(or[0]).toEqual({ filterName: { contains: 'Block A', mode: 'insensitive' } });
+    await expect(blockChangeService.list(ctx, { from: 'yesterday' })).rejects.toMatchObject({ statusCode: 400, code: 'INVALID_DATE' });
   });
 });

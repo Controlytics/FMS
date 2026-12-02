@@ -2,8 +2,8 @@
  * authService — behaviour when a policy / config row is missing or a record
  * vanished mid-request (coverage, 2026-10-21).
  *
- * These are the fallbacks the service applies when `password-policy`,
- * `login-security` or `session` lack a key, and the "user disappeared"
+ * These are the fallbacks the service applies when `password-policy` or
+ * `session` lack a key, and the "user disappeared"
  * refusals. The shared config rows cannot be blanked on the test DB (every
  * other suite reads them), so the repository is mocked at its module boundary,
  * as in the sibling auth.service unit test.
@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const { mockRepo, mockVerify, mockHash, mockSign, mockAudit, mockNotify, mockDispatch } = vi.hoisted(() => ({
   mockRepo: {
     findUserByUsername: vi.fn(), findUserById: vi.fn(), updateUser: vi.fn(), findActiveSessions: vi.fn(), createSession: vi.fn(),
-    getSessionConfig: vi.fn(), getPasswordPolicyRow: vi.fn(), getLoginSecurityConfig: vi.fn(), getPasswordPolicyConfig: vi.fn(),
+    getSessionConfig: vi.fn(), getPasswordPolicyRow: vi.fn(), getPasswordPolicyConfig: vi.fn(),
     getPasswordHistory: vi.fn(), changePassword: vi.fn(), terminateOtherSessions: vi.fn(), findUserByEmail: vi.fn(), updateUserProfile: vi.fn(),
   },
   mockVerify: vi.fn(), mockHash: vi.fn(), mockSign: vi.fn(), mockAudit: vi.fn(), mockNotify: vi.fn(),
@@ -39,7 +39,6 @@ describe('authService fallbacks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDispatch.mockResolvedValue(undefined);
-    mockRepo.getLoginSecurityConfig.mockResolvedValue({});
     mockRepo.getPasswordPolicyConfig.mockResolvedValue({});
     mockRepo.getSessionConfig.mockResolvedValue({});
     mockRepo.getPasswordPolicyRow.mockResolvedValue(null);
@@ -50,25 +49,26 @@ describe('authService fallbacks', () => {
     mockHash.mockResolvedValue('new-hash');
   });
 
-  it('lockout: with no policy values it locks on the 5th miss for 30 minutes, and names the user by username', async () => {
-    const before = Date.now();
+  // 2026-12-02 (operator): a lock never expires — it used to default to a
+  // TEMPORARY 30-minute lock read from `login-security`; that setting is gone.
+  it('lockout: with no policy values it locks on the 5th miss, with no expiry, and names the user by username', async () => {
     const r = await applyFailedPasswordAttempt(user({ failedLoginAttempts: 4 }), undefined as unknown as string, 'ua');
     expect(r).toEqual({ locked: true });
+    expect(mockRepo.updateUser).toHaveBeenCalledTimes(1);
     const data = mockRepo.updateUser.mock.calls[0][1];
-    expect(data).toMatchObject({ failedLoginAttempts: 5, status: 'LOCKED' });
-    const minutes = (data.lockoutUntil.getTime() - before) / 60_000;
-    expect(minutes).toBeGreaterThan(29.9);
-    expect(minutes).toBeLessThan(30.1);
+    expect(Object.keys(data).sort()).toEqual(['failedLoginAttempts', 'lockedAt', 'status']);
+    expect(data).toMatchObject({ failedLoginAttempts: 5, status: 'LOCKED', lockedAt: expect.any(Date) });
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({
       eventType: 'USER_LOCKED',
       variables: expect.objectContaining({ username: 'opr001', fullName: 'opr001', ipAddress: 'N/A', failedAttempts: '5' }),
     }));
   });
 
-  it('lockout: a PERMANENT lockout sets no expiry', async () => {
-    mockRepo.getLoginSecurityConfig.mockResolvedValue({ lockoutType: 'PERMANENT' });
-    await applyFailedPasswordAttempt(user({ failedLoginAttempts: 4 }), '1.1.1.1', 'ua');
-    expect(mockRepo.updateUser.mock.calls[0][1]).not.toHaveProperty('lockoutUntil');
+  it('lockout: below the threshold only the count moves', async () => {
+    mockRepo.getPasswordPolicyConfig.mockResolvedValue({ maxFailedAttempts: 3 });
+    expect(await applyFailedPasswordAttempt(user({ failedLoginAttempts: 1 }), '1.1.1.1', 'ua')).toEqual({ locked: false });
+    expect(mockRepo.updateUser).toHaveBeenCalledWith('u1', { failedLoginAttempts: 2 });
+    expect(mockAudit).not.toHaveBeenCalled();
   });
 
   it('a failed dispatch of the lock notification never fails the lockout itself', async () => {

@@ -30,6 +30,7 @@ function build(onInternalError: (err: Error) => void, exposeInternalMessage = fa
   app.get('/p2035', async () => { throw prismaError('P2035'); });
   app.get('/p2029', async () => { throw prismaError('P2029'); });
   app.get('/p1017', async () => { throw prismaError('P1017'); });
+  app.get('/p1000', async () => { throw prismaError('P1000'); });
   app.get('/prisma-validation', async () => { throw Object.assign(new Error('Argument x: invalid value'), { name: 'PrismaClientValidationError' }); });
   app.get('/boom', async () => { throw new Error('C:\\src\\secret\\db.ts:42 connection reset'); });
   return app;
@@ -54,6 +55,8 @@ describe('buildErrorHandler', () => {
     ['/p2025', 404, 'NOT_FOUND'],
     ['/p2000', 400, 'VALUE_TOO_LONG'],
     ['/p2024', 503, 'SERVICE_BUSY'],
+    // 2026-12-02 (F-16): a lost database is the SERVER's state - 503, no page (it was 500 + SYSTEM_ERROR).
+    ['/p1017', 503, 'DATABASE_UNAVAILABLE'],
     ['/p9999', 400, 'DATA_CONSTRAINT'],
     ['/prisma-validation', 400, 'VALIDATION_ERROR'],
   ])('%s -> %i %s, never an internal error, never Prisma text', async (url, status, code) => {
@@ -80,10 +83,11 @@ describe('buildErrorHandler', () => {
 
   // D-DB-9 (2026-10-22): a statement the DATABASE refuses for its own limits —
   // "too many bind variables" arrives as P2035, the parameter limit as P2029 — or a
-  // lost connection (P1xxx) is a server fault. Answered as 400 DATA_CONSTRAINT the
-  // client blamed its own request; the tablet's sync engine treats a 4xx as the
-  // operation's own failure and burns its retries.
-  it.each([['/p2035'], ['/p2029'], ['/p1017']])('%s (a server fault) is a 500, reaches onInternalError, never Prisma text', async (url) => {
+  // configuration fault (P1000 credentials) is a server fault. Answered as 400
+  // DATA_CONSTRAINT the client blamed its own request; the tablet's sync engine
+  // treats a 4xx as the operation's own failure and burns its retries.
+  // (P1017, a lost connection, moved to 503 DATABASE_UNAVAILABLE on 2026-12-02.)
+  it.each([['/p2035'], ['/p2029'], ['/p1000']])('%s (a server fault) is a 500, reaches onInternalError, never Prisma text', async (url) => {
     const r = await get(url);
     expect(r).toEqual({ status: 500, body: { error: 'INTERNAL_ERROR', message: 'Internal server error' } });
     expect(internal).toHaveBeenCalledTimes(1);

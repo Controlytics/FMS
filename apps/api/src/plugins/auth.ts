@@ -97,6 +97,14 @@ type CachedUser = {
    * derives from passwordChangedAt + live policy). Retained for back-compat
    * with any caller that still reads from req-attached user. */
   passwordExpiresAt: Date | null;
+  authSource: string;
+  /**
+   * The password belongs to the company directory (password-check.ts
+   * isDirectoryManaged: LDAP account, LDAP on, not SUPER_ADMIN; 2026-12-02).
+   * Decided when the row is read, so it follows an LDAP on/off switch within
+   * the same 30 s TTL as every other cached field.
+   */
+  directoryManaged: boolean;
 };
 
 const userAuthCache = new Map<string, { user: CachedUser; cachedAt: number }>();
@@ -127,14 +135,19 @@ async function getCachedSession(sessionId: string): Promise<CachedSession | null
 async function getCachedUser(userId: string): Promise<CachedUser | null> {
   const cached = userAuthCache.get(userId);
   if (cached && Date.now() - cached.cachedAt < AUTH_CACHE_TTL_MS) return cached.user;
-  const user = await prisma.user.findUnique({
+  const row = await prisma.user.findUnique({
     where: { id: userId },
     select: {
       role: true, username: true, status: true, forcePasswordChange: true,
       passwordChangedAt: true, createdAt: true, passwordExpiresAt: true,
+      authSource: true,
     },
   });
-  if (!user) return user;
+  if (!row) return row;
+  // Imported at call time: ldap.service imports this module (invalidateUserAuthCache).
+  // A local account or a SUPER_ADMIN never reads the LDAP config here.
+  const { isDirectoryManagedNow } = await import('../modules/auth/password-check.js');
+  const user: CachedUser = { ...row, directoryManaged: await isDirectoryManagedNow(row) };
   // Do NOT cache users mid-password-change. Temp-password / expired-password
   // operators flip forcePasswordChange false the moment they submit a new
   // password; if we cache the stale `true`, dashboard SWR queries after the
@@ -143,7 +156,9 @@ async function getCachedUser(userId: string): Promise<CachedUser | null> {
   // it as "page refreshed, new password didn't take"). They go through
   // change-password exactly once — paying one extra DB read per request
   // during that brief window is cheap; the cache is for steady-state users.
-  if (user.forcePasswordChange) return user;
+  // A directory account is cached whatever its flag says: the forced-change gate
+  // never applies to it, so a stale `true` must not cost it a read per request.
+  if (user.forcePasswordChange && !user.directoryManaged) return user;
   userAuthCache.set(userId, { user, cachedAt: Date.now() });
   return user;
 }
@@ -159,6 +174,36 @@ export function invalidateUserAuthCache(userId: string): void {
 export function invalidateSessionAuthCache(sessionId: string): void {
   sessionAuthCache.delete(sessionId);
   sessionTouchTimes.delete(sessionId);
+}
+
+/**
+ * Drop every auth-cache entry that can no longer change an answer (F-25,
+ * 2026-12-02). The TTL was checked only on READ, so an entry for a session or
+ * user that was never asked about again — a session that idled out, ended by a
+ * role change, a user delete cascade — stayed in the maps for the life of the
+ * process. Called by the 5-minute session sweep. Behaviour is unchanged by
+ * construction: an expired cache entry is re-read from the database anyway, and
+ * a touch time older than the debounce interval writes on the next request
+ * exactly as a missing one does.
+ */
+export function pruneAuthCaches(now: number = Date.now()): { sessions: number; users: number; touches: number } {
+  let sessions = 0;
+  let users = 0;
+  let touches = 0;
+  for (const [id, e] of sessionAuthCache) if (now - e.cachedAt >= AUTH_CACHE_TTL_MS) { sessionAuthCache.delete(id); sessions++; }
+  for (const [id, e] of userAuthCache) if (now - e.cachedAt >= AUTH_CACHE_TTL_MS) { userAuthCache.delete(id); users++; }
+  for (const [id, t] of sessionTouchTimes) if (now - t >= SESSION_TOUCH_INTERVAL_MS) { sessionTouchTimes.delete(id); touches++; }
+  return { sessions, users, touches };
+}
+
+/** Test seam (2026-12-02): how many entries each auth cache holds, and whether one session is cached. */
+export function authCacheStats(sessionId?: string): { sessions: number; users: number; touches: number; sessionCached: boolean } {
+  return {
+    sessions: sessionAuthCache.size,
+    users: userAuthCache.size,
+    touches: sessionTouchTimes.size,
+    sessionCached: sessionId ? sessionAuthCache.has(sessionId) || sessionTouchTimes.has(sessionId) : false,
+  };
 }
 
 /**
@@ -333,8 +378,14 @@ async function authPlugin(app: FastifyInstance) {
     // SUPER_ADMIN is exempt — same posture as the LOCKED / EXPIRED auto-
     // recovery in auth.service.login(). Weakens 21 CFR §11.10(g) for
     // privileged accounts; documented trade-off per user request 2026-05-25.
+    //
+    // A directory account (2026-12-02, operator decision B) is exempt from this
+    // gate AND the forced-change gate below: its password belongs to the company
+    // directory, which has its own expiry, and change-password refuses it — so
+    // forcing a change here was a dead end (every request 403 with no way out;
+    // after 90 days every LDAP user hit it). The stored flag is left as it is.
     let passwordExpired = false;
-    if (user.role !== 'SUPER_ADMIN') {
+    if (user.role !== 'SUPER_ADMIN' && !user.directoryManaged) {
       const policy = await getPasswordPolicy();
       passwordExpired = isPasswordExpired(
         user.passwordChangedAt,
@@ -355,8 +406,9 @@ async function authPlugin(app: FastifyInstance) {
       invalidateUserAuthCache(payload.sub);
     }
 
-    // Enforce forcePasswordChange server-side (§11.10(f))
-    if (user.forcePasswordChange) {
+    // Enforce forcePasswordChange server-side (§11.10(f)) — not for a directory
+    // account (see above).
+    if (user.forcePasswordChange && !user.directoryManaged) {
       const reqPath = req.url.split('?')[0];
       const isAllowed = PASSWORD_CHANGE_ALLOWED.some(([m, p]) => req.method === m && reqPath === p);
       if (!isAllowed) {

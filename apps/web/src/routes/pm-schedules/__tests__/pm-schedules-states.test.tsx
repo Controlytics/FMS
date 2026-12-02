@@ -53,8 +53,11 @@ vi.mock('../../../components/reauth-dialog', () => ({ ReauthDialog: () => null }
 vi.mock('@/components/reauth-dialog', () => ({ ReauthDialog: () => null }));
 const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() };
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
-vi.mock('../../../hooks/use-datetime-format', () => ({
-  useDatetimeFormat: () => ({ formatDate: () => '19 Oct 2026', formatDateTime: () => '18 Oct 2026 14:05', config: { timezone: 'UTC' } }),
+// The pure formatters stay real: lib/date-column.ts (DATE columns, 2026-12-02)
+// renders planned / window dates with them, in the configured format.
+vi.mock('../../../hooks/use-datetime-format', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../hooks/use-datetime-format')>()),
+  useDatetimeFormat: () => ({ formatDate: () => '19 Oct 2026', formatDateTime: () => '18 Oct 2026 14:05', config: { timezone: 'UTC', dateFormat: 'DD/MM/YYYY' } }),
 }));
 vi.mock('@/hooks/use-pagination-config', () => ({ usePaginationConfig: () => [25], usePageSize: () => [25, vi.fn()] }));
 vi.mock('../../../hooks/use-pm-filters-enabled', () => ({ usePmFiltersEnabled: () => false }));

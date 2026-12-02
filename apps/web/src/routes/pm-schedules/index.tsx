@@ -10,6 +10,7 @@ import { ReauthDialog } from '../../components/reauth-dialog';
 import { DecisionRemarksDialog } from '../../components/decision-remarks-dialog';
 import { useToast } from '@/hooks/use-toast';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
+import { formatDateColumn, dateColumnDay } from '@/lib/date-column';
 import { usePaginationConfig, usePageSize } from '@/hooks/use-pagination-config';
 import { usePmFiltersEnabled } from '../../hooks/use-pm-filters-enabled';
 import { Pagination } from '@/components/ui/pagination';
@@ -19,7 +20,7 @@ import { SendForReviewButton } from '@/components/SendForReviewButton';
 import { UploadValidationResult } from '@/components/upload-validation-result';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
 import { useExportLimit } from '@/hooks/use-export-limit';
-import { isoToDateInput, startOfDayIso } from '@/lib/datetime-input';
+import { startOfDayIso } from '@/lib/datetime-input';
 import { apiUrl } from '@/lib/url-utils';
 import { DateRangeFilter } from '@/components/ui/date-range-filter';
 import { downloadName } from '@/lib/download-name';
@@ -202,6 +203,10 @@ export function PmScheduleListPage() {
   const exportLimit = useExportLimit();
   const { formatDate, formatDateTime, config: datetimeConfig } = useDatetimeFormat();
   const datetimeTz = datetimeConfig.timezone;
+  // Planned / pending / window dates are DATE columns: their own calendar day in
+  // every zone (2026-12-02; formatDate read them as instants, a day early west
+  // of UTC). formatDate stays for the date-box days below.
+  const formatDay = (value: string | null | undefined) => formatDateColumn(value, datetimeConfig.dateFormat);
   // A <input type=date> value is a bare YYYY-MM-DD; show it back to the user in
   // the configured date format, not the wire format.
   const showInputDate = (d: string) => (d ? formatDate(startOfDayIso(d, datetimeTz)) || d : d);
@@ -353,13 +358,14 @@ export function PmScheduleListPage() {
     },
     { refreshInterval: 15000 },
   );
-  // Client-side filter entries to the selected date range. The day key must be
-  // read in the operator's zone: slicing the stored UTC instant puts a
-  // 2026-07-16 00:30 IST entry on 2026-07-15 and drops it at a range edge.
+  // Client-side filter entries to the selected date range. plannedDate is a DATE
+  // column (UTC midnight of its day), so its day key is that calendar day in
+  // every zone (2026-12-02): reading it in the configured zone (isoToDateInput)
+  // put a 1 March visit on 28 February west of UTC and dropped it at a range edge.
   const allEntries: ScheduleEntry[] = entriesData?.data ?? [];
   // Every status in the date range: what the tiles and tab counts read.
   const rangeEntries = allEntries.filter(e => {
-    const d = isoToDateInput(e.plannedDate, datetimeTz);
+    const d = dateColumnDay(e.plannedDate);
     if (!d) return true;
     return d >= effectiveFrom && d <= effectiveTo;
   });
@@ -442,7 +448,7 @@ export function PmScheduleListPage() {
         const r = pmRemarkCells(e);
         return [
           String(i + 1), e.ahuName ?? '-', MONTH_ABBR[(e.month ?? 1) - 1] ?? String(e.month),
-          e.plannedDate ? formatDate(e.plannedDate) : '-', String(e.toleranceDays ?? '-'),
+          e.plannedDate ? formatDay(e.plannedDate) : '-', String(e.toleranceDays ?? '-'),
           STATUS_CFG[e.approvalStatus]?.label ?? e.approvalStatus,
           e.submittedByName ?? '-', e.reviewedByName ?? '-', e.approvedByName ?? '-',
           r.review || '-',
@@ -1075,7 +1081,7 @@ export function PmScheduleListPage() {
                             <td className="w-10 px-3 py-2.5">
                               {isSelectable(entry) && (
                                 <input type="checkbox" checked={selected.has(entry.id)} onChange={() => toggleSelect(entry.id)}
-                                  aria-label={`Select ${group.ahuName} ${formatDate(entry.plannedDate)}`}
+                                  aria-label={`Select ${group.ahuName} ${formatDay(entry.plannedDate)}`}
                                   className="w-3.5 h-3.5 rounded border-slate-300 cursor-pointer" style={{ accentColor: 'var(--theme-primary)' }} />
                               )}
                             </td>
@@ -1135,11 +1141,11 @@ export function PmScheduleListPage() {
                                 className="h-8" containerClassName="w-44" />
                             ) : (
                               <div>
-                                <span className="text-sm font-medium text-slate-700 tabular-nums">{formatDate(entry.plannedDate)}</span>
+                                <span className="text-sm font-medium text-slate-700 tabular-nums">{formatDay(entry.plannedDate)}</span>
                                 {hasPendingEdit && (
                                   <div className="text-[11px] text-amber-600 font-medium mt-0.5 flex items-center gap-1">
                                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                    Pending: {formatDate(entry.pendingPlannedDate!)}
+                                    Pending: {formatDay(entry.pendingPlannedDate!)}
                                   </div>
                                 )}
                               </div>
@@ -1156,7 +1162,7 @@ export function PmScheduleListPage() {
                             )}
                           </td>
                           <td className="px-4 py-2.5 text-sm text-slate-400 tabular-nums whitespace-nowrap">
-                            {formatDate(entry.windowStart)} — {formatDate(entry.windowEnd)}
+                            {formatDay(entry.windowStart)} — {formatDay(entry.windowEnd)}
                           </td>
                           <td className="px-4 py-2.5">
                             <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] px-2.5 py-1 rounded-full border font-semibold ${sc.bg} ${sc.text} ${sc.border}`}>

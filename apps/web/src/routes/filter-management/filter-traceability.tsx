@@ -8,6 +8,7 @@ import { Pagination, formatListTotal } from '@/components/ui/pagination';
 import { usePaginationDefaults } from '@/hooks/use-pagination-config';
 import type { CleaningCycle, FilterEvent, PaginatedResponse } from '../../types/filter';
 import { transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText } from '@/lib/cleaning-cycle-report';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 // `justification` / `termination` (2026-12-01): the start justification and why
 // a cycle was ended, which the Cycle History tab did not show.
@@ -28,11 +29,18 @@ export function FilterTraceabilityPage() {
   const perPage = perPageChoice ?? defaultLimit;
 
   const { data: filterState } = useSWR(id ? `/api/filters/${id}/current-state` : null);
-  const { data: events } = useSWR<PaginatedResponse<FilterEvent>>(tab === 'events' && id ? `/api/filters/events?filterId=${id}&page=${page}&limit=${perPage}` : null);
-  const { data: cycles } = useSWR<PaginatedResponse<CleaningCycle>>(tab === 'cycles' && id ? `/api/filters/cycles?filterId=${id}&page=${page}&limit=${perPage}` : null);
-  const { data: deviations } = useSWR<PaginatedResponse<FilterEvent>>(tab === 'deviations' && id ? `/api/filters/events?filterId=${id}&eventType=BYPASS_DEVIATION&page=${page}&limit=${perPage}` : null);
+  const eventsFeed = useSWR<PaginatedResponse<FilterEvent>>(tab === 'events' && id ? `/api/filters/events?filterId=${id}&page=${page}&limit=${perPage}` : null);
+  const cyclesFeed = useSWR<PaginatedResponse<CleaningCycle>>(tab === 'cycles' && id ? `/api/filters/cycles?filterId=${id}&page=${page}&limit=${perPage}` : null);
+  const deviationsFeed = useSWR<PaginatedResponse<FilterEvent>>(tab === 'deviations' && id ? `/api/filters/events?filterId=${id}&eventType=BYPASS_DEVIATION&page=${page}&limit=${perPage}` : null);
+  const events = eventsFeed.data;
+  const cycles = cyclesFeed.data;
+  const deviations = deviationsFeed.data;
 
-  const currentData = tab === 'events' ? events : tab === 'cycles' ? cycles : deviations;
+  const currentFeed = tab === 'events' ? eventsFeed : tab === 'cycles' ? cyclesFeed : deviationsFeed;
+  const currentData = currentFeed.data;
+  // The open tab's read (2026-12-02, F-07): a failed one is an error with Retry,
+  // and a loading one says so. Both used to read "No events recorded" / "No cycles".
+  const tabFailed = loadFailure(currentFeed.error, currentData);
 
   return (
     <div className="p-6 space-y-6">
@@ -65,6 +73,13 @@ export function FilterTraceabilityPage() {
         page={page}
         totalPages={currentData?.totalPages ?? 1}
       >
+      {tabFailed ? (
+        <div className="bg-white border border-slate-200 rounded-xl">
+          <LoadError error={tabFailed} onRetry={() => currentFeed.mutate()} what={tab === 'events' ? 'the event log' : tab === 'cycles' ? 'the cycle history' : 'the deviations'} />
+        </div>
+      ) : currentFeed.isLoading ? (
+        <div className="text-center py-8 text-slate-400">Loading…</div>
+      ) : (<>
       {tab === 'events' && (
         <div className="space-y-2">
           {(events?.data ?? []).map((e) => (
@@ -142,6 +157,7 @@ export function FilterTraceabilityPage() {
           {(deviations?.data ?? []).length === 0 && <div className="text-center py-8 text-slate-400">No deviations recorded</div>}
         </div>
       )}
+      </>)}
       </ReportPageWrapper>
 
       {/* Pagination */}

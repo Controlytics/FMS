@@ -23,6 +23,7 @@ import { PipelineProgressBar } from './components/PipelineProgressBar';
 import { StatusIcon } from './components/StatusIcon';
 import { TraceDetailPanel } from './components/TraceDetailPanel';
 import { StatsCards } from './components/StatsCards';
+import { formatListTotal } from '@/components/ui/pagination';
 import { DateRangeFilter } from '@/components/ui/date-range-filter';
 
 // ---------------------------------------------------------------------------
@@ -125,6 +126,10 @@ export function DebugTracesPage() {
 
   const traces = data?.data ?? [];
   const total = data?.total ?? 0;
+  // The list total is counted to 10,000 (2026-12-02, F-14): past it the API says
+  // totalCapped and the page shows "10,000+"; totalPages then runs one page
+  // ahead while pages come back full.
+  const totalCapped = data?.totalCapped ?? false;
   const totalPages = data?.totalPages ?? 1;
 
   const hasFilters = !!(
@@ -222,7 +227,7 @@ export function DebugTracesPage() {
       />
 
       {/* Stats Cards */}
-      <StatsCards stats={stats} total={total} />
+      <StatsCards stats={stats} total={total} totalCapped={totalCapped} />
 
       {/* Filters Card */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5">
@@ -550,8 +555,8 @@ export function DebugTracesPage() {
               <span className="text-slate-300">|</span>
               <span>
                 Page <span className="font-semibold text-slate-800">{data.page}</span> of{' '}
-                <span className="font-semibold text-slate-800">{totalPages}</span>
-                <span className="text-slate-400 ml-2">({total.toLocaleString()} total traces)</span>
+                <span className="font-semibold text-slate-800">{totalCapped ? `${totalPages}+` : totalPages}</span>
+                <span className="text-slate-400 ml-2">({formatListTotal(total, totalCapped)} total traces)</span>
               </span>
             </div>
 

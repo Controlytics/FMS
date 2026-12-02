@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useState } from 'react';
 import { ALL_ROWS } from '@/lib/page-size';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient } from '../../lib/api-client';
@@ -57,6 +57,9 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 import { transitionEndpoints, phaseSuffix, getStageInfo, cycleJustificationText, cycleTerminationText } from '@/lib/cleaning-cycle-report';
 import { ReasonBox, reasonOk } from '@/components/ui/reason-box';
 import { pmWindowPhase } from '@/lib/pm-window';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
+import { auditDefaultFromDay } from '../audit/default-range';
+import { useDateColumnFormat, dateColumnDay } from '@/lib/date-column';
 
 /**
  * Lifecycle states offered by the From/To dropdowns.
@@ -310,6 +313,14 @@ const FILTERS_BY_TAB: Record<string, { label: string; options: { value: string; 
  */
 const CLIENT_PAGED_TABS = new Set(['retirements', 'replacements', 'admin-requests']);
 
+/**
+ * Server-paged tabs whose endpoint searches for itself (2026-12-02, F-21): the
+ * box sends `search` and the server matches over EVERY page. Searching in the
+ * browser filtered only the page on screen, so a match on page 2 was invisible
+ * and "no results" meant "not on this page" (report A R-06).
+ */
+const SERVER_SEARCH_TABS = new Set(['audit-trail', 'notifications', 'pm-entries', 'block-changes', 'cleaning-cycles', 'filter-events']);
+
 
 /**
  * One cleaning cycle's lifecycle — the ordered stage history that cycle actually
@@ -431,6 +442,8 @@ export function FilterDataManagementPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const { formatDateTime, config: datetimeConfig } = useDatetimeFormat();
+  // PM planned / window are DATE columns: their own calendar day (A14, 2026-12-02).
+  const { formatDateColumn } = useDateColumnFormat();
   // datetime-local inputs carry no zone, so every stored instant must be
   // converted to the configured zone's wall clock on the way in and back to an
   // explicit-UTC instant on the way out — otherwise the input shows the UTC
@@ -473,8 +486,12 @@ export function FilterDataManagementPage() {
     setTab(key);
     setEditingId(null);
     setSearch('');
+    setDebouncedSearch('');
     setPage(1);
-    setDateFrom('');
+    // The Audit Trail tab opens on the last 31 days, as the Audit Trail page
+    // does (2026-12-02, F-02): its search now runs on the server, and over the
+    // whole trail that is the 37-100 s query. Clear the dates for all time.
+    setDateFrom(key === 'audit-trail' ? auditDefaultFromDay() : '');
     setDateTo('');
     setKindFilter('');
   };
@@ -509,6 +526,15 @@ export function FilterDataManagementPage() {
   };
   const [processing, setProcessing] = useState(false);
   const [search, setSearch] = useState('');
+  // Server-searched tabs send the term after a 300 ms pause (2026-12-02, F-21):
+  // the box used to filter the page in the browser, free per keystroke; on the
+  // server each keystroke would be a query over a large table.
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  const serverSearch = SERVER_SEARCH_TABS.has(tab) ? debouncedSearch : '';
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editFields, setEditFields] = useState<Record<string, string>>({});
@@ -653,8 +679,10 @@ export function FilterDataManagementPage() {
   /** Slice the current page out of an already-filtered array. */
   const clientPage = <T,>(rows: T[]): T[] => rows.slice((page - 1) * pageSize, page * pageSize);
 
-  const { data: retirements, isLoading: retLoading } = useSWR<RetiredFilter[]>('/api/filters/retirements');
-  const { data: replacements, isLoading: repLoading } = useSWR<ReplacementRecord[]>('/api/filters/replacements');
+  const retFeed = useSWR<RetiredFilter[]>('/api/filters/retirements');
+  const repFeed = useSWR<ReplacementRecord[]>('/api/filters/replacements');
+  const { data: retirements, isLoading: retLoading } = retFeed;
+  const { data: replacements, isLoading: repLoading } = repFeed;
 
   // Generic data tabs — columns mirror what's actually shown on the
   // corresponding user-facing pages so admins don't see internal UUIDs and
@@ -684,7 +712,8 @@ export function FilterDataManagementPage() {
   // These hit the SAME endpoints the user-facing /cleaning-cycles and
   // /filters/:id/trace?tab=events pages use, so the data-management view
   // displays the same joined+computed columns instead of raw DB rows.
-  const cyclesEnriched = useSWR<any>(tab === 'cleaning-cycles' ? `/api/filters/cycles?${listParams({ status: kindFilter })}&includeEvents=true` : null);
+  // Searched on the server (2026-12-02, F-21): cycle code or filter name contains it.
+  const cyclesEnriched = useSWR<any>(tab === 'cleaning-cycles' ? `/api/filters/cycles?${listParams({ status: kindFilter, search: serverSearch })}&includeEvents=true` : null);
   // Wave 5 A-01: replaced /api/assets/instances + /api/assets/templates with
   // /api/hierarchy/filters which returns typed filter rows directly — no
   // templateKind heuristic needed. The `id` field is the same AssetInstance
@@ -695,11 +724,12 @@ export function FilterDataManagementPage() {
     cycleFilterAttrMap.set(f.id, f.attributes ?? {});
   });
   const enrichedCycles: any[] = cyclesEnriched.data?.data ?? [];
-  const filteredEnrichedCycles = enrichedCycles.filter(c => !search || c.filterName?.toLowerCase().includes(search.toLowerCase()) || c.cycleCode?.toLowerCase().includes(search.toLowerCase()));
+  const filteredEnrichedCycles = enrichedCycles;
 
-  const eventsEnriched = useSWR<any>(tab === 'filter-events' ? `/api/filters/events?${listParams({ eventType: kindFilter })}` : null);
+  // Searched on the server (2026-12-02, F-21): from / to state, or the event type by name.
+  const eventsEnriched = useSWR<any>(tab === 'filter-events' ? `/api/filters/events?${listParams({ eventType: kindFilter, search: serverSearch })}` : null);
   const enrichedEvents: any[] = eventsEnriched.data?.data ?? [];
-  const filteredEnrichedEvents = enrichedEvents.filter(e => !search || e.eventType?.toLowerCase().includes(search.toLowerCase()) || e.fromState?.toLowerCase().includes(search.toLowerCase()) || e.toState?.toLowerCase().includes(search.toLowerCase()));
+  const filteredEnrichedEvents = enrichedEvents;
 
   // Alarms tab removed 2026-05-17 (alarm subsystem retired).
 
@@ -712,6 +742,9 @@ export function FilterDataManagementPage() {
     if (dateFrom) q.set('startDate', asInstant(dateFrom, 'start'));
     if (dateTo) q.set('endDate', asInstant(dateTo, 'end'));
     if (kindFilter) q.set('action', kindFilter);
+    // Searched on the server over the whole range (2026-12-02, F-21): user,
+    // action, target, role, reason, and names inside the records within 31 days.
+    if (serverSearch) q.set('search', serverSearch);
     return `/api/audit?${q.toString()}`;
   })() : null);
   const enrichedAudit: any[] = (auditEnriched.data as any)?.data ?? [];
@@ -719,20 +752,13 @@ export function FilterDataManagementPage() {
   // overrides over the defaults), and the row's reason column (2026-12-01).
   const auditTemplatesData = useSWR<Record<string, string>>(tab === 'audit-trail' ? '/api/config/audit-templates/current' : null);
   const auditTemplates = useMemo(() => auditTemplatesData.data ?? getDefaultTemplates(), [auditTemplatesData.data]);
-  const filteredEnrichedAudit = enrichedAudit.filter(a => !search ||
-    (a.action ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (a.userId ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (a.userName ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (a.targetType ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (a.reason ?? '').toLowerCase().includes(search.toLowerCase()));
+  // The server already applied the search (SERVER_SEARCH_TABS): the page IS the result.
+  const filteredEnrichedAudit = enrichedAudit;
 
-  const notificationsEnriched = useSWR<any>(tab === 'notifications' ? `/api/super-admin/data/notifications?${listParams({ type: kindFilter })}` : null);
+  const notificationsEnriched = useSWR<any>(tab === 'notifications' ? `/api/super-admin/data/notifications?${listParams({ type: kindFilter, search: serverSearch })}` : null);
   const enrichedNotifications: any[] = (notificationsEnriched.data as any)?.data ?? [];
-  const filteredEnrichedNotifications = enrichedNotifications.filter(n => !search ||
-    (n.title ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (n.message ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (n.type ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (n.targetUserId ?? '').toLowerCase().includes(search.toLowerCase()));
+  // Searched on the server: title, message, type, the user it is about.
+  const filteredEnrichedNotifications = enrichedNotifications;
 
   // /api/admin-requests supports `status` but has no paging or date range, so it
   // returns the whole set and is paged client-side below.
@@ -745,32 +771,23 @@ export function FilterDataManagementPage() {
     (r.status ?? '').toLowerCase().includes(search.toLowerCase()))
     .filter((r: any) => inDateRange(r.requestedAt));
 
-  const blockChangesEnriched = useSWR<any>(tab === 'block-changes' ? `/api/block-change-requests?page=${page}&limit=${pageSize}&status=${kindFilter || 'ALL'}` : null);
+  // The date range rides on the request too (2026-12-02, F-21): the key carried
+  // only page / limit / status, so the From/To shown above this tab did nothing.
+  // Search is the server's (filter, blocks, requester, status by name).
+  const blockChangesEnriched = useSWR<any>(tab === 'block-changes' ? `/api/block-change-requests?${listParams({ status: kindFilter || 'ALL', search: serverSearch })}` : null);
   const enrichedBlockChanges: any[] = (blockChangesEnriched.data as any)?.data ?? [];
-  const filteredEnrichedBlockChanges = enrichedBlockChanges.filter((b: any) => !search ||
-    (b.filterName ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (b.fromBlockName ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (b.toBlockName ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (b.status ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (b.requestedByName ?? '').toLowerCase().includes(search.toLowerCase()));
+  const filteredEnrichedBlockChanges = enrichedBlockChanges;
 
   // PM Entries tab — same super-admin endpoint as before, but rendered as
   // cards mirroring the /pm-schedules/:entityId detail-page layout. The
   // super-admin route already includes joined `execution` so the status
   // pill (Completed / In Progress / Overdue / Due / Scheduled) and timing
   // info match what operators see on the detail page.
-  const pmEntriesEnriched = useSWR<any>(tab === 'pm-entries' ? `/api/super-admin/data/pm-entries?${listParams({ approvalStatus: kindFilter })}` : null);
+  // Searched on the server (2026-12-02, F-21): month label, approval status,
+  // submitter, approver, notes - the fields this tab searched in the browser.
+  const pmEntriesEnriched = useSWR<any>(tab === 'pm-entries' ? `/api/super-admin/data/pm-entries?${listParams({ approvalStatus: kindFilter, search: serverSearch })}` : null);
   const enrichedPmEntries: any[] = (pmEntriesEnriched.data as any)?.data ?? [];
-  const filteredEnrichedPmEntries = enrichedPmEntries.filter(e => {
-    if (!search) return true;
-    const monthName = (PM_MONTHS[(e.month ?? 1) - 1] ?? '').toLowerCase();
-    const q = search.toLowerCase();
-    return monthName.includes(q)
-      || (e.approvalStatus ?? '').toLowerCase().includes(q)
-      || (e.submittedByName ?? '').toLowerCase().includes(q)
-      || (e.approvedByName ?? '').toLowerCase().includes(q)
-      || (e.notes ?? '').toLowerCase().includes(q);
-  });
+  const filteredEnrichedPmEntries = enrichedPmEntries;
 
   // ─── Create-modal dropdown sources ───────────────────────────────
   // Fetched only while a create dialog that needs them is open, so opening
@@ -967,9 +984,13 @@ export function FilterDataManagementPage() {
       // pm-entry row — editable fields on the underlying pm_schedule_entries row
       setRowEditFields({
         month: row.month ?? '',
-        plannedDate: toInput(row.plannedDate),
-        windowStart: toInput(row.windowStart),
-        windowEnd: toInput(row.windowEnd),
+        // DATE columns (2026-12-02, A14): the stored DAY in a date box. A
+        // datetime box showed UTC midnight in the configured zone (the day before
+        // west of UTC), and a midnight picked in India saved as the previous day.
+        // A bare yyyy-mm-dd goes back as is; the API stores it as that day.
+        plannedDate: dateColumnDay(row.plannedDate),
+        windowStart: dateColumnDay(row.windowStart),
+        windowEnd: dateColumnDay(row.windowEnd),
         toleranceDays: row.toleranceDays ?? '',
         approvalStatus: row.approvalStatus ?? '',
         approvalRemarks: row.approvalRemarks ?? '',
@@ -1404,6 +1425,21 @@ export function FilterDataManagementPage() {
     : tab === 'block-changes' ? blockChangesEnriched.isLoading
     : genericLoading;
 
+  // The open tab's read. A failed one is an error with Retry, never "No
+  // records" and never a 0 in the header (2026-12-02, F-07; report A R-13).
+  const activeFeed: { error?: unknown; data?: unknown; mutate: () => unknown } | undefined =
+      tab === 'retirements' ? retFeed
+    : tab === 'replacements' ? repFeed
+    : tab === 'cleaning-cycles' ? cyclesEnriched
+    : tab === 'filter-events' ? eventsEnriched
+    : tab === 'pm-entries' ? pmEntriesEnriched
+    : tab === 'audit-trail' ? auditEnriched
+    : tab === 'notifications' ? notificationsEnriched
+    : tab === 'admin-requests' ? adminReqEnriched
+    : tab === 'block-changes' ? blockChangesEnriched
+    : undefined;
+  const tabFailed = activeFeed ? loadFailure(activeFeed.error, activeFeed.data) : undefined;
+
   return (
     <div className="h-full flex flex-col space-y-4 p-4 overflow-hidden">
       {/* Header */}
@@ -1430,7 +1466,7 @@ export function FilterDataManagementPage() {
           <div className="flex items-center gap-3">
             <div className="text-right">
               <div className="text-2xl font-bold text-slate-800">
-                {totalCapped ? formatListTotal(totalRecords, true) : totalRecords}
+                {tabFailed ? '—' : totalCapped ? formatListTotal(totalRecords, true) : totalRecords}
               </div>
               <div className="text-xs text-slate-500 font-medium">Records</div>
             </div>
@@ -1482,7 +1518,11 @@ export function FilterDataManagementPage() {
             <svg className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
+            {/* Every tab searches its whole result set (2026-12-02, F-21): the
+                server-paged tabs on the server, the three array tabs in the browser
+                over the full set. */}
             <Input value={search} onChange={e => { setSearch(e.target.value); resetPaging(); }} placeholder="Search..."
+              aria-label="Search all records"
               className="h-9 w-52 pl-9 pr-4" />
           </div>
         </div>
@@ -1538,7 +1578,9 @@ export function FilterDataManagementPage() {
       {/* Main Content — fills remaining height, scrolls internally */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm flex-1 flex flex-col min-h-0">
         <div className="flex-1 overflow-auto">
-        {isLoading ? (
+        {tabFailed ? (
+          <LoadError error={tabFailed} onRetry={() => activeFeed?.mutate()} what="these records" />
+        ) : isLoading ? (
           <div className="flex flex-col items-center justify-center py-20 gap-3">
             <div className="w-8 h-8 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin" />
             <span className="text-[13px] text-slate-400">Loading records...</span>
@@ -1784,7 +1826,7 @@ export function FilterDataManagementPage() {
         ) : null}
 
         {/* ─── Cleaning Cycles — mirrors /cleaning-cycles page exactly ─── */}
-        {tab === 'cleaning-cycles' && !cyclesEnriched.isLoading && (
+        {tab === 'cleaning-cycles' && !cyclesEnriched.isLoading && !tabFailed && (
           filteredEnrichedCycles.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <span className="text-slate-400 font-medium">{search ? 'No results found' : 'No cleaning cycles'}</span>
@@ -1881,7 +1923,7 @@ export function FilterDataManagementPage() {
         )}
 
         {/* ─── Filter Events — mirrors /filters/:id/trace?tab=events card layout ─── */}
-        {tab === 'filter-events' && !eventsEnriched.isLoading && (
+        {tab === 'filter-events' && !eventsEnriched.isLoading && !tabFailed && (
           filteredEnrichedEvents.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <span className="text-slate-400 font-medium">{search ? 'No results found' : 'No filter events'}</span>
@@ -1924,7 +1966,7 @@ export function FilterDataManagementPage() {
         {/* Alarms render branch removed 2026-05-17 (alarm subsystem retired). */}
 
         {/* ─── PM Entries — mirrors /pm-schedules/:id detail page card grid ─── */}
-        {tab === 'pm-entries' && !pmEntriesEnriched.isLoading && (
+        {tab === 'pm-entries' && !pmEntriesEnriched.isLoading && !tabFailed && (
           filteredEnrichedPmEntries.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <span className="text-slate-400 font-medium">{search ? 'No results found' : 'No PM entries'}</span>
@@ -1944,9 +1986,11 @@ export function FilterDataManagementPage() {
                       <span className={`px-2 py-0.5 text-xs font-bold rounded-full border ${st.bg} ${st.text} ${st.border}`}>{st.label}</span>
                     </div>
                     <div className="text-sm text-slate-500 space-y-1">
-                      {entry.plannedDate && <div>Planned: <span className="text-slate-600">{formatDateTime(entry.plannedDate)}</span></div>}
+                      {/* DATE columns: their calendar day, no time (formatDateTime printed
+                          "05:30", UTC midnight in India) and no shift west of UTC (A14). */}
+                      {entry.plannedDate && <div>Planned: <span className="text-slate-600">{formatDateColumn(entry.plannedDate)}</span></div>}
                       {entry.windowStart && entry.windowEnd && (
-                        <div>Window: <span className="text-slate-600">{formatDateTime(entry.windowStart)} - {formatDateTime(entry.windowEnd)}</span></div>
+                        <div>Window: <span className="text-slate-600">{formatDateColumn(entry.windowStart)} - {formatDateColumn(entry.windowEnd)}</span></div>
                       )}
                       {entry.toleranceDays !== undefined && entry.toleranceDays !== null && (
                         <div>Tolerance: <span className="text-slate-600">{entry.toleranceDays} days</span></div>
@@ -1984,7 +2028,9 @@ export function FilterDataManagementPage() {
                       </div>
                     )}
                     <div className="mt-3 pt-2 border-t border-slate-100 flex items-center gap-2 justify-end opacity-60 group-hover:opacity-100 transition-opacity transition-opacity">
-                      <button onClick={() => openRowEdit(entry, 'pm-entry', `${PM_MONTHS[(entry.month ?? 1) - 1]} ${entry.plannedDate ? new Date(entry.plannedDate).getFullYear() : ''}`)}
+                      {/* The year of a DATE column is its UTC year (2026-12-02): the local
+                          year of 1 Jan's UTC midnight is the year before west of UTC. */}
+                      <button onClick={() => openRowEdit(entry, 'pm-entry', `${PM_MONTHS[(entry.month ?? 1) - 1]} ${entry.plannedDate ? dateColumnDay(entry.plannedDate).slice(0, 4) : ''}`)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-slate-500 text-[11px] font-medium rounded-lg hover:bg-slate-100">
                         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                         Edit
@@ -2003,7 +2049,7 @@ export function FilterDataManagementPage() {
         )}
 
         {/* ─── Audit Trail — mirrors /audit page (Timestamp / Description / Action / User / Status) ─── */}
-        {tab === 'audit-trail' && !auditEnriched.isLoading && (
+        {tab === 'audit-trail' && !auditEnriched.isLoading && !tabFailed && (
           filteredEnrichedAudit.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <span className="text-slate-400 font-medium">{search ? 'No results found' : 'No audit records'}</span>
@@ -2067,7 +2113,7 @@ export function FilterDataManagementPage() {
         )}
 
         {/* ─── Notifications — mirrors /notifications page (type / title / message / read / time) ─── */}
-        {tab === 'notifications' && !notificationsEnriched.isLoading && (
+        {tab === 'notifications' && !notificationsEnriched.isLoading && !tabFailed && (
           filteredEnrichedNotifications.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <span className="text-slate-400 font-medium">{search ? 'No results found' : 'No notifications'}</span>
@@ -2109,7 +2155,7 @@ export function FilterDataManagementPage() {
         )}
 
         {/* ─── Admin Requests — mirrors /admin-requests page (Requester / Type / Status / Submitted) ─── */}
-        {tab === 'admin-requests' && !adminReqEnriched.isLoading && (
+        {tab === 'admin-requests' && !adminReqEnriched.isLoading && !tabFailed && (
           filteredEnrichedAdminReqs.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <span className="text-slate-400 font-medium">{search ? 'No results found' : 'No admin requests'}</span>
@@ -2161,7 +2207,7 @@ export function FilterDataManagementPage() {
         )}
 
         {/* ─── Block Changes — mirrors /approvals page (filter / from→to block / status / reason) ─── */}
-        {tab === 'block-changes' && !blockChangesEnriched.isLoading && (
+        {tab === 'block-changes' && !blockChangesEnriched.isLoading && !tabFailed && (
           filteredEnrichedBlockChanges.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <span className="text-slate-400 font-medium">{search ? 'No results found' : 'No block change requests'}</span>
@@ -2513,9 +2559,9 @@ export function FilterDataManagementPage() {
               ) : rowEditDialog.entity === 'pm-entry' ? (
                 <>
                   <Field label="Month (1-12)" value={rowEditFields.month} onChange={v => setRowEditFields(p => ({ ...p, month: v }))} type="number" />
-                  <Field label="Planned Date" value={rowEditFields.plannedDate} onChange={v => setRowEditFields(p => ({ ...p, plannedDate: v }))} type="datetime-local" />
-                  <Field label="Window Start" value={rowEditFields.windowStart} onChange={v => setRowEditFields(p => ({ ...p, windowStart: v }))} type="datetime-local" />
-                  <Field label="Window End" value={rowEditFields.windowEnd} onChange={v => setRowEditFields(p => ({ ...p, windowEnd: v }))} type="datetime-local" />
+                  <Field label="Planned Date" value={rowEditFields.plannedDate} onChange={v => setRowEditFields(p => ({ ...p, plannedDate: v }))} type="date" />
+                  <Field label="Window Start" value={rowEditFields.windowStart} onChange={v => setRowEditFields(p => ({ ...p, windowStart: v }))} type="date" />
+                  <Field label="Window End" value={rowEditFields.windowEnd} onChange={v => setRowEditFields(p => ({ ...p, windowEnd: v }))} type="date" />
                   <Field label="Tolerance Days" value={rowEditFields.toleranceDays} onChange={v => setRowEditFields(p => ({ ...p, toleranceDays: v }))} type="number" />
                   <Field label="Approval Status" value={rowEditFields.approvalStatus} onChange={v => setRowEditFields(p => ({ ...p, approvalStatus: v }))}
                     select options={PM_APPROVAL_STATUSES} />
@@ -2640,9 +2686,9 @@ export function FilterDataManagementPage() {
                     <Field label="PM Schedule ID" required placeholder="No PM schedules exist yet — paste a schedule UUID" value={createFields.scheduleId} onChange={v => setCreateFields(p => ({ ...p, scheduleId: v }))} />
                   )}
                   <Field label="Month (1-12)" required type="number" value={createFields.month} onChange={v => setCreateFields(p => ({ ...p, month: v }))} />
-                  <Field label="Planned Date" required type="datetime-local" value={createFields.plannedDate} onChange={v => setCreateFields(p => ({ ...p, plannedDate: v }))} />
-                  <Field label="Window Start" type="datetime-local" placeholder="Defaults to planned date" value={createFields.windowStart} onChange={v => setCreateFields(p => ({ ...p, windowStart: v }))} />
-                  <Field label="Window End" type="datetime-local" placeholder="Defaults to planned date" value={createFields.windowEnd} onChange={v => setCreateFields(p => ({ ...p, windowEnd: v }))} />
+                  <Field label="Planned Date" required type="date" value={createFields.plannedDate} onChange={v => setCreateFields(p => ({ ...p, plannedDate: v }))} />
+                  <Field label="Window Start" type="date" placeholder="Defaults to planned date" value={createFields.windowStart} onChange={v => setCreateFields(p => ({ ...p, windowStart: v }))} />
+                  <Field label="Window End" type="date" placeholder="Defaults to planned date" value={createFields.windowEnd} onChange={v => setCreateFields(p => ({ ...p, windowEnd: v }))} />
                   <Field label="Tolerance Days" type="number" value={createFields.toleranceDays} onChange={v => setCreateFields(p => ({ ...p, toleranceDays: v }))} />
                   <Field label="Approval Status" select options={['', ...PM_APPROVAL_STATUSES]} value={createFields.approvalStatus} onChange={v => setCreateFields(p => ({ ...p, approvalStatus: v }))} />
                   <Field label="Approval Remarks" textarea value={createFields.approvalRemarks} onChange={v => setCreateFields(p => ({ ...p, approvalRemarks: v }))} />

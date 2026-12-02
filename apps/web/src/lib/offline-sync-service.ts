@@ -2,22 +2,46 @@
  * Offline Sync Service — Caches ALL master data needed for offline filter operations.
  * Called once after login while online. Stores everything in IndexedDB.
  *
- * Data cached:
- * 1. Filter instances (all active, non-retired)
- * 2. Filter states (current-state for each filter — pipeline, cycle, equipment, checklists)
- * 3. Cleaning reasons
- * 4. Equipment groups with instruments
- * 5. Identifier map (RFID/barcode → filterId)
- * 6. Templates
- * 7. PM due tasks
- * 8. Checklist profiles with questions
- * 9. Cleaning profiles (which block has which profile)
+ * Data cached (in this order):
+ * 1. AHU running states (which AHUs are ON — 2026-12-02, first so a hard
+ *    failure later in the run cannot skip it)
+ * 2. Templates
+ * 3. Filter instances (all active, non-retired)
+ * 4. Filter states (current-state for each filter — pipeline, cycle, equipment, checklists)
+ * 5. Cleaning reasons
+ * 6. Equipment groups with instruments
+ * 7. Identifier map (RFID/barcode → filterId)
+ * 8. PM due tasks
+ * 9. Checklist profiles with questions
+ * 10. Cleaning profiles (which block has which profile)
+ *
+ * Load discipline (F-04, production-readiness 2026-11-17, fixed 2026-12-02):
+ * the tablet runs this on open, on every return to the foreground and after
+ * every queue drain, and before this fix each call was a fresh run — two
+ * triggers in the same second downloaded everything twice — and a failed
+ * `/batch-states` (e.g. a 503 under load) sent ~3,000 sequential
+ * `/current-state` calls from every tablet, exactly when the server was already
+ * overloaded. Now:
+ *   - ONE run at a time: a second caller joins the run in flight and receives
+ *     its progress (it is not ignored — the wrapper's "Syncing…" chip must
+ *     still finish);
+ *   - after a run that met a server error (HTTP 5xx) the next run waits
+ *     (30 s, doubling to at most 5 min; a run with no 5xx resets it). A call
+ *     inside that window sends nothing and reports "Sync postponed". Network
+ *     errors (no HTTP answer) never start a back-off: they cost the server
+ *     nothing, and the reconnect sync must not be postponed by them;
+ *   - the per-filter fallback is KEPT (removing it would change what a tablet
+ *     can do offline after a failed sync — an operator decision), but only for
+ *     filters with NO cached state row (of any age), two at a time, and it
+ *     stops at the first 5xx or network error.
  */
 
 import { apiClient } from './api-client';
 import { ALL_ROWS } from './page-size';
+import { fetchAndStoreAhuRunningMap } from './ahu-running-cache';
 import {
   cacheData,
+  getCachedFilterStateIds,
   cacheFilters,
   // A-01 coupled-cluster Step 2 (2026-05-29): typed-kind caches populated
   // alongside the legacy mixed `filters` store. New consumers will read
@@ -113,25 +137,191 @@ async function cacheItem(key: string, data: any) {
   await cacheData(key, data, CACHE_TTL);
 }
 
+const SYNC_STEPS = [
+  'Syncing AHU status...',
+  'Syncing templates...',
+  'Syncing filters...',
+  'Syncing filter states...',
+  'Syncing cleaning reasons...',
+  'Syncing equipment groups...',
+  'Syncing identifiers...',
+  'Syncing PM schedules...',
+  'Syncing checklist profiles...',
+  'Syncing cleaning profiles...',
+] as const;
+
+/** F-04 (2026-12-02): first wait after a run that met a server error; doubles per such run. */
+export const SYNC_BACKOFF_BASE_MS = 30_000;
+/** F-04 (2026-12-02): the longest wait between runs while the server keeps erroring. */
+export const SYNC_BACKOFF_MAX_MS = 5 * 60_000;
+/** F-04 (2026-12-02): per-filter `/current-state` requests in flight at once on the fallback path. */
+export const STATE_FALLBACK_CONCURRENCY = 2;
+
+/** An HTTP 5xx answer (the api-client puts the status on the error). */
+export function isServerError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null | undefined)?.status;
+  return typeof status === 'number' && status >= 500;
+}
+
+/** A failure with no HTTP answer at all (the request never reached the server, or the link dropped). */
+function isNoAnswer(err: unknown): boolean {
+  return typeof (err as { status?: unknown } | null | undefined)?.status !== 'number';
+}
+
+/** The wait before the next run after `serverErrorRuns` consecutive runs that met a 5xx. */
+export function syncBackoffMs(serverErrorRuns: number): number {
+  if (serverErrorRuns <= 0) return 0;
+  return Math.min(SYNC_BACKOFF_BASE_MS * 2 ** (serverErrorRuns - 1), SYNC_BACKOFF_MAX_MS);
+}
+
+/**
+ * True when a paged list answer holds FEWER rows than its `total`, i.e. it is
+ * one page, not the whole list (F-20, 2026-12-02). A cache that offline code
+ * reads as "every row" (checklist-profiles) must never be overwritten by one.
+ */
+export function isPartialList(res: unknown): boolean {
+  const r = res as { data?: unknown; total?: unknown } | null | undefined;
+  return Array.isArray(r?.data) && typeof r?.total === 'number' && r.data.length < r.total;
+}
+
+/**
+ * Runs `worker` over `items`, `concurrency` at a time, in order. A failure
+ * counts as a miss; when `stopOn(err)` says so, no further item is started
+ * (those already running finish). `skipped` = items never started.
+ */
+export async function runPaced<T>(
+  items: readonly T[],
+  worker: (item: T) => Promise<void>,
+  concurrency: number,
+  stopOn: (err: unknown) => boolean,
+): Promise<{ done: number; misses: number; skipped: number; stopped: boolean }> {
+  let next = 0;
+  let done = 0;
+  let misses = 0;
+  let stopped = false;
+  const lane = async () => {
+    while (!stopped && next < items.length) {
+      const item = items[next++];
+      try {
+        await worker(item);
+        done++;
+      } catch (err) {
+        misses++;
+        if (stopOn(err)) stopped = true;
+      }
+    }
+  };
+  const lanes = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
+  await Promise.all(Array.from({ length: lanes }, lane));
+  return { done, misses, skipped: items.length - next, stopped };
+}
+
+interface SyncRun {
+  promise: Promise<boolean>;
+  listeners: Set<ProgressCallback>;
+  last: SyncProgress | null;
+  /** The session the run reads as (its requests carry this token). */
+  token: string | null;
+}
+
+/** The session whose token signs the requests (the api-client reads the same key). */
+function currentSessionToken(): string | null {
+  try { return sessionStorage.getItem('access_token'); } catch { return null; }
+}
+
+/** The run in flight, if any (single-flight, F-04). */
+let currentRun: SyncRun | null = null;
+/** Consecutive finished runs that met a 5xx, and the time before which no new run starts. */
+let serverErrorRuns = 0;
+let postponedUntil = 0;
+/** The last event of the last finished run — what a postponed call reports. */
+let lastFinal: SyncProgress | null = null;
+
+/** Test hook: forget the run in flight and the back-off (module state outlives a test). */
+export function __resetOfflineSyncForTest(): void {
+  currentRun = null;
+  serverErrorRuns = 0;
+  postponedUntil = 0;
+  lastFinal = null;
+}
+
 /**
  * Full sync — fetches and caches ALL data needed for offline operations.
  * Call this after login while online.
  * Returns true if all data was synced successfully.
+ *
+ * F-04 (2026-12-02): single-flight + back-off (see the file header). A caller
+ * that joins a run in flight gets that run's latest progress at once, every
+ * later event, and the run's result. A call during the back-off window touches
+ * nothing and returns false with ONE event: "Sync postponed …", carrying the
+ * last run's `done` / `partialFailures` (the cache still holds what that run
+ * left, so the chip keeps saying so).
+ *
+ * A caller of ANOTHER session (the operator signed out and someone else signed
+ * in while a run was in flight) does not join it — some answers depend on the
+ * role (cleaning reasons, PM tasks) — it starts its own run once that one ends.
  */
-export async function syncAllDataForOffline(onProgress?: ProgressCallback): Promise<boolean> {
-  const steps = [
-    'Syncing templates...',
-    'Syncing filters...',
-    'Syncing filter states...',
-    'Syncing cleaning reasons...',
-    'Syncing equipment groups...',
-    'Syncing identifiers...',
-    'Syncing PM schedules...',
-    'Syncing checklist profiles...',
-    'Syncing cleaning profiles...',
-  ];
+export function syncAllDataForOffline(onProgress?: ProgressCallback): Promise<boolean> {
+  if (currentRun) {
+    if (currentRun.token !== currentSessionToken()) {
+      return currentRun.promise.then(() => syncAllDataForOffline(onProgress), () => syncAllDataForOffline(onProgress));
+    }
+    if (onProgress) {
+      currentRun.listeners.add(onProgress);
+      if (currentRun.last) onProgress(currentRun.last);
+    }
+    return currentRun.promise;
+  }
+  const waitMs = postponedUntil - Date.now();
+  if (waitMs > 0) {
+    onProgress?.({
+      step: `Sync postponed: the server answered with an error. Next try in ${Math.ceil(waitMs / 1000)} s`,
+      current: lastFinal?.current ?? 0,
+      total: SYNC_STEPS.length,
+      done: lastFinal?.done ?? false,
+      error: 'SERVER_BUSY',
+      partialFailures: lastFinal?.partialFailures,
+    });
+    return Promise.resolve(false);
+  }
+  const run: SyncRun = { promise: Promise.resolve(false), listeners: new Set(), last: null, token: currentSessionToken() };
+  if (onProgress) run.listeners.add(onProgress);
+  const emit = (p: SyncProgress) => {
+    run.last = p;
+    for (const listener of [...run.listeners]) listener(p);
+  };
+  currentRun = run;
+  run.promise = runFullSync(emit)
+    .then(({ ok, sawServerError }) => {
+      if (sawServerError) {
+        serverErrorRuns++;
+        postponedUntil = Date.now() + syncBackoffMs(serverErrorRuns);
+      } else {
+        serverErrorRuns = 0;
+        postponedUntil = 0;
+      }
+      lastFinal = run.last;
+      return ok;
+    })
+    .finally(() => { if (currentRun === run) currentRun = null; });
+  return run.promise;
+}
+
+async function runFullSync(onProgress: ProgressCallback): Promise<{ ok: boolean; sawServerError: boolean }> {
+  const steps = SYNC_STEPS;
   let currentStep = 0;
   const total = steps.length;
+  // F-04: did any request of this run get a 5xx? Decides the back-off.
+  let sawServerError = false;
+  const noteError = (err: unknown) => { if (isServerError(err)) sawServerError = true; };
+  const get = async <T,>(url: string): Promise<T> => {
+    try {
+      return await apiClient.get<T>(url);
+    } catch (err) {
+      noteError(err);
+      throw err;
+    }
+  };
   // Audit 2026-05-04 fix #2 (web-plumbing review C1): track soft failures
   // (caught exceptions on individual sync steps) so the final `done` event
   // can surface them. Previously every per-step `catch { /* skip */ }`
@@ -144,11 +334,26 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
   };
 
   const report = (step: string, done = false, error?: string, partialFailures?: string[]) => {
-    onProgress?.({ step, current: currentStep, total, done, error, partialFailures });
+    onProgress({ step, current: currentStep, total, done, error, partialFailures });
   };
 
   try {
-    // 1. Templates
+    // 1. Which AHUs are ON (2026-12-02, operator: "before going offline check
+    // the AHUs status ON or OFF"). FIRST, because the instances fetch below is
+    // the one step that aborts the run, and this map is what refuses work on a
+    // filter of an ON AHU once the tablet is offline. Saved with its time
+    // (lib/ahu-running-cache.ts). A failure keeps the previous map and is a
+    // soft failure: the chip must not say "Data Synced" over a stale map.
+    report(steps[currentStep]);
+    try {
+      await fetchAndStoreAhuRunningMap();
+    } catch (err) {
+      noteError(err);
+      recordSoftFailure('ahu-running-map', err);
+    }
+    currentStep++;
+
+    // 2. Templates
     // A-01 Wave 5 carve-out (2026-05-29): cannot migrate to /api/hierarchy/*
     // because the 'templates' IDB cache is consumed by mobile-operations.tsx
     // and filter-operations.tsx (both carve-outs) using templateKind
@@ -163,14 +368,14 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     // projection rather than throwing.
     let templatesRes: any = null;
     try {
-      templatesRes = await apiClient.get<any>('/api/assets/templates');
+      templatesRes = await get<any>('/api/assets/templates');
       await cacheItem('templates', templatesRes?.data ?? []);
     } catch (err) {
       recordSoftFailure('templates', err);
     }
     currentStep++;
 
-    // 2. Filter instances
+    // 3. Filter instances
     // A-01 Wave 5 carve-out (2026-05-29): cannot migrate to /api/hierarchy/filters
     // because CachedFilter (offline-store.ts) requires `templateId` and the
     // hierarchy Filter model dropped that column (D-03 fix, 2026-05-25).
@@ -180,7 +385,7 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     // Migration is gated on filter-operations.tsx + mobile-operations.tsx
     // moving off the templateId discriminator and CachedFilter dropping templateId.
     report(steps[currentStep]);
-    const instancesRes = await apiClient.get<any>('/api/assets/instances');
+    const instancesRes = await get<any>('/api/assets/instances');
     const instances = instancesRes?.data ?? [];
     await cacheFilters(instances); // stores in 'filters' IndexedDB store
     await cacheItem('instances-raw', instances); // also cache raw for reference
@@ -192,10 +397,10 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     // populated-but-unused inventory.
     try {
       const [blocksRes, areasRes, ahusRes, filtersTypedRes] = await Promise.all([
-        apiClient.get<any>('/api/hierarchy/blocks'),
-        apiClient.get<any>('/api/hierarchy/areas'),
-        apiClient.get<any>('/api/hierarchy/ahus'),
-        apiClient.get<any>('/api/hierarchy/filters'),
+        get<any>('/api/hierarchy/blocks'),
+        get<any>('/api/hierarchy/areas'),
+        get<any>('/api/hierarchy/ahus'),
+        get<any>('/api/hierarchy/filters'),
       ]);
       await Promise.all([
         cacheBlocks(blocksRes?.data ?? []),
@@ -208,10 +413,10 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     }
     currentStep++;
 
-    // 3. Filter states (batch — single API call for ALL filters)
+    // 4. Filter states (batch — single API call for ALL filters)
     report(steps[currentStep]);
     try {
-      const batchResult = await apiClient.get<{ states: Record<string, any>; cachedAt: string }>('/api/filters/batch-states');
+      const batchResult = await get<{ states: Record<string, any>; cachedAt: string }>('/api/filters/batch-states');
       if (batchResult?.states) {
         const stateEntries = Object.entries(batchResult.states);
         for (const [filterId, stateObj] of stateEntries) {
@@ -255,20 +460,46 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
       const filters = instances.filter((i: any) =>
         (i.template?.templateKind === 'FILTER' || filterTemplateIds.has(i.templateId)) && i.isActive !== false && i.status !== 'Retired'
       );
-      let perFilterMisses = 0;
-      for (const f of filters) {
-        try {
-          const st = await apiClient.get<any>(`/api/filters/${f.id}/current-state`);
-          await cacheItem(`filter-state-${f.id}`, withDerivedPendingChecklist(st));
-        } catch { perFilterMisses++; }
+      // F-04 (2026-12-02): only filters with NO cached state row at all,
+      // whatever the row's age. A row — even one past the cache time limit —
+      // still works offline (offline reads apply no expiry), so asking the
+      // server for it again, when the server has just failed the batch read,
+      // adds load at the worst moment for no offline gain; it is refreshed on
+      // its next scan or by the next successful /batch-states (the operations
+      // page re-reads it every 5 min). Judging by age instead would send ~3,000
+      // requests from a tablet back after a weekend the first time
+      // /batch-states failed. If the cache's keys cannot be read, the cache
+      // cannot be written either: nothing is fetched, and that is recorded.
+      let haveRow: Set<string> | null = null;
+      try {
+        haveRow = await getCachedFilterStateIds();
+      } catch (err) {
+        recordSoftFailure('filter-states-individual (cache unreadable)', err);
       }
-      if (perFilterMisses > 0) {
-        recordSoftFailure(`filter-states-individual (${perFilterMisses} miss${perFilterMisses === 1 ? '' : 'es'})`, null);
+      const missing: any[] = haveRow ? filters.filter((f: any) => !haveRow!.has(f.id)) : [];
+      // Two at a time, and stop starting new ones at the first 5xx or lost
+      // link: a server that is failing is not helped by 3,000 more requests.
+      // A 4xx (e.g. a filter deleted since the instances read) is that filter's
+      // answer, not the server's state, so the rest continue.
+      const paced = await runPaced(
+        missing,
+        async (f) => {
+          const st = await get<any>(`/api/filters/${f.id}/current-state`);
+          await cacheItem(`filter-state-${f.id}`, withDerivedPendingChecklist(st));
+        },
+        STATE_FALLBACK_CONCURRENCY,
+        (e) => isServerError(e) || isNoAnswer(e),
+      );
+      if (paced.misses > 0) {
+        recordSoftFailure(`filter-states-individual (${paced.misses} miss${paced.misses === 1 ? '' : 'es'})`, null);
+      }
+      if (paced.stopped && paced.skipped > 0) {
+        recordSoftFailure(`filter-states-individual-stopped (${paced.skipped} not fetched)`, null);
       }
     }
     currentStep++;
 
-    // 4. Cleaning reasons
+    // 5. Cleaning reasons
     // 2026-09-02: `/api/filters/reasons` requires FILTER_OPERATE. Any role
     // without it (SHIFTOFFICER on this deployment) got a 403 here, and because
     // this step was UNGUARDED the exception escaped to the outer catch and
@@ -279,7 +510,7 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     // partial sync, not a failed one.
     report(steps[currentStep]);
     try {
-      const reasonsRes = await apiClient.get<any>('/api/filters/reasons');
+      const reasonsRes = await get<any>('/api/filters/reasons');
       const reasons = (reasonsRes as any)?.reasons ?? reasonsRes ?? [];
       await cacheItem('cleaning-reasons', reasons);
     } catch (err) {
@@ -287,10 +518,10 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     }
     currentStep++;
 
-    // 5. Equipment groups (with instruments)
+    // 6. Equipment groups (with instruments)
     report(steps[currentStep]);
     try {
-      const equipRes = await apiClient.get<any>('/api/equipment-groups');
+      const equipRes = await get<any>('/api/equipment-groups');
       const equipGroups = Array.isArray(equipRes) ? equipRes : equipRes?.data ?? [];
       await cacheItem('equipment-groups', equipGroups);
     } catch (err) {
@@ -298,14 +529,14 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     }
     currentStep++;
 
-    // 6. Identifier map (RFID/barcode → filterId+filterName)
+    // 7. Identifier map (RFID/barcode → filterId+filterName)
     // A-01 Wave 5 note (2026-05-29): identifiers remain on /api/assets/identifiers.
     // There is no /api/hierarchy/identifiers endpoint — identifiers are a
     // cross-cutting concern (one identifier per asset, independent of typed-table
     // kind). No migration needed here.
     report(steps[currentStep]);
     try {
-      const identRes = await apiClient.get<any[]>('/api/assets/identifiers');
+      const identRes = await get<any[]>('/api/assets/identifiers');
       const identList = Array.isArray(identRes) ? identRes : [];
       // M53: the shared builder — skips retired/deactivated holders (unless
       // they still have queued work) and keeps approvalStatus.
@@ -320,10 +551,10 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     }
     currentStep++;
 
-    // 7. PM schedules (due tasks)
+    // 8. PM schedules (due tasks)
     report(steps[currentStep]);
     try {
-      const pmRes = await apiClient.get<any>('/api/pm-schedules/due');
+      const pmRes = await get<any>('/api/pm-schedules/due');
       await cacheItem('due-tasks', pmRes);
     } catch (err) {
       // PM endpoint may legitimately 403 for some roles — soft failure, not fatal.
@@ -331,27 +562,34 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     }
     currentStep++;
 
-    // 8. Checklist profiles (with questions)
+    // 9. Checklist profiles (with questions)
     report(steps[currentStep]);
     try {
-      const checklistRes = await apiClient.get<any>(`/api/checklist-profiles?limit=${ALL_ROWS}&isActive=true&expand=questions`);
-      await cacheItem('checklist-profiles', checklistRes?.data ?? []);
+      const checklistRes = await get<any>(`/api/checklist-profiles?limit=${ALL_ROWS}&isActive=true&expand=questions`);
+      // F-20 (2026-12-02): offline checklist resolution reads this key as the
+      // WHOLE list. Should the server ever answer with one page of it (a page
+      // cap), keep the previous full list rather than overwrite it with a part.
+      if (isPartialList(checklistRes)) {
+        recordSoftFailure(`checklist-profiles (partial list: ${checklistRes.data.length} of ${checklistRes.total})`, null);
+      } else {
+        await cacheItem('checklist-profiles', checklistRes?.data ?? []);
+      }
     } catch (err) {
       recordSoftFailure('checklist-profiles', err);
     }
     currentStep++;
 
-    // 9. Cleaning profiles (with stages and connections)
+    // 10. Cleaning profiles (with stages and connections)
     report(steps[currentStep]);
     try {
-      const profilesRes = await apiClient.get<any>(`/api/filter-cleaning-profiles?limit=${ALL_ROWS}&status=ACTIVE`);
+      const profilesRes = await get<any>(`/api/filter-cleaning-profiles?limit=${ALL_ROWS}&status=ACTIVE`);
       const profiles = profilesRes?.data ?? [];
       await cacheItem('cleaning-profiles', profiles);
       // Also cache each profile's full pipeline (stages + connections)
       let perProfileMisses = 0;
       for (const p of profiles) {
         try {
-          const fullProfile = await apiClient.get<any>(`/api/filter-cleaning-profiles/${p.id}`);
+          const fullProfile = await get<any>(`/api/filter-cleaning-profiles/${p.id}`);
           await cacheItem(`cleaning-profile-${p.id}`, fullProfile);
         } catch { perProfileMisses++; }
       }
@@ -369,10 +607,10 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
     // steps that soft-failed and can surface "Synced with warnings".
     if (softFailures.length > 0) {
       report(`Synced with warnings: ${softFailures.length} step(s) failed`, true, undefined, softFailures);
-      return false;
+      return { ok: false, sawServerError };
     }
     report('All data synced', true);
-    return true;
+    return { ok: true, sawServerError };
   } catch (err: any) {
     report(
       `Sync failed: ${err?.message || 'Unknown error'}`,
@@ -380,6 +618,6 @@ export async function syncAllDataForOffline(onProgress?: ProgressCallback): Prom
       err?.message,
       softFailures.length > 0 ? softFailures : undefined,
     );
-    return false;
+    return { ok: false, sawServerError };
   }
 }

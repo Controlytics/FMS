@@ -2,7 +2,8 @@ import { type FastifyInstance } from 'fastify';
 import { prisma } from '../../lib/prisma.js';
 import { verifyAuditChecksum } from '../../lib/hash-chain.js';
 import { auditVisibilityScope } from '../../lib/audit-visibility.js';
-import { auditLog } from '../../lib/audit.js';
+import { auditLog, lockAuditChain } from '../../lib/audit.js';
+import { readWithoutQueryTimeouts } from '../../lib/query-timeouts.js';
 import { auditQuerySchema, REPORT_EXPORT_ACTIONS, hasEffectivePermission } from '@digilog/shared';
 import { getRolePerms } from '../../plugins/rbac.js';
 import { errorResponses } from '../../lib/error-schemas.js';
@@ -62,12 +63,35 @@ import { canSeeQnn } from '../pm-schedules/qnn.js';
 // LIST_TOTAL_CAP (lib/capped-count.ts); `exactTotal=true` (exports) counts exactly.
 const AUDIT_COUNT_TTL_MS = 60_000;
 const auditCountCache = new Map<string, { total: CappedTotal; at: number }>();
+
+/**
+ * The Audit Trail list's ORDER BY: the chosen column, then a TOTAL order
+ * (2026-12-02). Sorting by timestamp / action / userId / userRole alone ties
+ * (rows written in the same millisecond, every row of one action or role), and
+ * Postgres returns tied rows in no fixed order, so LIMIT/OFFSET paging - the page
+ * AND the export, which reads it 200 rows at a time - could repeat a row on two
+ * pages and skip another.
+ *   chain_position - the order the rows were written (BIGSERIAL, indexed): among
+ *     rows of one timestamp the trail reads in the order of its own chain;
+ *   id - the primary key, last: chain_position is not declared UNIQUE and is
+ *     nullable, so it alone cannot promise a total order.
+ * Same direction as the chosen column. EXPLAIN on the default sort (2026-12-02,
+ * worker clone): the timestamp index still drives it, with an Incremental Sort
+ * over the presorted timestamp - no full sort, no plan change.
+ */
+export function auditListOrderBy(field: string, dir: 'asc' | 'desc'): Array<Record<string, 'asc' | 'desc'>> {
+  return [{ [field]: dir }, { chainPosition: dir }, { id: dir }];
+}
 async function cachedAuditCount(where: unknown, exact: boolean, cacheKey: unknown = where): Promise<CappedTotal> {
   const key = `${exact ? 'exact' : 'capped'}:${JSON.stringify(cacheKey)}`;
   const hit = auditCountCache.get(key);
   if (hit && Date.now() - hit.at < AUDIT_COUNT_TTL_MS) return hit.total;
+  // The EXACT count (exports) is a legitimate long statement - 6.3 s for 10 months,
+  // more cold - so it runs with the database time limits lifted (2026-12-02,
+  // lib/query-timeouts.ts). The capped count of the list is NOT lifted: an
+  // unbounded search is exactly what statement_timeout must stop.
   const total = exact
-    ? { total: await prisma.auditTrail.count({ where: where as any }), totalCapped: false }
+    ? { total: await readWithoutQueryTimeouts(prisma.auditTrail.count({ where: where as any })), totalCapped: false }
     : await cappedCount((take) => prisma.auditTrail.count({ where: where as any, take }));
   if (auditCountCache.size >= 200) auditCountCache.clear();
   auditCountCache.set(key, { total, at: Date.now() });
@@ -348,7 +372,7 @@ export default async function auditRoutes(app: FastifyInstance) {
     const [records, counted] = await Promise.all([
       prisma.auditTrail.findMany({
         where: where as any,
-        orderBy: { [orderByField]: orderByDir },
+        orderBy: auditListOrderBy(orderByField, orderByDir),
         skip: (query.page - 1) * effectiveLimit,
         take: effectiveLimit,
       }),
@@ -777,6 +801,11 @@ export default async function auditRoutes(app: FastifyInstance) {
 
     const now = new Date();
     await prisma.$transaction(async (tx) => {
+      // F-24 (2026-12-02): the audit-chain lock FIRST, before any audit_trail row
+      // lock - the order hard delete and edit use (chain lock, then the table).
+      // Locking the row first and waiting for the chain lock in auditLog below let
+      // a redact and a hard delete deadlock.
+      await lockAuditChain(tx);
       // 2026-10-22 (security assessment P1): the record of this redaction is now
       // what a redacted row is VERIFIED against, so it is taken from the row
       // LOCKED inside this transaction - a concurrent redaction or edit cannot
@@ -857,6 +886,8 @@ export default async function auditRoutes(app: FastifyInstance) {
 
     const now = new Date();
     const result = await prisma.$transaction(async (tx) => {
+      // F-24 (2026-12-02): chain lock first - see the single redact above.
+      await lockAuditChain(tx);
       // Lock the requested rows, then decide (P1, 2026-10-22): see the single
       // redact above. The redacted_at filter ensures we never re-redact (which
       // would overwrite the prior redactor's name + reason).

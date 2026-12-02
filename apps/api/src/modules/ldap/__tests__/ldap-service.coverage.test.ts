@@ -93,7 +93,8 @@ describe('authenticateUser', () => {
       groups: entry.memberOf,
     });
     const [svc, user] = ldap.instances;
-    expect(svc.opts).toEqual({ url: BASE.serverUrl, connectTimeout: 2500, tlsOptions: { rejectUnauthorized: true } });
+    // F-18 (2026-12-02): `timeout` bounds every LDAP request — the configured connection timeout.
+    expect(svc.opts).toEqual({ url: BASE.serverUrl, connectTimeout: 2500, timeout: 2500, tlsOptions: { rejectUnauthorized: true } });
     expect(svc.bind).toHaveBeenCalledWith(BASE.bindDN, 'svc-pw');
     const [base, opts] = svc.search.mock.calls[0];
     expect(base).toBe(BASE.searchBase);
@@ -112,7 +113,7 @@ describe('authenticateUser', () => {
     const res = await ldapService.authenticateUser('a', 'pw');
     expect(res!.groups).toEqual(['CN=Ops,DC=x']);
     expect(res!.attributes).toEqual({ fullName: 'A', email: '', department: 'Eng' });
-    expect(ldap.instances[0].opts).toMatchObject({ connectTimeout: 5000, tlsOptions: { rejectUnauthorized: true } });
+    expect(ldap.instances[0].opts).toMatchObject({ connectTimeout: 5000, timeout: 5000, tlsOptions: { rejectUnauthorized: true } });
   });
 
   it('an empty first value of a multi-valued attribute reads as blank', async () => {
@@ -159,6 +160,18 @@ describe('authenticateUser', () => {
     });
     await expect(ldapService.authenticateUser('e', 'pw')).resolves.toBeNull();
   });
+
+  it('an unbind that fails AFTER a good search does not turn the login into null (released in finally, 2026-12-02)', async () => {
+    useConfig();
+    ldap.queue.push(
+      { search: async () => ({ searchEntries: [{ dn: 'cn=f' }] }), unbind: async () => { throw new Error('client is not connected'); } },
+      {},
+    );
+    const res = await ldapService.authenticateUser('f', 'pw');
+    expect(res).toMatchObject({ success: true, userDn: 'cn=f' });
+    expect(ldap.instances[0].unbind).toHaveBeenCalledTimes(1);
+    expect(ldap.instances[1].bind).toHaveBeenCalledWith('cn=f', 'pw');
+  });
 });
 
 describe('testConnection', () => {
@@ -166,7 +179,7 @@ describe('testConnection', () => {
     useConfig({ tlsRejectUnauthorized: false });
     const res = await ldapService.testConnection({ bindPassword: 'typed-pw' });
     expect(res).toEqual({ success: true, message: 'Successfully connected and authenticated to LDAP server' });
-    expect(ldap.instances[0].opts).toEqual({ url: BASE.serverUrl, connectTimeout: 2500, tlsOptions: { rejectUnauthorized: false } });
+    expect(ldap.instances[0].opts).toEqual({ url: BASE.serverUrl, connectTimeout: 2500, timeout: 2500, tlsOptions: { rejectUnauthorized: false } });
     expect(ldap.instances[0].bind).toHaveBeenCalledWith(BASE.bindDN, 'typed-pw');
     expect(ldap.instances[0].unbind).toHaveBeenCalledTimes(1);
   });
@@ -174,7 +187,7 @@ describe('testConnection', () => {
   it('with no body it tests the stored config, defaulting timeout and TLS', async () => {
     useConfig({ connectionTimeout: 0, tlsRejectUnauthorized: undefined as any });
     expect((await ldapService.testConnection()).success).toBe(true);
-    expect(ldap.instances[0].opts).toMatchObject({ connectTimeout: 5000, tlsOptions: { rejectUnauthorized: true } });
+    expect(ldap.instances[0].opts).toMatchObject({ connectTimeout: 5000, timeout: 5000, tlsOptions: { rejectUnauthorized: true } });
     expect(ldap.instances[0].bind).toHaveBeenCalledWith(BASE.bindDN, 'svc-pw');
   });
 

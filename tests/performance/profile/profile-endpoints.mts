@@ -8,7 +8,11 @@
 //     npx tsx ../../tests/performance/profile/profile-endpoints.mts --user perf_user_296 /api/assets/instances ...
 process.env.NODE_ENV = 'development';      // lib/prisma only emits query events outside production
 process.env.SLOW_QUERY_MS = '100000000';   // keep its own slow-query log quiet; we collect events below
-process.env.LOG_DIR ??= new URL('../results/logs/profile', import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1');
+// Outside the OneDrive repo since 2026-12-02 (F-06): OneDrive syncing log lines skews timings.
+// (The old default built the path from URL.pathname, which keeps %20 for the spaces in the repo path.)
+process.env.LOG_DIR ??= process.env.LOCALAPPDATA
+  ? `${process.env.LOCALAPPDATA}\\DigiLog-perf\\logs\\profile`
+  : decodeURIComponent(new URL('../results/logs/profile', import.meta.url).pathname).replace(/^\/([A-Z]:)/, '$1');
 const dbName = new URL(process.env.DATABASE_URL ?? 'x://h/none').pathname.slice(1);
 if (!/_perf\d*$/.test(dbName)) { console.error(`refusing database "${dbName}" - only *_perf`); process.exit(2); }
 

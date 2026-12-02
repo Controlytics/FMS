@@ -10,6 +10,7 @@ import { RequireRole } from '@/components/require-role';
 import { FilterDataManagementPage } from '../filter-data-management';
 import { SUPER_ADMIN, resetEnv, ackMessage } from './config-test-helpers';
 import { renderFdm, baseRoutes, modal, field, setField, typeReason, click, row, waitForCalls, openTab } from './fdm-helpers';
+import type { MockRequest } from '@/test-utils/page-harness';
 
 afterEach(resetEnv);
 
@@ -202,15 +203,15 @@ describe('PM / notification / admin / block-change / audit dialogs — field wir
     const card = (await screen.findByText(/^May/, { selector: 'span.text-lg' })).closest('div.group') as HTMLElement;
     await click(within(card).getByRole('button', { name: /Edit/ }));
     const dlg = modal('Edit PM Entry');
-    setField(dlg, 'Planned Date', '2026-05-12T00:00');
-    setField(dlg, 'Window Start', '2026-05-05T00:00');
+    setField(dlg, 'Planned Date', '2026-05-12');
+    setField(dlg, 'Window Start', '2026-05-05');
     setField(dlg, 'Approval Status', 'REJECTED');
     setField(dlg, 'Approval Remarks', 'clash with shutdown');
     typeReason(dlg, 'Reschedule visit');
     await click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     const [put] = await waitForCalls(api, 'PUT', '/api/super-admin/data/pm-entries/pm1', 1);
     expect(put.json).toEqual({
-      month: 5, plannedDate: '2026-05-12T00:00:00.000Z', windowStart: '2026-05-05T00:00:00.000Z',
+      month: 5, plannedDate: '2026-05-12', windowStart: '2026-05-05',
       approvalStatus: 'REJECTED', approvalRemarks: 'clash with shutdown', _changeReason: 'Reschedule visit',
     });
     await ackMessage('Updated');
@@ -290,12 +291,12 @@ describe('PM / notification / admin / block-change / audit dialogs — field wir
     expect(post.json).toEqual({ status: 'APPROVED', requestType: 'UNLOCK', requesterName: 'Kim', _changeReason: 'Paper request' });
   });
 
-  it('block change edit reason; create status and processed comment; search tolerates missing fields', async () => {
+  it('block change edit reason; create status and processed comment; a server search result renders', async () => {
+    const B1 = { id: 'b1', filterName: 'FLT-9', status: 'PENDING', reason: 'old', createdAt: '2026-07-01T00:00:00.000Z' };
+    const B2 = { id: 'b2', createdAt: '2026-07-02T00:00:00.000Z' };
     const api = renderFdm([
-      { path: '/api/block-change-requests', body: { data: [
-        { id: 'b1', filterName: 'FLT-9', status: 'PENDING', reason: 'old', createdAt: '2026-07-01T00:00:00.000Z' },
-        { id: 'b2', createdAt: '2026-07-02T00:00:00.000Z' },
-      ] } },
+      // The search runs on the server (2026-12-02, F-21): this stands in for its answer.
+      { path: '/api/block-change-requests', body: (req: MockRequest) => ({ data: req.query.get('search') ? [B1] : [B1, B2] }) },
       { path: '/api/hierarchy/filters', body: { data: [] } },
       { method: 'PUT', path: '/api/super-admin/data/block-change-requests/b1', body: {} },
       { method: 'POST', path: '/api/super-admin/data/block-change-requests', body: {} },
@@ -303,9 +304,11 @@ describe('PM / notification / admin / block-change / audit dialogs — field wir
     await openTab('Block Changes');
     await screen.findByRole('heading', { name: 'FLT-9' });
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'pending' } });
+    await waitFor(() => expect(api.calls('GET', '/api/block-change-requests').at(-1)!.query.get('search')).toBe('pending'));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '-' })).toBeNull());
     expect(screen.getByRole('heading', { name: 'FLT-9' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: '-' })).toBeNull();
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: '' } });
+    expect(await screen.findByRole('heading', { name: '-' })).toBeInTheDocument();
 
     await click(within(screen.getByRole('heading', { name: 'FLT-9' }).closest('div.group') as HTMLElement).getByRole('button', { name: 'Edit' }));
     let dlg = modal('Edit Block Change Request');
@@ -327,24 +330,25 @@ describe('PM / notification / admin / block-change / audit dialogs — field wir
   });
 
   it('audit edit: user name, action, target and signature meaning; a row with no action', async () => {
+    const A1 = { id: 'a1', timestamp: '2026-07-01T00:00:00.000Z', action: 'USER_CREATED', userId: 'admin' };
+    const A0 = { id: 'a0', timestamp: '2026-07-02T00:00:00.000Z', userId: 'ghost' };
     const api = renderFdm([
-      { path: '/api/audit', body: { data: [
-        { id: 'a1', timestamp: '2026-07-01T00:00:00.000Z', action: 'USER_CREATED', userId: 'admin' },
-        { id: 'a0', timestamp: '2026-07-02T00:00:00.000Z', userId: 'ghost' },
-      ] } },
+      // The search runs on the server (2026-12-02, F-21): this stands in for its answer.
+      { path: '/api/audit', body: (req: MockRequest) => ({ data: req.query.get('search') === 'ghost' ? [A0] : [A1, A0] }) },
       { method: 'PUT', path: '/api/audit/a1', body: {} },
     ]);
     await openTab('Audit Trail');
     await screen.findByText('USER_CREATED');
-    // Search tolerates a row with no action/target.
+    // A server search answer with a row that has no action/target renders.
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'ghost' } });
-    expect(screen.queryByText('USER_CREATED')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('USER_CREATED')).toBeNull());
     const ghost = screen.getByText('ghost').closest('tr') as HTMLElement;
     expect(within(ghost).getByText('Success')).toBeInTheDocument();
     await click(within(ghost).getByRole('button', { name: 'Edit' }));
     expect(field(modal('Edit audit record'), 'Action').value).toBe('');
     await click(within(modal('Edit audit record')).getByRole('button', { name: 'Cancel' }));
     fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: '' } });
+    await screen.findByText('USER_CREATED');
 
     await click(within(row('USER_CREATED')).getByRole('button', { name: 'Edit' }));
     const dlg = modal('Edit audit record');

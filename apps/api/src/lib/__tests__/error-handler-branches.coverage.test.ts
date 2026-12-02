@@ -39,6 +39,7 @@ function build(opts: { expose?: boolean; bodyLimit?: number } = {}): FastifyInst
   app.get('/nul-byte', throwing(unknownPrisma('Error occurred during query execution: ConnectorError(... PostgresError { code: "22021", message: "invalid byte sequence" })')));
   app.get('/int-overflow', throwing(unknownPrisma('Invalid `prisma.x.create()` invocation: ConversionError(out of range integral type conversion attempted)')));
   app.get('/db-down', throwing(unknownPrisma('Error occurred during query execution: ConnectorError(... PostgresError { code: "57P01", message: "terminating connection" })')));
+  app.get('/db-internal', throwing(unknownPrisma('Error occurred during query execution: ConnectorError(... PostgresError { code: "XX000", message: "internal error" })')));
   app.get('/fst-406', throwing(Object.assign(new Error('the request is not multipart'), { statusCode: 406, code: 'FST_INVALID_MULTIPART_CONTENT_TYPE' })));
   app.get('/fst-no-message', throwing(Object.assign(new Error(''), { statusCode: 400, code: 'FST_SOMETHING' })));
   app.get('/plugin-502', throwing(Object.assign(new Error('upstream exploded'), { statusCode: 502 })));
@@ -142,10 +143,18 @@ describe('client errors never reach onInternalError', () => {
 });
 
 describe('genuine internal errors', () => {
-  it('a non-client Prisma failure (connection lost) is a 500 and pages', async () => {
-    const r = await call(app, '/db-down');
+  it('a non-client Prisma failure (an internal database error) is a 500 and pages', async () => {
+    const r = await call(app, '/db-internal');
     expect(r).toEqual({ status: 500, body: { error: 'INTERNAL_ERROR', message: 'Internal server error' } });
     expect(internal).toHaveBeenCalledTimes(1);
+  });
+
+  // 2026-12-02 (F-16): a terminated connection (57P01, the database shutting down)
+  // is the database's state, not a fault in this request: 503, no page.
+  it('a connection the database terminated is 503 DATABASE_UNAVAILABLE and does not page', async () => {
+    const r = await call(app, '/db-down');
+    expect(r).toEqual({ status: 503, body: { error: 'DATABASE_UNAVAILABLE', message: 'The database cannot be reached at the moment. Please try again shortly.' } });
+    expect(internal).not.toHaveBeenCalled();
   });
 
   it('keeps a plugin-supplied 5xx status and logs who hit it', async () => {

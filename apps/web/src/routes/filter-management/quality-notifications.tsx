@@ -19,6 +19,8 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Pagination } from '@/components/ui/pagination';
 import { usePaginationDefaults } from '@/hooks/use-pagination-config';
 import { downloadName } from '@/lib/download-name';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
+import { readAllForExport, pinOpenEnd } from '@/lib/paged-export';
 import { ALL_ROWS } from '@/lib/page-size';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
 
@@ -64,16 +66,18 @@ export function QualityNotificationsPage() {
 
   const reset = (fn: (v: string) => void) => (v: string) => { fn(v); setPage(1); };
 
-  const buildQs = (limit: number, pg: number) => {
+  const buildQs = (limit: number, pg: number, toValue: string = to) => {
     const qs = new URLSearchParams();
     if (from) qs.set('from', from);
-    if (to) qs.set('to', to); // bare: the API reads it as the whole local day (d195f84)
+    if (toValue) qs.set('to', toValue); // bare: the API reads it as the whole local day (d195f84)
     qs.set('page', String(pg));
     qs.set('limit', String(limit));
     return qs.toString();
   };
 
-  const { data, isLoading, mutate: refetch } = useSWR<Resp>(`/api/pm-schedules/qnn?${buildQs(perPage, page)}`);
+  const { data, error, isLoading, mutate: refetch } = useSWR<Resp>(`/api/pm-schedules/qnn?${buildQs(perPage, page)}`);
+  // A failed read is an error with Retry, never "No Quality Notifications" (2026-12-02, F-07).
+  const failed = loadFailure(error, data);
   const rows = data?.data ?? [];
   const total = data?.total ?? 0;
 
@@ -96,25 +100,36 @@ export function QualityNotificationsPage() {
     return password ? api.putWithReauth<any>(url, body, password) : api.put<any>(url, body);
   };
 
-  const buildExport = async (): Promise<{ body: string[][]; period: string; total: number }> => {
-    const all = await api.get<Resp>(`/api/pm-schedules/qnn?${buildQs(500, 1)}`);
+  /**
+   * Every matching notification, read in full (2026-12-02, F-21, lib/paged-export.ts): the
+   * export read ONE page of 500 and printed the server's full total on it.
+   * Refused on page 1's exact total when over the export limit; null = refused
+   * (the toast is already shown).
+   */
+  const buildExport = async (): Promise<{ body: string[][]; period: string; total: number } | null> => {
+    const pinnedTo = pinOpenEnd(to, from);
+    const read = await readAllForExport<QnnRow>(
+      (pg, size) => api.get<Resp>(`/api/pm-schedules/qnn?${buildQs(size, pg, pinnedTo)}`),
+      exportLimit.maxRecords,
+    );
+    if (read.tooLarge) { toast.error('Export too large', exportLimit.tooLargeMessage(read.total)); return null; }
     // The From/To boxes hold whole DAYS (the query bounds them as local days):
     // shown as days in the configured format (formatInputDate). formatDateTime
     // on a bare day printed "05:30 AM" (UTC midnight) and a 23:59 nobody chose.
     const period = from || to
       ? `${from ? formatInputDate(from) : 'Start'} to ${to ? formatInputDate(to) : 'Now'}`
       : 'All Time';
-    const body = all.data.map((r, i) => [
+    const body = read.rows.map((r, i) => [
       // The same plain-language text the table shows (lib/qnn-message.ts).
       String(i + 1), r.qnn, qnnActionLabel(r.action), r.ahuName ?? '-', readableQnnMessage(r.message, formatDate) || '-',
       r.performedByName ?? '-', formatDateTime(r.createdAt),
     ]);
-    return { body, period, total: all.total };
+    return { body, period, total: body.length };
   };
 
   const buildQnnReport = async () => {
     const r = await buildExport();
-    if (r.body.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(r.body.length)); return null; }
+    if (!r) return null;
     const report = await createReport({ reportKey: 'quality-notifications',
       title: L.title,
       subtitle: L.subtitle || `Period: ${r.period}  |  Total: ${r.total} notification(s)`,
@@ -174,7 +189,7 @@ export function QualityNotificationsPage() {
     setDownloading(true);
     try {
       const r = await buildExport();
-      if (r.body.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(r.body.length)); return; }
+      if (!r) return;
       await requireExportReauth(reauth, { reportType: 'Quality Notifications', format: 'Excel', recordCount: r.body.length, filters: { From: from, To: to } }, toast.warning);
       // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
       exportToExcel({ filename: downloadName('quality-notifications'), sheetName: 'QNN', head: headLabels, rows: r.body });
@@ -230,7 +245,9 @@ export function QualityNotificationsPage() {
         </div>
   
         <div className="flex-1 overflow-auto px-6 py-4">
-          {isLoading ? (
+          {failed ? (
+            <LoadError error={failed} onRetry={() => refetch()} what="the quality notifications" />
+          ) : isLoading ? (
             <div className="text-center text-slate-400 py-12">Loading…</div>
           ) : rows.length === 0 ? (
             <div className="text-center text-slate-400 py-12">No Quality Notifications found for these filters.</div>

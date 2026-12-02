@@ -69,9 +69,9 @@ export type { LoginInput, PasswordChangeInput } from './schemas/auth.js';
 export { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchema, bulkDeleteUsersSchema, departmentSchema, isDepartmentValid, DEPARTMENT_MAX } from './schemas/users.js';
 export type { CreateUserInput, UpdateUserInput, ResetPasswordInput, UserQueryInput, BulkDeleteUsersInput } from './schemas/users.js';
 
-export { brandingConfigSchema, passwordPolicySchema, loginSecuritySchema, sessionConfigSchema, datetimeConfigSchema, userIdConfigSchema, auditTemplatesSchema, paginationConfigSchema, offlineCacheConfigSchema, exportLimitConfigSchema, EXPORT_LIMIT_DEFAULT_MAX, EXPORT_LIMIT_DEFAULT_MESSAGE, backupFormatConfigSchema, BACKUP_FORMATS, BACKUP_FORMAT_DEFAULT } from './schemas/config.js';
+export { brandingConfigSchema, passwordPolicySchema, sessionConfigSchema, datetimeConfigSchema, userIdConfigSchema, auditTemplatesSchema, paginationConfigSchema, offlineCacheConfigSchema, exportLimitConfigSchema, EXPORT_LIMIT_DEFAULT_MAX, EXPORT_LIMIT_DEFAULT_MESSAGE, backupFormatConfigSchema, BACKUP_FORMATS, BACKUP_FORMAT_DEFAULT } from './schemas/config.js';
 export type { BackupFormatValue, BackupFormatConfig } from './schemas/config.js';
-export type { BrandingConfig, PasswordPolicyConfig, LoginSecurityConfig, SessionConfig, DatetimeConfig, UserIdConfig, AuditTemplatesConfig, PaginationConfig, OfflineCacheConfig, ExportLimitConfig } from './schemas/config.js';
+export type { BrandingConfig, PasswordPolicyConfig, SessionConfig, DatetimeConfig, UserIdConfig, AuditTemplatesConfig, PaginationConfig, OfflineCacheConfig, ExportLimitConfig } from './schemas/config.js';
 
 export { generatePassword } from './password/generate-password.js';
 export type { PasswordGeneratorPolicy } from './password/generate-password.js';

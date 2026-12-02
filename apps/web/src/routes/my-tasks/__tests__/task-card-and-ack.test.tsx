@@ -13,7 +13,12 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 const postWithReauth = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/api-client', () => ({ api: { postWithReauth } }));
 vi.mock('@/hooks/use-can', () => ({ useCan: () => () => true }));
-vi.mock('@/hooks/use-datetime-format', () => ({ useDatetimeFormat: () => ({ formatDate: String, formatDateTime: String }) }));
+// Spreads the real module (2026-12-02): lib/date-column, which the card uses for
+// its DATE columns, needs formatDateValue / stripYear and the hook's `config`.
+vi.mock('@/hooks/use-datetime-format', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/use-datetime-format')>()),
+  useDatetimeFormat: () => ({ formatDate: String, formatDateTime: String, config: { dateFormat: 'YYYY-MM-DD', timeFormat: '24-hour', timezone: 'UTC' } }),
+}));
 
 import { TaskCard } from '../index';
 import { OverdueAckDialog } from '../overdue-ack-dialog';

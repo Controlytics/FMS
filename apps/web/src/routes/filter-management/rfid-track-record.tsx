@@ -21,6 +21,9 @@ import { DateRangeFilter } from '@/components/ui/date-range-filter';
 import { PageHeader } from '@/components/ui/page-header';
 import { Input } from '@/components/ui/input';
 import { downloadName } from '@/lib/download-name';
+import { LoadError, loadFailure } from '@/components/ui/load-error';
+import { readAllForExport, pinOpenEnd } from '@/lib/paged-export';
+import { useHierarchy } from '@/hooks/use-hierarchy';
 
 const RFID_COLS = ['sNo', 'dateTime', 'event', 'rfid', 'filter', 'ahu', 'user', 'reason'];
 
@@ -68,10 +71,10 @@ export function RfidTrackRecordPage() {
   // REPORT_GENERATED row must say WHICH records were exported (2026-10-22).
   const exportFilters = { From: from, To: to, RFID: rfid, Filter: filterName, AHU: ahu, User: userQ };
 
-  const buildQs = (limit: number, pg: number) => {
+  const buildQs = (limit: number, pg: number, toValue: string = to) => {
     const qs = new URLSearchParams();
     if (from) qs.set('from', from);
-    if (to) qs.set('to', to); // bare: the API reads it as the whole local day (d195f84)
+    if (toValue) qs.set('to', toValue); // bare: the API reads it as the whole local day (d195f84)
     if (rfid) qs.set('rfid', rfid);
     if (filterName) qs.set('filterName', filterName);
     if (ahu) qs.set('ahu', ahu);
@@ -81,7 +84,9 @@ export function RfidTrackRecordPage() {
     return qs.toString();
   };
 
-  const { data, isLoading } = useSWR<Resp>(`/api/assets/identifiers/track-record?${buildQs(perPage, page)}`);
+  const { data, error, isLoading, mutate: reload } = useSWR<Resp>(`/api/assets/identifiers/track-record?${buildQs(perPage, page)}`);
+  // A failed read is an error with Retry, never "No RFID activity" (2026-12-02, F-07).
+  const failed = loadFailure(error, data);
   const rows = data?.data ?? [];
   const total = data?.total ?? 0;
   const totalPages = data?.totalPages ?? 1;
@@ -94,7 +99,9 @@ export function RfidTrackRecordPage() {
   // lists load only for a SUPER_ADMIN, and only once the page is open.
   const isSuperAdmin = useIsSuperAdmin();
   const [editRow, setEditRow] = useState<TrackRow | null>(null);
-  const { data: treeData } = useSWR<any[]>(isSuperAdmin ? '/api/hierarchy/tree' : null);
+  // The tree through its one reader (2026-12-02, F-08): a raw useSWR here cached
+  // the bare array under the key useHierarchy caches, a crash on the next page.
+  const { data: tree } = useHierarchy({ enabled: isSuperAdmin });
   const { data: usersData } = useSWR<any>(isSuperAdmin ? `/api/users?page=1&limit=${ALL_ROWS}` : null);
   const { data: identifiersData } = useSWR<any>(isSuperAdmin ? '/api/assets/identifiers' : null);
   const { ahuOpts, filterRows } = (() => {
@@ -104,7 +111,7 @@ export function RfidTrackRecordPage() {
       ahus.push({ value: ahu.id, label: `${prefix}${ahu.name}` });
       for (const f of ahu.filters ?? []) filters.push({ id: f.id, name: f.name, ahuId: ahu.id });
     };
-    for (const b of (Array.isArray(treeData) ? treeData : [])) {
+    for (const b of tree?.blocks ?? []) {
       for (const a of b.areas ?? []) for (const ahu of a.ahus ?? []) takeAhu(ahu, `${b.name} / ${a.name} / `);
       for (const ahu of b.ahus ?? []) takeAhu(ahu, `${b.name} / `);
     }
@@ -131,24 +138,35 @@ export function RfidTrackRecordPage() {
     return password ? api.putWithReauth<any>(url, body, password) : api.put<any>(url, body);
   };
 
-  const buildRfidExport = async (): Promise<{ body: string[][]; period: string; total: number }> => {
-    const all = await api.get<Resp>(`/api/assets/identifiers/track-record?${buildQs(500, 1)}`);
+  /**
+   * Every matching event, read in full (2026-12-02, F-21, lib/paged-export.ts): the export read
+   * ONE page of 500 and printed the server's full total on it, so a larger
+   * selection was cut short with no word. Refused on page 1's exact total when
+   * it is over the export limit; null = refused (the toast is already shown).
+   */
+  const buildRfidExport = async (): Promise<{ body: string[][]; period: string; total: number } | null> => {
+    const pinnedTo = pinOpenEnd(to, from);
+    const read = await readAllForExport<TrackRow>(
+      (pg, size) => api.get<Resp>(`/api/assets/identifiers/track-record?${buildQs(size, pg, pinnedTo)}`),
+      exportLimit.maxRecords,
+    );
+    if (read.tooLarge) { toast.error('Export too large', exportLimit.tooLargeMessage(read.total)); return null; }
     // The From/To boxes hold whole DAYS (the query bounds them as local days):
     // shown as days in the configured format (formatInputDate). formatDateTime
     // on a bare day printed "05:30 AM" (UTC midnight) and a 23:59 nobody chose.
     const period = from || to
       ? `${from ? formatInputDate(from) : 'Start'} to ${to ? formatInputDate(to) : 'Now'}`
       : 'All Time';
-    const body = all.data.map((r, i) => [
+    const body = read.rows.map((r, i) => [
       String(i + 1), formatDateTime(r.timestamp), r.event === 'ASSIGN' ? 'Assigned' : 'Removed',
       r.rfidNumber, r.filterName ?? '-', r.ahuName ?? '-', r.user ?? '-', r.reason ?? '-',
     ]);
-    return { body, period, total: all.total };
+    return { body, period, total: body.length };
   };
 
   const buildRfidReport = async () => {
     const r = await buildRfidExport();
-    if (r.body.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(r.body.length)); return null; }
+    if (!r) return null;
     const report = await createReport({ reportKey: 'rfid-track-record',
       title: L.title,
       subtitle: L.subtitle || `Period: ${r.period}  |  Total: ${r.total} event(s)`,
@@ -228,7 +246,7 @@ export function RfidTrackRecordPage() {
     setDownloading(true);
     try {
       const r = await buildRfidExport();
-      if (r.body.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(r.body.length)); return; }
+      if (!r) return;
       await requireExportReauth(reauth, { reportType: 'RFID Track Record', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
       // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
       exportToExcel({ filename: downloadName('rfid-track-record'), sheetName: 'RFID Track Record', head: headLabels, rows: r.body });
@@ -287,7 +305,9 @@ export function RfidTrackRecordPage() {
         </div>
 
         <div className="flex-1 overflow-auto px-6 py-4">
-          {isLoading ? (
+          {failed ? (
+            <LoadError error={failed} onRetry={() => reload()} what="the RFID track record" />
+          ) : isLoading ? (
             <div className="text-center text-slate-400 py-12">Loading…</div>
           ) : rows.length === 0 ? (
             <div className="text-center text-slate-400 py-12">No RFID activity found for these filters.</div>

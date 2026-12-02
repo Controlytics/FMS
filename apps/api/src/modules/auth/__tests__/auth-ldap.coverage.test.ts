@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const { mockRepo, mockLdap, mockVerify, mockSign, mockAudit } = vi.hoisted(() => ({
   mockRepo: {
     findUserByUsername: vi.fn(), updateUser: vi.fn(), findActiveSessions: vi.fn(), createSession: vi.fn(),
-    getSessionConfig: vi.fn(), getPasswordPolicyRow: vi.fn(), getLoginSecurityConfig: vi.fn(), getPasswordPolicyConfig: vi.fn(),
+    getSessionConfig: vi.fn(), getPasswordPolicyRow: vi.fn(), getPasswordPolicyConfig: vi.fn(),
     terminateActiveSessions: vi.fn(),
   },
   mockLdap: { getConfig: vi.fn(), authenticateUser: vi.fn(), provisionUser: vi.fn(), syncUserAttributes: vi.fn() },
@@ -49,7 +49,6 @@ describe('authService.login — LDAP', () => {
     mockRepo.createSession.mockResolvedValue({ id: 'sess-1' });
     mockRepo.getSessionConfig.mockResolvedValue({ sessionDurationHours: 4 });
     mockRepo.getPasswordPolicyRow.mockResolvedValue({ configValue: { passwordExpiryDays: 90 }, updatedAt: new Date(0) });
-    mockRepo.getLoginSecurityConfig.mockResolvedValue({});
     mockRepo.getPasswordPolicyConfig.mockResolvedValue({ maxFailedAttempts: 5 });
     mockSign.mockResolvedValue('jwt-token');
     mockVerify.mockResolvedValue(false);
@@ -125,5 +124,45 @@ describe('authService.login — LDAP', () => {
     // The SA path skips the directory entirely.
     expect(mockLdap.authenticateUser).not.toHaveBeenCalled();
     expect(mockRepo.createSession).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-02 (operator decision B): a directory sign-in is exempt from the app's
+  // password expiry — the password is the directory's. Without the exemption every
+  // LDAP sign-in after 90 days wrote forcePasswordChange and a "System detected
+  // expired password at login" §11 row, and sent the user to a change-password
+  // page that refuses them. The beforeEach policy row is 90 days, saved long ago.
+  it('a directory sign-in with a 90+-day-old password: no expiry flag, no PASSWORD_EXPIRED row, flags reported false', async () => {
+    mockRepo.findUserByUsername.mockResolvedValue(ldapUser({ passwordChangedAt: new Date(0), createdAt: new Date(0), forcePasswordChange: false }));
+    mockLdap.getConfig.mockResolvedValue(ON);
+    mockLdap.authenticateUser.mockResolvedValue({ dn: 'cn=jdoe' });
+    const r = await authService.login('jdoe', 'pw', 'ip', 'ua');
+    expect(r.user).toMatchObject({ forcePasswordChange: false, isTemporaryPassword: false, directoryManaged: true });
+    expect(mockRepo.updateUser).not.toHaveBeenCalledWith('u-ldap', { forcePasswordChange: true });
+    expect(mockAudit).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED' }));
+    expect(mockRepo.getPasswordPolicyRow).not.toHaveBeenCalled();
+
+    // Stale local flags (an earlier admin reset) are reported false, not written.
+    vi.clearAllMocks();
+    mockRepo.findActiveSessions.mockResolvedValue([]);
+    mockRepo.createSession.mockResolvedValue({ id: 'sess-2' });
+    mockRepo.getSessionConfig.mockResolvedValue({ sessionDurationHours: 4 });
+    mockSign.mockResolvedValue('jwt-token');
+    mockRepo.findUserByUsername.mockResolvedValue(ldapUser({ forcePasswordChange: true, isTemporaryPassword: true }));
+    mockLdap.getConfig.mockResolvedValue(ON);
+    mockLdap.authenticateUser.mockResolvedValue({ dn: 'cn=jdoe' });
+    const r2 = await authService.login('jdoe', 'pw', 'ip', 'ua');
+    expect(r2.user).toMatchObject({ forcePasswordChange: false, isTemporaryPassword: false, directoryManaged: true });
+    expect(mockRepo.updateUser).not.toHaveBeenCalledWith('u-ldap', expect.objectContaining({ forcePasswordChange: expect.anything() }));
+  });
+
+  it('control: the same old password on a LOCAL account is expired at login (flag + PASSWORD_EXPIRED row)', async () => {
+    mockRepo.findUserByUsername.mockResolvedValue(ldapUser({
+      authSource: 'local', passwordHash: '$2b$12$real', passwordChangedAt: new Date(0), createdAt: new Date(0), forcePasswordChange: false,
+    }));
+    mockVerify.mockResolvedValue(true);
+    const r = await authService.login('jdoe', 'pw', 'ip', 'ua');
+    expect(r.user).toMatchObject({ forcePasswordChange: true, directoryManaged: false });
+    expect(mockRepo.updateUser).toHaveBeenCalledWith('u-ldap', { forcePasswordChange: true });
+    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED' }));
   });
 });

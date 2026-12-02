@@ -12,7 +12,7 @@
  *    and is refused over the configured export limit;
  *  - Super Admin edits go through the audited console endpoint with a reason.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import { mockApi, renderPage, type MockRoute, type MockRequest } from '@/test-utils/page-harness';
 import { baseRoutes, usePageTestLifecycle, SA, role, passReauth, expectSigned, allowConsoleError } from '../../filter-management/__tests__/fm-test-kit';
@@ -24,6 +24,7 @@ vi.mock('@/lib/excel-export', () => ({ exportToExcel: vi.fn() }));
 import { createReport } from '@/lib/pdf-report';
 import { exportToExcel } from '@/lib/excel-export';
 import { DeviationsPage } from '../index';
+import { pinTimeZone } from '@/test-utils/pin-time-zone';
 
 usePageTestLifecycle();
 configure({ asyncUtilTimeout: 4000 });
@@ -388,3 +389,81 @@ describe('Deviations — Super Admin edit', () => {
     expect(within(dlg).getByLabelText(/Closure kind/)).toHaveDisplayValue('-- none --');
   });
 });
+
+// 2026-12-02 (A14): scheduledDate / windowStart / windowEnd are DATE columns,
+// stored at UTC midnight. Read as instants in New York they showed the day before.
+describe('Deviations — DATE columns west of UTC', () => {
+  let restore: () => void = () => {};
+  beforeEach(() => { restore = pinTimeZone('America/New_York'); });
+  afterEach(() => restore());
+
+  it('the Scheduled column and its window show their own calendar day in New York', async () => {
+    const midnight = (d: string) => `${d}T00:00:00.000Z`;
+    const row = dev('0101', { scheduledDate: midnight('2026-06-20'), windowStart: midnight('2026-06-17'), windowEnd: midnight('2026-06-23') });
+    open(undefined, [{ path: '/api/config/datetime/current', body: { dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'America/New_York' } }],
+      {}, deviationsRoute([row]));
+    const cell = (await screen.findByText('06/20/2026')).closest('td') as HTMLElement;
+    expect(cell).toHaveTextContent('06/17');
+    expect(cell).toHaveTextContent('06/23');
+    expect(cell).not.toHaveTextContent('06/19');
+    expect(screen.queryByText('06/19/2026')).toBeNull();
+  });
+});
+
+// 2026-12-02: the Super Admin editor's Scheduled date / Window start / Window end
+// are DAY boxes. As datetime boxes, a day picked in India was PUT as 18:30Z of the
+// day before (the DATE column saved the previous day) and in New York the box
+// opened on the day before. Process zone and configured zone pinned together.
+for (const z of [
+  { tz: 'Asia/Kolkata', dateFormat: 'DD/MM/YYYY', typed: '21/06/2026' },
+  { tz: 'America/New_York', dateFormat: 'MM/DD/YYYY', typed: '06/21/2026' },
+]) {
+  describe(`Deviations — Super Admin edit of the DATE columns (${z.tz})`, () => {
+    let restore: () => void = () => {};
+    beforeEach(() => { restore = pinTimeZone(z.tz); });
+    afterEach(() => restore());
+
+    const midnight = (d: string) => `${d}T00:00:00.000Z`;
+    const row = dev('0201', { scheduledDate: midnight('2026-06-20'), windowStart: null, windowEnd: midnight('2026-06-23') });
+    const editor = async () => {
+      const api = open(SA, [
+        { method: 'PUT', path: '/api/super-admin/data/deviations/0201', body: (req: MockRequest) => ({ id: '0201', ...req.json }) },
+        { path: '/api/config/datetime/current', body: { dateFormat: z.dateFormat, timeFormat: '24-hour', timezone: z.tz } },
+      ], {}, deviationsRoute([row]));
+      await waitFor(() => expect(api.calls('GET', '/api/config/datetime/current').length).toBeGreaterThan(0));
+      await screen.findByText('DEV-0201');
+      fireEvent.click(within(rowOf('DEV-0201')).getByRole('button', { name: 'Edit record (Super Admin)' }));
+      return { api, dlg: screen.getByRole('dialog', { name: 'Edit deviation - DEV-0201' }) };
+    };
+    const saved = async (api: ReturnType<typeof mockApi>) => {
+      await screen.findByRole('heading', { name: 'Deviation updated' });
+      return api.calls('PUT', '/api/super-admin/data/deviations/0201')[0].json;
+    };
+
+    it('the boxes open on the stored days; a picked day is PUT as exactly that bare yyyy-mm-dd', async () => {
+      const { api, dlg } = await editor();
+      expect(within(dlg).getByLabelText(/^Scheduled date/)).toHaveAttribute('data-value', '2026-06-20');
+      expect(within(dlg).getByLabelText(/^Window start/)).toHaveAttribute('data-value', '');
+      expect(within(dlg).getByLabelText(/^Window end/)).toHaveAttribute('data-value', '2026-06-23');
+      fireEvent.change(within(dlg).getByLabelText(/^Scheduled date/), { target: { value: z.typed } });
+      fireEvent.change(within(dlg).getByLabelText(/Reason for this change/), { target: { value: 'Visit moved' } });
+      fireEvent.click(within(dlg).getByRole('button', { name: 'Save changes' }));
+      expect(await saved(api)).toEqual({ scheduledDate: '2026-06-21', _changeReason: 'Visit moved' });
+    });
+
+    it('unchanged round trip: editing the closure reason sends none of the three days', async () => {
+      const { api, dlg } = await editor();
+      fireEvent.change(within(dlg).getByLabelText(/Closure reason/), { target: { value: 'Noted' } });
+      fireEvent.change(within(dlg).getByLabelText(/Reason for this change/), { target: { value: 'Add a note' } });
+      fireEvent.click(within(dlg).getByRole('button', { name: 'Save changes' }));
+      expect(await saved(api)).toEqual({ closureReason: 'Noted', _changeReason: 'Add a note' });
+    });
+
+    it('a cleared Window end (required) cannot be saved', async () => {
+      const { dlg } = await editor();
+      fireEvent.change(within(dlg).getByLabelText(/^Window end/), { target: { value: '' } });
+      fireEvent.change(within(dlg).getByLabelText(/Reason for this change/), { target: { value: 'Clear the end' } });
+      expect(within(dlg).getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    });
+  });
+}

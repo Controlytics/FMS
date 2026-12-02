@@ -17,6 +17,8 @@ interface User {
   status: string;
   forcePasswordChange: boolean;
   isTemporaryPassword: boolean;
+  /** The password belongs to the company directory (LDAP): no Change password here (2026-12-02). */
+  directoryManaged?: boolean;
   lastLogin: string | null;
   createdAt?: string;
   permissions?: string[];

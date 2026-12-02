@@ -11,6 +11,7 @@ import { sanitizeAuditValue } from '../../../lib/audit-diff.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../../lib/errors.js';
 import { validateAndBuildFilterAttributes, FILTER_ATTRIBUTE_FIELDS, type FilterFieldInput } from './filter-fields.service.js';
 import { identifierService } from './identifier.service.js';
+import { assertAhuIdsNotRunningTx, lockFilterAndAssertAhuOffTx, onlyAhuIds } from '../ahu-gate-targets.js';
 import { getFilterWorkflowConfig, initialApprovalStatus, assertPmRole, filterReviewSkippedBySuperAdmin } from '../filter-workflow.js';
 import { superAdminExemptionFields } from '../../../lib/super-admin-own-work.js';
 import { mintFilterQnns, filterSubmissionNote } from '../filter-qnn.js';
@@ -76,6 +77,10 @@ export const filterService = {
     const approvalStatus = initialApprovalStatus(wf, ctx);
 
     const filter = await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): no filter is created
+      // under an AHU that went ON after the route's check (the bulk upload's own
+      // pre-check skips running AHUs; a row whose AHU goes ON mid-upload fails here).
+      await assertAhuIdsNotRunningTx(tx, await onlyAhuIds([input.ahuId], tx));
       const f = await tx.filter.create({
         data: {
           // The typed `filters.id` column has no DB default (it was built for
@@ -118,23 +123,32 @@ export const filterService = {
           },
         });
       }
+      // 2026-12-02: the ASSET_CREATED row joins the creating transaction (last,
+      // so the audit-chain lock is the last lock taken). It was written after
+      // the commit — AND after the RFID tag's own transaction below — so a failed
+      // audit, or a refused tag, left a created filter with no record of its
+      // creation (§11.10(e)).
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_CREATED', targetType: 'asset_instance', targetId: f.id,
+        afterValue: {
+          name, ahuId: input.ahuId, filterSet: filterSetEnum, kind: 'FILTER',
+          // A Super Admin's own filter skipped the review step (2026-10-24) — say so.
+          ...superAdminExemptionFields(filterReviewSkippedBySuperAdmin(wf, ctx) ? ['FILTER_REVIEW'] : []),
+        },
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
       return f;
     });
 
+    // The tag is its own write with its own audit row (identifierService.create:
+    // advisory locks, AHU check, ASSET_IDENTIFIER_CREATED, one transaction). It
+    // reads the filter through the shared client, so it cannot run inside the
+    // uncommitted transaction above; a refused tag leaves the filter created and
+    // recorded, and the refusal is answered.
     if (input.rfidTag) {
       await identifierService.create({ assetId: filter.id, identifierType: 'RFID', identifierValue: input.rfidTag, isPrimary: true }, ctx);
     }
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_CREATED', targetType: 'asset_instance', targetId: filter.id,
-      afterValue: {
-        name, ahuId: input.ahuId, filterSet: filterSetEnum, kind: 'FILTER',
-        // A Super Admin's own filter skipped the review step (2026-10-24) — say so.
-        ...superAdminExemptionFields(filterReviewSkippedBySuperAdmin(wf, ctx) ? ['FILTER_REVIEW'] : []),
-      },
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
 
     // A QNN while the filter workflow is on (2026-10-24, filter-qnn.ts).
     if (wf.workflowEnabled && opts.mintQnn !== false) {
@@ -250,6 +264,10 @@ export const filterService = {
     ctx: RequestContext,
     opts: { reason?: string } = {},
   ) {
+    // AHU ON/OFF, repeated in the transaction (2026-12-02) — for the edit and for
+    // the edit carried by a rejected filter's resubmit, which both run here. The
+    // filter_details row is locked first (it may be written below).
+    await lockFilterAndAssertAhuOffTx(tx, id);
     const data: Record<string, unknown> = { updatedBy: ctx.userId, attributes: p.merged };
     if (p.name !== undefined) data.name = p.name;
     const f = await tx.filter.update({ where: { id }, data: data as any });
@@ -322,6 +340,8 @@ export const filterService = {
     const cascadeReason = `Cascade: Filter "${existing.name}" deleted`;
 
     const updated = await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02).
+      await lockFilterAndAssertAhuOffTx(tx, id);
       const f = await tx.filter.update({ where: { id }, data: { isActive: false, updatedBy: ctx.userId } as any });
 
       // The identifier cascade is a physical delete, and the RFID Track Record

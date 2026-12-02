@@ -26,6 +26,8 @@ import { validateAndBuildFilterAttributes, FILTER_ATTRIBUTE_FIELDS, type FilterF
 import { requireRemark } from '../../../lib/remarks.js';
 import { requireMasterDataReason, withSystemSentence } from '../master-data-reason.js';
 import { assertAhuNotRunningTx } from '../../ahu-state/ahu-running-gate.js';
+import { assertAhuIdsNotRunningTx, ahuIdsForInstanceWrite, onlyAhuIds } from '../ahu-gate-targets.js';
+import { supersedeOrphanedApprovalsTx } from '../../stage-approvals/supersede.js';
 import { recordFcrCycleCompleted } from '../../fcr/fcr-cycle.js';
 // uns / device-credential / connectivity provisioning removed with data-ingestion removal.
 
@@ -193,7 +195,20 @@ export const instanceService = {
     const approvalStatus = wf ? initialApprovalStatus(wf, ctx) : 'APPROVED';
     const inWorkflow = approvalStatus !== 'APPROVED';
 
+    // Creating a child under a parent is ONE action → ONE audit record. We fold
+    // the parent into the single ASSET_CREATED row ("created under <parentKind>
+    // <parentName>") instead of emitting a separate ASSET_RELATIONSHIP_CREATED.
+    // The CONTAINS/CONTAINED_IN rows are still written in the transaction below;
+    // only the redundant second audit row is removed. (A later parent *change*
+    // via update() still audits the move as its own relationship event.)
+    // Read BEFORE the transaction (2026-12-02): see update().
+    const parentEntity = data.parentId ? await instanceRepository.findByIdWithName(data.parentId) : null;
+
     const { instance } = await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): the route refused a
+      // create under a running AHU before the signature; an ON approval landing
+      // since is caught here, under a share lock on the AHU row.
+      await assertAhuIdsNotRunningTx(tx, await onlyAhuIds([data.parentId], tx));
       const inst = await tx.assetInstance.create({
         data: {
           name: data.name,
@@ -258,36 +273,32 @@ export const instanceService = {
         ]);
       }
 
+      // 2026-12-02: the ASSET_CREATED row joins the creating transaction (it was
+      // written after the commit, so a failed audit left a created record with no
+      // record of its creation — §11.10(e)). Last, so the audit-chain lock is the
+      // last lock this transaction takes.
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_CREATED',
+        targetType: 'asset_instance',
+        targetId: inst.id,
+        afterValue: {
+          ...inst,
+          templateKind: template.templateKind,
+          ...(parentEntity ? { parentName: parentEntity.name, parentKind: parentEntity.template?.templateKind } : {}),
+          // A Super Admin's own filter skipped the review step (2026-10-24) — say so.
+          ...superAdminExemptionFields(wf && filterReviewSkippedBySuperAdmin(wf, ctx) ? ['FILTER_REVIEW'] : []),
+        },
+        reason: parentEntity
+          ? `${template.templateKind} created under "${parentEntity.name}"`
+          : `${template.templateKind} created`,
+        signatureMeaning: parentEntity
+          ? `${template.templateKind} "${inst.name}" created under "${parentEntity.name}"`
+          : `${template.templateKind} "${inst.name}" created`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+
       return { instance: inst, containsRel: cRel, containedInRel: ciRel };
-    });
-
-    // Creating a child under a parent is ONE action → ONE audit record. We fold
-    // the parent into the single ASSET_CREATED row ("created under <parentKind>
-    // <parentName>") instead of emitting a separate ASSET_RELATIONSHIP_CREATED.
-    // The CONTAINS/CONTAINED_IN rows are still written in the transaction above;
-    // only the redundant second audit row is removed. (A later parent *change*
-    // via update() still audits the move as its own relationship event.)
-    const parentEntity = data.parentId ? await instanceRepository.findByIdWithName(data.parentId) : null;
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_CREATED',
-      targetType: 'asset_instance',
-      targetId: instance.id,
-      afterValue: {
-        ...instance,
-        templateKind: template.templateKind,
-        ...(parentEntity ? { parentName: parentEntity.name, parentKind: parentEntity.template?.templateKind } : {}),
-        // A Super Admin's own filter skipped the review step (2026-10-24) — say so.
-        ...superAdminExemptionFields(wf && filterReviewSkippedBySuperAdmin(wf, ctx) ? ['FILTER_REVIEW'] : []),
-      },
-      reason: parentEntity
-        ? `${template.templateKind} created under "${parentEntity.name}"`
-        : `${template.templateKind} created`,
-      signatureMeaning: parentEntity
-        ? `${template.templateKind} "${instance.name}" created under "${parentEntity.name}"`
-        : `${template.templateKind} "${instance.name}" created`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     });
 
     // (Auto-provision connectivity block removed with data-ingestion removal.)
@@ -412,11 +423,46 @@ export const instanceService = {
       if (data[key] !== undefined) updateData[key] = data[key] as any;
     }
 
-    // Atomic: update instance + parent relationship changes in one transaction
-    const { instance, newContains, newContainedIn } = await prisma.$transaction(async (tx) => {
+    // FilterDetails write-through for the edit path. Mirrors the create
+    // path's A→SET_A / B→SET_B translation. Without this the EditFilterDialog
+    // (filter-list.tsx EditFilterDialog) would silently drop filterSet on
+    // save — operator picks Set B, hits Save, success toast, reopens dialog
+    // and sees the old value. updateAssetInstanceSchema accepts both fields;
+    // they're applied here for FILTER-kind templates only.
+    const detailsPatch: Record<string, unknown> = {};
+    if (isFilterKind) {
+      if (data.filterSet !== undefined) {
+        detailsPatch.filterSet = data.filterSet === 'A' ? 'SET_A' : data.filterSet === 'B' ? 'SET_B' : null;
+      }
+      if (data.filterProfileId !== undefined) {
+        detailsPatch.filterProfileId = data.filterProfileId ?? null;
+      }
+    }
+
+    // This record's kind (Block / Area / AHU / Filter), for audit readability,
+    // and the parents' names — read BEFORE the transaction (2026-12-02), so the
+    // transaction never waits on a second pool connection while it holds the
+    // audit-chain lock (C §8.2).
+    const selfKind = existing.templateId ? (template as any)?.templateKind : undefined;
+    const oldParent = parentIdChanging && existing.parentId ? await instanceRepository.findByIdWithName(existing.parentId) : null;
+    const newParent = parentIdChanging && data.parentId ? await instanceRepository.findByIdWithName(data.parentId) : null;
+    const instanceChanges = buildInstanceChangeSummary(existing, data, parentIdChanging);
+
+    // 2026-12-02: ONE transaction for the change AND its audit rows. The
+    // FilterDetails write and all three audit rows (relationship removed /
+    // created, ASSET_UPDATED) used to run after the commit, each on its own — a
+    // failure there left a committed edit or move with no record (§11.10(e)).
+    // Lock order: the filter's filter_details row, then the AHU rows, then the
+    // writes; the audit-chain lock is taken last, by the first auditLog.
+    const instance = await prisma.$transaction(async (tx) => {
+      if (isFilterKind) await tx.$queryRaw`SELECT 1 FROM filter_details WHERE asset_instance_id = ${id}::uuid FOR UPDATE`;
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): the filter's AHU and
+      // the AHU it is moved into — the same set the route checked before the
+      // signature — under share locks, before anything is written.
+      await assertAhuIdsNotRunningTx(tx, await ahuIdsForInstanceWrite(id, { moveToAhuId: data.parentId }, tx));
       const inst = await tx.assetInstance.update({ where: { id }, data: updateData as any });
 
-      let cRel, ciRel;
+      let newContains, newContainedIn;
       if (parentIdChanging) {
         if (existing.parentId) {
           await tx.assetRelationship.deleteMany({
@@ -429,83 +475,53 @@ export const instanceService = {
           });
         }
         if (data.parentId) {
-          [cRel, ciRel] = await Promise.all([
-            tx.assetRelationship.create({ data: { sourceAssetId: data.parentId, targetAssetId: id, relationshipType: 'CONTAINS', createdBy: ctx.userId } }),
-            tx.assetRelationship.create({ data: { sourceAssetId: id, targetAssetId: data.parentId, relationshipType: 'CONTAINED_IN', createdBy: ctx.userId } }),
-          ]);
+          newContains = await tx.assetRelationship.create({ data: { sourceAssetId: data.parentId, targetAssetId: id, relationshipType: 'CONTAINS', createdBy: ctx.userId } });
+          newContainedIn = await tx.assetRelationship.create({ data: { sourceAssetId: id, targetAssetId: data.parentId, relationshipType: 'CONTAINED_IN', createdBy: ctx.userId } });
         }
       }
 
-      return { instance: inst, newContains: cRel, newContainedIn: ciRel };
-    });
-
-    // FilterDetails write-through for the edit path. Mirrors the create
-    // path's A→SET_A / B→SET_B translation. Without this the EditFilterDialog
-    // (filter-list.tsx EditFilterDialog) would silently drop filterSet on
-    // save — operator picks Set B, hits Save, success toast, reopens dialog
-    // and sees the old value. updateAssetInstanceSchema accepts both fields;
-    // they're applied here for FILTER-kind templates only.
-    if (data.filterSet !== undefined || data.filterProfileId !== undefined) {
-      const template = await templateRepository.findById(existing.templateId);
-      const isFilterKind = (template as any)?.templateKind === 'FILTER';
-      if (isFilterKind) {
-        const patch: Record<string, unknown> = {};
-        if (data.filterSet !== undefined) {
-          patch.filterSet = data.filterSet === 'A' ? 'SET_A' : data.filterSet === 'B' ? 'SET_B' : null;
-        }
-        if (data.filterProfileId !== undefined) {
-          patch.filterProfileId = data.filterProfileId ?? null;
-        }
-        if (Object.keys(patch).length > 0) {
-          await upsertFilterDetails(id, patch as any);
-        }
-      }
-    }
-
-    // This record's kind (Block / Area / AHU / Filter), for audit readability.
-    const selfKind = existing.templateId
-      ? ((await templateRepository.findById(existing.templateId)) as any)?.templateKind
-      : undefined;
-
-    if (parentIdChanging) {
-      if (existing.parentId) {
-        const oldParent = await instanceRepository.findByIdWithName(existing.parentId);
-        await auditLog({
-          userId: ctx.userId, userRole: ctx.userRole,
-          action: 'ASSET_RELATIONSHIP_DELETED',
-          targetType: 'asset_relationship', targetId: id,
-          beforeValue: { sourceAssetId: existing.parentId, targetAssetId: id, relationshipType: 'CONTAINS', sourceName: oldParent?.name || existing.parentId, sourceKind: oldParent?.template?.templateKind, name: existing.name, targetKind: selfKind },
-          afterValue: { deleted: true },
-          reason: withSystemSentence(why, `Parent changed: "${existing.name}" removed from under "${oldParent?.name || existing.parentId}"`),
-          signatureMeaning: `"${existing.name}" removed from under parent "${oldParent?.name || existing.parentId}"`,
-          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-        });
+      if (Object.keys(detailsPatch).length > 0) {
+        await upsertFilterDetails(id, detailsPatch as any, tx);
       }
 
-      if (data.parentId && newContains) {
-        const newParent = await instanceRepository.findByIdWithName(data.parentId);
-        await auditLog({
-          userId: ctx.userId, userRole: ctx.userRole,
-          action: 'ASSET_RELATIONSHIP_CREATED',
-          targetType: 'asset_relationship', targetId: newContains.id,
-          afterValue: { sourceName: newParent?.name || data.parentId, sourceKind: newParent?.template?.templateKind, name: instance.name, targetKind: selfKind, relationshipType: 'CONTAINS', relationship: newContains, inverse: newContainedIn },
-          reason: withSystemSentence(why, `Parent changed: "${instance.name}" now placed under "${newParent?.name || data.parentId}"`),
-          signatureMeaning: `"${instance.name}" now placed under parent "${newParent?.name || data.parentId}"`,
-          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-        });
+      if (parentIdChanging) {
+        if (existing.parentId) {
+          await auditLog({
+            userId: ctx.userId, userRole: ctx.userRole,
+            action: 'ASSET_RELATIONSHIP_DELETED',
+            targetType: 'asset_relationship', targetId: id,
+            beforeValue: { sourceAssetId: existing.parentId, targetAssetId: id, relationshipType: 'CONTAINS', sourceName: oldParent?.name || existing.parentId, sourceKind: oldParent?.template?.templateKind, name: existing.name, targetKind: selfKind },
+            afterValue: { deleted: true },
+            reason: withSystemSentence(why, `Parent changed: "${existing.name}" removed from under "${oldParent?.name || existing.parentId}"`),
+            signatureMeaning: `"${existing.name}" removed from under parent "${oldParent?.name || existing.parentId}"`,
+            ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+          }, tx);
+        }
+
+        if (data.parentId && newContains) {
+          await auditLog({
+            userId: ctx.userId, userRole: ctx.userRole,
+            action: 'ASSET_RELATIONSHIP_CREATED',
+            targetType: 'asset_relationship', targetId: newContains.id,
+            afterValue: { sourceName: newParent?.name || data.parentId, sourceKind: newParent?.template?.templateKind, name: inst.name, targetKind: selfKind, relationshipType: 'CONTAINS', relationship: newContains, inverse: newContainedIn },
+            reason: withSystemSentence(why, `Parent changed: "${inst.name}" now placed under "${newParent?.name || data.parentId}"`),
+            signatureMeaning: `"${inst.name}" now placed under parent "${newParent?.name || data.parentId}"`,
+            ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+          }, tx);
+        }
       }
-    }
 
-    const instanceChanges = buildInstanceChangeSummary(existing, data, parentIdChanging);
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_UPDATED',
+        targetType: 'asset_instance', targetId: id,
+        beforeValue, afterValue: { ...inst, templateKind: selfKind },
+        reason: withSystemSentence(why, instanceChanges.length > 0 ? instanceChanges.join('; ') : `${selfKind ?? 'Record'} updated`),
+        signatureMeaning: `${selfKind ?? 'Record'} "${inst.name}" updated: ${instanceChanges.length > 0 ? instanceChanges.join(', ') : 'updated'}`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_UPDATED',
-      targetType: 'asset_instance', targetId: id,
-      beforeValue, afterValue: { ...instance, templateKind: selfKind },
-      reason: withSystemSentence(why, instanceChanges.length > 0 ? instanceChanges.join('; ') : `${selfKind ?? 'Record'} updated`),
-      signatureMeaning: `${selfKind ?? 'Record'} "${instance.name}" updated: ${instanceChanges.length > 0 ? instanceChanges.join(', ') : 'updated'}`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      return inst;
     });
 
     return instance;
@@ -531,24 +547,30 @@ export const instanceService = {
     // once trimmed. The route checked them before the signature; same rule here.
     const why = requireRemark(remarks, { label: 'Remarks' });
     const { status, existing, existingKind } = await instanceService.assertCanChangeStatus(id, rawStatus);
-
-    const instance = await instanceRepository.update(id, {
-      status,
-      updatedBy: ctx.userId,
-    });
-
     const kind = existingKind;
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_STATUS_CHANGED',
-      targetType: 'asset_instance', targetId: id,
-      beforeValue: { status: existing.status },
-      afterValue: { status: instance.status, templateKind: kind, remarks: why },
-      // The typed text first, then what changed (2026-12-01; was the reverse).
-      reason: withSystemSentence(why, `Status: "${existing.status}" → "${instance.status}"`),
-      signatureMeaning: `${kind ?? 'Record'} "${instance.name}" status changed from "${existing.status}" to "${instance.status}"`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    // 2026-12-02: ONE transaction — the AHU check (repeated here: the route ran it
+    // before the signature), the change and its audit row. The change used to
+    // commit in its own transaction and the audit row after it, so an audit
+    // failure left a status change with no record, and an AHU switched ON after
+    // the route's check did not stop it. The asset_instances update is mirrored
+    // to the typed table by trg_mirror_asset_instance_iud in this same
+    // transaction (the repository's dual write opened a transaction of its own).
+    const instance = await prisma.$transaction(async (tx) => {
+      await assertAhuIdsNotRunningTx(tx, await ahuIdsForInstanceWrite(id, {}, tx));
+      const updated = await tx.assetInstance.update({ where: { id }, data: { status, updatedBy: ctx.userId } });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_STATUS_CHANGED',
+        targetType: 'asset_instance', targetId: id,
+        beforeValue: { status: existing.status },
+        afterValue: { status: updated.status, templateKind: kind, remarks: why },
+        // The typed text first, then what changed (2026-12-01; was the reverse).
+        reason: withSystemSentence(why, `Status: "${existing.status}" → "${updated.status}"`),
+        signatureMeaning: `${kind ?? 'Record'} "${updated.name}" status changed from "${existing.status}" to "${updated.status}"`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+      return updated;
     });
 
     return instance;
@@ -651,6 +673,11 @@ export const instanceService = {
     // performedAt is what "Last Cleaned" reads (hierarchy.service.zipLastCleaned);
     // it does NOT write the user-editable lastCleaningDate seed.
     await prisma.$transaction(async (tx) => {
+      // 2026-12-02: the filter's filter_details row FIRST, then the AHU — the lock
+      // order of every cycle write (start-cycle, advance, …) and of the stage-
+      // approval decisions. Taken the other way round, this move and a cycle
+      // write on the same filter could deadlock behind a queued ON approval.
+      await tx.$queryRaw`SELECT 1 FROM filter_details WHERE asset_instance_id = ${id}::uuid FOR UPDATE`;
       // AHU ON/OFF (2026-12-01): the route refused a running AHU before the
       // signature; this re-check holds a SHARE lock on the AHU row until commit,
       // so an ON approval (FOR UPDATE on that row) cannot land while this move
@@ -732,6 +759,11 @@ export const instanceService = {
           create: { assetInstanceId: id, currentLifecycleState: newState },
         });
       }
+
+      // A PENDING stage approval whose cycle this move ended (force-complete, or a
+      // cycle broken and restarted) can never be decided now: closed here, by this
+      // write (stage-approvals/supersede.ts, 2026-12-02).
+      await supersedeOrphanedApprovalsTx(tx, [id], ctx);
 
       // Record the manual status change as a filter event (all states), attached
       // to the active/new cycle when one exists. performedAt = changedAt is the
@@ -843,6 +875,13 @@ export const instanceService = {
 
     // All deletes in one atomic transaction
     await prisma.$transaction(async (tx) => {
+      // AHU ON/OFF, repeated in the transaction (2026-12-02): every AHU the
+      // cascade reaches (a filter: its own AHU), the set the route checked before
+      // the signature. FOR UPDATE when the cascade deactivates AHU rows itself
+      // (the asset_instances mirror writes them below): two share holders that
+      // both go on to update the row would deadlock.
+      const touchedAhus = await ahuIdsForInstanceWrite(id, { cascade: true, descendantIds }, tx);
+      await assertAhuIdsNotRunningTx(tx, touchedAhus, { lock: touchedAhus.some((a) => allIds.includes(a)) ? 'update' : 'share' });
       await tx.assetInstance.updateMany({ where: { id: { in: allIds } }, data: { isActive: false, updatedBy: ctx.userId } });
       await tx.assetRelationship.deleteMany({ where: { OR: [{ sourceAssetId: { in: allIds } }, { targetAssetId: { in: allIds } }] } });
 

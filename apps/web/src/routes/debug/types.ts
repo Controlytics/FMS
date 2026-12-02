@@ -34,6 +34,8 @@ export interface PipelineTrace {
 export interface PaginatedTracesResponse {
   data: PipelineTrace[];
   total: number;
+  /** The server stopped counting at `total` ("10,000+", 2026-12-02). Absent = exact. */
+  totalCapped?: boolean;
   page: number;
   limit: number;
   totalPages: number;

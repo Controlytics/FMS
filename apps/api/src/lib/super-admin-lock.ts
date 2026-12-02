@@ -19,6 +19,7 @@
  * invalidated immediately on write (so a flip takes effect on the very next
  * request, not after the TTL).
  */
+import type { Prisma } from '@prisma/client';
 import { prisma } from './prisma.js';
 
 export const SUPER_ADMIN_API_CONFIG_KEY = 'super-admin-api-access';
@@ -61,9 +62,21 @@ export function invalidateSuperAdminApiCache(): void {
   cache = null;
 }
 
-/** Persist the flag and bust the cache so the change is effective immediately. */
-export async function setSuperAdminApiEnabled(enabled: boolean, updatedBy: string): Promise<void> {
-  await prisma.systemConfig.upsert({
+/**
+ * Persist the flag and bust the cache so the change is effective immediately.
+ *
+ * `db` (2026-12-02): pass the caller's transaction so the switch and its audit
+ * row commit together (PUT /api/super-admin/api-lock wrote the row after this
+ * had committed, on its own). With a transaction the CALLER invalidates the
+ * cache after the commit — invalidating inside the open transaction would let a
+ * request in between re-cache the old, still-committed value for the TTL.
+ */
+export async function setSuperAdminApiEnabled(
+  enabled: boolean,
+  updatedBy: string,
+  db: Prisma.TransactionClient = prisma,
+): Promise<void> {
+  await db.systemConfig.upsert({
     where: { configKey: SUPER_ADMIN_API_CONFIG_KEY },
     create: {
       configKey: SUPER_ADMIN_API_CONFIG_KEY,
@@ -74,5 +87,5 @@ export async function setSuperAdminApiEnabled(enabled: boolean, updatedBy: strin
     },
     update: { configValue: { enabled }, updatedBy, updatedAt: new Date() },
   });
-  invalidateSuperAdminApiCache();
+  if (db === prisma) invalidateSuperAdminApiCache();
 }

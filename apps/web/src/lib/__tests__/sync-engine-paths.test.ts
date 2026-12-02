@@ -43,12 +43,13 @@ vi.mock('../offline-store', async () => {
     partitionOpsByOwner: actual.partitionOpsByOwner,
     getPendingOperationsForUser: vi.fn(async (uid: string | null) =>
       actual.partitionOpsByOwner(h.ops.filter((o) => o.status === 'pending'), uid)),
-    updateOperationStatus: vi.fn(async (id: string, status: string, error?: string) => {
+    // Same retry rule as the real store (offline-store.ts spendsRetry, 2026-12-02).
+    updateOperationStatus: vi.fn(async (id: string, status: string, error?: string, opts?: { countAsRetry?: boolean }) => {
       const op = h.ops.find((o) => o.id === id);
       if (!op) return;
       op.status = status;
       if (error) op.error = error;
-      if (status === 'failed' || (status === 'pending' && error)) op.retryCount = (op.retryCount ?? 0) + 1;
+      if (opts?.countAsRetry !== false && (status === 'failed' || (status === 'pending' && error))) op.retryCount = (op.retryCount ?? 0) + 1;
     }),
     updateOperationTapeVersion: vi.fn(async (id: string, tv: number) => {
       const op = h.ops.find((o) => o.id === id);
@@ -56,12 +57,12 @@ vi.mock('../offline-store', async () => {
     }),
     clearSyncedOperations: vi.fn(async () => {}),
     getPendingTombstones: vi.fn(async () => h.tombstones.filter((t) => t.status === 'pending')),
-    updateTombstoneStatus: vi.fn(async (id: string, status: string, error?: string) => {
+    updateTombstoneStatus: vi.fn(async (id: string, status: string, error?: string, opts?: { countAsRetry?: boolean }) => {
       const t = h.tombstones.find((x) => x.id === id);
       if (!t) return;
       t.status = status;
       if (error) t.error = error;
-      if (status === 'failed' || (status === 'pending' && error)) t.retryCount = (t.retryCount ?? 0) + 1;
+      if (opts?.countAsRetry !== false && (status === 'failed' || (status === 'pending' && error))) t.retryCount = (t.retryCount ?? 0) + 1;
     }),
     clearSyncedTombstones: vi.fn(async () => {}),
     compactSyncedOperations: vi.fn(async () => ({ removed: 0 })),

@@ -68,6 +68,7 @@ import { sweepExpiredSessions } from './modules/auth/session-sweep.js';
 import { sweepPasswordExpiryNotifications } from './modules/auth/password-expiry-sweep.js';
 import { sweepOrphanPhotos } from './lib/photo-orphan-sweep.js';
 import { failStrandedRetries } from './modules/notification-delivery/delivery.service.js';
+import { supersedeExistingOrphans } from './modules/stage-approvals/supersede.js';
 import { buildErrorHandler } from './lib/error-handler.js';
 import { registerRequestLogging } from './lib/request-logging.js';
 import { dispatchNotification } from './modules/notification-delivery/notification-dispatcher.js';
@@ -380,17 +381,18 @@ app.get('/api/health', {
     },
   },
 }, async (_req, reply) => {
-  try {
-    const { prisma } = await import('./lib/prisma.js');
-    await prisma.$queryRaw`SELECT 1`;
+  // F-03 (2026-12-02): probed on a connection of its OWN (lib/health-db.ts), not
+  // the app's pool - a saturated pool made this wait up to 10 s while tablets give
+  // up at 5 s and go offline. Never cached: a down database is reported down.
+  const { probeDatabase } = await import('./lib/health-db.js');
+  if (await probeDatabase()) {
     // Deliberately still 200 when the job runner is down: the HTTP surface is
     // fine, and the tablet treats a non-2xx /api/health as "server unreachable"
     // (apps/web/src/lib/connectivity.ts probeServer) — a 503 here would flip
     // every tablet into offline mode over a background-job fault.
     return { status: 'ok', db: 'connected', jobRunner: jobRunnerStatus, serverId: SERVER_ID };
-  } catch (err) {
-    return reply.code(503 as any).send({ status: 'error', db: 'disconnected' });
   }
+  return reply.code(503 as any).send({ status: 'error', db: 'disconnected' });
 });
 
 // Auto-discover config module definitions
@@ -633,20 +635,48 @@ try {
     // C-11 (QA 2026-10-19): once at boot — close notification retries a dead
     // process left RETRYING (their timers died with it). Not a recurring job.
     await runSweep('notification_retry_recovery', failStrandedRetries);
+    // 2026-12-02: stage approvals whose cycle ended before the cycle-ending
+    // writes closed them themselves (stage-approvals/supersede.ts). The queue GET
+    // writes nothing now. Once at boot; per row, idempotent.
+    await runSweep('stage_approval_orphans', supersedeExistingOrphans);
 
     // Session reaper — every 5 min (terminates idle/expired sessions + LOGOUT audit)
     cronTasks.push(cron.schedule('*/5 * * * *', () => runSweep('session_sweep', sweepExpiredSessions)));
+    // PM scheduling switched off is not a failed sweep (2026-12-02): checkPmEnabled
+    // throws PM_DISABLED, which logged "pm_overdue_check FAILED" into logs/app/error
+    // every night on a site without PM - and now at every boot too.
+    const pmOverdueSweep = async () => {
+      try {
+        return await sweepOverdueDeviations();
+      } catch (e) {
+        if ((e as { code?: unknown })?.code === 'PM_DISABLED') return { skipped: 'PM scheduling is not enabled' };
+        throw e;
+      }
+    };
     // Password-expiry notifications — daily 00:00
     cronTasks.push(cron.schedule('0 0 * * *', () => runSweep('password_expiry_check', sweepPasswordExpiryNotifications)));
     // PM overdue deviation sweep — daily 03:00
-    cronTasks.push(cron.schedule('0 3 * * *', () => runSweep('pm_overdue_check', sweepOverdueDeviations)));
+    cronTasks.push(cron.schedule('0 3 * * *', () => runSweep('pm_overdue_check', pmOverdueSweep)));
+    // F-25 (2026-12-02): both also run once at BOOT, like log_retention - on a PC
+    // that is off at 00:00 / 03:00 they otherwise never run (deviations never
+    // opened, expiry warnings never sent). Safe to repeat: a deviation is unique per
+    // PM visit (pm-deviations.ts, P2002) and its notice goes out only when it is
+    // opened; an expiry warning is one per user per calendar day and the expired
+    // notice one per password change (password-expiry-sweep.ts checks for an
+    // existing notification first; createNotification only writes the in-app row),
+    // so five restarts in a day send one warning. Same names as the cron jobs, so
+    // runSweep's in-flight guard keeps a boot run and a cron tick from overlapping.
+    // NOT awaited: a slow sweep must not hold up serving after a restart.
+    for (const [name, fn] of [['password_expiry_check', sweepPasswordExpiryNotifications], ['pm_overdue_check', pmOverdueSweep]] as const) {
+      runSweep(name, fn).catch((e) => servicesLog.error({ job: name, err: e }, `${name} boot run FAILED`));
+    }
     // M55 (QA 2026-10-19): remove profile-photo files nothing references (replaced
     // or never-saved uploads). Only generator-named files older than 24 h.
     cronTasks.push(cron.schedule('10 0 * * *', () => runSweep('photo_orphan_sweep', () => sweepOrphanPhotos())));
 
     jobRunnerStatus = 'running';
     servicesLog.info(
-      { jobs: ['session_sweep (*/5m)', 'password_expiry_check (00:00)', 'pm_overdue_check (03:00)', 'log_retention (00:05)', 'photo_orphan_sweep (00:10)'] },
+      { jobs: ['session_sweep (*/5m)', 'password_expiry_check (00:00 + boot)', 'pm_overdue_check (03:00 + boot)', 'log_retention (00:05 + boot)', 'photo_orphan_sweep (00:10)'] },
       'in-process node-cron scheduler started',
     );
   } catch (runnerErr) {
@@ -720,6 +750,9 @@ const shutdown = async (signal: string) => {
     // process that was killed look identical in the file.
     const { disconnectDatabase } = await import('./lib/prisma.js');
     await disconnectDatabase();
+    // The health probe's own connection (2026-12-02, lib/health-db.ts).
+    const { disconnectHealthDatabase } = await import('./lib/health-db.js');
+    await disconnectHealthDatabase();
     app.log.info(`Shutdown complete (${signal})`);
   } catch (err) {
     app.log.error(err as Error, 'Error during shutdown');

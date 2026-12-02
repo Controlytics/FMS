@@ -21,7 +21,10 @@ $proc = Get-Process -Id $conn.OwningProcess
 $sw = [Diagnostics.Stopwatch]::StartNew()
 Stop-Process -Id $proc.Id -Force
 # WinSW would restart the service itself; here we do what it does, immediately.
-& powershell -ExecutionPolicy Bypass -File (Join-Path $t 'start-perf-api.ps1') -NoBuild -Database $Database -Port $Port | Out-Null
+# Called IN-PROCESS, not `& powershell -File ... | Out-Null`: the node process it starts inherited the
+# child PowerShell's stdout pipe, so the pipeline never saw EOF and this script hung after the relaunch
+# (F-23, 2026-11-17 audit; fixed 2026-12-02).
+& (Join-Path $t 'start-perf-api.ps1') -NoBuild -Database $Database -Port $Port
 $started = $sw.Elapsed.TotalSeconds
 $ok = $false
 for ($i = 0; $i -lt 120; $i++) {

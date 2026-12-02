@@ -26,7 +26,6 @@ const {
     terminateSession: vi.fn(),
     findSessionById: vi.fn(),
     createSession: vi.fn(),
-    getLoginSecurityConfig: vi.fn(),
     getSessionConfig: vi.fn(),
     getPasswordPolicyConfig: vi.fn(),
     getPasswordPolicyRow: vi.fn(),
@@ -77,7 +76,6 @@ describe('authService', () => {
     vi.clearAllMocks();
     mockAuditLog.mockResolvedValue(undefined);
     mockCreateNotification.mockResolvedValue(undefined);
-    mockRepo.getLoginSecurityConfig.mockResolvedValue({});
     mockRepo.getSessionConfig.mockResolvedValue({ sessionDurationHours: 8 });
     mockRepo.getPasswordPolicyConfig.mockResolvedValue({ maxFailedAttempts: 5 });
     // Default to a long-ago policy save so the grace floor doesn't bind.
@@ -148,27 +146,28 @@ describe('authService', () => {
       expect(mockRepo.updateUser).not.toHaveBeenCalled();
     });
 
-    it('unlocks user when lockout has expired', async () => {
-      const past = new Date(Date.now() - 60000);
-      const user = makeUser({ status: 'LOCKED', lockoutUntil: past });
+    // 2026-12-02 (operator): a lock never lifts by itself. This used to assert
+    // the opposite — a LOCKED account whose lockoutUntil had passed was silently
+    // re-ENABLED by the next correct password. Locks written before the change
+    // carry such a lockoutUntil; they stay locked too.
+    it.each([
+      ['an old lockoutUntil that has passed', new Date(Date.now() - 60000)],
+      ['no lockoutUntil at all', null],
+    ])('a LOCKED account with %s stays locked on the correct password', async (_label, lockoutUntil) => {
+      const user = makeUser({ status: 'LOCKED', lockoutUntil, failedLoginAttempts: 5 });
       mockRepo.findUserByUsername.mockResolvedValue(user);
       mockVerifyPassword.mockResolvedValue(true);
-      mockRepo.findActiveSessions.mockResolvedValue([]);
-      mockRepo.createSession.mockResolvedValue({ id: 'sess-1' });
-      mockSignToken.mockResolvedValue('token');
-      mockRepo.updateUser.mockResolvedValue(user);
 
-      const result = await authService.login('admin', 'pass', '127.0.0.1', undefined);
-      expect(result.success).toBe(true);
-      // updateUser called to unlock
-      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, expect.objectContaining({ status: 'ENABLED' }));
+      await expect(authService.login('admin', 'pass', '127.0.0.1', undefined))
+        .rejects.toMatchObject({ statusCode: 403, code: 'ACCOUNT_LOCKED' });
+      expect(mockRepo.updateUser).not.toHaveBeenCalled();
+      expect(mockRepo.createSession).not.toHaveBeenCalled();
     });
 
     it('increments failed attempts on wrong password', async () => {
       const user = makeUser({ failedLoginAttempts: 0 });
       mockRepo.findUserByUsername.mockResolvedValue(user);
       mockVerifyPassword.mockResolvedValue(false);
-      mockRepo.getLoginSecurityConfig.mockResolvedValue({ maxFailedAttempts: 5 });
       mockRepo.updateUser.mockResolvedValue(user);
 
       await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined))
@@ -181,13 +180,14 @@ describe('authService', () => {
       const user = makeUser({ failedLoginAttempts: 4 });
       mockRepo.findUserByUsername.mockResolvedValue(user);
       mockVerifyPassword.mockResolvedValue(false);
-      mockRepo.getLoginSecurityConfig.mockResolvedValue({ maxFailedAttempts: 5, lockoutType: 'TEMPORARY', lockoutDurationMinutes: 30 });
       mockRepo.updateUser.mockResolvedValue(user);
 
       await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined))
         .rejects.toThrow('locked');
 
       expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, expect.objectContaining({ status: 'LOCKED' }));
+      // 2026-12-02: no expiry is written — the lock lasts until an admin unlocks it.
+      expect(mockRepo.updateUser.mock.calls[0][1]).not.toHaveProperty('lockoutUntil');
     });
 
     // SUPER_ADMIN is EXEMPT from lockout and from password expiry (policy: the
@@ -196,7 +196,6 @@ describe('authService', () => {
       const user = makeUser({ role: 'SUPER_ADMIN', username: 'superadmin', failedLoginAttempts: 4 });
       mockRepo.findUserByUsername.mockResolvedValue(user);
       mockVerifyPassword.mockResolvedValue(false);
-      mockRepo.getLoginSecurityConfig.mockResolvedValue({ maxFailedAttempts: 5, lockoutType: 'TEMPORARY', lockoutDurationMinutes: 30 });
       mockRepo.updateUser.mockResolvedValue(user);
 
       // Wrong password → generic invalid-credentials, NOT a lockout.
@@ -538,7 +537,6 @@ describe('authService', () => {
       });
       mockVerifyPassword.mockResolvedValue(false); // wrong current password
       mockRepo.getPasswordPolicyConfig.mockResolvedValue({ maxFailedAttempts: 5 });
-      mockRepo.getLoginSecurityConfig.mockResolvedValue({ maxFailedAttempts: 5 });
 
       await expect(authService.changePassword('u1', 'WrongCurrent', 'NewPass@1', '127.0.0.1', 'agent', 'sess-1'))
         .rejects.toThrow(/current password is incorrect/i);

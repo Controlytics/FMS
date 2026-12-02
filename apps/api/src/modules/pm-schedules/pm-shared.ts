@@ -1,6 +1,7 @@
 /**
  * PM Schedules — shared helpers used across the split service modules.
  */
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { AppError } from '../../lib/errors.js';
@@ -214,16 +215,16 @@ export interface PmVisitProgress {
 export interface PmVisitPreload {
   /** loadCountedFilters' answer for the entries' AHUs, built with countedAhuFrom. */
   counted: Map<string, CountedAhu>;
-  /** id / parentId / createdAt / approvedAt of the counted filters (a missing one is read). */
-  filterRows: SlotFilter[];
+  /** id / parentId / createdAt / approvedAt of the counted filters (a missing one is read; none given = all read). */
+  filterRows?: SlotFilter[];
   /**
    * Cycles of the filters in `cycleFilterIds`: at least every one that completed
    * on or after the earliest window opening among the entries. Any status and any
    * reason; settlePmVisits keeps the PM completions itself.
    */
-  cycles: ReadonlyArray<{ filterId: string; status: string; cleaningReasonKey: string; completedAt: Date | null }>;
+  cycles?: ReadonlyArray<{ filterId: string; status: string; cleaningReasonKey: string; completedAt: Date | null }>;
   /** The filters whose cycles `cycles` holds in full for that period. Any other filter (a replaced one) is read. */
-  cycleFilterIds: Iterable<string>;
+  cycleFilterIds?: Iterable<string>;
 }
 
 /**
@@ -261,7 +262,7 @@ export async function settlePmVisits(
 
   // The counted filters' own rows: handed over, or read (all of them without a preload).
   const wanted = new Set(filterIds);
-  let rows: SlotFilter[] = preload ? preload.filterRows.filter((r) => wanted.has(r.id)) : [];
+  let rows: SlotFilter[] = (preload?.filterRows ?? []).filter((r) => wanted.has(r.id));
   const have = new Set(rows.map((r) => r.id));
   const unreadRows = filterIds.filter((id) => !have.has(id));
   if (unreadRows.length) {
@@ -272,26 +273,42 @@ export async function settlePmVisits(
   }
   const slots = await loadFilterSlots(rows, since);
 
-  // PM completions since the earliest window opened, on every filter of every
-  // slot's lineage: the handed-over cycles cover the current filters, the
-  // filters they replaced are read.
+  // PM completions on every filter of every slot's lineage: the handed-over
+  // cycles cover the current filters (all of them since the earliest window
+  // opened), the rest are read.
+  //
+  // 2026-12-02 (F-11): the read is bounded by VISITS, not by history. It used to
+  // fetch every PM completion of the AHU's filters since the earliest window, and
+  // the missed-PM gate passes every closed visit since the AHU's first one, so
+  // each start read the AHU's whole PM history (≈3.4k rows per AHU per year,
+  // growing for ever; the tablet's pending map did it for every AHU). The rule
+  // below only ever uses, per filter and visit, the EARLIEST PM completion at or
+  // after the window opened (`doneAt`; an open window takes it only when it is
+  // before the window closes, and when the earliest is not, no completion is).
+  // So exactly that one row is read per (lineage filter, visit opening) pair —
+  // the same `doneAt` for every visit, open or closed, whatever the history
+  // holds. Deciding "already done" in SQL instead was rejected: done is not
+  // monotonic (a visit whose filters all leave, a cycle edited in Filter Data
+  // Management, a changed PM reason can undo it), so it would be a second copy
+  // of this rule.
   const isPmCompletion = (c: { status: string; cleaningReasonKey: string; completedAt: Date | null }) =>
     c.status === 'COMPLETED' && c.completedAt != null && c.completedAt >= since
     && (!pmReasonKeys || pmReasonKeys.has(c.cleaningReasonKey));
   const held = new Set(preload?.cycleFilterIds ?? []);
-  const lineageIds = [...new Set([...slots.values()].flatMap((s) => s.lineage))];
-  const unreadCycles = lineageIds.filter((id) => !held.has(id));
+  const probes = new Map<string, { filterId: string; opensAt: Date }>();
+  for (const e of entries) {
+    const ahu = counted.get(e.ahuId);
+    if (!ahu) continue;
+    const { opensAt } = pmWindowBounds(e);
+    for (const f of ahu.filters) {
+      for (const id of slots.get(f.id)?.lineage ?? [f.id]) {
+        if (!held.has(id)) probes.set(`${id}|${opensAt.getTime()}`, { filterId: id, opensAt });
+      }
+    }
+  }
   const cycles: Array<{ filterId: string; completedAt: Date | null }> = [
-    ...(preload ? preload.cycles.filter((c) => held.has(c.filterId) && isPmCompletion(c)) : []),
-    ...(unreadCycles.length
-      ? await prisma.cleaningCycle.findMany({
-          where: {
-            filterId: { in: unreadCycles }, status: 'COMPLETED', completedAt: { gte: since },
-            ...(pmReasonKeys ? { cleaningReasonKey: { in: [...pmReasonKeys] } } : {}),
-          },
-          select: { filterId: true, completedAt: true },
-        })
-      : []),
+    ...(preload?.cycles ?? []).filter((c) => held.has(c.filterId) && isPmCompletion(c)),
+    ...await readFirstPmCompletions([...probes.values()], pmReasonKeys),
   ];
   const completionsByFilter = new Map<string, Date[]>();
   for (const c of cycles) {
@@ -325,6 +342,43 @@ export async function settlePmVisits(
     });
   }
   return out;
+}
+
+/**
+ * For each (filter, window opening) probe: the earliest PM completion of that
+ * filter at or after the opening — a COMPLETED cycle, with a PM reason unless
+ * `pmReasonKeys` is null (any reason counts). A probe with none returns no row.
+ * settlePmVisits' bounded read (2026-12-02, F-11).
+ *
+ * One statement for any number of probes: a LATERAL `ORDER BY completed_at
+ * LIMIT 1` per probe, served by cleaning_cycles (filter_id, status,
+ * completed_at) (migration 20261202090000_pm_and_audit_read_indexes), so each
+ * probe is one index descent however many cleanings the filter has had.
+ */
+export async function readFirstPmCompletions(
+  probes: ReadonlyArray<{ filterId: string; opensAt: Date }>,
+  pmReasonKeys: Set<string> | null,
+): Promise<Array<{ filterId: string; completedAt: Date }>> {
+  if (probes.length === 0) return [];
+  const ids = probes.map((p) => p.filterId);
+  const opens = probes.map((p) => p.opensAt.toISOString());
+  const reason = pmReasonKeys
+    ? Prisma.sql`AND cc.cleaning_reason_key = ANY(${[...pmReasonKeys]}::text[])`
+    : Prisma.empty;
+  const rows = await prisma.$queryRaw<Array<{ filter_id: string; completed_at: Date }>>`
+    SELECT p.filter_id::text AS filter_id, c.completed_at
+    FROM unnest(${ids}::uuid[], ${opens}::timestamptz[]) AS p(filter_id, opens_at)
+    CROSS JOIN LATERAL (
+      SELECT cc.completed_at
+      FROM cleaning_cycles cc
+      WHERE cc.filter_id = p.filter_id
+        AND cc.status = 'COMPLETED'
+        AND cc.completed_at >= p.opens_at
+        ${reason}
+      ORDER BY cc.completed_at ASC
+      LIMIT 1
+    ) c`;
+  return rows.map((r) => ({ filterId: r.filter_id, completedAt: r.completed_at }));
 }
 
 /**

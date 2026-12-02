@@ -23,6 +23,12 @@ interface AuditFiltersProps {
    */
   valueSearch?: 'applied' | 'skipped';
   valueSearchMaxDays?: number;
+  /**
+   * Set while the range is still the one the page opened on (2026-12-02, F-02):
+   * the last N days. Says so, so a missing older record does not read as "never
+   * happened".
+   */
+  defaultRangeDays?: number;
 }
 
 export function AuditFilters({
@@ -38,6 +44,7 @@ export function AuditFilters({
   clearFilters,
   valueSearch,
   valueSearchMaxDays,
+  defaultRangeDays,
 }: AuditFiltersProps) {
   // This screen keeps its own From/To cards — they are a better design than the
   // generic control — and borrows the ordering rule from it so the two can never
@@ -219,6 +226,11 @@ export function AuditFilters({
         {rangeHint && (
           <p id="audit-range-hint" role="alert" className="mt-2 text-[11px] font-medium text-amber-600">
             {rangeHint}
+          </p>
+        )}
+        {defaultRangeDays !== undefined && (
+          <p id="audit-default-range" className="mt-2 text-xs text-slate-500">
+            Records from the last {defaultRangeDays} days. Change From / To, or remove them, to see older records.
           </p>
         )}
 

@@ -6,14 +6,15 @@
  * offline-replay grant — asserting status, body, the rows written (sessions,
  * history, reset requests, notifications) and the audit rows.
  *
- * Owns every user and role it touches (prefix `cva`). The password policy and
- * login-security settings are only READ, to compute expectations.
+ * Owns every user and role it touches (prefix `cva`). The password policy is
+ * only READ, to compute expectations.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { buildApp, authGet, authPost, authPut, internalErrors } from '../../../e2e/test-helper.js';
 import { prisma } from '../../../lib/prisma.js';
+import { ldapService } from '../../ldap/ldap.service.js';
 import { hashPassword, verifyPassword } from '../../../lib/password.js';
 import { cleanupAll, runSuffix, createUser, deleteUsers, deleteRoles, addReauth, removeReauth, type ReauthGrant } from '../../../e2e/support/owned-fixtures.js';
 import { makeRole, auditFor, expectChained } from '../../users/__tests__/support/cva-fixtures.js';
@@ -23,6 +24,8 @@ const lc = (s: string) => s.toLowerCase();
 const PW = 'CvaAuth@2026x';
 const R_USER = `CVA_AU_${S}`;
 const R_RAU = `CVA_AV_${S}`;
+/** An administrator role that may unlock R_USER accounts (higher hierarchy). */
+const R_ADM = `CVA_AK_${S}`;
 
 let app: FastifyInstance;
 const users: Record<string, string> = {};           // username -> id
@@ -56,6 +59,7 @@ describe('auth routes', () => {
   beforeAll(async () => {
     await makeRole(R_USER, 2, ['USER_READ']);
     await makeRole(R_RAU, 2, ['USER_READ']);
+    await makeRole(R_ADM, 5, ['USER_READ', 'USER_UNLOCK']);
     const row = await prisma.systemConfig.findUnique({ where: { configKey: 'password-policy' } });
     policy = (row?.configValue as Record<string, any>) ?? {};
     policyUpdatedAt = row?.updatedAt ?? null;
@@ -72,7 +76,7 @@ describe('auth routes', () => {
       ['reset requests', () => prisma.passwordResetRequest.deleteMany({ where: { userId: { in: ids } } })],
       ['notifications', () => prisma.notification.deleteMany({ where: { OR: [{ targetUserId: { in: names } }, { forUserId: { in: names } }] } })],
       ['users', () => deleteUsers(ids)],
-      ['roles', () => deleteRoles([R_USER, R_RAU])],
+      ['roles', () => deleteRoles([R_USER, R_RAU, R_ADM])],
       ['app', async () => { await app?.close(); }],
     ]);
   }, 60_000);
@@ -112,9 +116,8 @@ describe('auth routes', () => {
       const row = await userRow(u);
       expect(row).toMatchObject({ status: 'LOCKED', failedLoginAttempts: maxAttempts });
       expect(row?.lockedAt).toBeInstanceOf(Date);
-      const sec = (await prisma.systemConfig.findUnique({ where: { configKey: 'login-security' } }))?.configValue as any;
-      if ((sec?.lockoutType ?? 'TEMPORARY') === 'TEMPORARY') expect(row?.lockoutUntil!.getTime()).toBeGreaterThan(Date.now());
-      else expect(row?.lockoutUntil).toBeNull();
+      // 2026-12-02: no expiry, whatever an old `login-security` row still says.
+      expect(row?.lockoutUntil).toBeNull();
       expect(await auditFor('ACCOUNT_LOCKED', users[u])).toBeTruthy();
       expect(await prisma.notification.count({ where: { type: 'ACCOUNT_LOCKED', targetUserId: u } })).toBe(2);
     });
@@ -127,16 +130,61 @@ describe('auth routes', () => {
       expect((await userRow(u))?.failedLoginAttempts).toBe(7);
     });
 
-    it('LOCKED + right password: still locked inside the window, auto-unlocked after it', async () => {
-      const inside = await mk('lockin', R_USER, { status: 'LOCKED', lockoutUntil: new Date(Date.now() + 3_600_000) });
-      const r1 = await loginReq(inside);
-      expect(r1.statusCode).toBe(403);
-      expect(r1.json().error).toBe('ACCOUNT_LOCKED');
+    // 2026-12-02 (operator): "once an account is locked out it must not unlock
+    // automatically — only when an admin unlocks that user". This test used to
+    // assert the auto-unlock once lockoutUntil had passed. Locks written before
+    // the change carry a lockoutUntil (past or future); they stay locked too.
+    it('LOCKED + right password: stays locked whatever lockoutUntil says', async () => {
+      for (const [tag, lockoutUntil] of [
+        ['lockin', new Date(Date.now() + 3_600_000)],
+        ['lockout', new Date(Date.now() - 60_000)],
+        ['locknull', null],
+      ] as const) {
+        const u = await mk(tag, R_USER, { status: 'LOCKED', failedLoginAttempts: 5, lockoutUntil });
+        const res = await loginReq(u);
+        expect(res.statusCode, tag).toBe(403);
+        expect(res.json(), tag).toEqual({ error: 'ACCOUNT_LOCKED', message: 'Account locked due to multiple failed login attempts. Contact administrator.' });
+        expect(await userRow(u), tag).toMatchObject({ status: 'LOCKED', failedLoginAttempts: 5, lockoutUntil });
+        expect(await prisma.session.count({ where: { userId: users[u] } }), tag).toBe(0);
+      }
+    });
 
-      const after = await mk('lockout', R_USER, { status: 'LOCKED', failedLoginAttempts: 5, lockoutUntil: new Date(Date.now() - 60_000) });
-      const r2 = await loginReq(after);
-      expect(r2.statusCode).toBe(200);
-      expect(await userRow(after)).toMatchObject({ status: 'ENABLED', failedLoginAttempts: 0, lockoutUntil: null });
+    it('regression 2026-12-02: a lock from failed attempts outlives any time, and only an administrator unlock lifts it', async () => {
+      const u = await mk('permlock');
+      // Locked for real, by wrong passwords through the login route.
+      let last: Awaited<ReturnType<typeof loginReq>> | undefined;
+      for (let i = 0; i < maxAttempts; i++) last = await loginReq(u, 'Nope@12345');
+      expect(last!.statusCode).toBe(403);
+      expect(last!.json().error).toBe('ACCOUNT_LOCKED');
+      expect(await userRow(u)).toMatchObject({ status: 'LOCKED', failedLoginAttempts: maxAttempts, lockoutUntil: null });
+
+      // The right password does not lift it.
+      expect((await loginReq(u)).json().error).toBe('ACCOUNT_LOCKED');
+
+      // Nor does time: back-date the lock as an old TEMPORARY lock would have
+      // stamped it, long expired.
+      const lockedAt = new Date(Date.now() - 7 * 86_400_000);
+      await prisma.user.update({ where: { username: u }, data: { lockedAt, lockoutUntil: new Date(Date.now() - 6 * 86_400_000) } });
+      const late = await loginReq(u);
+      expect(late.statusCode).toBe(403);
+      expect(late.json().error).toBe('ACCOUNT_LOCKED');
+      expect(await userRow(u)).toMatchObject({ status: 'LOCKED', failedLoginAttempts: maxAttempts, lockedAt });
+
+      // An administrator unlocks it with a temporary password.
+      const admin = await mk('unlocker', R_ADM);
+      const adminTok = await freshLogin(admin);
+      const TEMP = 'CvaTemp#2031kQ';
+      const unlock = await authPost(app, `/api/users/${users[u]}/unlock`, adminTok, { newPassword: TEMP, reason: 'Locked out at shift start' }, PW);
+      expect(unlock.statusCode).toBe(200);
+      expect(await userRow(u)).toMatchObject({ status: 'ENABLED', failedLoginAttempts: 0, lockedAt: null, lockoutUntil: null, isTemporaryPassword: true, forcePasswordChange: true });
+      expect(await auditFor('ACCOUNT_UNLOCKED', users[u])).toMatchObject({ userId: admin, reason: 'Locked out at shift start' });
+
+      // The old password is gone; the temporary one signs in and must be changed.
+      expect((await loginReq(u)).statusCode).toBe(401);
+      const back = await loginReq(u, TEMP);
+      expect(back.statusCode).toBe(200);
+      expect(back.json().user).toMatchObject({ forcePasswordChange: true, isTemporaryPassword: true });
+      expect((await userRow(u))?.failedLoginAttempts).toBe(0);
     });
 
     it('SUPER_ADMIN is never locked out: a LOCKED or EXPIRED SA recovers on a correct password', async () => {
@@ -582,6 +630,121 @@ describe('auth routes', () => {
       expect(res.statusCode).toBe(401);
       expect(res.json().error).toBe('USER_NOT_FOUND');
       expect(internalErrors).toHaveLength(0);
+    });
+  });
+
+  // 2026-12-02: every "is this the user's password?" check is ONE decision
+  // (password-check.ts), the one login has always used. Re-auth, /verify and
+  // offline-grant compared with the stored hash — the LDAP sentinel — so an LDAP
+  // user could never sign, and each try counted toward a lock that no longer
+  // lifts by itself. No directory exists here: the two ldapService calls the
+  // decision makes are spied (restored after each test); everything else is real.
+  describe('directory (LDAP) accounts sign with the directory password', () => {
+    const DIRPW = 'Directory#Pass2031';
+    const ldapCfg = (enabled: boolean) => ({ enabled, syncAttributes: false, roleMappings: [], defaultRole: 'OPERATOR' } as any);
+    const bound = (username: string) => ({ success: true, userDn: `cn=${username}`, attributes: { fullName: '', email: '', department: '' }, groups: [] });
+    let authenticate: ReturnType<typeof vi.spyOn>;
+
+    function directory(enabled = true) {
+      vi.spyOn(ldapService, 'getConfig').mockResolvedValue(ldapCfg(enabled));
+      authenticate = vi.spyOn(ldapService, 'authenticateUser')
+        .mockImplementation(async (username: string, password: string) => (password === DIRPW ? bound(username) : null) as any);
+    }
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    /** An LDAP-sourced account (sentinel hash, no local password), signed in through the directory. */
+    async function ldapUser(tag: string, role = R_USER) {
+      const u = await mk(tag, role, { authSource: 'ldap', passwordHash: 'LDAP_EXTERNAL_AUTH' });
+      directory();
+      return { u, tok: await freshLogin(u, DIRPW) };
+    }
+
+    it('/verify: the directory password signs and clears the streak; a refused one is audited and does not count', async () => {
+      const { u, tok } = await ldapUser('ldv');
+      await prisma.user.update({ where: { username: u }, data: { failedLoginAttempts: 2 } });
+      const ok = await authPost(app, '/api/auth/verify', tok, { password: DIRPW });
+      expect(ok.statusCode).toBe(200);
+      expect(authenticate).toHaveBeenLastCalledWith(u, DIRPW);
+      expect((await userRow(u))?.failedLoginAttempts).toBe(0);
+
+      for (let i = 0; i < maxAttempts + 1; i++) {
+        const bad = await authPost(app, '/api/auth/verify', tok, { password: 'Nope@12345' });
+        expect(bad.statusCode).toBe(401);
+        // The same answer as a wrong local password (no oracle, SEC-08).
+        expect(bad.json()).toEqual({ error: 'INVALID_PASSWORD', message: 'Password is incorrect' });
+      }
+      // The app never counts a directory failure (operator decision A, final:
+      // the directory's own lockout protects it) — past the threshold, still ENABLED.
+      expect(await userRow(u)).toMatchObject({ status: 'ENABLED', failedLoginAttempts: 0 });
+      expect((await auditFor('REAUTH_FAILED', users[u]))?.afterValue).toMatchObject({ reauthAction: 'VERIFICATION_TOKEN', accountLocked: false, refusal: 'DIRECTORY_REFUSED' });
+    });
+
+    it('offline-grant: the directory password issues a grant; a refused one does not and does not count', async () => {
+      const { u, tok } = await ldapUser('ldo');
+      const grant = await app.inject({ method: 'POST', url: '/api/auth/offline-grant', headers: { authorization: `Bearer ${tok}`, 'x-reauth-password': DIRPW }, payload: {} });
+      expect(grant.statusCode).toBe(200);
+      expect(grant.json().token).toEqual(expect.any(String));
+      const bad = await authPost(app, '/api/auth/offline-grant', tok, { _currentPassword: 'Nope@12345' });
+      expect(bad.statusCode).toBe(401);
+      expect(bad.json().error).toBe('REAUTH_FAILED');
+      expect((await userRow(u))?.failedLoginAttempts).toBe(0);
+      expect((await auditFor('REAUTH_FAILED', users[u]))?.afterValue).toMatchObject({ reauthAction: 'GRANT_OFFLINE_REPLAY', refusal: 'DIRECTORY_REFUSED' });
+    });
+
+    it('a re-auth gated route (UPDATE_PROFILE): signed with the directory password, refused without counting otherwise', async () => {
+      const { u, tok } = await ldapUser('ldr', R_RAU);
+      const no = await authPut(app, '/api/auth/profile', tok, { department: 'Dir' }, 'Nope@12345');
+      expect(no.statusCode).toBe(401);
+      expect(no.json().error).toBe('REAUTH_FAILED');
+      expect((await userRow(u))?.failedLoginAttempts).toBe(0);
+      const yes = await authPut(app, '/api/auth/profile', tok, { department: 'Dir' }, DIRPW);
+      expect(yes.statusCode).toBe(200);
+      expect(yes.json().department).toBe('Dir');
+      expect(await auditFor('REAUTH_SUCCESS', users[u])).toMatchObject({ signatureMeaning: 'Electronic signature applied for UPDATE_PROFILE' });
+    });
+
+    it('a directory that throws answers like a wrong password (no oracle), is audited as such, and does not count', async () => {
+      const { u, tok } = await ldapUser('lde');
+      authenticate.mockRejectedValue(new Error('ECONNRESET'));
+      const res = await authPost(app, '/api/auth/verify', tok, { password: DIRPW });
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ error: 'INVALID_PASSWORD', message: 'Password is incorrect' });
+      expect((await userRow(u))?.failedLoginAttempts).toBe(0);
+      expect((await auditFor('REAUTH_FAILED', users[u]))?.afterValue).toMatchObject({ refusal: 'DIRECTORY_ERROR' });
+      // The same for a gated route and offline-grant.
+      const grant = await authPost(app, '/api/auth/offline-grant', tok, { _currentPassword: DIRPW });
+      expect(grant.json()).toEqual({ error: 'REAUTH_FAILED', message: 'Incorrect password. Please try again.' });
+    });
+
+    it('LDAP switched off: the sentinel is never a password, and refusing it does not count', async () => {
+      const { u, tok } = await ldapUser('ldoff');
+      directory(false);
+      authenticate.mockClear(); // forget the sign-in bind
+      const res = await authPost(app, '/api/auth/verify', tok, { password: DIRPW });
+      expect(res.statusCode).toBe(401);
+      expect(res.json().error).toBe('INVALID_PASSWORD');
+      expect(authenticate).not.toHaveBeenCalled();
+      expect((await userRow(u))?.failedLoginAttempts).toBe(0);
+      expect((await auditFor('REAUTH_FAILED', users[u]))?.afterValue).toMatchObject({ refusal: 'NO_LOCAL_PASSWORD' });
+    });
+
+    it('a local account is untouched by the directory: its own hash decides, and a wrong one still counts', async () => {
+      directory();
+      const u = await mk('ldlocal');
+      const tok = await freshLogin(u);
+      expect((await authPost(app, '/api/auth/verify', tok, { password: PW })).statusCode).toBe(200);
+      expect((await authPost(app, '/api/auth/verify', tok, { password: DIRPW })).statusCode).toBe(401);
+      expect((await userRow(u))?.failedLoginAttempts).toBe(1);
+      expect(authenticate).not.toHaveBeenCalled();
+    });
+
+    it('a SUPER_ADMIN marked ldap is never checked against the directory (login\'s exception)', async () => {
+      directory();
+      const u = await mk('ldsa', 'SUPER_ADMIN', { authSource: 'ldap' });
+      const tok = await freshLogin(u);
+      expect((await authPost(app, '/api/auth/verify', tok, { password: PW })).statusCode).toBe(200);
+      expect((await authPost(app, '/api/auth/verify', tok, { password: DIRPW })).statusCode).toBe(401);
+      expect(authenticate).not.toHaveBeenCalled();
     });
   });
 });

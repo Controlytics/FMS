@@ -7,6 +7,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PmPendingTasksDialog, type PendingPmTask } from '../pm-pending-tasks-dialog';
 import { expectAllControlsNamed } from './support/a11y';
+import { SWRConfig } from 'swr';
+import { pinTimeZone } from '@/test-utils/pin-time-zone';
 
 const fmt = (d: string) => `D(${d})`;
 const task = (over: Partial<PendingPmTask> = {}): PendingPmTask => ({
@@ -32,17 +34,17 @@ describe('PmPendingTasksDialog', () => {
     render(<PmPendingTasksDialog tasks={[task({ overdueDays: 1 })]} formatDate={fmt} onCancel={vi.fn()} onConfirm={vi.fn()} />);
     expect(screen.getByRole('heading', { name: 'Previous scheduled PM not carried out' })).toBeInTheDocument();
     expect(screen.getByText(/AHU-0A has 1 earlier scheduled visit that was never done\./)).toBeInTheDocument();
-    expect(screen.getByText('D(2026-03-10)')).toBeInTheDocument();
+    expect(screen.getByText('10/03/2026')).toBeInTheDocument();
     expect(screen.getByText('1 day overdue')).toBeInTheDocument();
-    expect(screen.getByText('window D(2026-02-23) – D(2026-03-25)')).toBeInTheDocument();
+    expect(screen.getByText('window 23/02/2026 – 25/03/2026')).toBeInTheDocument();
   });
 
   it('pluralises for several visits and gives each its own labelled reason box', () => {
     render(<PmPendingTasksDialog tasks={[task(), task({ entryId: 'e2', plannedDate: '2026-04-10', overdueDays: 3 })]} formatDate={fmt} onCancel={vi.fn()} onConfirm={vi.fn()} />);
     expect(screen.getByText(/has 2 earlier scheduled visits that were never done\./)).toBeInTheDocument();
     expect(screen.getByText('12 days overdue')).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Reason the D(2026-03-10) PM was not performed' })).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Reason the D(2026-04-10) PM was not performed' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Reason the 10/03/2026 PM was not performed' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Reason the 10/04/2026 PM was not performed' })).toBeInTheDocument();
   });
 
   it('counts down the characters still required, then says where the reason is recorded', () => {
@@ -125,5 +127,29 @@ describe('PmPendingTasksDialog', () => {
       expect(box).toHaveAttribute('aria-required', 'true');
       expect(box).toHaveAttribute('maxLength', '2000');
     }
+  });
+});
+
+// 2026-12-02 (A14): planned date and window are DATE columns (UTC midnight).
+// Read as instants in a zone west of UTC they showed the day before.
+describe('PmPendingTasksDialog — DATE values west of UTC', () => {
+  let restore: () => void = () => {};
+  beforeEach(() => { restore = pinTimeZone('America/New_York'); });
+  afterEach(() => restore());
+
+  it('New York (process AND configured zone): each visit shows its own calendar day, in the configured format', async () => {
+    const cfg = { dateFormat: 'MM/DD/YYYY', timeFormat: '24-hour', timezone: 'America/New_York' };
+    render(
+      <SWRConfig value={{ provider: () => new Map(), fetcher: async () => cfg }}>
+        <PmPendingTasksDialog
+          tasks={[task({ plannedDate: '2026-03-10T00:00:00.000Z', windowStart: '2026-02-23T00:00:00.000Z', windowEnd: '2026-03-25T00:00:00.000Z' })]}
+          onCancel={vi.fn()} onConfirm={vi.fn()} />
+      </SWRConfig>,
+    );
+    // MM/DD proves the configured format arrived; 10 (not 09) proves the day.
+    expect(await screen.findByText('03/10/2026')).toBeInTheDocument();
+    expect(screen.getByText('window 02/23/2026 – 03/25/2026')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Reason the 03/10/2026 PM was not performed' })).toBeInTheDocument();
+    expect(screen.queryByText('03/09/2026')).toBeNull();
   });
 });

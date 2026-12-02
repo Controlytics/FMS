@@ -58,9 +58,15 @@ export async function loadFilterSlots(filters: SlotFilter[], since: Date): Promi
         select: { sourceAssetId: true, targetAssetId: true, createdAt: true },
       })
     : [];
+  // A Map, not `withParent.find` per relationship (2026-12-02, F-12): that was
+  // filters × relationships of blocking CPU — 63–118 ms per call at 3,000
+  // filters (D6), and the tablet's pending map now passes every AHU's filters in
+  // one call. First wins, exactly as `find` did.
+  const byId = new Map<string, SlotFilter>();
+  for (const f of withParent) if (!byId.has(f.id)) byId.set(f.id, f);
   const relAt = new Map<string, Date>();
   for (const r of rels) {
-    const f = withParent.find((x) => x.id === r.targetAssetId);
+    const f = byId.get(r.targetAssetId);
     if (f && f.parentId === r.sourceAssetId) relAt.set(f.id, r.createdAt);
   }
   const movedInAt = (f: SlotFilter): Date | null => {

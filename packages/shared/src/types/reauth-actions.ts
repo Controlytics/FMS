@@ -19,7 +19,10 @@ export const REAUTH_ACTIONS = {
 
   // Config Changes
   UPDATE_PASSWORD_POLICY: { label: 'Update Password Policy', category: 'Configuration' },
-  UPDATE_LOGIN_SECURITY: { label: 'Update Login Security', category: 'Configuration' },
+  // (UPDATE_LOGIN_SECURITY removed 2026-12-02 with the login-security setting:
+  //  a locked account stays locked until an administrator unlocks it, so there
+  //  is no lockout type / duration left to change. A stored policy row for it is
+  //  hidden on read and dropped at the next save, like the other removed actions.)
   UPDATE_SESSION_CONFIG: { label: 'Update Session Config', category: 'Configuration' },
   UPDATE_DATETIME_CONFIG: { label: 'Update Date/Time Config', category: 'Configuration' },
   UPDATE_USERID_CONFIG: { label: 'Update User ID Config', category: 'Configuration' },
@@ -120,7 +123,7 @@ export const REAUTH_ACTIONS = {
   SUPER_ADMIN_DATA_EDIT: { label: 'Super-Admin Data Edit', category: 'Super Admin' },
   // LDAP config (audit 2026-05-04 fix #5 — web-routes review H2):
   // bind credentials and base-DN edits can redirect every login to an
-  // attacker-controlled directory. Distinct from UPDATE_LOGIN_SECURITY
+  // attacker-controlled directory. Its own key (not a generic config row)
   // so the audit trail makes the source-of-trust change explicit.
   UPDATE_LDAP_CONFIG: { label: 'Update LDAP Config', category: 'Configuration' },
   // (CREATE/UPDATE/DELETE_TEMPLATE_KIND removed 2026-07-04 — dead/theater: they
@@ -291,10 +294,10 @@ export type ReauthAction = keyof typeof REAUTH_ACTIONS;
  * The API itself does not read this set — each route names its gate.
  */
 export const ALWAYS_REAUTH_ACTIONS: ReadonlySet<ReauthAction> = new Set<ReauthAction>([
-  // Configuration — the four security configs (config/routes.ts, hard-coded),
-  // and the config writes that took no signature before 2026-09-03.
+  // Configuration — the three security configs (config/routes.ts, hard-coded;
+  // login-security was the fourth until 2026-12-02), and the config writes that
+  // took no signature before 2026-09-03.
   'UPDATE_PASSWORD_POLICY',
-  'UPDATE_LOGIN_SECURITY',
   'UPDATE_SESSION_CONFIG',
   'UPDATE_DATETIME_CONFIG',
   'UPDATE_TABLET_ACCESS',

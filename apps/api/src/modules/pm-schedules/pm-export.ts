@@ -8,7 +8,8 @@ import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { checkPmEnabled } from './pm-shared.js';
 import { neutralizeRow } from '../../lib/spreadsheet-safe.js';
-import { getDatetimeConfig, formatDateWith, formatDateTimeWith } from '../../lib/format-datetime.js';
+import { getDatetimeConfig, formatDateTimeWith } from '../../lib/format-datetime.js';
+import { formatDateColumnWith } from '../../lib/format-date-column.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STATUS_LABEL: Record<string, string> = {
@@ -36,7 +37,9 @@ export async function exportEntriesXlsx(_ctx: RequestContext, year: number): Pro
   // Dates in the configured format + timezone (Config → Date & Time), not raw
   // UTC ISO — the sheet must read like the page it was exported from.
   const dtCfg = await getDatetimeConfig();
-  const fmt = (d: Date | null | undefined) => formatDateWith(dtCfg, d);
+  // planned / window are DATE columns: their own calendar day in every zone
+  // (2026-12-02); the review / approval / write-off times are instants.
+  const fmt = (d: Date | null | undefined) => formatDateColumnWith(dtCfg, d);
   const fmtDT = (d: Date | null | undefined) => formatDateTimeWith(dtCfg, d);
 
   const entries = await prisma.pmScheduleEntry.findMany({

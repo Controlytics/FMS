@@ -21,7 +21,8 @@ import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { isoToDatetimeInput, toIsoIfNaiveDatetime } from '@/lib/datetime-input';
-import { DateTimeInput } from '@/components/ui/date-input';
+import { DateInput, DateTimeInput } from '@/components/ui/date-input';
+import { dateColumnDay } from '@/lib/date-column';
 
 export const MIN_REASON_LEN = 5;
 
@@ -48,7 +49,15 @@ export type EditFieldOption = { value: string; label: string };
 export type EditFieldSpec = {
   key: string;
   label: string;
-  type: 'text' | 'number' | 'textarea' | 'datetime' | 'select' | 'checkbox';
+  /**
+   * `datetime` = an instant (Timestamptz), shown and typed as wall clock in the
+   * configured zone. `date` = a `@db.Date` column, a CALENDAR DAY (2026-12-02):
+   * seeded with the day it was stored as (dateColumnDay) and sent as that bare
+   * yyyy-mm-dd, never through the zone. As `datetime`, midnight picked in India
+   * went out as 18:30Z of the day before and the column saved the PREVIOUS day;
+   * in New York the box opened on the day before at 19:00.
+   */
+  type: 'text' | 'number' | 'textarea' | 'datetime' | 'date' | 'select' | 'checkbox';
   /** For `select`. A function receives the current values (cascading lists). */
   options?: EditFieldOption[] | ((values: Record<string, any>) => EditFieldOption[]);
   /** Label of the blank option for `select` (omit to force a choice). */
@@ -69,13 +78,13 @@ export interface SuperAdminRecordEditDialogProps {
   title: string;
   subtitle?: string;
   fields: EditFieldSpec[];
-  /** Current values, keyed by field key. ISO strings for `datetime`. */
+  /** Current values, keyed by field key. ISO strings for `datetime`; the stored value (ISO or yyyy-mm-dd) for `date`. */
   initial: Record<string, any>;
   /** The record is an audit row: editing breaks the hash chain from it onward. */
   chainWarning?: boolean;
   /**
    * Called with ONLY the changed fields (datetime already converted to an
-   * explicit-UTC ISO string), the reason, and the re-auth password when the
+   * explicit-UTC ISO string, date as a bare yyyy-mm-dd), the reason, and the re-auth password when the
    * action is gated. Must PUT to the endpoint; throw to show the error.
    */
   onSave: (changed: Record<string, any>, reason: string, password?: string) => Promise<unknown>;
@@ -104,6 +113,7 @@ export function SuperAdminRecordEditDialog({
     for (const f of fields) {
       const v = initial[f.key];
       if (f.type === 'datetime') out[f.key] = isoToDatetimeInput(v ?? null, tz);
+      else if (f.type === 'date') out[f.key] = dateColumnDay(v ?? null);
       else if (f.type === 'checkbox') out[f.key] = !!v;
       else out[f.key] = v === null || v === undefined ? '' : String(v);
     }
@@ -151,6 +161,8 @@ export function SuperAdminRecordEditDialog({
       const was = base[f.key];
       if (cur === was) continue;
       if (f.type === 'datetime') out[f.key] = cur ? toIsoIfNaiveDatetime(cur, tz) : '';
+      // A day is sent as the bare yyyy-mm-dd the box holds ('' = cleared).
+      else if (f.type === 'date') out[f.key] = cur ?? '';
       else if (f.type === 'number') out[f.key] = cur === '' ? '' : Number(cur);
       else out[f.key] = cur;
     }
@@ -221,6 +233,8 @@ export function SuperAdminRecordEditDialog({
                   </label>
                 ) : f.type === 'datetime' ? (
                   <DateTimeInput id={`sa-edit-${f.key}`} value={values[f.key] ?? ''} onChange={(v) => set(f.key, v)} disabled={f.disabled || saving} containerClassName="w-full" className={inputCls} />
+                ) : f.type === 'date' ? (
+                  <DateInput id={`sa-edit-${f.key}`} value={values[f.key] ?? ''} onChange={(v) => set(f.key, v)} disabled={f.disabled || saving} containerClassName="w-full" className={inputCls} />
                 ) : (
                   <>
                     <input id={`sa-edit-${f.key}`} type={f.type === 'number' ? 'number' : 'text'} value={values[f.key] ?? ''} onChange={e => set(f.key, e.target.value)}

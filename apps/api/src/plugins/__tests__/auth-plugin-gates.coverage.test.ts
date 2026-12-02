@@ -11,7 +11,7 @@
  * Also covered here: a NON-grant error thrown by the replay-token verifier is not
  * swallowed into a 401 (mocked at lib/offline-replay-token, real otherwise).
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 
@@ -39,6 +39,7 @@ import { prisma } from '../../lib/prisma.js';
 import { signToken } from '../../lib/jwt.js';
 import { OFFLINE_REPLAY_TOKEN_HEADER } from '../../lib/offline-replay-token.js';
 import authPlugin from '../auth.js';
+import { ldapService } from '../../modules/ldap/ldap.service.js';
 import { cleanupAll, createRole, createUser, deleteRoles, deleteUsers, runSuffix } from '../../e2e/support/owned-fixtures.js';
 
 const SFX = runSuffix();
@@ -136,6 +137,40 @@ describe('password expired under the live policy', () => {
     expired.mockReturnValue(true);
     expect((await call('GET', '/api/stub', sa.token)).statusCode).toBe(200);
     expect(expired).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-02 (operator decision B): a company-directory account's password is
+  // the directory's — the app never expires it nor forces a change it would then
+  // refuse. LDAP is spied ON for these (no directory exists here; restored after).
+  describe('a company-directory account (LDAP on)', () => {
+    afterEach(() => { vi.restoreAllMocks(); });
+    const ldapOn = (enabled = true) => vi.spyOn(ldapService, 'getConfig').mockResolvedValue({ enabled } as any);
+
+    it('is never evaluated for expiry: no flag written, the request answers', async () => {
+      ldapOn();
+      const u = await userWithSession('dirxp', ROLE);
+      await prisma.user.update({ where: { id: u.id }, data: { authSource: 'ldap' } });
+      expired.mockReturnValue(true);
+      expect((await call('GET', '/api/stub', u.token)).statusCode).toBe(200);
+      expect(expired).not.toHaveBeenCalled();
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).forcePasswordChange).toBe(false);
+    });
+
+    it('is not held by a stale forced-change flag', async () => {
+      ldapOn();
+      const u = await userWithSession('dirfc', ROLE);
+      await prisma.user.update({ where: { id: u.id }, data: { authSource: 'ldap', forcePasswordChange: true } });
+      expect((await call('GET', '/api/stub', u.token)).statusCode).toBe(200);
+    });
+
+    it('with LDAP off the same account is local: the forced-change gate holds it', async () => {
+      ldapOn(false);
+      const u = await userWithSession('diroff', ROLE);
+      await prisma.user.update({ where: { id: u.id }, data: { authSource: 'ldap', forcePasswordChange: true } });
+      const res = await call('GET', '/api/stub', u.token);
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error).toBe('FORCE_PASSWORD_CHANGE');
+    });
   });
 });
 
