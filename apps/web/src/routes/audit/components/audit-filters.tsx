@@ -230,7 +230,7 @@ export function AuditFilters({
         )}
         {defaultRangeDays !== undefined && (
           <p id="audit-default-range" className="mt-2 text-xs text-slate-500">
-            Records from the last {defaultRangeDays} days. Change From / To, or remove them, to see older records.
+            Records from the last {defaultRangeDays} days. Change From / To to see older records.
           </p>
         )}
 
