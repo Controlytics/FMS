@@ -134,6 +134,27 @@ audit row inside the change's transaction.
 `restart-under-load.ps1` no longer hangs; `build-site-apk.ps1` builds outside the OneDrive repo (Gradle init script)
 and still restores `rootca.pem` + proves the diff.
 
+**Verification (commits 13fc5a8, 8c20bc5, 59748ed):**
+- Suites: API 402 files / 5,244 passed, 15 skipped, coverage 95.96 / 94.45 / 99.14 / 95.96 (gate 90); web 399 files
+  / 5,776 (one load-timing flake fixed); shared 26 / 436; tsc clean; drift guard PASS (277 objects).
+- D7 pool flood retest (one-year copy, installed pool 10 / 5 s): the 12 no-range Audit searches END in 5–30 s (5 ×
+  `QUERY_TIMEOUT` at 30 s, 7 × `SERVICE_BUSY` at 5 s; were 200 after 87–95 s / 503 after 11 s); `/api/health` p50
+  4 ms, max 43 ms, never non-200 (was max 10 s with 503s) — PASS. Other app reads still wait for the pool during
+  such a flood (branding 5 of 8 × 503 after 5 s), now for at most 30 s.
+- 100 users, 10 min (go-live copy): **NOT passed today.** The current client model (10-23 + the 30 s AHU-map polls)
+  aborted at ~210 s (0 errors, p95 6.2 s, p99 14.1 s); the 10-17 model (completed on 11-17 after F-01) aborted at
+  ~60 s. Idle single requests cost what they did on 11-17 (`/due` 272 ms vs 294 ms), so no per-request regression was
+  found; the Node process saturates on the large payloads — `batch-states` 11.4 MB / 592 ms per call (F-15, kept as
+  its own project), `assets/instances` 2.2 MB — with 1.2 GB free RAM and OneDrive syncing during the runs. To rerun
+  with OneDrive paused and Chrome closed; F-15 is the structural fix.
+- Browser (throwaway API :3911 on a clone, build 13fc5a8): Audit Trail opens on the last 31 days with its note;
+  Notifications and a config form show "Could not load … / Retry" on a failed read, no defaults, no enabled Save;
+  desktop Filter Operations saves the AHU map with `savedAt` (the AHU set ON reads ON); a user locked with an
+  expired lock time is still refused; Unlock of a local user still issues a temporary password. Only the test's own
+  injected 500s / the locked login's 403 reached the console.
+- APK `DigiLog-FilterOps.apk` sha256 c8a52eed… (blank server URL, placeholder CA); `build-site-apk.ps1 -Site DevPC`
+  end-to-end: only the certificate + signature differ, `rootca.pem` restored, `dist\site-apks\FMS-DevPC.apk` cc07f0a2….
+
 ### 2026-12-01 (evening) - AHU ON/OFF requests + FCR (Filter Cleaning Request): two new sidebar pages
 
 The operator asked for two new pages, "AHU" and "FCR", each with a request → approve workflow. Plan, decisions

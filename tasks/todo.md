@@ -29,12 +29,49 @@ digilog_test_db_a..e (drop at the end), heavy jobs serialised by scratchpad/fix-
       restore helper / vitest.env / perf-env; schema comment; LDAP help text)
 - [x] migrate deploy (20261202090000) on digilog_db + digilog_test_db + both perf DBs; verify-migrations PASS (277)
 - [ ] Follow-up (NOT this round): ~196 auditLog call sites (config saves etc.) still audit after commit - classify + fix
-- [ ] Serial suites: API -> web -> shared; tsc clean
-- [ ] Perf retests L4-L6 + D7 flood (LOG_DIR outside OneDrive); web-users model to current client
-- [ ] Browser checks (throwaway API :3911): A2, A3, B5 popup; console clean
-- [ ] APK rebuild (init-script workaround) + verification; build-site-apk.ps1 end-to-end with the mkcert CA
-- [ ] Docs: CHANGELOG, CLAUDE.md, DECISIONS (B1 reverses 2026-09-04), report §2 statuses, memory
-- [ ] Commit (own hunks only; APK as its own build(apk) commit); drop test clones
+- [x] Serial suites: API 402/5244 (cov 95.96) -> web 399/5776 -> shared 26/436; tsc clean
+- [x] D7 flood retest PASS (health max 43 ms; searches end at 5-30 s)
+- [ ] 100-user run NOT passed (current model aborted ~210 s, 10-17 model ~60 s; per-request cost unchanged vs 11-17;
+      batch-states 11.4 MB = F-15). Rerun with OneDrive paused + Chrome closed; F-15 project for the operator
+- [x] Browser checks (throwaway API :3911): A2, A3, config forms, B5 map saved, lockout, local Unlock
+- [x] APK 59748ed (c8a52eed) + build-site-apk.ps1 end-to-end (FMS-DevPC cc07f0a2)
+- [x] Docs: CHANGELOG, CLAUDE.md, DECISIONS #44-46, API_REFERENCE, OFFLINE_SYNC_ARCHITECTURE, package CLAUDE.mds
+- [x] Commits 13fc5a8 + 8c20bc5 + 59748ed (no push); clones a..e + fms_fix_check dropped
+- [ ] Operator's admin "Lock" option (worker lockout, decided 12-02) -> own commit; then drop digilog_test_db_f; tell f6 texts
+
+# PERFORMANCE / RELIABILITY AUDIT - delta against HEAD (operator 2026-11-17, "Standard" runtime scope)
+
+Report only, NO code changes until the operator picks fixes. Builds on docs/production-readiness/
+(10-17/10-19) and test-results/ (10-23). Report folder: docs/production-readiness/2026-11-17-delta/.
+Evidence tags: MEASURED (run file) / STATIC (file:line) / CARRIED-FORWARD (re-checked at HEAD y/n) /
+NEEDS-RUNTIME. Disposable DBs only (digilog_perf = 1 year, digilog_day1_perf = go-live); never
+digilog_db / digilog_test_db; never superadmin on :3000; one heavy job at a time.
+
+- [x] Perf DBs migrated to HEAD (perf +1, day1 +4; all additive)
+- [x] Static: page -> API map (2 agents), backend timeouts / unbounded / N+1 / locks (1 agent) -> A/B/C
+- [x] Re-check every open item of 10-17 FINAL §4 + test-results conditions at HEAD -> README §3
+- [x] Single-shot timing of every page's GETs on digilog_perf (prod build :3100) -> D1
+- [x] Profile instance: slow queries + EXPLAIN for the slow endpoints -> D2/D3
+- [x] Load 10 / 50 / 100 + control (19 Oct build) + what-if (no /due) -> D4: 100 users FAIL at HEAD,
+      PASS on 4ddd2cd and on HEAD without /api/pm-schedules/due (root cause F-01 = 43eb1a9)
+- [x] Failure injection: pool flood, DB outage 60 s, DB restart, API kill, browser-faked slow/5xx -> D7
+- [x] Browser: cross-page crash (F-08/F-09), empty-state-on-failure (F-07), tablet open,
+      Scenario 5 rapid search + paging with a held-back stale response (PASS)
+- [x] Report: docs/production-readiness/2026-11-17-delta/README.md (+ A-D); CHANGELOG; memory
+- [x] OPERATOR picked F-01 first ("fix the pm due endpoint first", 2026-11-17 evening)
+- [x] F-01 double read removed: settlePmVisits(preload) + countedAhuFrom; equivalence on both perf
+      copies (content identical; tie order of same-date visits was already unstable at HEAD);
+      410 tests / 20 files green; tsc clean; idle 294 ms vs 241 ms on 4ddd2cd; L8 100 users COMPLETED
+      (p95 2.5 s vs L6 1.9 s). COMMITTED a28a425 (2026-12-01, re-run 22 files / 475 tests green), not pushed.
+- [ ] F-01 rest: same-sitting L6 rerun (stopped: PC out of memory at 140 s); F-19 index migration;
+      shared short snapshot = OPERATOR decision (My Tasks would lag a finished cleaning)
+- [ ] F-10 pending-tasks-map: same double read (loadCountedFilters then settlePmVisits) + per-AHU loop
+- [ ] NEW: My Tasks past date range at one year = 5-10 s (recentCycles has no upper bound), pre-existing.
+      CAUTION: bounding recentCycles breaks PmVisitPreload's contract (it must hold EVERY completion
+      since the earliest window opened; no test checks it) - pass settlePmVisits its own cycle set then.
+- [ ] OPERATOR: pick the next fixes from README §5
+- [ ] Not done (scope/needs admin/client HW): soaks, 500 users, pg_stat_statements, real Postgres
+      service restart, replacement history at real volume (F-12), SA-only pages at runtime
 
 # IP + SSL CHANGES: "do best plan" (operator 2026-10-31)
 
