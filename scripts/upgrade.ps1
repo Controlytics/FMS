@@ -54,6 +54,17 @@ $backupDir = Join-Path $DataRoot 'backups'
 $pgDump    = Join-Path $pgBin 'pg_dump.exe'
 $pgReady   = Join-Path $pgBin 'pg_isready.exe'
 
+# Stop + start the DB service and wait until it accepts connections (step 5e).
+# $true = it is up. Uses $dbHost / $dbPort, parsed from digilog.env in step 1.
+function Restart-DigilogDb {
+  Write-Host "==> Restarting $DbService" -ForegroundColor Cyan
+  sc.exe stop $DbService | Out-Null
+  foreach ($i in 1..60) { if ((Get-Service -Name $DbService).Status -eq 'Stopped') { break }; Start-Sleep -Seconds 1 }
+  sc.exe start $DbService | Out-Null
+  foreach ($i in 1..60) { & $pgReady -h $dbHost -p $dbPort | Out-Null; if ($LASTEXITCODE -eq 0) { return $true }; Start-Sleep -Seconds 1 }
+  return $false
+}
+
 Write-Host "DigiLog UPGRADE orchestrator (-> v$Version)" -ForegroundColor Cyan
 Write-Host "  InstallDir : $InstallDir"
 Write-Host "  DataRoot   : $DataRoot"
@@ -191,6 +202,44 @@ foreach ($k in $poolParams.Keys) {
 if ($pinnedUrl -ne $keptUrl) {
   if ($DryRun) { Write-Host "[dry-run] add the missing pool parameters to DATABASE_URL in $envFile" -ForegroundColor Yellow }
   else { Set-DigilogEnvKey $envFile 'DATABASE_URL' $pinnedUrl; Write-Host "==> Pinned the database pool in DATABASE_URL (connection_limit / pool_timeout, where missing)" -ForegroundColor Cyan }
+}
+
+# 5e. PostgreSQL memory sized from this machine's RAM + fresh planner statistics
+#     (perf audit 2026-12-03, P-2 / P-6; operator-approved, including the restart).
+#     Every install ran PostgreSQL on its built-in defaults (shared_buffers 128 MB,
+#     work_mem 4 MB) whatever the server's RAM. The settings need a PostgreSQL
+#     restart; the API is stopped here, so it costs seconds. If the cluster will not
+#     start with them, the previous postgresql.conf goes back and the upgrade carries
+#     on with the old settings: a warning, never a failed upgrade.
+if ($DryRun) {
+  & (Join-Path $PSScriptRoot 'set-pg-memory.ps1') -DataDir $dbDir -DryRun
+  Write-Host "[dry-run] restart $DbService with those settings; ANALYZE $dbName" -ForegroundColor Yellow
+} else {
+  $pgConf = Join-Path $dbDir 'postgresql.conf'
+  $confBefore = (Get-FileHash -Path $pgConf -Algorithm SHA256).Hash
+  & (Join-Path $PSScriptRoot 'set-pg-memory.ps1') -DataDir $dbDir
+  $memExit = $LASTEXITCODE
+  $confChanged = $memExit -eq 0 -and (Get-FileHash -Path $pgConf -Algorithm SHA256).Hash -ne $confBefore
+  if ($memExit -eq 0 -and -not $confChanged) {
+    Write-Host '    memory settings unchanged; no restart needed' -ForegroundColor DarkGray
+  } elseif ($confChanged) {
+    if (-not (Restart-DigilogDb)) {
+      Write-Host "WARNING: $DbService did not start with the new memory settings; putting the previous postgresql.conf back." -ForegroundColor Yellow
+      Copy-Item -Path (Join-Path $dbDir 'postgresql.conf.before-memory') -Destination (Join-Path $dbDir 'postgresql.conf') -Force
+      if (-not (Restart-DigilogDb)) {
+        Write-Host "FATAL: $DbService does not start even with the previous postgresql.conf. Check $dbDir\log, then start $DbService." -ForegroundColor Red
+        exit 1
+      }
+    }
+  } else {
+    Write-Host 'WARNING: PostgreSQL memory settings were not changed (see above).' -ForegroundColor Yellow
+  }
+  # Planner statistics: sampled, quick, never fatal. The app role owns every
+  # application table; the catalogs it may not analyse are skipped quietly.
+  $env:PGPASSWORD = $dbPass
+  & (Join-Path $pgBin 'psql.exe') -X -q -h $dbHost -p $dbPort -U $dbUser -d $dbName -c 'SET client_min_messages = error; ANALYZE;' | Out-Null
+  if ($LASTEXITCODE -eq 0) { Write-Host '==> Planner statistics refreshed (ANALYZE)' -ForegroundColor Cyan }
+  else { Write-Host "WARNING: ANALYZE failed (psql exit $LASTEXITCODE); autovacuum refreshes the statistics later." -ForegroundColor Yellow }
 }
 
 # The port the API will actually listen on (digilog.env PORT, now in step with the ini).

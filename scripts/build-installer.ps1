@@ -253,9 +253,10 @@ Copy-Item $VcRedistExe (Join-Path $stage 'prereq\VC_redist.x64.exe') -Force
 # addresses / set-certificate / check-lan-cert ("is FMS answering?", no certificate
 # check); set-certificate.{ps1,cmd} + check-certificate.mjs = Start menu "Change SSL
 # certificate"; check-lan-cert.ps1 + register-cert-check-task.ps1 = the "DigiLog
-# Certificate Check" task. A sibling missing here fails ON THE CUSTOMER'S PC - locked by
+# Certificate Check" task. 2026-12-03: set-pg-memory.ps1 sizes PostgreSQL's memory from
+# the RAM (provision-db + upgrade call it). A sibling missing here fails ON THE CUSTOMER'S PC - locked by
 # apps/api/src/lib/__tests__/windows-scripts.test.ts.
-foreach ($s in 'provision-db.ps1','apply-schema.ps1','register-services.ps1','unregister-services.ps1','install.ps1','upgrade.ps1','uninstall.ps1','register-backup-task.ps1','backup-db.ps1','issue-lan-cert.ps1','address-config.ps1','apply-addresses.ps1','apply-addresses.cmd','edit-addresses.cmd','restore-database.ps1','restore-database-helper.mjs','restore-database.cmd','health-probe.ps1','set-certificate.ps1','set-certificate.cmd','check-certificate.mjs','check-lan-cert.ps1','register-cert-check-task.ps1') {
+foreach ($s in 'provision-db.ps1','set-pg-memory.ps1','apply-schema.ps1','register-services.ps1','unregister-services.ps1','install.ps1','upgrade.ps1','uninstall.ps1','register-backup-task.ps1','backup-db.ps1','issue-lan-cert.ps1','address-config.ps1','apply-addresses.ps1','apply-addresses.cmd','edit-addresses.cmd','restore-database.ps1','restore-database-helper.mjs','restore-database.cmd','health-probe.ps1','set-certificate.ps1','set-certificate.cmd','check-certificate.mjs','check-lan-cert.ps1','register-cert-check-task.ps1') {
   Copy-Item (Join-Path $PSScriptRoot $s) (Join-Path $stage 'scripts') -Force
 }
 Copy-Item (Join-Path $repoRoot 'apps\api\prisma\sql') (Join-Path $stage 'runtime\api\prisma\sql') -Recurse -Force -ErrorAction SilentlyContinue

@@ -1098,6 +1098,13 @@ $check$;
   foreach ($a in ($asides | Where-Object { $_.IsPark })) {
     Log "  Dropped park schema $($a.Original) of the current database after its rows were carried over (renamed $($a.Aside) during the restore)." Yellow
   }
+  # Fresh planner statistics for the restored data (perf audit 2026-12-03, P-6). Autovacuum would
+  # analyse the reloaded tables within minutes; the first users after a restore would plan their
+  # queries on the old statistics meanwhile. Sampled, so quick; never fatal - the restore itself is
+  # complete and verified by now.
+  $an = Invoke-Native $psql @('-X', '-q', '-c', 'SET client_min_messages = error; ANALYZE;')
+  if ($an.Code -eq 0) { Log '  Planner statistics refreshed (ANALYZE).' }
+  else { Log "  WARNING: ANALYZE failed (psql exit $($an.Code)); autovacuum refreshes the statistics later." Yellow }
   $final = Get-Fingerprint
   Log "  Restored database: audit trail $($final.Counts['audit_trail']) rows, last chain position $($final.Tip.Position)."
   if ($apiStopped) { [void](Start-Api $serviceStartType); $apiStopped = $false }

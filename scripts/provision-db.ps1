@@ -133,6 +133,14 @@ log_min_messages = warning
 "@
 Add-Content -Path $conf -Value $pgLogSettings
 
+# 2b. Memory sized from this machine's RAM (perf audit 2026-12-03, P-2). Written
+#     BEFORE the first start, so a fresh install needs no restart for it. Until
+#     then every install ran PostgreSQL on its built-in defaults (shared_buffers
+#     128 MB, work_mem 4 MB) whatever the server's RAM. A tuning step: if it
+#     cannot run, the install carries on with the defaults (they work, slower).
+& (Join-Path $PSScriptRoot 'set-pg-memory.ps1') -DataDir $DataDir
+if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: PostgreSQL memory left at its defaults (set-pg-memory exit $LASTEXITCODE). Run scripts\set-pg-memory.ps1 -DataDir `"$DataDir`" later and restart DigiLogDB." -ForegroundColor Yellow }
+
 $env:PGPASSWORD = $SuperPassword
 function Psql($db, $sql) {
   & $psql -h localhost -p $Port -U postgres -d $db -v ON_ERROR_STOP=1 -qtAc $sql

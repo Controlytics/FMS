@@ -25,6 +25,15 @@
 - **Services:** the installer registers `DigiLogDB` (bundled Postgres) and `DigiLogAPI` (WinSW) as auto-starting Windows services.
 - **Data survives upgrades:** program files in `C:\Program Files\DigiLog`, data + secrets + backups in `C:\ProgramData\DigiLog`. `upgrade.ps1` is data-safe (pg_dump backup → forward-only `prisma migrate deploy`, never `db push`).
 - **Setup records what it did (1.2.3, 2026-10-23):** everything `install.ps1` / `upgrade.ps1` print goes to `C:\ProgramData\DigiLog\logs\install-<stamp>.log` / `upgrade-<stamp>.log`. A failed step shows its FATAL lines and the log path, ends on "Setup did not finish" and exits with code 10 (`installer/run-setup-script.iss`). The superadmin password is never on a command line or in a log (earlier Setups left it in `%TEMP%\Setup Log *.txt` — see CHANGELOG 1.2.3). A first install that stopped before its database was set up leaves `config\install-incomplete`; Setup refuses to run over it until the folder is cleared.
+- **PostgreSQL memory is sized from the server's RAM (2026-12-03, perf audit P-2).** `scripts/set-pg-memory.ps1`
+  writes ONE marked block at the end of `C:\ProgramData\DigiLog\db\postgresql.conf`: `shared_buffers` 25 % of RAM
+  (128 MB – 8 GB), `effective_cache_size` 50 %, `work_mem` 16 MB (8 MB below 8 GB RAM), `maintenance_work_mem` 5 %
+  (64 MB – 1 GB). Before this every install ran on PostgreSQL's defaults (128 MB / 4 MB) whatever the RAM. A fresh
+  install writes it before the first start; **an upgrade writes it and restarts the DigiLogDB service once (a few
+  seconds, the API is already stopped)** — only when the block actually changed; if PostgreSQL will not start with
+  it, the previous `postgresql.conf` (kept as `postgresql.conf.before-memory`) goes back and the upgrade continues on
+  the old settings. After a RAM change: run the script (as Administrator, `-DataDir C:\ProgramData\DigiLog\db`) and
+  restart DigiLogDB. The upgrade and `restore-database.ps1` also run `ANALYZE` (fresh planner statistics; never fatal).
 - **Login page "Version":** a fresh install shows the installer's `-AppVersion` (stamped into the staged `install-baseline.json` by `build-installer.ps1`); an upgrade keeps the site's own Configuration → Branding value.
 - **HTTPS is required for the APK** — use an internal-CA cert bound to an internal DNS hostname (or the mkcert dev certs with `rootCA.pem` trusted on each tablet). See `docs/PHARMA_DEPLOYMENT_21CFR.md` §3.2.
 - **Server addresses live in ONE file (2026-10-10):** `C:\ProgramData\DigiLog\config\digilog-addresses.ini` — every name/IP the server is reached by and its port. Edit it from Start menu → FMS → **Edit server addresses**, then **Apply server addresses** (asks for Administrator): certificate, `PORT`, `ALLOWED_ORIGINS`, firewall, shortcut, API restart. A mistake in the file changes nothing. Created on install; created + applied on upgrade for older installs.

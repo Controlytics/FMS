@@ -6,6 +6,34 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Performance P-2/P-6: PostgreSQL memory sized from the server's RAM; ANALYZE after upgrade / restore
+
+Perf audit 2026-12-03, step 3 approved by the operator (including the PostgreSQL restart at upgrade).
+Every install ran PostgreSQL on its built-in defaults (`shared_buffers` 128 MB, `work_mem` 4 MB,
+`maintenance_work_mem` 64 MB) whatever the server's RAM; the quoted server has 64 GB.
+
+- `scripts/set-pg-memory.ps1` (new, shipped): writes ONE marked block at the end of `postgresql.conf`, sized for a
+  machine that also runs the API: `shared_buffers` 25 % of RAM (128 MB – 8 GB), `effective_cache_size` 50 %,
+  `work_mem` 16 MB (8 MB below 8 GB of RAM; the API opens at most 10 + 1 connections), `maintenance_work_mem` 5 %
+  (64 MB – 1 GB). Idempotent (an earlier block is replaced, nothing else touched); UTF-8 without a BOM (PS 5.1's
+  `-Encoding utf8` writes one, which PostgreSQL reads as text on line 1); keeps `postgresql.conf.before-memory`.
+- Fresh install (`provision-db.ps1`): written before the first start, so no restart; a failure is a warning (the
+  defaults work).
+- Upgrade (`upgrade.ps1` step 5e): written, then DigiLogDB restarted once - only when the block changed - while the
+  API is stopped; if PostgreSQL will not start with it, the previous file goes back (a warning, never a failed
+  upgrade; FATAL only if it will not start even then). Then `ANALYZE` (never fatal).
+- `restore-database.ps1`: `ANALYZE` after the verified load (never fatal).
+- Correction to the 12-03 audit's P-6: the empty `last_analyze` / `last_autoanalyze` on the one-year copy are the
+  cumulative ACTIVITY counters, which PostgreSQL resets after an unclean shutdown; the planner statistics
+  (`pg_stats`, `reltuples`) were present on every big table. So P-6 was not a cause; the ANALYZE steps are cheap
+  insurance after a reload.
+- Verified: on a throwaway cluster (PG 18, initdb) the script run twice leaves one block, no BOM, PostgreSQL starts
+  with 0 `pg_file_settings` errors and serves the values; Windows PowerShell 5.1 parses all five changed scripts;
+  `windows-scripts.test.ts` 37/37 (the new script is in the installer's staging list); full API suite 408/408
+  (run together with P-1). NOT verified here: the
+  upgrade's service restart (needs an installed DigiLogDB service) and the speed-up itself (needs the server's RAM;
+  this PC has 2–3 GB free) - to be measured on the server.
+
 ### 2026-12-03 - Performance P-1: the tablet reference lists are served from one shared, versioned copy
 
 Perf audit 2026-12-03 (`docs/production-readiness/2026-12-03-audit/README.md`), step 1 approved by the operator.
