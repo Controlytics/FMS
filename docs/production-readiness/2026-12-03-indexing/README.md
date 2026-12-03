@@ -37,8 +37,8 @@ This builds on three earlier reviews and does not repeat them: 11-17 (`../2026-1
 |---|---|---|---|---|---|
 | 1 | **Stage Approvals** (web + tablet; opens on "all pending + last 30 days") → `GET /api/stage-approvals?from=` | **500 after 4.6 s** (30 days) / **400 after 55 s** (1 year) | same | Not an index problem. The list is **unpaged**: 30 days = 84,080 approvals on this copy. The stage-details lookup puts every id in one `IN (…)`, and past 32,767 values Postgres refuses the statement. For one year, reading the ~1 M approvals alone took 12–17 s. | I-1 |
 | 2 | **Audit Trail** sorted by Role / Action / User | **7.3–7.8 s** (1 year), 0.6–0.77 s (1 month) | same | The single-column `(user_role)` / `(action)` index forces reading the whole group (463 k pages) to sort it by `chain_position` | I-2 |
-| 3 | **Filter Data Management** Audit Trail tab | 2.7 s | 2.7 s | `COUNT(*)` over all 7.4 M audit rows on every page view; the user-facing lists cap their counts, this console does not | I-3 |
-| 4 | FDM Filter Events tab | 2.6 s | 1.0 s | Same uncapped whole-table count (6.2 M rows). The Cleaning Cycles tab (569 k rows) answered in 108–118 ms. | I-3 |
+| 3 | `GET /api/super-admin/data/audit-trail` (Super Admin data API; **no page reads it**, see I-3) | 2.7 s | 2.7 s | `COUNT(*)` over all 7.4 M audit rows on every call; the user-facing lists cap their counts, these did not | I-3 |
+| 4 | `GET /api/super-admin/data/filter-events` (no page reads it) | 2.6 s | 1.0 s | Same uncapped whole-table count (6.2 M rows). The Cleaning Cycles tab (569 k rows) answered in 108–118 ms. | I-3 |
 | 5 | Cleaning cycles, search over 1 year | 1.2 s | 0.9 s | `cycle_code ILIKE '%…%'` cannot use a b-tree index | I-4 |
 | 6 | `GET /api/pm-schedules/pending-tasks-map` (tablet missed-PM cache) | 1.6 s | 1.3 s | Not captured yet | I-5 |
 | 7 | PM schedule export (`entries/export.xlsx`), 2,163 rows | 2.8 s | 2.5 s | Not captured yet. The data read is small, so the index is probably not the cause (ESTIMATE). | I-6 |
@@ -115,7 +115,12 @@ Other checks (`evidence/db-inventory.txt` §C/§D):
 - **Not changed:** the sort order itself (column, `chain_position`, `id` — total, 2026-12-02), results, the checksum and the hash chain.
 - **Alternative if the space is unwanted:** keep today's indexes and accept 7 s for a one-year column sort (1 month stays under 1 s).
 
-### I-3 High — Filter Data Management tabs count whole tables
+### I-3 Medium — Super Admin data lists count whole tables
+- **Correction (2026-12-03, after approval):** the Filter Data Management **tabs** read the user lists (`/api/audit`,
+  `/api/filters/events`, `/api/filters/cycles`), which were already capped; no page was slow. The uncapped lists
+  are `GET /api/super-admin/data/{audit-trail,filter-events,cleaning-cycles}` (API only; the page uses that
+  path only to edit / delete one record) and the console's own Notifications / PM Entries tabs (small tables today).
+  Fixed anyway: it breaks the "big totals are capped" rule and a direct API call cost a whole-table count.
 - **Fix:** route the `paginatedList` count in `super-admin/routes.ts` through `cappedCount` (10,000, with `orderBy` on each table's date column, the P-4 rule). The tabs then show "10,000+" exactly as the Audit Trail and Filter Events pages already do. Expected: 2.7 s → tens of ms (ESTIMATE, from the same change on `/api/audit`: 2.6–13 s → 86 ms).
 - **No index.**
 - **Touches:** `super-admin/routes.ts`, `routes/config/filter-data-management.tsx` (total label), tests.
@@ -184,7 +189,7 @@ Other checks (`evidence/db-inventory.txt` §C/§D):
 |---|---|---|---|
 | I-2 Audit sort indexes | **DONE** 2026-12-03 | Role, one year: 7,263 → **0.5 ms**. Role descending: 1.2 ms. Action, one month: 690 → **0.17 ms**. User, one year: 0.28 ms. User filter still uses `(user_id, timestamp DESC)`: 1.3 ms. Retirement-list action filter: 0.3 ms. New indexes 287 + 331 + 287 MB; 143 MB dropped. | `evidence/sort-after.txt`; migration `20261203180000`; drift guard PASS (298); `audit-sort-column-indexes.test.ts`; audit tests 120/120 |
 | I-1 Stage Approvals paging | waiting for the audit-in-transaction sweep (same file) | — | — |
-| I-3 FDM capped counts | waiting for the sweep | — | — |
+| I-3 Super Admin data lists capped | **DONE** 2026-12-03 | Whole-table count: audit trail 3,789 → **7.7 ms**, filter events 3,318 → **9.7 ms**, cleaning cycles **65 ms** (psql, the statement the list now runs). Console Notifications / PM Entries tabs show "10,000+" past the cap. | `super-admin/routes.ts` `paginatedList`; e2e 10,001-row test; web capped-total test; console e2e 37/37; web config tests; api + web tsc 0 errors |
 | I-4/5/6 measure + fix | to do | — | — |
 | I-7 drop redundant indexes | **declined** by the operator | — | — |
 

@@ -207,7 +207,7 @@ describe('cleaning cycles', () => {
     const allStatus = (await call('GET', `${base}/cleaning-cycles?${WINDOW}&status=ALL`)).json();
     expect(allStatus.total).toBe(3);
     const page2 = (await call('GET', `${base}/cleaning-cycles?${WINDOW}&page=2&limit=2`)).json();
-    expect(page2).toMatchObject({ total: 3, page: 2, limit: 2, totalPages: 2 });
+    expect(page2).toMatchObject({ total: 3, totalCapped: false, page: 2, limit: 2, totalPages: 2 }); // capped at 10,000 (I-3); exact below it
     expect(page2.data.map((r: any) => r.id)).toEqual([a.id]);
     await prisma.cleaningCycle.deleteMany({ where: { id: { in: [a.id, b.id, c.id] } } });
   });
@@ -434,6 +434,23 @@ describe('notifications', () => {
     expect((await call('GET', `${base}/notifications?${WINDOW}&type=USER_CREATED`)).json().data.map((r: any) => r.id)).toEqual([a.id]);
     expect((await call('GET', `${base}/notifications?${WINDOW}&type=all`)).json().total).toBe(2);
     await prisma.notification.deleteMany({ where: { id: { in: [a.id, b.id] } } });
+  });
+
+  it('stops counting at 10,000 (I-3): "10,000+" and a pager that walks on while the page is full', async () => {
+    const day = d(20);
+    await prisma.notification.createMany({
+      data: Array.from({ length: 10_001 }, (_, i) => ({ type: 'USER_CREATED' as any, title: `${PREFIX} cap ${i}`, message: 'm', createdAt: day })),
+    });
+    try {
+      const p1 = (await call('GET', `${base}/notifications?${WINDOW}&page=1&limit=50`)).json();
+      expect(p1).toMatchObject({ total: 10_000, totalCapped: true, page: 1, limit: 50 });
+      expect(p1.data).toHaveLength(50);
+      expect(p1.totalPages).toBe(200); // ceil(10,000 / 50); the pager keeps offering page+1 while pages are full
+      const narrow = (await call('GET', `${base}/notifications?${WINDOW}&type=SYSTEM_ERROR`)).json();
+      expect(narrow).toMatchObject({ total: 0, totalCapped: false });
+    } finally {
+      await prisma.notification.deleteMany({ where: { title: { startsWith: `${PREFIX} cap ` } } });
+    }
   });
 
   it('PUT edits fields, read state and back-dates; refuses a bad type or date', async () => {

@@ -32,6 +32,15 @@ describe('Filter Data Management — capped totals', () => {
     await expect.poll(() => screen.getByText('Records').previousElementSibling?.textContent).toBe('10,000+');
   });
 
+  // The console's own lists count to 10,000 too since 2026-12-03 (indexing review I-3).
+  it('Notifications: "10,000+" Records from the console list', async () => {
+    const note = (i: number) => ({ id: `n${i}`, type: 'USER_CREATED', title: `t${i}`, message: 'm', createdAt: '2026-07-01T09:00:00.000Z' });
+    renderFdm([{ path: '/api/super-admin/data/notifications', body: { data: Array.from({ length: 20 }, (_, i) => note(i)), total: 10000, totalCapped: true } }]);
+    await openTab('Notifications');
+    await screen.findByText('Records');
+    await expect.poll(() => screen.getByText('Records').previousElementSibling?.textContent).toBe('10,000+');
+  });
+
   it('an exact total is shown as before', async () => {
     renderFdm([{ path: '/api/filters/events', body: { data: [ev(1)], total: 1 } }]);
     await openTab('Filter Events');

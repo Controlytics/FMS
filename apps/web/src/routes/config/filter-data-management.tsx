@@ -1408,9 +1408,14 @@ export function FilterDataManagementPage() {
     : tab === 'notifications' ? (notificationsEnriched.data?.total ?? filteredEnrichedNotifications.length)
     : tab === 'block-changes' ? (blockChangesEnriched.data?.total ?? filteredEnrichedBlockChanges.length)
     : genericRows.length;
-  // "10,000+" (2026-10-22): the events and audit feeds stop counting at 10,000.
+  // "10,000+" (2026-10-22): the events and audit feeds stop counting at 10,000;
+  // the console's own notifications / PM entries lists too since 2026-12-03 (I-3).
   // Past it the pager walks on while the server's page is full.
-  const cappedFeed = tab === 'filter-events' ? eventsEnriched.data : tab === 'audit-trail' ? auditEnriched.data : undefined;
+  const cappedFeed = tab === 'filter-events' ? eventsEnriched.data
+    : tab === 'audit-trail' ? auditEnriched.data
+    : tab === 'notifications' ? notificationsEnriched.data
+    : tab === 'pm-entries' ? pmEntriesEnriched.data
+    : undefined;
   const totalCapped = !!cappedFeed?.totalCapped;
   const serverPageRows: number | undefined = totalCapped ? (cappedFeed?.data?.length ?? 0) : undefined;
 

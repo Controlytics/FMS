@@ -3,6 +3,7 @@ import { AppError } from '../../lib/errors.js';
 import { parseRangeStart, parseRangeEnd, toDateColumnDay } from '../../lib/date-range-guard.js';
 import { enumValuesContaining } from '../../lib/enum-search.js';
 import { prisma } from '../../lib/prisma.js';
+import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
 import { enforceReauthAlways } from '../../lib/reauth-check.js';
 import { readSuperAdminApiEnabledUncached, setSuperAdminApiEnabled, invalidateSuperAdminApiCache } from '../../lib/super-admin-lock.js';
 import { auditLog, type AuditTx } from '../../lib/audit.js';
@@ -1073,12 +1074,22 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const findArgs: any = { orderBy, skip: (page - 1) * limit, take: limit };
     if (include) findArgs.include = include;
     if (where) findArgs.where = where;
-    const countArgs: any = where ? { where } : {};
-    const [data, total] = await Promise.all([
+    // "10,000+" like every other list over a table that grows (indexing review I-3, 2026-12-03): an exact
+    // COUNT(*) over the whole audit trail took 2.6-2.7 s on every call at 7.4 M rows (6.2 M filter events:
+    // 1.0-2.6 s). The count is ordered by the list's own date column (P-4, lib/capped-count.ts) - never the
+    // uuid primary key.
+    const [data, counted] = await Promise.all([
       model.findMany(findArgs),
-      model.count(countArgs),
+      cappedCount((take) => model.count({ ...(where ? { where } : {}), orderBy, take })),
     ]);
-    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+    return {
+      data,
+      total: counted.total,
+      totalCapped: counted.totalCapped,
+      page,
+      limit,
+      totalPages: cappedTotalPages(counted, page, limit, data.length),
+    };
   };
 
   // Helper: delete one row, reporting the truth. These handlers previously did

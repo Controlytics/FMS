@@ -6,6 +6,27 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Indexing review I-3: the Super Admin data lists stop counting at 10,000
+
+- **What was slow:** `GET /api/super-admin/data/*` lists counted the WHOLE table on every call:
+  - audit trail, 7.4 M rows: 2.6–3.8 s;
+  - filter events, 6.2 M rows: 1.0–3.3 s.
+
+  No page was slow. The Filter Data Management tabs read the already-capped user lists, and use these paths only to
+  edit or delete one record. The console's own Notifications and PM Entries tabs do read them (small tables today).
+- **Fix:** `paginatedList` (`super-admin/routes.ts`) counts through `cappedCount`, ordered by each list's own date
+  column (P-4 rule), and returns `totalCapped` plus a pager that walks on while pages are full. The Notifications
+  and PM Entries tabs show "10,000+" past the cap, like the Filter Events and Audit Trail tabs.
+- **MEASURED on the one-year copy:**
+  - audit trail count: 3,789 → 7.7 ms;
+  - filter events count: 3,318 → 9.7 ms.
+- **Unchanged:** exact totals below 10,000.
+- **Tests:**
+  - a new e2e test with 10,001 notifications;
+  - a new web test (Notifications "10,000+");
+  - the console e2e: 37/37;
+  - api and web `tsc`: 0 errors.
+
 ### 2026-12-03 - Indexing review I-2: Audit Trail sorted by Role / Action / User is fast at any date range
 
 Application-wide indexing review (`docs/production-readiness/2026-12-03-indexing/README.md`; operator approved
