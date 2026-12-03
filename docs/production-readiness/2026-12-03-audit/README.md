@@ -23,7 +23,7 @@ PC: 8 logical cores, 16 GB RAM (1.2–2.8 GB free during the runs), NVMe SSD, On
 |---|---|---|---|
 | P-1 | **Critical** | 100 users for 10 min do not complete: the single Node process saturates serialising large answers for every tablet on every poll. In 210 s of the failed run the API served 1.9 GB: `assets/instances` 32 % (2.2 MB × 295), `batch-states` 26 % (11 MB × 45), `identifiers` 15 %, `hierarchy/tree` 13 %, `hierarchy/filters` 7 %. Between scans most of those answers are identical from poll to poll, but `instances` and `hierarchy/filters` carry each filter's live cycle state, so they change with every scan. | OPEN (MEASURED) |
 | P-2 | **High** | Postgres runs with the default 128 MB `shared_buffers` and 4 MB `work_mem` — on this PC AND on every customer install (the installer never sets them); the quoted server has 64 GB RAM. Sorts spill to disk (CARRIED D3). Its effect on the slow first view below is NOT proven (a cold window costs Postgres only 78 ms in psql). | OPEN (MEASURED config) |
-| P-3 | **High** | Audit Trail text search scans all 7.4 M rows past ~90 days: 2–8 s up to 90 days, refused at the 30 s limit (`QUERY_TIMEOUT`) for 1 year / all. No trigram index; the search ILIKEs 7 columns. | OPEN, bounded since 12-02 (MEASURED) |
+| P-3 | **High** | Audit Trail text search scans all 7.4 M rows past ~90 days: 2–8 s up to 90 days, refused at the 30 s limit (`QUERY_TIMEOUT`) for 1 year / all. No trigram index; the search ILIKEs 7 columns. | **FIXED 2026-12-03**: 7 trigram GIN indexes (migration 20261203170000); one-year rare-term search 503 at 30 s -> 173 ms in-app |
 | P-4 | **High** | The FIRST view of a 30–90-day window of Audit Trail / Filter Events takes 0.9–9.5 s in the app (the count was 4.4 s in the slow-query log), while the same statement shape costs 24–82 ms in psql cold or warm, with literal or parameter values and a generic plan. The exact cause is NOT pinned down yet (the logger truncates the statement). | OPEN, cause to capture (MEASURED) |
 | P-5 | Medium | One audit-list enrichment query (an `IN (…)` of many ids) took 1.1 s on a cold cache. | OPEN, to investigate (MEASURED once) |
 | P-6 | Medium | Table statistics on the two big tables were never refreshed on the copy (`last_analyze` / `last_autoanalyze` empty). | OPEN (MEASURED) |
@@ -274,8 +274,9 @@ reset by an unclean shutdown; planner statistics were present. The memory gain i
 
 Options for the operator: (a) all 7 (≈ 1.1 GB at one year, any rare-term search instant); (b) 6 without `target_id`
 (≈ 0.48 GB; a search for part of a record id would still scan); (c) none (the 30 s limit keeps refusing whole-year
-rare-term searches). Recommended: (b), plus the date filter for id searches. Needs the operator's choice; it would
-be one migration (index build ≈ 2–4 min at one year during the upgrade).
+rare-term searches). **Correction + decision:** (b) would NOT work: the search ORs all seven columns, and Postgres can use the indexes only
+when every branch has one. (a) was implemented (operator: "fix whatever pending"), migration 20261203170000. In-app
+after: one-year rare-term search **173 ms** (was 503 at 30 s), all-dates rare term 9 ms, one-year common term 144 ms.
 
 ### 100-user rerun (2026-12-03, after steps 1–3 + the P-4 fix)
 Same set-up as the failed 12-02 run: production build on `digilog_day1_perf` :3102, pool 10 / 5 s, scenario

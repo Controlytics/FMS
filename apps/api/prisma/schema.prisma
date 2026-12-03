@@ -322,6 +322,17 @@ model AuditTrail {
   // Also migration-only (not expressible here): audit_trail_replaced_new_filter_id_idx,
   // (after_value->>'newFilterId') WHERE action = 'FILTER_REPLACED' (assets/filter-slots.ts).
   @@index([userRole])
+  // Audit Trail text search (perf audit P-3, 2026-12-03, migration 20261203170000): one trigram GIN index per
+  // column the search ORs over (audit/routes.ts `where.OR`), so `ILIKE '%term%'` uses a BitmapOr at ANY date range
+  // (one year, rare term: 17.8 s -> 1.5 ms; ~1.07 GB at 7.4 M rows; +0.14 ms per audit write). EVERY searched
+  // column needs one: a single unindexed branch of the OR sends Postgres back to a full scan.
+  @@index([userId(ops: raw("gin_trgm_ops"))], type: Gin, map: "audit_trail_user_id_trgm_idx")
+  @@index([userName(ops: raw("gin_trgm_ops"))], type: Gin, map: "audit_trail_user_name_trgm_idx")
+  @@index([action(ops: raw("gin_trgm_ops"))], type: Gin, map: "audit_trail_action_trgm_idx")
+  @@index([targetType(ops: raw("gin_trgm_ops"))], type: Gin, map: "audit_trail_target_type_trgm_idx")
+  @@index([targetId(ops: raw("gin_trgm_ops"))], type: Gin, map: "audit_trail_target_id_trgm_idx")
+  @@index([userRole(ops: raw("gin_trgm_ops"))], type: Gin, map: "audit_trail_user_role_trgm_idx")
+  @@index([reason(ops: raw("gin_trgm_ops"))], type: Gin, map: "audit_trail_reason_trgm_idx")
   @@map("audit_trail")
 }
 

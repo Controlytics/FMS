@@ -255,7 +255,9 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   narrow anything that grows with use. 🔴 **Every bounded count passes an `orderBy` on its date column** (P-4, 2026-12-03, `lib/capped-count.ts`):
   Prisma turns `count({ where, take })` into `… ORDER BY id LIMIT take`, and the uuid order walked the primary key —
   115,377 pages / 2.6–13 s for one cold month of audit trail; ordered by `timestamp` it reads 646 pages / 86 ms. The audit name search (values inside rows) runs only within a
-  date range of 31 days or less (37 s at one year without one). Since 2026-12-02 the Audit Trail (page + FDM tab)
+  date range of 31 days or less (37 s at one year without one). The COLUMN search (user, action, target, role,
+  reason) is index-backed at any range since 2026-12-03 (7 pg_trgm GIN indexes, migration `20261203170000`; every
+  searched column needs one, or the OR falls back to a full scan). Since 2026-12-02 the Audit Trail (page + FDM tab)
   OPENS on the last 31 days (`routes/audit/default-range.ts`), its sort is total (column, `chain_position`, `id`)
   and its export pins the end instant; Debug Traces counts to 10,000 too.
 - 🔴 **One list answer of `/api/filters/cycles` or `/events` carries at most 5,000 rows (operator B1,

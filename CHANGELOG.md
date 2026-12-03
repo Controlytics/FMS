@@ -103,6 +103,21 @@ Plan + ticks: `tasks/todo.md` ("FIX EVERYTHING 2").
 - **Left as is (D3):** an offline Wash Out / Dry Out scan at an interlock stage is recorded without the QA
   approval (replay is exempt, recorded `INTERLOCK_*`); the SOP states it.
 
+### 2026-12-03 - Performance P-3: Audit Trail search uses trigram indexes (any date range)
+
+Perf audit 2026-12-03, P-3 (operator: "fix whatever pending"). The search ORs `ILIKE '%term%'` over seven columns;
+without an index a rare term scanned all 7.4 M rows and stopped at the 30 s limit (503) past ~90 days.
+
+- Migration `20261203170000_audit_search_trigram_indexes`: `pg_trgm` + one GIN `gin_trgm_ops` index per searched column
+  (`user_id`, `user_name`, `action`, `target_type`, `target_id`, `user_role`, `reason`; also in `schema.prisma`).
+  All seven are needed: one unindexed branch of the OR sends Postgres back to a full scan (so the "6 without
+  target_id" option offered earlier would NOT have worked). `prisma/sql/extensions.sql` + pg_trgm.
+- MEASURED, one-year copy, whole request in-app: one-year rare-term search 503 at 30 s -> **173 ms**, all-dates rare
+  term -> 9 ms, one-year common term 144 ms, plain 30-day list 27 ms (no slow-down). Cost: 1,071 MB at 7.4 M rows,
+  index build ~3.4 min inside the upgrade, +0.14 ms per audit write. Deployed on the 4 dev/perf DBs; drift guard
+  PASS (298). Guard: `src/__tests__/audit-search-trigram-indexes.test.ts` (each searched column has its index).
+  Unchanged: the search of names INSIDE records (payload) still runs within <= 31 days.
+
 ### 2026-12-03 - Performance P-4: the slow first view of Audit Trail / Filter Events found and fixed (capped counts walked the uuid primary key)
 
 Perf audit 2026-12-03, step 2 (capture, then fix). The FIRST view of a 30–90-day Audit Trail / Filter Events
