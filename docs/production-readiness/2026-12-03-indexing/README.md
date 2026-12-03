@@ -4,7 +4,7 @@
 - **Approved:** I-1, I-2, I-3, and I-4/5/6 (measure first, then fix).
 - **Declined:** dropping the redundant indexes (I-7 stays as is).
 
-Progress is in §8.
+Status: **all approved items are done, measured and committed (§8). Before / after: §9.**
 
 Labels: **MEASURED** = timed on the copy below in this review; **STATIC** = read from code;
 **ESTIMATE** = reasoned, not measured.
@@ -197,3 +197,122 @@ Other checks (`evidence/db-inventory.txt` §C/§D):
 
 I-2 rows are identical before and after, as an argument, not a measurement: the sort is total (column,
 `chain_position`, `id`; `id` is unique), so the data fixes the page content, whatever plan Postgres picks.
+
+## 9. Before / after (MEASURED, one-year copy, same 99 calls, same API settings)
+
+Every call of §2 was run again after I-1…I-6, on an API built from the new code (`evidence/sweep-after.json`;
+`compare-*.md`; QA / ADMIN: `sweep-role-*-after.json`).
+
+- **Total time of the 99 first calls:** 90.7 s → **16.5 s**.
+- **Calls taking 1 s or more:** 11 → **4**.
+- **Failures:** the two unpaged Stage Approvals calls answered a 500 after 4.6 s and a 400 after 55 s. They now
+  answer a deliberate `PAGE_TOO_LARGE` in 6–76 ms, and the paged calls the page now makes take 21–38 ms.
+- **QA account (25 calls):** first-call total 14.6 s → 11.9 s.
+- **ADMIN account:** 1.05 s → 0.34 s. Its 17 "errors" are 403s for pages its role cannot open, the same before and
+  after.
+
+**What is still over 1 s** (all first views; the repeats take 35–136 ms):
+- the Audit Trail search, first view of a month: 5.0 s (was 3.7 s);
+- the Audit Trail export count (`exactTotal`) over a year: 5.5 s (was 3.9 s);
+- the one-year user search, first view: 1.45 s (was 0.93 s);
+- `batch-states`: 2.2 s, 18.8 MB, deferred until after go-live (F-15).
+
+These first views move up and down between runs, with nothing else changed: for example the user filter went from
+112 ms to 584 ms on its first call, with its repeat at 8–9 ms both times. That is cold-cache noise on this PC, whose
+Postgres runs the default 128 MB `shared_buffers`. Known item P-4/P-2; the installer sizes the memory on a real
+server. None of those calls was touched by this work.
+
+Calls that changed by 100 ms or more (Super Admin):
+
+| Endpoint | Before: status · first / repeat | After: status · first / repeat |
+|---|---|---|
+| `/api/stage-approvals?from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z` | 400 · 55151 / 49958 ms DATA_CONSTRAINT | 400 · 6 / 5 ms PAGE_TOO_LARGE |
+| `/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&sortBy=userRole&sortOrder=asc` | 200 · 7764 / 7399 ms | 200 · 8 / 5 ms |
+| `/api/stage-approvals?from=2026-09-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z` | 500 · 4571 / 4223 ms INTERNAL_ERROR | 400 · 76 / 6 ms PAGE_TOO_LARGE |
+| `/api/audit?page=1&limit=25&startDate=2026-09-17&endDate=2026-10-17&search=WASH` | 200 · 3679 / 156 ms | 200 · 5020 / 110 ms |
+| `/api/super-admin/data/audit-trail?page=1&limit=25` | 200 · 2656 / 2714 ms | 200 · 7 / 8 ms |
+| `/api/super-admin/data/filter-events?page=1&limit=25` | 200 · 2645 / 980 ms | 200 · 25 / 6 ms |
+| `/api/pm-schedules/pending-tasks-map` | 200 · 1566 / 1327 ms | 200 · 706 / 605 ms |
+| `/api/filters/cycles?page=1&limit=25&search=WASH&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z` | 200 · 1173 / 891 ms | 200 · 13 / 11 ms |
+| `/api/filters/dashboard-stats` | 200 · 1108 / 2 ms | 200 · 731 / 2 ms |
+| `/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&search=perf_user_146` | 200 · 933 / 202 ms | 200 · 1454 / 136 ms |
+| `/api/pm-schedules/due` | 200 · 898 / 255 ms | 200 · 376 / 250 ms |
+| `/api/hierarchy/tree` | 200 · 724 / 31 ms | 200 · 579 / 28 ms |
+| `/api/assets/identifiers/track-record?page=1&limit=25` | 200 · 628 / 497 ms | 200 · 493 / 435 ms |
+| `/api/filters/manual-status-changes?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z` | 200 · 348 / 128 ms | 200 · 230 / 84 ms |
+| `/api/super-admin/data/cleaning-cycles?page=1&limit=25` | 200 · 118 / 108 ms | 200 · 24 / 8 ms |
+| `/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&userId=perf_user_146` | 200 · 112 / 8 ms | 200 · 584 / 9 ms |
+| `/api/stage-approvals?from=2026-09-17T00:00:00.000Z&page=1&limit=50` | — | 200 · 33 / 22 ms |
+| `/api/stage-approvals?from=2025-10-17T00:00:00.000Z&page=1&limit=50` | — | 200 · 21 / 23 ms |
+| `/api/stage-approvals?from=2026-09-17T00:00:00.000Z&page=100&limit=50` | — | 200 · 38 / 28 ms |
+
+### Coverage by module (A)
+
+"GET routes in code" counts what `evidence/get-routes.tsv` found. "—" means the module is registered in a form the
+script does not read; its calls were still swept.
+
+| Module (API prefix) | GET routes in code | Calls swept | Worst first call before | Worst first call after |
+|---|---|---|---|---|
+| stage-approvals | — | 6 | 55151 ms (2 failed) | 76 ms |
+| audit | 3 | 8 | 7764 ms | 5020 ms |
+| super-admin (Filter Data Management data API) | — | 9 | 2656 ms | 25 ms |
+| filters | 15 | 20 | 2142 ms | 2182 ms |
+| pm-schedules | 14 | 10 | 1566 ms | 706 ms |
+| assets | 12 | 10 | 1392 ms | 1382 ms |
+| hierarchy | 9 | 6 | 724 ms | 579 ms |
+| users | 5 | 4 | 196 ms | 104 ms |
+| replacement-schedules | 6 | 4 | 58 ms | 56 ms |
+| report-reviews | — | 2 | 43 ms | 14 ms |
+| equipment-groups | 5 | 1 | 20 ms | 14 ms |
+| notifications | 2 | 3 | 18 ms | 16 ms |
+| block-change-requests | 2 | 1 | 16 ms | 10 ms |
+| ahu-state | 3 | 2 | 16 ms | 11 ms |
+| dashboards | — | 1 | 16 ms | 15 ms |
+| fcr | 3 | 2 | 15 ms | 10 ms |
+| notification-settings | 9 | 2 | 15 ms | 9 ms |
+| checklist-profiles | 4 | 1 | 15 ms | 10 ms |
+| notification-rules | 3 | 1 | 15 ms | 13 ms |
+| roles | 6 | 2 | 14 ms | 11 ms |
+| user-groups | 2 | 1 | 13 ms | 13 ms |
+| filter-cleaning-profiles | 4 | 1 | 13 ms | 14 ms |
+| debug-traces | — | 2 | 11 ms | 9 ms |
+| admin-requests | 3 | 1 | 11 ms | 5 ms |
+| help | 3 | 1 | 11 ms | 9 ms |
+| filter-profiles | 4 | 1 | 7 ms | 6 ms |
+
+Not swept here, and why:
+- `auth`, `sync`: write / session paths, covered by the 12-03 100-user load test.
+- `backup`: a long job by design.
+- `config`: single-row settings reads.
+- `deployment-check`: a one-off check.
+
+### Browser check (G)
+A second API on :3911 served its own web build against the one-year copy. 120 recent approvals were added for the
+check and removed afterwards.
+- **Stage Approvals → All:** "Showing 1–10 of 124", and Next loads "11–20 of 124", newest first.
+- **Tablet width (800 px):** the pager is visible and nothing scrolls sideways.
+- **Filter Data Management → Notifications:** 1,352 records (exact; below 10,000).
+- **0** console errors or warnings, **0** HTTP ≥ 400 responses.
+- Screenshots: `evidence/shot-*.png`.
+
+## 10. Migrations, deployment, rollback (E)
+
+| Migration | What | Build at one-year volume | Rollback |
+|---|---|---|---|
+| `20261203180000_audit_sort_column_indexes` | drops `audit_trail(user_role)`, `(action)`, `(user_id)`; creates `(user_role, chain_position)`, `(action, chain_position)`, `(user_id, chain_position)` | ~90 s total (7.4 M rows), +0.76 GB | drop the three, recreate the three single-column indexes |
+| `20261203190000_cycle_code_trigram_index` | GIN `gin_trgm_ops` on `cleaning_cycles.cycle_code` | a few seconds (569 k rows), 23 MB | `DROP INDEX cleaning_cycles_cycle_code_trgm_idx` |
+| `20261203200000_pm_completion_index` | partial `cleaning_cycles (filter_id, cleaning_reason_key, completed_at) WHERE status = 'COMPLETED'` (migration-only; in `scripts/verify-migrations.required.sql`) | a few seconds, 27 MB | `DROP INDEX cleaning_cycles_pm_completion_idx` and revert `readFirstPmCompletions` (the code needs the index to be fast, not to be correct) |
+
+- **How they reach an installed server:** the normal upgrade. `upgrade.ps1` stops the service and runs
+  `prisma migrate deploy`; nothing else is needed. A plain `CREATE INDEX` blocks writes to its table while it
+  builds, which is why it runs with the service stopped. Prisma migrations cannot use `CONCURRENTLY`.
+- **Where they were applied:** `digilog_db`, `digilog_test_db`, `digilog_perf` and `digilog_day1_perf`. Drift
+  guard PASS, 300 catalog objects.
+- **Data:** no table, column, row, checksum or audit record is changed by any of them.
+- **Not applied to any qualification or customer system.** That needs approval and the change control of §7.
+
+Code changes without a migration:
+- I-1 `stage-approvals/service.ts` + `routes.ts` + the page;
+- I-3 `super-admin/routes.ts` `paginatedList` + the FDM total label;
+- I-5 `pm-shared.ts` `readFirstPmCompletions`;
+- I-6 `lib/format-datetime.ts`.
