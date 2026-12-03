@@ -1536,16 +1536,6 @@
       "requiresReauth": true
     },
     {
-      "configKey": "guest-cleaning-requests",
-      "configValue": {
-        "recipientRoles": [
-          "SUPERVISOR"
-        ]
-      },
-      "configType": "filter-management",
-      "requiresReauth": false
-    },
-    {
       "configKey": "offline-cache",
       "configValue": {
         "cacheStalenessHours": 24,

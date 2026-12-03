@@ -184,8 +184,9 @@ export const AUDIT_ACTIONS = {
   SYSTEM_CONFIG_UPDATED: 'SYSTEM_CONFIG_UPDATED',
   SERVER_RESTART_TRIGGERED: 'SERVER_RESTART_TRIGGERED',
 
-  // Guest (unauthenticated) activity
-  GUEST_CLEANING_REQUEST_SUBMITTED: 'GUEST_CLEANING_REQUEST_SUBMITTED',
+  // (GUEST_CLEANING_REQUEST_SUBMITTED removed 2026-12-03 with the guest filter cleaning request feature.
+  //  Unlike other retired actions it is NOT kept for historic rows: the operator decided its records are
+  //  deleted too - modules/audit/purge-removed-guest-records.ts.)
 
   // Report generation / export — emitted when a user downloads any report
   // (audit trail, filters, PM schedule, cleaning records, etc.) as PDF/Excel.

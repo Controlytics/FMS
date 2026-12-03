@@ -18,7 +18,6 @@ const UNGUARDED: Record<string, string> = {
   '/forgot-password': 'signed-out password reset request',
   '/change-password': 'forced change before a session is usable',
   '/contact-admin': 'signed-out help page',
-  '/guest-request': 'signed-out access request',
   '/m/login': 'tablet sign-in',
   '/m/forgot-password': 'tablet password reset request',
   '/m/server-config': 'tablet server address, needed before sign-in',

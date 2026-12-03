@@ -6,6 +6,34 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - The "Guest filter cleaning request" feature is removed (app, API, database, its data and audit records)
+
+Operator 2026-12-03: "remove entire concept of guest filter cleaning request from application, code wise, in
+application, api wise, database tables all the related data should be deleted". Asked about the audit records, the
+operator chose to delete them too, knowing it breaks the tamper-evident chain at those positions. DECISIONS #48.
+Not to be confused with "Filter Cleaning Requests (FCR)" (signed-in, 2026-12-01), which is untouched.
+
+- **Web + tablet:** the "Guest filter cleaning request" link on the login page and the button on the tablet login,
+  the public `/guest-request` page and its route (79 routes), the Guest Cleaning Requests card on Config → Role
+  Assignments, the type in the Notifications and Filter Data Management type lists.
+- **API:** module `guest` (`POST /api/guest/cleaning-request`) and its public-path entry (now 401 like any unknown
+  path), the swagger tag, the `guest-cleaning-requests` config definition (38) and its notification visibility rule;
+  34 modules. Shared: audit action + template `GUEST_CLEANING_REQUEST_SUBMITTED` removed (107 / 172).
+- **Database:** migration `20261203120000_remove_guest_cleaning_request` (deployed on digilog_db, digilog_test_db,
+  digilog_perf, digilog_day1_perf; drift guard PASS) deletes its notifications and its setting and drops
+  `NotificationType.GUEST_CLEANING_REQUEST`. The feature never had a table of its own. Install baseline: the setting
+  removed (29 → 28 settings).
+- **Its audit records:** deleted ONCE at API start when the migration left the marker
+  `pending-purge:guest-cleaning-request-audit` (only where such records existed), by
+  `modules/audit/purge-removed-guest-records.ts`: one chained `AUDIT_RECORDS_BULK_DELETED` record by `system` first
+  (count, ids, reason), the delete protection off for that transaction only, deleted, protection back on, marker
+  removed; no marker = no-op. digilog_db had 0 (purge ran, nothing to do); the test DB's 36 test-made records were
+  purged the same way. `verify-chain` reports the chain broken at those positions, by decision.
+- **Tests:** new `e2e/guest-feature-removed.test.ts` (endpoint gone, setting + enum value gone, purge only with the
+  marker, the deletion recorded and chained, protection re-enabled, second run no-op); login / tablet-login / Role
+  Assignments / route-guard / config-discovery (38) tests updated; the guest tests removed. API targeted runs
+  green; web 64 files / 938 tests green.
+
 ### 2026-12-03 - Performance P-2/P-6: PostgreSQL memory sized from the server's RAM; ANALYZE after upgrade / restore
 
 Perf audit 2026-12-03, step 3 approved by the operator (including the PostgreSQL restart at upgrade).

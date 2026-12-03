@@ -41,7 +41,7 @@ describe('getPhotoUrl', () => {
  * `${getApiBase()}` idiom.
  *
  * Why it matters: getApiBase() is the base EVERY other caller already uses
- * (apiClient, getPhotoUrl, guest-request). A bare relative '/api/...' is the
+ * (apiClient, getPhotoUrl). A bare relative '/api/...' is the
  * only thing that doesn't, so it silently talks to a different origin than the
  * rest of the app — and on the Capacitor APK there is no origin at all, so the
  * WebView serves index.html with HTTP 200 and the call silently does nothing.

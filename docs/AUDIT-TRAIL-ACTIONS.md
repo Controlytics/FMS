@@ -46,7 +46,6 @@ captures **who** did it, **when**, and **from which device**.
 - A stage is bypassed (deviation)
 - A cycle is terminated
 - A filter is retired or replaced
-- A guest (not logged in) submits a cleaning request
 - An operator requests cross-block cleaning approval
 
 ## Profiles

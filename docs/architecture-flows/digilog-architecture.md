@@ -580,9 +580,9 @@ Composite index `(forUserId, isRead, createdAt desc)`.
   rows (null-safe: `OR:[{forRole:null},{forRole:{not:'SUPER_ADMIN'}}]` — a bare `NOT` would drop all `forRole IS NULL`
   rows).
 - **Other roles**: only `forUserId=self`.
-- **Config-gated types** (`GATED_TYPES`): `PM_SCHEDULE_QNN` (config `qnn-notifications.visibleRoles`) and
-  `GUEST_CLEANING_REQUEST` (`guest-cleaning-requests.recipientRoles`) bypass normal addressing — visible only to
-  roles in their config.
+- **Config-gated types** (`GATED_TYPES`): `PM_SCHEDULE_QNN` (config `qnn-notifications.visibleRoles`) bypasses
+  normal addressing — visible only to the roles in its config. (`GUEST_CLEANING_REQUEST` went with the guest filter
+  cleaning request, 2026-12-03.)
 
 ```mermaid
 flowchart TB

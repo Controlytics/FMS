@@ -9,7 +9,7 @@ configure({ asyncUtilTimeout: 5_000 });
 afterEach(resetEnv);
 
 const KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications',
-  'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings'];
+  'block-change-approval', 'stage-interlock', 'pm-schedule-settings'];
 const dyn = (k: string) => `/api/config/dynamic/${k}`;
 const ROLES = [{ name: 'QA', displayName: 'Quality' }, { name: 'MANAGER', displayName: 'Manager' }];
 const BASE: Record<string, any> = {
@@ -17,7 +17,6 @@ const BASE: Record<string, any> = {
   'replacement-schedule-approval': {},
   'filter-approval': { workflowEnabled: false },
   'qnn-notifications': { visibleRoles: ['QA'] },
-  'guest-cleaning-requests': { recipientRoles: [] },
   'block-change-approval': { mode: 'CONFIRM' },
   'stage-interlock': { enabled: true, washOutApproverRole: 'QA', dryOutApproverRole: 'QA' },
   'pm-schedule-settings': { enabled: true, defaultToleranceDays: 5 },

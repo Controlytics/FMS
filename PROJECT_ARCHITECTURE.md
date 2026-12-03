@@ -238,7 +238,7 @@ modules/
 
 | Category | Modules |
 |---|---|
-| **Auth & Users** | auth, users, roles, user-groups, guest |
+| **Auth & Users** | auth, users, roles, user-groups |
 | **Admin** | super-admin (org CRUD endpoints removed in MT removal) |
 | **Assets** | assets (templates/instances/relationships/identifiers), hierarchy |
 | **Filter Operations** | filter-operations, filter-profiles, cleaning-profiles, checklist-profiles, stage-approvals |

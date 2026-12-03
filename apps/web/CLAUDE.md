@@ -43,7 +43,7 @@ cd apps/web && npx vitest run src/routes/version-history/__tests__/diff.test.ts
 ## Key Paths
 - Source: `apps/web/src/`
 - Entry: `apps/web/src/main.tsx`
-- Routes: `apps/web/src/routes/` (23 route folders/files; ~84 pages; **80 `<Route>` definitions** in `main.tsx` (2026-12-02: +1 pathless `PageErrorBoundary` layout route inside `AppLayout`, resets on navigation; 2026-12-01: +`/ahu-state`, +`/fcr`))
+- Routes: `apps/web/src/routes/` (23 route folders/files; ~84 pages; **79 `<Route>` definitions** in `main.tsx` (2026-12-03: −`/guest-request`, the guest filter cleaning request was removed; 2026-12-02: +1 pathless `PageErrorBoundary` layout route inside `AppLayout`, resets on navigation; 2026-12-01: +`/ahu-state`, +`/fcr`))
 - Hooks: `apps/web/src/hooks/` (auth, branding, datetime, pagination, reauth, session, single-tab, toast, field-labels)
 - Components: `apps/web/src/components/` (layout, UI primitives, dialogs)
 - API Client: `apps/web/src/lib/api-client.ts`
@@ -140,7 +140,7 @@ change the token, not 189 files.
   `[@media(pointer:coarse)]:opacity-100` (and ideally `focus-visible:opacity-100`) — a tablet has no
   hover. Locked by `src/__tests__/no-hover-only-controls.test.ts`.
 - **Signed-out screens** (sign in, forgot password, change password, contact admin,
-  guest request, and the tablet's `/m/login` + `/m/forgot-password`) all render inside
+  and the tablet's `/m/login` + `/m/forgot-password`) all render inside
   `components/auth-shell.tsx` (`AuthShell`, `AuthError`, `AuthSuccess`).
 - 🔴 **Role colours are DATA.** `roles.color` stores Tailwind class strings from
   `config/roles-components/role-color-picker.tsx`; that file is what keeps those

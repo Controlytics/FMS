@@ -107,7 +107,6 @@ The main application file registers everything in this order:
 
 | Module | Prefix | Endpoints | Key Features |
 |---|---|---|---|
-| `guest` | `/api/guest` | 1 | Unauthenticated guest filter-cleaning request |
 | `uploads` | `/api/uploads` | 1 | Profile photo upload |
 | `help` | `/api/help` | 6 | Help article CRUD |
 | `ldap` | `/api/ldap` | 4 | LDAP integration config, sync |

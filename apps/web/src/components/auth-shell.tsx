@@ -17,7 +17,7 @@ interface AuthShellProps {
 
 /**
  * The one frame for every signed-out screen (sign in, forgot password, change
- * password, contact admin, guest request), so they read as one product.
+ * password, contact admin), so they read as one product.
  *
  * Two panels from `lg` up: the theme's ink on the left carries the identity
  * (logo, application name, then company + compliance line beneath it), the

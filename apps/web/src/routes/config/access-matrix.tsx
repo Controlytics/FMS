@@ -27,7 +27,7 @@ interface Module {
 // roleAssignmentKeys in routes/config/index.tsx.
 const HIDDEN_MODULE_KEYS = new Set([
   'pm-schedule-approval', 'replacement-schedule-approval', 'qnn-notifications',
-  'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
+  'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
   // 2026-09-03: `datetime` became SUPER_ADMIN-only (requireSuperAdmin() on both
   // /api/config/datetime endpoints + a roles={['SUPER_ADMIN']} route guard), so
   // granting it to a role can no longer do anything. Same call as the 2026-08-27

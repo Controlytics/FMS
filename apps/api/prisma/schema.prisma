@@ -353,8 +353,8 @@ enum NotificationType {
   PM_OVERDUE_COMPLETED
   // PM schedule workflow QNN (Quality Notification Number) — 2026-06-08
   PM_SCHEDULE_QNN
-  // Guest (unauthenticated) filter cleaning request — 2026-06-09
-  GUEST_CLEANING_REQUEST
+  // (GUEST_CLEANING_REQUEST, 2026-06-09, removed 2026-12-03 with the guest filter cleaning request feature -
+  //  migration 20261203120000_remove_guest_cleaning_request)
   // Report review/approval workflow — 2026-06-11
   REPORT_REVIEW_REQUESTED
   REPORT_REVIEW_APPROVED

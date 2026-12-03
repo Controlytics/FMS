@@ -13,7 +13,7 @@ configure({ asyncUtilTimeout: 5_000 });
 afterEach(resetEnv);
 
 const KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications',
-  'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
+  'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
   'ahu-state-approval', 'fcr-approval'];
 const dyn = (k: string) => `/api/config/dynamic/${k}`;
 
@@ -31,7 +31,6 @@ const BASE: Record<string, any> = {
   'replacement-schedule-approval': {},
   'filter-approval': { workflowEnabled: false, uploadRole: ['OPERATOR'] },
   'qnn-notifications': { visibleRoles: ['QA'] },
-  'guest-cleaning-requests': { recipientRoles: [] },
   'block-change-approval': { mode: 'CONFIRM' },
   'stage-interlock': { enabled: false },
   'pm-schedule-settings': { enabled: false },
@@ -147,7 +146,7 @@ describe('Role Assignments page', () => {
   });
 
   it('edits across several sections save each changed key and report the count', async () => {
-    const changed = ['replacement-schedule-approval', 'qnn-notifications', 'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings', 'pm-schedule-approval'];
+    const changed = ['replacement-schedule-approval', 'qnn-notifications', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings', 'pm-schedule-approval'];
     const api = setup({ extra: changed.map((k): MockRoute => ({ method: 'PUT', path: dyn(k), body: { ok: true } })) });
     await loaded();
 
@@ -168,8 +167,6 @@ describe('Role Assignments page', () => {
     const qnn = section('QNN Notifications');
     fireEvent.click(chip(qnn, 'Quality'));
     fireEvent.click(chip(qnn, 'MANAGER'));
-    const guest = section('Guest Cleaning Requests');
-    fireEvent.click(chip(guest, 'OPERATOR'));
 
     // Cross-block: APPROVAL reveals approver, auto-expire, require-reason.
     const cb = section('Cross-Block Cleaning');
@@ -227,7 +224,6 @@ describe('Role Assignments page', () => {
     expect(body('pm-schedule-approval')).toMatchObject({ uploadRole: ['SUPERVISOR'] });
     expect(body('replacement-schedule-approval')).toEqual({ workflowEnabled: false });
     expect(body('qnn-notifications')).toEqual({ visibleRoles: ['MANAGER'] });
-    expect(body('guest-cleaning-requests')).toEqual({ recipientRoles: ['OPERATOR'] });
     expect(body('block-change-approval')).toEqual({ mode: 'APPROVAL', approvalRole: 'QA', autoExpireHours: 48 });
     expect(body('stage-interlock')).toEqual({ enabled: true, washOutApproverRole: 'QA', dryOutApproverRole: 'MANAGER' });
     expect(body('pm-schedule-settings')).toEqual({
@@ -302,9 +298,9 @@ describe('Role Assignments page', () => {
     const api = setup({ reauth: ['UPDATE_CONFIG_PAGE'] });
     await loaded();
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
-    const guest = section('Guest Cleaning Requests');
-    await waitFor(() => expect(chip(guest, 'Quality')).toBeInTheDocument());
-    fireEvent.click(chip(guest, 'Quality'));
+    const qnn = section('QNN Notifications');
+    await waitFor(() => expect(chip(qnn, 'MANAGER')).toBeInTheDocument());
+    fireEvent.click(chip(qnn, 'MANAGER'));
     await act(async () => { fireEvent.click(saveBtn()); });
     await cancelReauth();
     await waitFor(() => expect(saveBtn()).toHaveTextContent('Save All'));
@@ -335,7 +331,8 @@ describe('Role Assignments page', () => {
     setup({ roles: [] });
     await loaded();
     expect(within(section('QNN Notifications')).getByText(/No roles defined yet/)).toBeInTheDocument();
-    expect(within(section('Guest Cleaning Requests')).getByText(/No roles defined yet/)).toBeInTheDocument();
+    // The guest filter cleaning request (and its section here) was removed from the application, 2026-12-03.
+    expect(screen.queryByText('Guest Cleaning Requests')).toBeNull();
   });
 
   it('accepts the roles feed wrapped in { data }', async () => {

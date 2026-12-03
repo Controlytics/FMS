@@ -225,7 +225,7 @@ export function matchesPublicPath(url: string, prefixes: string[]): boolean {
 const PUBLIC_PATHS = [
   '/api/auth/login', '/api/auth/forgot-password', '/api/auth/beacon-logout',
   '/api/health',
-  '/api/guest/cleaning-request',  // guest (unauthenticated) filter cleaning request
+  // ('/api/guest/cleaning-request' - the guest filter cleaning request - removed 2026-12-03 with the feature.)
 
   '/api/notification-settings/email/oauth2/code', // OAuth2 callback (no JWT - redirect from Microsoft/Google)
   // 2026-07-03: removed 6 stale JWT-skip entries whose routes were deleted in the

@@ -41,7 +41,9 @@ describe('Login — form', () => {
     const api = page();
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Forgot password?' })).toHaveAttribute('href', '/forgot-password');
-    expect(screen.getByRole('link', { name: 'Guest filter cleaning request' })).toHaveAttribute('href', '/guest-request');
+    // The guest filter cleaning request was removed from the application (operator 2026-12-03).
+    expect(screen.queryByRole('link', { name: /guest/i })).toBeNull();
+    expect(document.querySelector('a[href="/guest-request"]')).toBeNull();
     expect(screen.getByRole('link', { name: 'Contact admin' })).toHaveAttribute('href', '/contact-admin');
 
     submit();

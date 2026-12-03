@@ -10,13 +10,13 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 
 // One page that gathers every "who-does-what" role assignment across the app:
-// PM Schedule workflow, Replacement Schedule workflow, QNN visibility, Guest
-// requests. Each section reads/writes its own config key via
+// PM Schedule workflow, Replacement Schedule workflow, QNN visibility, and more.
+// (Guest cleaning requests went with that feature, 2026-12-03.) Each section reads/writes its own config key via
 // /api/config/dynamic/<key>. The defs behind these keys stay registered
 // (hasCustomPage:false) only so those dynamic endpoints exist — this page is
 // their single editing surface (the standalone config cards were removed).
 
-const CONFIG_KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications', 'guest-cleaning-requests', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
+const CONFIG_KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
   // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
   'ahu-state-approval', 'fcr-approval'] as const;
 type CfgKey = (typeof CONFIG_KEYS)[number];
@@ -72,11 +72,6 @@ const Icons = {
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
     </svg>
   ),
-  guest: (
-    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-    </svg>
-  ),
   block: (
     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
@@ -105,7 +100,7 @@ const Icons = {
 };
 
 const EMPTY_CFG: Record<CfgKey, Record<string, any>> = {
-  'pm-schedule-approval': {}, 'replacement-schedule-approval': {}, 'filter-approval': {}, 'qnn-notifications': {}, 'guest-cleaning-requests': {}, 'block-change-approval': {}, 'stage-interlock': {}, 'pm-schedule-settings': {},
+  'pm-schedule-approval': {}, 'replacement-schedule-approval': {}, 'filter-approval': {}, 'qnn-notifications': {}, 'block-change-approval': {}, 'stage-interlock': {}, 'pm-schedule-settings': {},
   'ahu-state-approval': {}, 'fcr-approval': {},
 };
 
@@ -452,11 +447,6 @@ export function RoleAssignmentsPage() {
         <Card icon={Icons.qnn} tint="teal" title="QNN Notifications" loadError={loadErrors['qnn-notifications']}
           desc="Which roles see Quality Notification (QNN) entries in the Notifications center.">
           <RoleChips cfg={cfg} roles={roles} toggleArr={toggleArr} k="qnn-notifications" field="visibleRoles" />
-        </Card>
-
-        <Card icon={Icons.guest} tint="teal" title="Guest Cleaning Requests" loadError={loadErrors['guest-cleaning-requests']}
-          desc="Which roles receive guest filter-cleaning requests sent from the login page.">
-          <RoleChips cfg={cfg} roles={roles} toggleArr={toggleArr} k="guest-cleaning-requests" field="recipientRoles" />
         </Card>
 
         {/* FCR + AHU ON/OFF (2026-12-01). The role chips decide WHO may request /

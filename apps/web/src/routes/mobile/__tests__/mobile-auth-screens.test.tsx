@@ -289,13 +289,14 @@ describe('tablet login — form controls', () => {
     await flush();
   });
 
-  it('links: forgot password, guest request; the server-address link only in the tablet app', async () => {
+  it('links: forgot password (no guest request since 2026-12-03); the server-address link only in the tablet app', async () => {
     renderLogin([]);
     expect(screen.queryByText('Change server address')).toBeNull();
+    // The guest filter cleaning request was removed from the application (operator 2026-12-03).
+    expect(screen.queryByRole('button', { name: /guest/i })).toBeNull();
+    expect(screen.queryByText(/guest filter cleaning request/i)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Forgot password?' }));
     expect(currentPath()).toBe('/m/forgot-password');
-    fireEvent.click(screen.getByRole('button', { name: 'Guest filter cleaning request' }));
-    expect(currentPath()).toBe('/guest-request');
     await flush();
   });
 

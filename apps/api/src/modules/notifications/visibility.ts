@@ -23,7 +23,7 @@
 /** Notification types whose visibility is config-driven (a role list). */
 export const GATED_TYPES: Record<string, { configKey: string; field: string }> = {
   PM_SCHEDULE_QNN: { configKey: 'qnn-notifications', field: 'visibleRoles' },
-  GUEST_CLEANING_REQUEST: { configKey: 'guest-cleaning-requests', field: 'recipientRoles' },
+  // (GUEST_CLEANING_REQUEST removed 2026-12-03 with the guest filter cleaning request feature.)
 };
 export const GATED_TYPE_KEYS = Object.keys(GATED_TYPES);
 

@@ -168,10 +168,6 @@ export function LoginPage() {
           </form>
 
           <div className="mt-6 border-t border-slate-200 pt-5 space-y-2">
-            <a href="/guest-request"
-              className="flex h-10 w-full items-center justify-center rounded-lg border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-400">
-              Guest filter cleaning request
-            </a>
             <p className="pt-1 text-center text-sm text-slate-500">
               Need an account or locked out?{' '}
               <a href="/contact-admin" className="font-medium text-brand-700 hover:underline">Contact admin</a>

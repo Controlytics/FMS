@@ -55,7 +55,7 @@ const superAdminCards = [
   // a def with requiredRole SUPER_ADMIN, so an ADMIN who opened it got eight 403s.
   {
     title: 'Role Assignments',
-    description: 'All role assignments in one place — PM workflow, block-change, QNN visibility, guest requests',
+    description: 'All role assignments in one place — PM workflow, block-change, QNN visibility',
     href: '/config/role-assignments',
     icon: (
       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -344,7 +344,7 @@ export function ConfigIndexPage() {
   // hasCustomPage:true would drop those routes and break that page.
   const roleAssignmentKeys = new Set([
     'pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval',
-    'qnn-notifications', 'guest-cleaning-requests', 'block-change-approval',
+    'qnn-notifications', 'block-change-approval',
     'stage-interlock', 'pm-schedule-settings',
     // AHU ON/OFF + FCR role configs (2026-12-01).
     'ahu-state-approval', 'fcr-approval',

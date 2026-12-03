@@ -69,6 +69,7 @@ import { sweepPasswordExpiryNotifications } from './modules/auth/password-expiry
 import { sweepOrphanPhotos } from './lib/photo-orphan-sweep.js';
 import { failStrandedRetries } from './modules/notification-delivery/delivery.service.js';
 import { supersedeExistingOrphans } from './modules/stage-approvals/supersede.js';
+import { purgeRemovedGuestAuditRecords } from './modules/audit/purge-removed-guest-records.js';
 import { buildErrorHandler } from './lib/error-handler.js';
 import { registerRequestLogging } from './lib/request-logging.js';
 import { dispatchNotification } from './modules/notification-delivery/notification-dispatcher.js';
@@ -416,7 +417,6 @@ await app.register(dynamicConfigRoutes, { prefix: '/api/config' });
 await app.register(auditRoutes, { prefix: '/api/audit' });
 await app.register(uploadRoutes, { prefix: '/api/uploads' });
 await app.register(notificationRoutes, { prefix: '/api/notifications' });
-await app.register((await import('./modules/guest/routes.js')).default, { prefix: '/api/guest' });
 await app.register(roleRoutes, { prefix: '/api/roles' });
 await app.register(backupRoutes, { prefix: '/api/backup' });
 await app.register(assetRoutes, { prefix: '/api/assets' });
@@ -639,6 +639,10 @@ try {
     // writes closed them themselves (stage-approvals/supersede.ts). The queue GET
     // writes nothing now. Once at boot; per row, idempotent.
     await runSweep('stage_approval_orphans', supersedeExistingOrphans);
+    // 2026-12-03: the removed "Guest filter cleaning request" feature's audit records are deleted ONCE, with a
+    // chained AUDIT_RECORDS_BULK_DELETED record, when migration 20261203120000 left its marker (operator
+    // decision; modules/audit/purge-removed-guest-records.ts). No marker = nothing to do.
+    await runSweep('removed_guest_audit_purge', purgeRemovedGuestAuditRecords);
 
     // Session reaper — every 5 min (terminates idle/expired sessions + LOGOUT audit)
     cronTasks.push(cron.schedule('*/5 * * * *', () => runSweep('session_sweep', sweepExpiredSessions)));

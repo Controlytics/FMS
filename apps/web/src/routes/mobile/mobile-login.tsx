@@ -315,11 +315,6 @@ export function MobileLoginPage() {
               </div>
             </div>
           )}
-
-          <button onClick={() => navigate('/guest-request')}
-            className="h-12 w-full rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 active:bg-slate-50">
-            Guest filter cleaning request
-          </button>
         </div>
 
         {(window as any).Capacitor?.isNativePlatform?.() && (

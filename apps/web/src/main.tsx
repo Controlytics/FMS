@@ -13,7 +13,6 @@ import { LoginPage } from './routes/auth/login';
 import { ForgotPasswordPage } from './routes/auth/forgot-password';
 import { ChangePasswordPage } from './routes/auth/change-password';
 import { ContactAdminPage } from './routes/auth/contact-admin';
-import { GuestRequestPage } from './routes/auth/guest-request';
 import { DashboardPage } from './routes/dashboard';
 import HomePage from './routes/home';
 // May 16 H18 bundle-split (2026-05-20): FilterOperationsPage is ~80k LOC
@@ -185,7 +184,6 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/change-password" element={<ChangePasswordPage />} />
           <Route path="/contact-admin" element={<ContactAdminPage />} />
-          <Route path="/guest-request" element={<GuestRequestPage />} />
 
           {/* Protected routes. The error boundary sits INSIDE the layout, around
               the page only (2026-12-02, F-09): a crashed page keeps the sidebar,

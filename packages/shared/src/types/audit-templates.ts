@@ -834,12 +834,7 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
   },
 
   // Data & Approvals
-  GUEST_CLEANING_REQUEST_SUBMITTED: {
-    label: 'Guest Cleaning Request',
-    category: 'Data & Approvals',
-    template: 'Guest cleaning request submitted for filter "{targetName}"',
-    placeholders: ['targetName'],
-  },
+  // (GUEST_CLEANING_REQUEST_SUBMITTED removed 2026-12-03 with the feature; its records are deleted too.)
   REPORT_REVIEW_SUBMITTED: {
     label: 'Report Sent for Review',
     category: 'Data & Approvals',
