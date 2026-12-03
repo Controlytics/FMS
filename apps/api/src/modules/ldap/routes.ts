@@ -1,5 +1,6 @@
 import { type FastifyInstance } from 'fastify';
 import { ldapService } from './ldap.service.js';
+import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { maskSecrets } from '../../lib/mask-secrets.js';
 import { enforceReauthAlways } from '../../lib/reauth-check.js';
@@ -49,19 +50,23 @@ export default async function ldapRoutes(app: FastifyInstance) {
     const body = req.body as Record<string, any>;
     // Audit 2026-09-24: beforeValue was never written for this security-critical config.
     const before = await ldapService.getConfig();
-    await ldapService.saveConfig(body, req.user.username);
+    // The save and its audit row commit together or not at all (2026-12-03).
+    // saveConfig only writes the stored row: no directory connection in this tx.
+    await prisma.$transaction(async (tx) => {
+      await ldapService.saveConfig(body, req.user.username, tx);
 
-    await auditLog({
-      userId: req.user.username,
-      userRole: req.user.role,
-      action: 'LDAP_CONFIG_UPDATED',
-      targetType: 'system_config',
-      targetId: 'ldap',
-      beforeValue: maskSecrets(before as unknown as Record<string, unknown>, LDAP_AUDIT_SAFE_KEYS),
-      afterValue: maskSecrets(body, LDAP_AUDIT_SAFE_KEYS),
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-      sessionId: req.user.sessionId,
+      await auditLog({
+        userId: req.user.username,
+        userRole: req.user.role,
+        action: 'LDAP_CONFIG_UPDATED',
+        targetType: 'system_config',
+        targetId: 'ldap',
+        beforeValue: maskSecrets(before as unknown as Record<string, unknown>, LDAP_AUDIT_SAFE_KEYS),
+        afterValue: maskSecrets(body, LDAP_AUDIT_SAFE_KEYS),
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+        sessionId: req.user.sessionId,
+      }, tx);
     });
 
     return { success: true, message: 'LDAP configuration updated' };

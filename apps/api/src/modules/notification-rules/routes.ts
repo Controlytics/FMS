@@ -187,24 +187,28 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
       ruleData.eventTypes = [ruleData.eventType];
     }
 
-    const rule = await prisma.notificationRule.create({
-      data: {
-        ...ruleData,
-        conditions: ruleData.conditions ?? {},
-        createdBy: ctx.userId,
-        recipients: recipients?.length ? {
-          create: recipients.map((r: any) => ({
-            recipientType: r.recipientType,
-            roleValue: r.recipientType === 'ROLE' ? r.roleValue : null,
-            groupId: r.recipientType === 'GROUP' ? r.groupId : null,
-            userId: r.recipientType === 'USER' ? r.userId : null,
-          })),
-        } : undefined,
-      },
-      include: { recipients: true },
-    });
+    // The rule and its audit row commit together or not at all (2026-12-03).
+    const rule = await prisma.$transaction(async (tx) => {
+      const created = await tx.notificationRule.create({
+        data: {
+          ...ruleData,
+          conditions: ruleData.conditions ?? {},
+          createdBy: ctx.userId,
+          recipients: recipients?.length ? {
+            create: recipients.map((r: any) => ({
+              recipientType: r.recipientType,
+              roleValue: r.recipientType === 'ROLE' ? r.roleValue : null,
+              groupId: r.recipientType === 'GROUP' ? r.groupId : null,
+              userId: r.recipientType === 'USER' ? r.userId : null,
+            })),
+          } : undefined,
+        },
+        include: { recipients: true },
+      });
 
-    await auditLog({ action: 'NOTIFICATION_RULE_CREATED', targetType: 'NotificationRule', targetId: rule.id, afterValue: { name: rule.name, eventType: rule.eventType }, userId: ctx.userId, userRole: ctx.userRole });
+      await auditLog({ action: 'NOTIFICATION_RULE_CREATED', targetType: 'NotificationRule', targetId: created.id, afterValue: { name: created.name, eventType: created.eventType }, userId: ctx.userId, userRole: ctx.userRole }, tx);
+      return created;
+    });
     return rule;
   });
 
@@ -275,7 +279,9 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
     // Audit 2026-09-24 (compliance F6): capture the full prior row for the audit.
     const beforeRule = await prisma.notificationRule.findUnique({ where: { id }, include: { recipients: true } });
 
-    // Update rule + replace recipients in transaction
+    const ctx = buildContext(req);
+    // Update rule + replace recipients + the audit row in ONE transaction
+    // (2026-12-03: the audit used to be written after this committed).
     const rule = await prisma.$transaction(async (tx) => {
       const updated = await tx.notificationRule.update({
         where: { id },
@@ -297,19 +303,19 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
         }
       }
 
-      return tx.notificationRule.findUniqueOrThrow({
+      const after = await tx.notificationRule.findUniqueOrThrow({
         where: { id },
         include: { recipients: true },
       });
-    });
 
-    const ctx = buildContext(req);
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'NOTIFICATION_RULE_UPDATED', targetType: 'notification_rule', targetId: id,
-      beforeValue: beforeRule ?? undefined,
-      afterValue: rule,
-      ipAddress: req.ip, sessionId: req.user.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'NOTIFICATION_RULE_UPDATED', targetType: 'notification_rule', targetId: id,
+        beforeValue: beforeRule ?? undefined,
+        afterValue: after,
+        ipAddress: req.ip, sessionId: req.user.sessionId,
+      }, tx);
+      return after;
     });
 
     return rule;
@@ -328,14 +334,16 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
     if (!reauthOk) return;
     const { id } = req.params as { id: string };
     const existing = await prisma.notificationRule.findUnique({ where: { id } });
-    await prisma.notificationRule.delete({ where: { id } });
-
     const ctx = buildContext(req);
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'NOTIFICATION_RULE_DELETED', targetType: 'notification_rule', targetId: id,
-      beforeValue: existing ? { name: existing.name, eventType: existing.eventType } : undefined,
-      ipAddress: req.ip, sessionId: req.user.sessionId,
+    // The delete and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.notificationRule.delete({ where: { id } });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'NOTIFICATION_RULE_DELETED', targetType: 'notification_rule', targetId: id,
+        beforeValue: existing ? { name: existing.name, eventType: existing.eventType } : undefined,
+        ipAddress: req.ip, sessionId: req.user.sessionId,
+      }, tx);
     });
 
     return { success: true };
@@ -357,24 +365,27 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
     // toggles read the same isActive and net to one flip.
     // updated_at is set explicitly: Prisma's @updatedAt is client-side and does
     // not apply to raw SQL.
-    const updated = await prisma.$queryRaw<Array<{ id: string; name: string; is_active: boolean }>>`
-      UPDATE notification_rules SET is_active = NOT is_active, updated_at = now()
-      WHERE id = ${id}::uuid
-      RETURNING id, name, is_active
-    `;
-    if (updated.length === 0) throw new NotFoundError('Notification rule not found');
-    const row = updated[0];
-
-    // Reuses NOTIFICATION_RULE_UPDATED: disabling a rule silences its alerts with
-    // the same operational effect as deleting it, so it is a record change.
     const ctx = buildContext(req);
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'NOTIFICATION_RULE_UPDATED', targetType: 'notification_rule', targetId: id,
-      beforeValue: { name: row.name, isActive: !row.is_active },
-      afterValue: { name: row.name, isActive: row.is_active },
-      signatureMeaning: `Notification rule "${row.name}" ${row.is_active ? 'enabled' : 'disabled'}`,
-      ipAddress: req.ip, sessionId: req.user.sessionId,
+    // The flip and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.$queryRaw<Array<{ id: string; name: string; is_active: boolean }>>`
+        UPDATE notification_rules SET is_active = NOT is_active, updated_at = now()
+        WHERE id = ${id}::uuid
+        RETURNING id, name, is_active
+      `;
+      if (updated.length === 0) throw new NotFoundError('Notification rule not found');
+      const row = updated[0];
+
+      // Reuses NOTIFICATION_RULE_UPDATED: disabling a rule silences its alerts with
+      // the same operational effect as deleting it, so it is a record change.
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'NOTIFICATION_RULE_UPDATED', targetType: 'notification_rule', targetId: id,
+        beforeValue: { name: row.name, isActive: !row.is_active },
+        afterValue: { name: row.name, isActive: row.is_active },
+        signatureMeaning: `Notification rule "${row.name}" ${row.is_active ? 'enabled' : 'disabled'}`,
+        ipAddress: req.ip, sessionId: req.user.sessionId,
+      }, tx);
     });
 
     const after = await prisma.notificationRule.findUnique({ where: { id } });

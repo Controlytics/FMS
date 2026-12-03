@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { invalidateRolePermsCache } from '../../plugins/rbac.js';
 
@@ -63,8 +64,8 @@ export const roleRepository = {
     permissions: string[];
     color: string;
     createdBy: string;
-  }) {
-    return prisma.role.create({
+  }, db: Prisma.TransactionClient = prisma) {
+    return db.role.create({
       data: {
         name: data.name,
         displayName: data.displayName,
@@ -81,28 +82,35 @@ export const roleRepository = {
   /** Update a role by name.
    *  Audit 2026-05-04 fix: invalidates the rbac plugin's role-perms cache
    *  so a permissions change propagates to the next request immediately
-   *  rather than waiting up to 5s for the TTL to lapse. */
-  async update(name: string, data: Record<string, unknown>) {
-    const result = await prisma.role.update({
+   *  rather than waiting up to 5s for the TTL to lapse.
+   *
+   *  `db` (2026-12-03): the caller's transaction. Then the CALLER invalidates
+   *  the cache, after its commit — invalidating here, before the commit, would
+   *  let a request in between re-cache the old permissions for the whole TTL. */
+  async update(name: string, data: Record<string, unknown>, db?: Prisma.TransactionClient) {
+    const result = await (db ?? prisma).role.update({
       where: { name },
       data,
     });
-    invalidateRolePermsCache(name);
+    if (!db) invalidateRolePermsCache(name);
     return result;
   },
 
-  /** Delete a role by name. Same cache invalidation as update(). */
-  async delete(name: string) {
+  /** Delete a role by name. Same cache invalidation (and `db` rule) as update(). */
+  async delete(name: string, db?: Prisma.TransactionClient) {
     // role_configs.role references roles.name BY CONVENTION (string key, no FK),
     // so deleting the role does not cascade its config. Clean it up in the same
     // transaction — otherwise an orphaned role_configs row lingers and, worse,
     // resurfaces (sidebar + granted permissions) if a new role is later created
     // with the same name. Same for per-user sidebar overrides keyed by role is
     // N/A (user_configs key on userId), so only role_configs needs clearing.
-    const result = await prisma.$transaction(async (tx) => {
+    // A caller's transaction has no $transaction of its own: run on it directly.
+    const run = async (tx: Prisma.TransactionClient) => {
       await tx.roleConfig.deleteMany({ where: { role: name } });
       return tx.role.delete({ where: { name } });
-    });
+    };
+    if (db) return run(db);
+    const result = await prisma.$transaction(run);
     invalidateRolePermsCache(name);
     return result;
   },

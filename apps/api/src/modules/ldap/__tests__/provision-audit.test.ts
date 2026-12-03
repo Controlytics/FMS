@@ -6,14 +6,20 @@
  * the local user-creation path emitted USER_CREATED. syncUserAttributes could
  * likewise escalate an existing user's role on any login with no trace.
  *
- * The audit write is deliberately best-effort here: auth.service.login wraps both
- * calls in try/catch, so a failing audit must not break an otherwise valid login.
+ * 2026-12-03: no longer best-effort. The change and its audit row commit in ONE
+ * transaction; a failing audit write leaves no account / no attribute change and
+ * the error reaches auth.service.login (which refuses that login). The rollback
+ * itself is proved against the real database in
+ * e2e/admin-modules-audit-atomic.e2e.test.ts.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const { mockPrisma, mockAuditLog, mockInvalidateCache } = vi.hoisted(() => ({
   mockPrisma: {
     user: { create: vi.fn(), update: vi.fn(), findUnique: vi.fn() },
+    // The writes run inside prisma.$transaction; the mock hands the callback
+    // the same client, so calls land on the mocks above.
+    $transaction: vi.fn(),
   },
   mockAuditLog: vi.fn(),
   mockInvalidateCache: vi.fn(),
@@ -42,6 +48,7 @@ const config: any = {
 describe('ldapService.provisionUser — audit', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(mockPrisma));
     mockPrisma.user.create.mockResolvedValue({ id: 'u-new', username: 'jdoe', role: 'ADMIN' });
   });
 
@@ -50,6 +57,8 @@ describe('ldapService.provisionUser — audit', () => {
 
     expect(mockAuditLog).toHaveBeenCalledTimes(1);
     const entry = mockAuditLog.mock.calls[0][0];
+    // Written through the account's own transaction (the 2nd argument).
+    expect(mockAuditLog.mock.calls[0][1]).toBe(mockPrisma);
     expect(entry.action).toBe('USER_CREATED');
     expect(entry.targetId).toBe('u-new');
     // The whole point: the privilege the directory conferred must be on the row.
@@ -62,18 +71,17 @@ describe('ldapService.provisionUser — audit', () => {
     expect(entry.userId).toBe('jdoe');
   });
 
-  it('still returns the user when the audit write fails (login must not break)', async () => {
-    mockAuditLog.mockRejectedValue(new Error('audit DB down'));
+  it('a failing audit write fails the provisioning (no account without its USER_CREATED row)', async () => {
+    mockAuditLog.mockRejectedValueOnce(new Error('audit DB down'));
 
-    const user = await ldapService.provisionUser('jdoe', ldapResult as any, config);
-
-    expect(user).toMatchObject({ id: 'u-new' });
+    await expect(ldapService.provisionUser('jdoe', ldapResult as any, config)).rejects.toThrow('audit DB down');
   });
 });
 
 describe('ldapService.syncUserAttributes — audit', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(mockPrisma));
     mockPrisma.user.update.mockResolvedValue({});
   });
 
@@ -93,6 +101,19 @@ describe('ldapService.syncUserAttributes — audit', () => {
     expect(entry.afterValue).toMatchObject({ role: 'ADMIN' });
     expect(entry.signatureMeaning).toContain('OPERATOR');
     expect(entry.signatureMeaning).toContain('ADMIN');
+    expect(mockAuditLog.mock.calls[0][1]).toBe(mockPrisma);
+    expect(mockInvalidateCache).toHaveBeenCalledWith('u-1');
+  });
+
+  it('a failing audit write fails the sync and the auth cache is not dropped', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      username: 'jdoe', fullName: 'J Doe', email: 'jdoe@corp.local',
+      department: 'QA', role: 'OPERATOR', ldapDn: ldapResult.userDn,
+    });
+    mockAuditLog.mockRejectedValueOnce(new Error('audit DB down'));
+
+    await expect(ldapService.syncUserAttributes('u-1', ldapResult as any, config)).rejects.toThrow('audit DB down');
+    expect(mockInvalidateCache).not.toHaveBeenCalled();
   });
 
   it('does not audit when nothing actually changed (runs on EVERY login)', async () => {

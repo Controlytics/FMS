@@ -237,31 +237,39 @@ export async function reviewEntries(
   const batchAhus = [...new Set(entries.filter(isReviewable).map((e) => ahuNames.get(e.id) ?? '?'))];
   const batchRef = batchTotal > 1 ? newQnnBatchRef() : null;
 
+  // Each entry's change and its audit row commit together, one transaction per
+  // entry (2026-12-03): the row used to be written after the commit, so a failed
+  // audit write left a committed decision with no §11 record. The QNN (its own
+  // row + a notification, through the global client) is minted after the commit.
   for (const entry of entries) {
     if (!isReviewable(entry)) continue;
     const ahuName = ahuNames.get(entry.id) ?? '?';
     if (action === 'approve') {
-      await prisma.pmScheduleEntry.update({
-        where: { id: entry.id },
-        data: {
-          approvalStatus: 'PENDING_APPROVAL',
-          reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(),
-          reviewRemarks: remarks,
-        },
+      await prisma.$transaction(async (tx) => {
+        await tx.pmScheduleEntry.update({
+          where: { id: entry.id },
+          data: {
+            approvalStatus: 'PENDING_APPROVAL',
+            reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(),
+            reviewRemarks: remarks,
+          },
+        });
+        // The typed remarks are the audit row's `reason` (2026-12-01): the detail
+        // view shows that column to every role; afterValue keeps its copy.
+        await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REVIEWED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { remarks, ahuName }, reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
       });
       qnns.push(await mintQnn('REVIEW', entry, ahuName, ctx, `${await pmSubject(entry, ahuName)} reviewed. Sent for approval.${qnnRemarks(remarks)}`,
         qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-      // The typed remarks are the audit row's `reason` (2026-12-01): the detail
-      // view shows that column to every role; afterValue keeps its copy.
-      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REVIEWED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { remarks, ahuName }, reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     } else {
-      await prisma.pmScheduleEntry.update({
-        where: { id: entry.id },
-        data: rejectionUpdate(entry, 'REVIEW', remarks!.trim(), ctx),
+      await prisma.$transaction(async (tx) => {
+        await tx.pmScheduleEntry.update({
+          where: { id: entry.id },
+          data: rejectionUpdate(entry, 'REVIEW', remarks!.trim(), ctx),
+        });
+        await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'REVIEW', remarks!.trim()), reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
       });
       qnns.push(await mintQnn('REJECT', entry, ahuName, ctx, await pmRejected(entry, ahuName, 'review', remarks!),
         qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'REVIEW', remarks!.trim()), reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     }
   }
   return { processed: qnns.length, qnns };
@@ -327,18 +335,23 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
     const { hasPendingEdit, plannedDate: newPlannedDate, toleranceDays: newTolerance } = goingLive(entry);
     const { windowStart, windowEnd } = windowsFor(newPlannedDate, newTolerance);
 
-    await prisma.pmScheduleEntry.update({
-      where: { id: entry.id },
-      data: {
-        approvalStatus: 'APPROVED',
-        approvalRemarks: comment,
-        approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(),
-        rejectionStage: null, rejectedBy: null, rejectedByName: null, rejectedAt: null,
-        ...(hasPendingEdit ? {
-          plannedDate: newPlannedDate, toleranceDays: newTolerance, windowStart, windowEnd,
-          pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
-        } : {}),
-      },
+    // The change and its audit row commit together (2026-12-03); the QNN and
+    // the deviation follow-up run after the commit, as before.
+    await prisma.$transaction(async (tx) => {
+      await tx.pmScheduleEntry.update({
+        where: { id: entry.id },
+        data: {
+          approvalStatus: 'APPROVED',
+          approvalRemarks: comment,
+          approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(),
+          rejectionStage: null, rejectedBy: null, rejectedByName: null, rejectedAt: null,
+          ...(hasPendingEdit ? {
+            plannedDate: newPlannedDate, toleranceDays: newTolerance, windowStart, windowEnd,
+            pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
+          } : {}),
+        },
+      });
+      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_APPROVED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { comment, hasPendingEdit, ahuName: ahuNames.get(entry.id) ?? '?' }, reason: comment, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
     });
     const approvedAhu = ahuNames.get(entry.id) ?? '?';
     const approvedNote = hasPendingEdit
@@ -346,7 +359,6 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
       : `${await pmSubject(entry, approvedAhu)} approved.`;
     qnns.push(await mintQnn('APPROVE', entry, approvedAhu, ctx, `${approvedNote}${qnnRemarks(comment)}`,
       qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_APPROVED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: { comment, hasPendingEdit, ahuName: ahuNames.get(entry.id) ?? '?' }, reason: comment, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     // The approved date change is live: the visit's deviation follows it
     // (syncDeviationWithVisit, 2026-10-24).
     if (hasPendingEdit) {
@@ -386,14 +398,17 @@ export async function rejectEntries(ctx: RequestContext, entryIds: string[], rem
 
   for (const entry of entries) {
     if (!isRejectable(entry)) continue;
-    await prisma.pmScheduleEntry.update({
-      where: { id: entry.id },
-      data: rejectionUpdate(entry, 'APPROVAL', remarks.trim(), ctx),
+    // The change and its audit row commit together (2026-12-03); the QNN after.
+    await prisma.$transaction(async (tx) => {
+      await tx.pmScheduleEntry.update({
+        where: { id: entry.id },
+        data: rejectionUpdate(entry, 'APPROVAL', remarks.trim(), ctx),
+      });
+      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'APPROVAL', remarks.trim()), reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
     });
     qnns.push(await mintQnn('REJECT', entry, ahuNames.get(entry.id) ?? '?', ctx,
       await pmRejected(entry, ahuNames.get(entry.id) ?? '?', 'approval', remarks),
       qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REJECTED', targetType: 'pm_schedule_entry', targetId: entry.id, afterValue: rejectionAudit(entry, 'APPROVAL', remarks.trim()), reason: remarks, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   }
   // Count what was actually rejected (one QNN each), not what was asked for.
   return { processed: qnns.length, qnns };
@@ -442,28 +457,31 @@ export async function resubmitEntry(
   const saOwn = pmReviewSkippedBySuperAdmin(ctx);
   const nextStatus = saOwn ? 'APPROVED' : cfg.workflowEnabled ? 'PENDING_REVIEW' : 'PENDING';
 
-  const updated = await prisma.pmScheduleEntry.update({
-    where: { id: entryId },
-    data: {
-      plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
-      approvalStatus: nextStatus,
-      approvalRemarks: null,
-      reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
-      ...(saOwn
-        ? { approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date() }
-        : { approvedBy: null, approvedByName: null, approvedAt: null }),
-      rejectedBy: null, rejectedByName: null, rejectedAt: null, rejectionStage: null,
-      submittedBy: ctx.userSub, submittedByName: ctx.userId,
-      // The resubmitted date IS the proposal; a staged edit left by a review
-      // reject before D11 was fixed must not be applied over it at approval.
-      pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
-    },
+  // The change and its audit row commit together (2026-12-03); the QNN after.
+  const updated = await prisma.$transaction(async (tx) => {
+    const u = await tx.pmScheduleEntry.update({
+      where: { id: entryId },
+      data: {
+        plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
+        approvalStatus: nextStatus,
+        approvalRemarks: null,
+        reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
+        ...(saOwn
+          ? { approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date() }
+          : { approvedBy: null, approvedByName: null, approvedAt: null }),
+        rejectedBy: null, rejectedByName: null, rejectedAt: null, rejectionStage: null,
+        submittedBy: ctx.userSub, submittedByName: ctx.userId,
+        // The resubmitted date IS the proposal; a staged edit left by a review
+        // reject before D11 was fixed must not be applied over it at approval.
+        pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
+      },
+    });
+    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_RESUBMITTED', targetType: 'pm_schedule_entry', targetId: entryId, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, approvalStatus: nextStatus, ...superAdminExemptionFields(saOwn ? ['PM_REVIEW'] : []) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
+    return u;
   });
   const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
   const qnn = await mintQnn('RESUBMIT', entry, ahuName, ctx,
     `PM visit for ${ahuName} resubmitted for ${await qnnDay(planned)}.${qnnNextStep(nextStatus, ctx.userRole)}`);
-
-  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_RESUBMITTED', targetType: 'pm_schedule_entry', targetId: entryId, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, approvalStatus: nextStatus, ...superAdminExemptionFields(saOwn ? ['PM_REVIEW'] : []) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   return { ...updated, qnn };
 }
 
@@ -507,47 +525,55 @@ export async function editApprovedEntry(
   if (pmReviewSkippedBySuperAdmin(ctx)) {
     const tol = data.toleranceDays ?? entry.toleranceDays;
     const { windowStart, windowEnd } = windowsFor(planned, tol);
-    const applied = await prisma.pmScheduleEntry.update({
-      where: { id: entryId },
-      data: {
-        plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
-        pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
-        approvalStatus: 'APPROVED',
-        approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(),
-        reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
-        submittedBy: ctx.userSub, submittedByName: ctx.userId,
-      },
+    // The change and its audit row commit together (2026-12-03); the QNN and
+    // the deviation follow-up after the commit.
+    const applied = await prisma.$transaction(async (tx) => {
+      const u = await tx.pmScheduleEntry.update({
+        where: { id: entryId },
+        data: {
+          plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
+          pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
+          approvalStatus: 'APPROVED',
+          approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(),
+          reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
+          submittedBy: ctx.userSub, submittedByName: ctx.userId,
+        },
+      });
+      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, appliedAtOnce: true, ...superAdminExemptionFields(['PM_REVIEW']) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
+      return u;
     });
     const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
     const qnn = await mintQnn('EDIT', entry, ahuName, ctx,
       `PM visit for ${ahuName} moved from ${await qnnDay(entry.plannedDate)} to ${await qnnDay(planned)}. Applied at once (Super Admin).`);
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, appliedAtOnce: true, ...superAdminExemptionFields(['PM_REVIEW']) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     // Live at once, so the visit's deviation follows the new date now.
     await syncDeviationWithVisit(applied, ctx, { movedBy: ctx.userId });
     return { ...applied, qnn };
   }
   const nextStatus = cfg.workflowEnabled ? 'PENDING_REVIEW' : 'PENDING';
 
-  const updated = await prisma.pmScheduleEntry.update({
-    where: { id: entryId },
-    data: {
-      pendingPlannedDate: planned,
-      pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays,
-      pendingEditBy: ctx.userSub, pendingEditAt: new Date(),
-      // The status tracks the CHANGE through review/approval. The visit itself
-      // stays in force on its approved date (PM_ENTRY_IN_FORCE, D2), so the
-      // approval attribution of that date is kept; approving the change
-      // overwrites it, rejecting the change leaves it standing.
-      approvalStatus: nextStatus,
-      reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
-      submittedBy: ctx.userSub, submittedByName: ctx.userId,
-    },
+  // The change and its audit row commit together (2026-12-03); the QNN after.
+  const updated = await prisma.$transaction(async (tx) => {
+    const u = await tx.pmScheduleEntry.update({
+      where: { id: entryId },
+      data: {
+        pendingPlannedDate: planned,
+        pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays,
+        pendingEditBy: ctx.userSub, pendingEditAt: new Date(),
+        // The status tracks the CHANGE through review/approval. The visit itself
+        // stays in force on its approved date (PM_ENTRY_IN_FORCE, D2), so the
+        // approval attribution of that date is kept; approving the change
+        // overwrites it, rejecting the change leaves it standing.
+        approvalStatus: nextStatus,
+        reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
+        submittedBy: ctx.userSub, submittedByName: ctx.userId,
+      },
+    });
+    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { pendingPlannedDate: data.plannedDate, pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
+    return u;
   });
   const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
   const qnn = await mintQnn('EDIT', entry, ahuName, ctx,
     `Date change requested for ${ahuName} PM visit: ${await qnnDay(entry.plannedDate)} to ${await qnnDay(planned)}.${qnnNextStep(nextStatus, ctx.userRole)}`);
-
-  await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { pendingPlannedDate: data.plannedDate, pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
   return { ...updated, qnn };
 }
 
@@ -591,31 +617,35 @@ export async function modifyReviewEntry(
   const { entry, planned, isEdit, tol, reason } = await assertCanModifyReview(ctx, entryId, data);
   const { windowStart, windowEnd } = windowsFor(planned, tol);
 
-  const updated = await prisma.pmScheduleEntry.update({
-    where: { id: entryId },
-    data: {
-      ...(isEdit
-        ? { pendingPlannedDate: planned, pendingToleranceDays: tol }
-        : { plannedDate: planned, toleranceDays: tol, windowStart, windowEnd }),
-      // Record the reviewer touched it, but keep it in the review stage.
-      reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(),
-    },
+  // The change and its audit row commit together (2026-12-03); the QNN after.
+  const updated = await prisma.$transaction(async (tx) => {
+    const u = await tx.pmScheduleEntry.update({
+      where: { id: entryId },
+      data: {
+        ...(isEdit
+          ? { pendingPlannedDate: planned, pendingToleranceDays: tol }
+          : { plannedDate: planned, toleranceDays: tol, windowStart, windowEnd }),
+        // Record the reviewer touched it, but keep it in the review stage.
+        reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(),
+      },
+    });
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REVIEW_MODIFIED', targetType: 'pm_schedule_entry', targetId: entryId,
+      beforeValue: isEdit
+        ? { pendingPlannedDate: entry.pendingPlannedDate, pendingToleranceDays: entry.pendingToleranceDays }
+        : { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays },
+      afterValue: isEdit
+        ? { pendingPlannedDate: data.plannedDate, pendingToleranceDays: tol }
+        : { plannedDate: data.plannedDate, toleranceDays: tol },
+      reason,
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+    }, tx);
+    return u;
   });
   const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
   const qnn = await mintQnn('EDIT', entry, ahuName, ctx, isEdit
     ? `Date change for ${ahuName} PM visit changed at review to ${await qnnDay(planned)}.`
     : `PM visit for ${ahuName} changed at review to ${await qnnDay(planned)}.`);
-  await auditLog({
-    userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_REVIEW_MODIFIED', targetType: 'pm_schedule_entry', targetId: entryId,
-    beforeValue: isEdit
-      ? { pendingPlannedDate: entry.pendingPlannedDate, pendingToleranceDays: entry.pendingToleranceDays }
-      : { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays },
-    afterValue: isEdit
-      ? { pendingPlannedDate: data.plannedDate, pendingToleranceDays: tol }
-      : { plannedDate: data.plannedDate, toleranceDays: tol },
-    reason,
-    ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-  });
   return { ...updated, qnn };
 }
 

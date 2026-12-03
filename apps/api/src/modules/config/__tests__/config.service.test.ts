@@ -31,7 +31,13 @@ const {
   mockIsReauthRequired: vi.fn(),
   mockGetDefaultTemplates: vi.fn(),
   mockValidateUserId: vi.fn(),
-  mockPrisma: { role: { findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() } },
+  // 2026-12-03: each save runs in prisma.$transaction; the callback is handed
+  // this same mock as its `tx`, so writes on the transaction land on it too.
+  mockPrisma: {
+    role: { findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), findMany: vi.fn() },
+    user: { findUnique: vi.fn() },
+    $transaction: vi.fn(),
+  },
 }));
 
 vi.mock('../config.repository.js', () => ({ configRepository: mockConfigRepo }));
@@ -62,6 +68,54 @@ describe('configService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAuditLog.mockResolvedValue(undefined);
+    mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(mockPrisma));
+  });
+
+  // 2026-12-03: every save and its CONFIG_CHANGED row share ONE transaction
+  // (the rollback itself is proved against the database in
+  // config-change-audit-atomic.e2e.test.ts).
+  describe('audit in the change\'s transaction', () => {
+    it('updateConfig writes and audits on the transaction', async () => {
+      mockConfigRepo.getSystemConfig.mockResolvedValue(null);
+      const schema = { safeParse: (d: any) => ({ success: true, data: d }) };
+      await configService.updateConfig('session', { timeout: 15 }, schema, 'security', true, ctx);
+      expect(mockConfigRepo.upsertSystemConfig).toHaveBeenCalledWith('session', { timeout: 15 }, 'security', true, 'admin', mockPrisma);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CONFIG_CHANGED', targetId: 'session' }), mockPrisma);
+    });
+
+    it('updateActionReauth drops the re-auth cache only after the transaction, failure included', async () => {
+      const order: string[] = [];
+      mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => {
+        order.push('tx:begin');
+        try { return await fn(mockPrisma); } finally { order.push('tx:end'); }
+      });
+      mockInvalidateReauthCache.mockImplementation(() => { order.push('invalidate'); });
+      mockPrisma.role.findMany.mockResolvedValue([{ name: 'ADMIN' }]);
+      const schema = { safeParse: (d: any) => ({ success: true, data: d }) };
+
+      await configService.updateActionReauth({ DELETE_USER: ['ADMIN'] }, schema, ctx);
+      expect(order).toEqual(['tx:begin', 'tx:end', 'invalidate']);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ targetId: 'action-reauth' }), mockPrisma);
+
+      order.length = 0;
+      mockAuditLog.mockRejectedValueOnce(new Error('audit down'));
+      await expect(configService.updateActionReauth({ DELETE_USER: ['ADMIN'] }, schema, ctx)).rejects.toThrow('audit down');
+      expect(order).toEqual(['tx:begin', 'tx:end', 'invalidate']);
+    });
+
+    it('updateUserConfig and updateAuditTemplates write and audit on the transaction', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1' });
+      mockConfigRepo.findUserConfig.mockResolvedValue(null);
+      mockConfigRepo.upsertUserConfig.mockResolvedValue({ userId: 'u1', sidebarItems: ['a'], homeWidgets: [], permissions: {} });
+      await configService.updateUserConfig('u1', { sidebarItems: ['a'] }, ctx as any, 'Test change reason');
+      expect(mockConfigRepo.upsertUserConfig.mock.calls[0][4]).toBe(mockPrisma);
+      expect(mockAuditLog).toHaveBeenLastCalledWith(expect.objectContaining({ targetType: 'user_config' }), mockPrisma);
+
+      const schema = { safeParse: (d: any) => ({ success: true, data: d }) };
+      await configService.updateAuditTemplates({ X: 'y' }, schema, ctx);
+      expect(mockConfigRepo.upsertSystemConfig).toHaveBeenLastCalledWith('audit-templates', { X: 'y' }, 'display', false, 'admin', mockPrisma);
+      expect(mockAuditLog).toHaveBeenLastCalledWith(expect.objectContaining({ targetId: 'audit-templates' }), mockPrisma);
+    });
   });
 
   describe('getConfig', () => {
@@ -114,7 +168,8 @@ describe('configService', () => {
 
       const result = await configService.updateConfig('session', { timeout: 15 }, schema, 'security', true, ctx);
       expect(result.timeout).toBe(15);
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CONFIG_CHANGED' }));
+      // 2nd argument: the change's own transaction (2026-12-03).
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CONFIG_CHANGED' }), mockPrisma);
     });
 
     it('throws ValidationError on invalid data', async () => {
@@ -212,7 +267,9 @@ describe('configService', () => {
       mockConfigRepo.updateFieldId.mockResolvedValue({});
 
       await configService.updateFieldId('username', 'Employee ID', ctx);
-      expect(mockConfigRepo.updateFieldId).toHaveBeenCalledWith('username', 'Employee ID', 'admin');
+      // 4th argument: the transaction the CONFIG_CHANGED row is written in (2026-12-03).
+      expect(mockConfigRepo.updateFieldId).toHaveBeenCalledWith('username', 'Employee ID', 'admin', mockPrisma);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ targetType: 'field_id_config' }), mockPrisma);
     });
 
     it('throws for empty display name', async () => {

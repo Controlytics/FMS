@@ -15,10 +15,14 @@ const { mockRepo, mockVerify, mockHash, mockSign, mockAudit, mockNotify, mockDis
     findUserByUsername: vi.fn(), findUserById: vi.fn(), updateUser: vi.fn(), findActiveSessions: vi.fn(), createSession: vi.fn(),
     getSessionConfig: vi.fn(), getPasswordPolicyRow: vi.fn(), getPasswordPolicyConfig: vi.fn(),
     getPasswordHistory: vi.fn(), changePassword: vi.fn(), terminateOtherSessions: vi.fn(), findUserByEmail: vi.fn(), updateUserProfile: vi.fn(),
+    transaction: vi.fn(),
   },
   mockVerify: vi.fn(), mockHash: vi.fn(), mockSign: vi.fn(), mockAudit: vi.fn(), mockNotify: vi.fn(),
   mockDispatch: vi.fn().mockResolvedValue(undefined),
 }));
+// 2026-12-03: every change and its audit row commit in ONE transaction
+// (`authRepository.transaction`); the fake runs it with this marker.
+const TX = { transaction: 'auth-defaults-test' };
 vi.mock('../auth.repository.js', () => ({ authRepository: mockRepo }));
 vi.mock('../../../lib/password.js', () => ({ hashPassword: mockHash, verifyPassword: mockVerify }));
 vi.mock('../../../lib/jwt.js', () => ({ signToken: mockSign, signVerificationToken: vi.fn(), verifyToken: vi.fn() }));
@@ -42,6 +46,10 @@ describe('authService fallbacks', () => {
     mockRepo.getPasswordPolicyConfig.mockResolvedValue({});
     mockRepo.getSessionConfig.mockResolvedValue({});
     mockRepo.getPasswordPolicyRow.mockResolvedValue(null);
+    mockRepo.transaction.mockImplementation((fn: (tx: unknown) => unknown) => fn(TX));
+    mockRepo.updateUser.mockResolvedValue({});
+    mockRepo.terminateOtherSessions.mockResolvedValue({ count: 0, sessionIds: [] });
+    mockRepo.changePassword.mockResolvedValue([]);
     mockRepo.findActiveSessions.mockResolvedValue([]);
     mockRepo.createSession.mockResolvedValue({ id: 's1' });
     mockRepo.getPasswordHistory.mockResolvedValue([]);
@@ -54,10 +62,15 @@ describe('authService fallbacks', () => {
   it('lockout: with no policy values it locks on the 5th miss, with no expiry, and names the user by username', async () => {
     const r = await applyFailedPasswordAttempt(user({ failedLoginAttempts: 4 }), undefined as unknown as string, 'ua');
     expect(r).toEqual({ locked: true });
-    expect(mockRepo.updateUser).toHaveBeenCalledTimes(1);
-    const data = mockRepo.updateUser.mock.calls[0][1];
-    expect(Object.keys(data).sort()).toEqual(['failedLoginAttempts', 'lockedAt', 'status']);
-    expect(data).toMatchObject({ failedLoginAttempts: 5, status: 'LOCKED', lockedAt: expect.any(Date) });
+    // 2026-12-03: the attempt is counted on its own commit; the lock and its
+    // ACCOUNT_LOCKED row then commit together.
+    expect(mockRepo.updateUser).toHaveBeenCalledTimes(2);
+    expect(mockRepo.updateUser).toHaveBeenNthCalledWith(1, 'u1', { failedLoginAttempts: 5 });
+    const [, data, tx] = mockRepo.updateUser.mock.calls[1];
+    expect(tx).toBe(TX);
+    expect(Object.keys(data).sort()).toEqual(['lockedAt', 'status']);
+    expect(data).toMatchObject({ status: 'LOCKED', lockedAt: expect.any(Date) });
+    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'ACCOUNT_LOCKED', userId: 'opr001' }), TX);
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({
       eventType: 'USER_LOCKED',
       variables: expect.objectContaining({ username: 'opr001', fullName: 'opr001', ipAddress: 'N/A', failedAttempts: '5' }),
@@ -81,7 +94,8 @@ describe('authService fallbacks', () => {
     mockVerify.mockResolvedValue(true);
     const r = await authService.login('opr001', 'pw', undefined as unknown as string, undefined);
     expect(r).toMatchObject({ success: true, expiresIn: '8h', user: { forcePasswordChange: false } });
-    expect(mockRepo.createSession).toHaveBeenCalledWith('u1', undefined, undefined, 8);
+    expect(mockRepo.createSession).toHaveBeenCalledWith('u1', undefined, undefined, 8, TX);
+    expect(mockSign).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1' }), 8);
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({
       eventType: 'USER_LOGIN', variables: expect.objectContaining({ fullName: 'opr001', ipAddress: 'N/A' }),
     }));
@@ -94,8 +108,8 @@ describe('authService fallbacks', () => {
     mockVerify.mockResolvedValue(true);
     const r = await authService.login('opr001', 'pw', 'ip', 'ua');
     expect(r.user.forcePasswordChange).toBe(true);
-    expect(mockRepo.updateUser).toHaveBeenCalledWith('u1', { forcePasswordChange: true });
-    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED', signatureMeaning: 'System detected expired password at login' }));
+    expect(mockRepo.updateUser).toHaveBeenCalledWith('u1', { forcePasswordChange: true }, TX);
+    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED', signatureMeaning: 'System detected expired password at login' }), TX);
 
     // Already flagged: nothing new is written or audited.
     vi.clearAllMocks();
@@ -107,8 +121,8 @@ describe('authService fallbacks', () => {
     mockRepo.findUserByUsername.mockResolvedValue(user({ passwordChangedAt: old, createdAt: old, forcePasswordChange: true }));
     mockVerify.mockResolvedValue(true);
     await authService.login('opr001', 'pw', 'ip', 'ua');
-    expect(mockRepo.updateUser).not.toHaveBeenCalledWith('u1', { forcePasswordChange: true });
-    expect(mockAudit).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED' }));
+    expect(mockRepo.updateUser.mock.calls.some((c) => 'forcePasswordChange' in c[1])).toBe(false);
+    expect(mockAudit.mock.calls.map((c) => c[0].action)).not.toContain('PASSWORD_EXPIRED');
   });
 
   it('a failed login notification dispatch does not fail the login', async () => {
@@ -145,6 +159,6 @@ describe('authService fallbacks', () => {
     mockRepo.getPasswordPolicyConfig.mockResolvedValue({ requireUppercase: true, passwordExpiryDays: 0 });
     await expect(authService.changePassword('u1', undefined, 'nouppercase1!', 'ip', 'ua', 's')).rejects.toMatchObject({ message: 'Password must contain at least 1 uppercase letter(s)' });
     await authService.changePassword('u1', undefined, 'Hasupper1!', 'ip', 'ua', 's');
-    expect(mockRepo.changePassword).toHaveBeenCalledWith('u1', 'new-hash', null);
+    expect(mockRepo.changePassword).toHaveBeenCalledWith('u1', 'new-hash', null, TX);
   });
 });

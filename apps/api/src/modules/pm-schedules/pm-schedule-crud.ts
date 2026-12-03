@@ -95,47 +95,49 @@ export async function create(ctx: RequestContext, data: any) {
   // submitter needed for segregation of duties was never recorded.
   const approvalFields = submissionApprovalFields(ctx, wf);
 
-  // Next version, not the column default 1 (pm-schedule-version.ts): an AHU-year
-  // holding only ARCHIVED versions collided with v1. A concurrent create still
-  // loses on the unique index — reported as the same 409 as an ACTIVE duplicate.
-  const version = await nextScheduleVersion(prisma, entityId, year);
-  let schedule;
+  // The schedule and its audit row commit together (2026-12-03): the row used to
+  // be written after the commit, so a failed audit write left a created
+  // schedule with no §11 record.
   try {
-    schedule = await prisma.pmSchedule.create({
-      data: {
-        entityId,
-        year,
-        version,
-        status: 'ACTIVE',
-        createdBy: ctx.userSub,
-        entries: {
-          create: entries.map((e: any) => ({
-            month: e.month,
-            plannedDate: new Date(e.plannedDate),
-            toleranceDays: e.toleranceDays ?? 0,
-            windowStart: new Date(new Date(e.plannedDate).getTime() - (e.toleranceDays ?? 0) * 86400000),
-            windowEnd: new Date(new Date(e.plannedDate).getTime() + (e.toleranceDays ?? 0) * 86400000),
-            notes: e.notes ?? null,
-            ...approvalFields,
-          })),
+    return await prisma.$transaction(async (tx) => {
+      // Next version, not the column default 1 (pm-schedule-version.ts): an AHU-year
+      // holding only ARCHIVED versions collided with v1. A concurrent create still
+      // loses on the unique index — reported as the same 409 as an ACTIVE duplicate.
+      const version = await nextScheduleVersion(tx, entityId, year);
+      const schedule = await tx.pmSchedule.create({
+        data: {
+          entityId,
+          year,
+          version,
+          status: 'ACTIVE',
+          createdBy: ctx.userSub,
+          entries: {
+            create: entries.map((e: any) => ({
+              month: e.month,
+              plannedDate: new Date(e.plannedDate),
+              toleranceDays: e.toleranceDays ?? 0,
+              windowStart: new Date(new Date(e.plannedDate).getTime() - (e.toleranceDays ?? 0) * 86400000),
+              windowEnd: new Date(new Date(e.plannedDate).getTime() + (e.toleranceDays ?? 0) * 86400000),
+              notes: e.notes ?? null,
+              ...approvalFields,
+            })),
+          },
         },
-      },
-      include: { entries: { orderBy: { month: 'asc' } } },
+        include: { entries: { orderBy: { month: 'asc' } } },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
+        targetType: 'pm_schedule', targetId: schedule.id,
+        afterValue: { entityId, year, entryCount: entries.length, ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []) },
+        reason,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
+      return schedule;
     });
   } catch (e: any) {
     if (e?.code === 'P2002') throw new AppError(409, 'CONFLICT', `Active PM schedule already exists for year ${year}`);
     throw e;
   }
-
-  await auditLog({
-    userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
-    targetType: 'pm_schedule', targetId: schedule.id,
-    afterValue: { entityId, year, entryCount: entries.length, ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []) },
-    reason,
-    ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-  });
-
-  return schedule;
 }
 
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
@@ -213,8 +215,10 @@ export async function update(ctx: RequestContext, id: string, data: any) {
   } : {};
 
   // Archive + recreate atomically — a failure must not strand the schedule
-  // with no ACTIVE version.
-  const newSchedule = await prisma.$transaction(async (tx) => {
+  // with no ACTIVE version. The audit row joins the same transaction
+  // (2026-12-03): it was written after the commit, so a failed audit write left
+  // a new schedule version with no §11 record.
+  return prisma.$transaction(async (tx) => {
     await tx.pmSchedule.update({ where: { id }, data: { status: 'ARCHIVED' } });
     const created = await tx.pmSchedule.create({
       data: {
@@ -244,19 +248,16 @@ export async function update(ctx: RequestContext, id: string, data: any) {
         await tx.pmExecution.updateMany({ where: { scheduleEntryId: old.id }, data: { scheduleEntryId: ne.id } });
       }
     }
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATED',
+      targetType: 'pm_schedule', targetId: created.id,
+      beforeValue: { version: existing.version },
+      afterValue: { version: created.version },
+      reason,
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+    }, tx);
     return created;
   });
-
-  await auditLog({
-    userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATED',
-    targetType: 'pm_schedule', targetId: newSchedule.id,
-    beforeValue: { version: existing.version },
-    afterValue: { version: newSchedule.version },
-    reason,
-    ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-  });
-
-  return newSchedule;
 }
 
 // D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
@@ -283,19 +284,20 @@ export async function assertCanRemove(id: string, reason: unknown) {
 export async function remove(ctx: RequestContext, id: string, reasonInput: unknown) {
   const { existing, reason } = await assertCanRemove(id, reasonInput);
 
-  // Delete executions, entries, then schedule
-  await prisma.$transaction([
-    prisma.pmExecution.deleteMany({ where: { scheduleEntryId: { in: existing.entries.map(e => e.id) } } }),
-    prisma.pmScheduleEntry.deleteMany({ where: { scheduleId: id } }),
-    prisma.pmSchedule.delete({ where: { id } }),
-  ]);
-
-  await auditLog({
-    userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
-    targetType: 'pm_schedule', targetId: id,
-    beforeValue: { entityId: existing.entityId, year: existing.year, version: existing.version },
-    reason,
-    ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+  // Delete executions, entries, then schedule — and the audit row in the same
+  // transaction (2026-12-03): it was written after the commit, so a failed audit
+  // write left a deleted schedule with no §11 record.
+  await prisma.$transaction(async (tx) => {
+    await tx.pmExecution.deleteMany({ where: { scheduleEntryId: { in: existing.entries.map(e => e.id) } } });
+    await tx.pmScheduleEntry.deleteMany({ where: { scheduleId: id } });
+    await tx.pmSchedule.delete({ where: { id } });
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
+      targetType: 'pm_schedule', targetId: id,
+      beforeValue: { entityId: existing.entityId, year: existing.year, version: existing.version },
+      reason,
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+    }, tx);
   });
 
   return { success: true };

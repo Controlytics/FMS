@@ -75,30 +75,32 @@ async function main() {
   console.log('message length   :', newMessage.length, '(column limit 1000)');
   if (!APPLY) { console.log('\nDRY RUN — pass --apply to write.'); return; }
 
-  // Audit BEFORE the row changes: beforeValue needs the record as it stands, and
-  // a rolled-back update must not leave a row claiming it happened.
-  await auditLog({
-    userId: 'superadmin',
-    userRole: 'SUPER_ADMIN',
-    action: 'MANUAL_RECORD_UPDATED',
-    targetType: 'quality_notification',
-    targetId: row.id,
-    beforeValue: { qnn: row.qnn, ahuName: row.ahuName, message: row.message },
-    afterValue: { qnn: row.qnn, ahuName: newAhu, message: newMessage },
-    reason:
-      'Backfilled the AHU list onto a legacy aggregate upload notification. The pre-2026-09-02 '
-      + 'bulk upload minted one notification for the whole file with no AHU recorded; the AHU names '
-      + `were restored from this import's own PM_SCHEDULE_IMPORTED audit row (${source.id}). `
-      + 'No per-entry notifications were created — the planned dates were never recorded and '
-      + 'minting back-dated QNN numbers would fabricate quality records.',
-    signatureMeaning: `Legacy quality notification ${row.qnn} annotated with the AHUs its upload covered`,
+  // The update and its audit row commit together (2026-12-03): written as two
+  // separate commits, a failed update left an audit row claiming a change that
+  // never happened. beforeValue is the row read above.
+  await prisma.$transaction(async (tx) => {
+    await tx.qualityNotification.update({
+      where: { id: row.id },
+      data: { ahuName: newAhu, message: newMessage },
+    });
+    await auditLog({
+      userId: 'superadmin',
+      userRole: 'SUPER_ADMIN',
+      action: 'MANUAL_RECORD_UPDATED',
+      targetType: 'quality_notification',
+      targetId: row.id,
+      beforeValue: { qnn: row.qnn, ahuName: row.ahuName, message: row.message },
+      afterValue: { qnn: row.qnn, ahuName: newAhu, message: newMessage },
+      reason:
+        'Backfilled the AHU list onto a legacy aggregate upload notification. The pre-2026-09-02 '
+        + 'bulk upload minted one notification for the whole file with no AHU recorded; the AHU names '
+        + `were restored from this import's own PM_SCHEDULE_IMPORTED audit row (${source.id}). `
+        + 'No per-entry notifications were created — the planned dates were never recorded and '
+        + 'minting back-dated QNN numbers would fabricate quality records.',
+      signatureMeaning: `Legacy quality notification ${row.qnn} annotated with the AHUs its upload covered`,
+    }, tx);
   });
-
-  await prisma.qualityNotification.update({
-    where: { id: row.id },
-    data: { ahuName: newAhu, message: newMessage },
-  });
-  console.log('\nAPPLIED — audit row written first, then the update.');
+  console.log('\nAPPLIED — the update and its audit row in one transaction.');
 }
 
 main()

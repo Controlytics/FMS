@@ -4,6 +4,7 @@ import { AppError } from '../../lib/errors.js';
 import type { BackupData } from './backup.helpers.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { bumpAllCacheVersions } from '../../lib/reference-list-cache.js';
+import { auditLog, lockAuditChain, type AuditEntry } from '../../lib/audit.js';
 import { endAllSessionsAfterRestore } from './end-sessions.js';
 
 const restoreLog = getModuleLogger('backup');
@@ -615,8 +616,22 @@ export function describeChainReport(r: BackupChainReport): string {
   );
 }
 
-/** Resolves to the number of live audit rows the backup lacked and that were kept (F5). */
-export async function restoreFromBackup(backup: BackupData, opts: { force?: boolean } = {}): Promise<number> {
+/**
+ * Resolves to the number of live audit rows the backup lacked and that were kept (F5).
+ *
+ * `auditEntry` builds the BACKUP_RESTORED row from that number; the row is
+ * written INSIDE the restore's transaction (2026-12-03, "a change never commits
+ * without its audit row"). The caller used to write it after the commit, so a
+ * failed audit write left a restored database with no record of the restore.
+ * Required: there is no restore without its row.
+ */
+export async function restoreFromBackup(
+  backup: BackupData,
+  opts: { force?: boolean; auditEntry: (auditRowsPreserved: number) => AuditEntry },
+): Promise<number> {
+  if (typeof opts?.auditEntry !== 'function') {
+    throw new Error('restoreFromBackup: auditEntry is required (the BACKUP_RESTORED row is written in the restore transaction)');
+  }
   // Normalize older camelCase-keyed backups to snake_case
   const data = normalizeBackupKeys(backup.data);
   const dbTables = await getAllTables();
@@ -672,6 +687,14 @@ export async function restoreFromBackup(backup: BackupData, opts: { force?: bool
     // over audit rows): the database time limits are lifted for THIS transaction
     // only (2026-12-02, lib/query-timeouts.ts). Prisma's own 300 s still bounds it.
     await liftQueryTimeouts(tx);
+    // The audit-chain lock FIRST (2026-12-03), before the TRUNCATE locks
+    // audit_trail: this transaction writes the BACKUP_RESTORED row at the end,
+    // and taking the chain lock only then (inside auditLog) would wait on any
+    // audit writer that holds it while that writer waits on audit_trail - a
+    // deadlock Postgres would break by cancelling the restore. One lock order for
+    // every transaction that locks audit_trail (lib/audit.ts lockAuditChain).
+    // auditLog re-takes it below at no cost.
+    await lockAuditChain(tx);
     // Disable EVERY user trigger on the tables we're about to rewrite, not just
     // audit_trail's. This used to name audit_trail's two triggers explicitly,
     // which left the asset/filter mirror triggers armed during restore:
@@ -822,6 +845,12 @@ export async function restoreFromBackup(backup: BackupData, opts: { force?: bool
     // audit_trail is always in the resync set: the preserved rows exist even
     // when the backup carried no audit_trail at all.
     await resyncSequencesAfterRestore(tx, [...new Set([...restoreTables, 'audit_trail'])]);
+    // The BACKUP_RESTORED row, in this transaction (2026-12-03): the restore
+    // and its record commit together, or neither does. Written after the
+    // restored + preserved rows and the sequence resync, so it chains onto the
+    // RESTORED trail (auditLog reads the last row through this tx) and takes the
+    // next free chain_position. Triggers are already re-enabled.
+    await auditLog(opts.auditEntry(preserved), tx);
     // P-1 (2026-12-03): the triggers that move the reference-list cache counters were disabled above, so
     // the restored data moved nothing. Move them here, in the restore's own transaction (atomic with it,
     // and last, so the counter rows are locked only for the commit). The caller clears the in-process copy.

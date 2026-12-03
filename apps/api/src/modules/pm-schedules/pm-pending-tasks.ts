@@ -185,16 +185,30 @@ export const MIN_SKIP_REASON = 5;
  *
  * Runs inside the caller's transaction when one is given, so the write-off and
  * the cleaning that prompted it commit or roll back together — a reason recorded
- * for a cleaning that never started would be a phantom justification.
+ * for a cleaning that never started would be a phantom justification. Called
+ * without one, it opens its own (2026-12-03): the entry, its deviation and the
+ * PM_TASK_SKIPPED row used to be three separate commits, so a failed audit write
+ * left a written-off visit with no §11 record.
+ *
+ * Every data write comes first and the audit rows last, so the audit-chain lock
+ * (taken by the first auditLog) is never held while waiting for an entry or
+ * deviation row (the lock order every audited write uses).
  */
 export async function applyPmSkips(
   skips: PmSkipInput[],
   pending: PendingPmTask[],
   actor: { userSub?: string; userId?: string; userRole?: string; ipAddress?: string; userAgent?: string },
-  tx: any = prisma,
+  tx?: any,
 ): Promise<void> {
+  // Keyed on "no tx given", never on `tx === prisma`: a unit test whose mocked
+  // $transaction hands the mock client itself back as `tx` would recurse forever.
+  if (!tx) {
+    await prisma.$transaction((t) => applyPmSkips(skips, pending, actor, t));
+    return;
+  }
   const byId = new Map(pending.map((p) => [p.entryId, p]));
   const now = new Date();
+  const written: Array<{ s: PmSkipInput; task: PendingPmTask; reason: string }> = [];
 
   for (const s of skips) {
     const task = byId.get(s.entryId);
@@ -222,7 +236,10 @@ export async function applyPmSkips(
         closureReason: reason,
       },
     });
+    written.push({ s, task, reason });
+  }
 
+  for (const { s, task, reason } of written) {
     await auditLog({
       userId: actor.userId,
       userRole: actor.userRole,
@@ -241,7 +258,7 @@ export async function applyPmSkips(
         `was NOT performed; written off with a reason at cleaning start`,
       ipAddress: actor.ipAddress,
       userAgent: actor.userAgent,
-    }, tx === prisma ? undefined : tx);
+    }, tx);
   }
 }
 

@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const { mockRoleRepo, mockAuditLog } = vi.hoisted(() => ({
+const { mockRoleRepo, mockAuditLog, mockTx, mockInvalidate, order } = vi.hoisted(() => ({
+  // 2026-12-03: writes run in prisma.$transaction; the callback gets this stand-in.
+  mockTx: { __tx: true },
+  mockInvalidate: vi.fn(),
+  order: [] as string[],
   mockRoleRepo: {
     findAll: vi.fn(),
     findActive: vi.fn(),
@@ -17,6 +21,15 @@ const { mockRoleRepo, mockAuditLog } = vi.hoisted(() => ({
 
 vi.mock('../role.repository.js', () => ({ roleRepository: mockRoleRepo }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: mockAuditLog }));
+vi.mock('../../../lib/prisma.js', () => ({
+  prisma: {
+    $transaction: async (fn: (tx: unknown) => unknown) => {
+      order.push('tx:begin');
+      try { return await fn(mockTx); } finally { order.push('tx:end'); }
+    },
+  },
+}));
+vi.mock('../../../plugins/rbac.js', () => ({ invalidateRolePermsCache: (n: string) => { order.push('invalidate'); mockInvalidate(n); } }));
 
 import { roleService } from '../role.service.js';
 
@@ -27,7 +40,48 @@ const R = "Test change reason";
 describe('roleService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    order.length = 0;
     mockAuditLog.mockResolvedValue(undefined);
+  });
+
+  // 2026-12-03: the write and its audit row share ONE transaction, and the
+  // role-perms cache is dropped only once that transaction has settled.
+  describe('audit in the change\'s transaction', () => {
+    it('create: repository write and ROLE_CREATED both on the transaction', async () => {
+      mockRoleRepo.findByName.mockResolvedValue(null);
+      mockRoleRepo.create.mockResolvedValue({ name: 'TX_ROLE' });
+      await roleService.create({ name: 'TX_ROLE', displayName: 'Tx', hierarchyLevel: 1 }, ctx, R);
+      expect(mockRoleRepo.create.mock.calls[0][1]).toBe(mockTx);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_CREATED' }), mockTx);
+    });
+
+    it('update: on the transaction, cache dropped after it ends', async () => {
+      mockRoleRepo.findByName.mockResolvedValue({ name: 'CUSTOM', isSystem: false });
+      mockRoleRepo.update.mockResolvedValue({ name: 'CUSTOM' });
+      await roleService.update('CUSTOM', { color: '#111' }, ctx, R);
+      expect(mockRoleRepo.update.mock.calls[0][2]).toBe(mockTx);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_UPDATED' }), mockTx);
+      expect(order).toEqual(['tx:begin', 'tx:end', 'invalidate']);
+      expect(mockInvalidate).toHaveBeenCalledWith('CUSTOM');
+    });
+
+    it('update: a failed audit write fails the call; the cache is still dropped after the transaction', async () => {
+      mockRoleRepo.findByName.mockResolvedValue({ name: 'CUSTOM', isSystem: false });
+      mockRoleRepo.update.mockResolvedValue({ name: 'CUSTOM' });
+      mockAuditLog.mockRejectedValueOnce(new Error('audit down'));
+      await expect(roleService.update('CUSTOM', { color: '#111' }, ctx, R)).rejects.toThrow('audit down');
+      expect(order).toEqual(['tx:begin', 'tx:end', 'invalidate']);
+    });
+
+    it('delete: on the transaction, cache dropped after it ends', async () => {
+      mockRoleRepo.findByName.mockResolvedValue({ name: 'OLD_ROLE', displayName: 'Old', hierarchyLevel: 1, permissions: [] });
+      mockRoleRepo.countUsersByRole.mockResolvedValue(0);
+      mockRoleRepo.delete.mockResolvedValue({});
+      await roleService.delete('OLD_ROLE', ctx, R);
+      expect(mockRoleRepo.delete).toHaveBeenCalledWith('OLD_ROLE', mockTx);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_DELETED' }), mockTx);
+      expect(order).toEqual(['tx:begin', 'tx:end', 'invalidate']);
+    });
   });
 
   describe('listAll', () => {
@@ -109,7 +163,8 @@ describe('roleService', () => {
       }, ctx, R);
 
       expect(result.success).toBe(true);
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_CREATED' }));
+      // 2nd argument: the change's own transaction (2026-12-03).
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_CREATED' }), mockTx);
     });
 
     it('rejects duplicate role name', async () => {
@@ -214,7 +269,7 @@ describe('roleService', () => {
       mockRoleRepo.countUsersByRole.mockResolvedValue(0);
       mockRoleRepo.delete.mockResolvedValue({});
       await roleService.delete('OLD_ROLE', ctx, '  Role merged into QA  ');
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_DELETED', reason: 'Role merged into QA' }));
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ROLE_DELETED', reason: 'Role merged into QA' }), mockTx);
     });
   });
 

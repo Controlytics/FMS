@@ -266,7 +266,8 @@ describe('CSV import (workflow OFF, SUPER_ADMIN auto-approves)', () => {
     });
     expect(row).toMatchObject({ targetType: 'pm_schedule', targetId: 'bulk' });
     // A Super Admin's own upload records that it skipped the approval step (2026-10-24).
-    expect(row?.afterValue).toEqual({ imported: 4, skipped: 7, ahuNames: [A, B], superAdminExemptGates: ['PM_REVIEW'] });
+    // The upload's summary row (2026-12-03): each (AHU, year) also has its own row.
+    expect(row?.afterValue).toEqual({ summary: true, imported: 4, skipped: 7, ahuNames: [A, B], superAdminExemptGates: ['PM_REVIEW'] });
   });
 
   it('re-uploading the same file adds nothing — every existing visit is reported as left unchanged', async () => {

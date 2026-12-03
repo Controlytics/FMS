@@ -63,19 +63,22 @@ export async function reportPageTitlesRoutes(app: FastifyInstance) {
     const beforeValue = (existing?.configValue ?? {}) as Record<string, unknown>;
     const configValue = body as Prisma.InputJsonValue;
 
-    await prisma.systemConfig.upsert({
-      where: { configKey: CONFIG_KEY },
-      create: { configKey: CONFIG_KEY, configValue, configType: 'display', requiresReauth: false, updatedBy: ctx.userId },
-      update: { configValue, updatedAt: new Date(), updatedBy: ctx.userId },
-    });
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: CONFIG_KEY },
+        create: { configKey: CONFIG_KEY, configValue, configType: 'display', requiresReauth: false, updatedBy: ctx.userId },
+        update: { configValue, updatedAt: new Date(), updatedBy: ctx.userId },
+      });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'CONFIG_CHANGED',
-      targetType: 'config', targetId: CONFIG_KEY,
-      beforeValue, afterValue: body,
-      signatureMeaning: 'Report Page Titles configuration updated',
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'CONFIG_CHANGED',
+        targetType: 'config', targetId: CONFIG_KEY,
+        beforeValue, afterValue: body,
+        signatureMeaning: 'Report Page Titles configuration updated',
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
 
     return { success: true, message: 'Report Page Titles updated' };

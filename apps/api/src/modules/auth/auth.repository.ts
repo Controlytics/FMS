@@ -1,8 +1,26 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { invalidateUserAuthCache, invalidateSessionAuthCache } from '../../plugins/auth.js';
 import { createHash } from 'node:crypto';
 
+/** The client a write goes through: a transaction's, or the shared one. */
+type Tx = Prisma.TransactionClient;
+
+/*
+ * A change never commits without its audit row (2026-12-03). Every write below
+ * takes an optional `tx`: given one, it writes through that transaction (the
+ * caller writes the audit row in the same transaction) and does NOT evict the
+ * auth cache — evicted before the commit, a concurrent request could re-read the
+ * old row and cache it again for 30 s. The caller evicts AFTER the commit
+ * (terminate* return the ended session ids for that). Without `tx` each method
+ * behaves exactly as before: its own write, eviction immediately after.
+ */
 export const authRepository = {
+  /** Run `fn` in one database transaction (the change and its audit row). */
+  transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return prisma.$transaction(fn);
+  },
+
   async findUserByUsername(username: string) {
     return prisma.user.findUnique({ where: { username } });
   },
@@ -36,17 +54,18 @@ export const authRepository = {
     return prisma.user.findUnique({ where: { email } });
   },
 
-  async updateUser(id: string, data: Record<string, unknown>) {
-    const updated = await prisma.user.update({ where: { id }, data: data as any });
+  async updateUser(id: string, data: Record<string, unknown>, tx?: Tx) {
+    const updated = await (tx ?? prisma).user.update({ where: { id }, data: data as any });
     // Bust 30s auth cache so role/status/forcePasswordChange flips take effect
     // immediately. Closes the May 16 audit gap (admin-force-reset + DB-correct
-    // but cache serves stale principal for up to 30s window).
-    invalidateUserAuthCache(id);
+    // but cache serves stale principal for up to 30s window). In a transaction
+    // the caller evicts after the commit.
+    if (!tx) invalidateUserAuthCache(id);
     return updated;
   },
 
-  async updateUserProfile(id: string, data: Record<string, unknown>) {
-    const updated = await prisma.user.update({
+  async updateUserProfile(id: string, data: Record<string, unknown>, tx?: Tx) {
+    const updated = await (tx ?? prisma).user.update({
       where: { id },
       data,
       select: {
@@ -54,7 +73,7 @@ export const authRepository = {
         photoUrl: true, role: true,
       },
     });
-    invalidateUserAuthCache(id);
+    if (!tx) invalidateUserAuthCache(id);
     return updated;
   },
 
@@ -76,31 +95,34 @@ export const authRepository = {
     });
   },
 
-  async terminateActiveSessions(userId: string, reason: string) {
+  async terminateActiveSessions(userId: string, reason: string, tx?: Tx) {
     // Capture the ids first so we can evict them from the 30s sessionAuthCache
     // in plugins/auth — otherwise the killed session keeps passing auth for up
     // to the cache TTL (force-login / single-tab bypass). See
-    // feedback_auth_cache_invalidation_gap line 28.
-    const sessions = await prisma.session.findMany({
+    // feedback_auth_cache_invalidation_gap line 28. In a transaction the caller
+    // evicts `sessionIds` after the commit.
+    const db = tx ?? prisma;
+    const sessions = await db.session.findMany({
       where: { userId, isActive: true },
       select: { id: true },
     });
-    const result = await prisma.session.updateMany({
+    const result = await db.session.updateMany({
       where: { userId, isActive: true },
       data: { isActive: false, terminationReason: reason },
     });
-    for (const s of sessions) invalidateSessionAuthCache(s.id);
-    return result;
+    if (!tx) for (const s of sessions) invalidateSessionAuthCache(s.id);
+    return { ...result, sessionIds: sessions.map((s) => s.id) };
   },
 
-  async terminateSession(sessionId: string, reason: string) {
-    const result = await prisma.session.update({
+  async terminateSession(sessionId: string, reason: string, tx?: Tx) {
+    const result = await (tx ?? prisma).session.update({
       where: { id: sessionId },
       data: { isActive: false, terminationReason: reason },
     });
     // Self-evict so every terminate path clears its own cache entry (callers
-    // like logout() also call this, now redundantly-but-safely).
-    invalidateSessionAuthCache(sessionId);
+    // like logout() also call this, now redundantly-but-safely). In a
+    // transaction the caller evicts after the commit.
+    if (!tx) invalidateSessionAuthCache(sessionId);
     return result;
   },
 
@@ -110,9 +132,9 @@ export const authRepository = {
     });
   },
 
-  async createSession(userId: string, ipAddress: string, userAgent: string | undefined, durationHours: number) {
+  async createSession(userId: string, ipAddress: string, userAgent: string | undefined, durationHours: number, tx?: Tx) {
     const sessionToken = createHash('sha256').update(crypto.randomUUID()).digest('hex');
-    return prisma.session.create({
+    return (tx ?? prisma).session.create({
       data: {
         userId,
         tokenHash: sessionToken,
@@ -154,17 +176,25 @@ export const authRepository = {
     });
   },
 
-  async changePassword(userId: string, newHash: string, passwordExpiresAt: Date | null) {
+  async changePassword(userId: string, newHash: string, passwordExpiresAt: Date | null, tx?: Tx) {
+    const userData = {
+      passwordHash: newHash,
+      forcePasswordChange: false,
+      isTemporaryPassword: false,
+      passwordChangedAt: new Date(),
+      passwordExpiresAt,
+    };
+    if (tx) {
+      // The same two writes, in the caller's transaction (a batch $transaction
+      // cannot nest in an interactive one). The caller evicts after the commit.
+      const user = await tx.user.update({ where: { id: userId }, data: userData });
+      const history = await tx.passwordHistory.create({ data: { userId, passwordHash: newHash } });
+      return [user, history] as const;
+    }
     const result = await prisma.$transaction([
       prisma.user.update({
         where: { id: userId },
-        data: {
-          passwordHash: newHash,
-          forcePasswordChange: false,
-          isTemporaryPassword: false,
-          passwordChangedAt: new Date(),
-          passwordExpiresAt,
-        },
+        data: userData,
       }),
       prisma.passwordHistory.create({
         data: { userId, passwordHash: newHash },
@@ -180,25 +210,27 @@ export const authRepository = {
     });
   },
 
-  async createResetRequest(userId: string) {
-    return prisma.passwordResetRequest.create({
+  async createResetRequest(userId: string, tx?: Tx) {
+    return (tx ?? prisma).passwordResetRequest.create({
       data: { userId, status: 'PENDING' },
     });
   },
 
-  async terminateOtherSessions(userId: string, excludeSessionId: string, reason: string) {
+  async terminateOtherSessions(userId: string, excludeSessionId: string, reason: string, tx?: Tx) {
     // Evict the terminated sessions from the auth cache — the whole point of
     // this call (on password change) is to immediately kill potentially-
     // compromised sessions; the 30s cache would otherwise keep them alive.
-    const sessions = await prisma.session.findMany({
+    // In a transaction the caller evicts `sessionIds` after the commit.
+    const db = tx ?? prisma;
+    const sessions = await db.session.findMany({
       where: { userId, isActive: true, id: { not: excludeSessionId } },
       select: { id: true },
     });
-    const result = await prisma.session.updateMany({
+    const result = await db.session.updateMany({
       where: { userId, isActive: true, id: { not: excludeSessionId } },
       data: { isActive: false, terminationReason: reason },
     });
-    for (const s of sessions) invalidateSessionAuthCache(s.id);
-    return result;
+    if (!tx) for (const s of sessions) invalidateSessionAuthCache(s.id);
+    return { ...result, sessionIds: sessions.map((s) => s.id) };
   },
 };

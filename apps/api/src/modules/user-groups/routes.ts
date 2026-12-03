@@ -50,10 +50,14 @@ export default async function userGroupRoutes(app: FastifyInstance) {
     if (!reauthOk) return;
     const { name, description } = req.body as { name: string; description?: string };
     const ctx = buildContext(req);
-    const group = await prisma.userGroup.create({
-      data: { name, description, createdBy: ctx.userId },
+    // The group and its audit row commit together or not at all (2026-12-03).
+    const group = await prisma.$transaction(async (tx) => {
+      const created = await tx.userGroup.create({
+        data: { name, description, createdBy: ctx.userId },
+      });
+      await auditLog({ action: 'USER_GROUP_CREATED', targetType: 'UserGroup', targetId: created.id, afterValue: { name }, userId: ctx.userId, userRole: ctx.userRole }, tx);
+      return created;
     });
-    await auditLog({ action: 'USER_GROUP_CREATED', targetType: 'UserGroup', targetId: group.id, afterValue: { name }, userId: ctx.userId, userRole: ctx.userRole });
     return group;
   });
 
@@ -86,16 +90,19 @@ export default async function userGroupRoutes(app: FastifyInstance) {
     const existing = await prisma.userGroup.findUnique({ where: { id } });
     if (!existing) throw new NotFoundError('User group not found');
 
-    const group = await prisma.userGroup.update({ where: { id }, data: body as any });
-
     const ctx = buildContext(req);
-    await auditLog({
-      action: 'USER_GROUP_UPDATED', targetType: 'UserGroup', targetId: id,
-      beforeValue: { name: existing.name, description: existing.description, isActive: existing.isActive },
-      afterValue: { name: group.name, description: group.description, isActive: group.isActive },
-      signatureMeaning: `User group "${group.name}" updated`,
-      userId: ctx.userId, userRole: ctx.userRole,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    // The change and its audit row commit together or not at all (2026-12-03).
+    const group = await prisma.$transaction(async (tx) => {
+      const updated = await tx.userGroup.update({ where: { id }, data: body as any });
+      await auditLog({
+        action: 'USER_GROUP_UPDATED', targetType: 'UserGroup', targetId: id,
+        beforeValue: { name: existing.name, description: existing.description, isActive: existing.isActive },
+        afterValue: { name: updated.name, description: updated.description, isActive: updated.isActive },
+        signatureMeaning: `User group "${updated.name}" updated`,
+        userId: ctx.userId, userRole: ctx.userRole,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+      return updated;
     });
     return group;
   });
@@ -203,17 +210,20 @@ export default async function userGroupRoutes(app: FastifyInstance) {
     if (unknown.length > 0) throw new NotFoundError(`User not found: ${unknown.join(', ')}`);
 
     const data = userIds.map(userId => ({ groupId: id, userId }));
-    const result = await prisma.userGroupMember.createMany({ data, skipDuplicates: true });
-
     // Membership resolves notification recipients (notification-dispatcher.ts),
-    // so adding a member changes who gets alerted.
+    // so adding a member changes who gets alerted. The insert and its audit row
+    // commit together or not at all (2026-12-03).
     const ctx = buildContext(req);
-    await auditLog({
-      action: 'USER_GROUP_MEMBERS_ADDED', targetType: 'UserGroup', targetId: id,
-      afterValue: { groupName: group.name, requestedUserIds: userIds, addedCount: result.count },
-      signatureMeaning: `${result.count} member(s) added to user group "${group.name}"`,
-      userId: ctx.userId, userRole: ctx.userRole,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    const result = await prisma.$transaction(async (tx) => {
+      const inserted = await tx.userGroupMember.createMany({ data, skipDuplicates: true });
+      await auditLog({
+        action: 'USER_GROUP_MEMBERS_ADDED', targetType: 'UserGroup', targetId: id,
+        afterValue: { groupName: group.name, requestedUserIds: userIds, addedCount: inserted.count },
+        signatureMeaning: `${inserted.count} member(s) added to user group "${group.name}"`,
+        userId: ctx.userId, userRole: ctx.userRole,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+      return inserted;
     });
     // `added` reports rows actually inserted; skipDuplicates means a re-add of an
     // existing member is not a new row.

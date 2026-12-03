@@ -209,30 +209,37 @@ export const blockChangeService = {
     }
 
     const newStatus = action === 'approve' ? 'APPROVED' : 'REJECTED';
-    // C-F8 (cont.): claim the PENDING row atomically so two concurrent decisions
-    // cannot both succeed and both write an audit row.
-    const claimed = await prisma.blockChangeRequest.updateMany({
-      where: { id, status: 'PENDING' },
-      data: {
-        status: newStatus,
-        processedBy: ctx.userSub,
-        processedByName: ctx.userId,
-        processedComment: comment,
-        processedAt: new Date(),
-      },
-    });
-    if (claimed.count === 0) throw new AppError(409, 'ALREADY_PROCESSED', 'Request was already decided by someone else.');
-    const updated = (await prisma.blockChangeRequest.findUnique({ where: { id } }))!;
+    // The decision and its audit row commit together (2026-12-03): the row used
+    // to be written after the commit, so a failed audit write left a decided
+    // request (an approval the cleaning gate then honours) with no §11 record.
+    // The requester's notification follows the commit.
+    const updated = await prisma.$transaction(async (tx) => {
+      // C-F8 (cont.): claim the PENDING row atomically so two concurrent decisions
+      // cannot both succeed and both write an audit row.
+      const claimed = await tx.blockChangeRequest.updateMany({
+        where: { id, status: 'PENDING' },
+        data: {
+          status: newStatus,
+          processedBy: ctx.userSub,
+          processedByName: ctx.userId,
+          processedComment: comment,
+          processedAt: new Date(),
+        },
+      });
+      if (claimed.count === 0) throw new AppError(409, 'ALREADY_PROCESSED', 'Request was already decided by someone else.');
+      const row = (await tx.blockChangeRequest.findUnique({ where: { id } }))!;
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: action === 'approve' ? 'BLOCK_CHANGE_APPROVED' : 'BLOCK_CHANGE_REJECTED',
-      targetType: 'block_change_request', targetId: id,
-      beforeValue: { status: 'PENDING' },
-      afterValue: { status: newStatus, comment },
-      // The decision remarks in the row's own reason column (2026-12-01).
-      reason: comment,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: action === 'approve' ? 'BLOCK_CHANGE_APPROVED' : 'BLOCK_CHANGE_REJECTED',
+        targetType: 'block_change_request', targetId: id,
+        beforeValue: { status: 'PENDING' },
+        afterValue: { status: newStatus, comment },
+        // The decision remarks in the row's own reason column (2026-12-01).
+        reason: comment,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+      return row;
     });
 
     // Close the loop: tell the requester their request was processed.

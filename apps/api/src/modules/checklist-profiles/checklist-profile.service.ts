@@ -267,33 +267,36 @@ export class ChecklistProfileService {
     const why = changeReason(reason);
     // First version is created lazily on first edit. Profile starts at version=1
     // with empty questions; no version row needed yet (live row IS v1).
-    const profile = await prisma.checklistProfile.create({
-      data: {
-        name: data.name,
-        description: data.description ?? null,
-        createdBy: ctx.userSub,
-      },
+    // 2026-12-03: the row and its audit row commit together (CLAUDE.md "A change
+    // never commits without its audit row") — every write below does the same.
+    return prisma.$transaction(async (tx) => {
+      const profile = await tx.checklistProfile.create({
+        data: {
+          name: data.name,
+          description: data.description ?? null,
+          createdBy: ctx.userSub,
+        },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
+        targetType: 'checklist_profile', targetId: profile.id,
+        afterValue: { name: data.name, version: profile.version },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
+      return profile;
     });
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
-      targetType: 'checklist_profile', targetId: profile.id,
-      afterValue: { name: data.name, version: profile.version },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-    });
-    return profile;
   }
 
   async update(ctx: RequestContext, id: string, data: any, reason: string) {
     const why = changeReason(reason);
-    // Captured inside the tx, audited after it commits (house pattern: see
-    // cleaning-profile.service.ts — audit only what actually persisted).
-    let before: { name: string; description: string | null; isActive: boolean; version: number } | undefined;
 
-    const updated = await prisma.$transaction(async (tx) => {
+    // The version snapshot, the change and the audit row are ONE transaction
+    // (2026-12-03; the audit row used to be written after the commit).
+    return prisma.$transaction(async (tx) => {
       const existing = await tx.checklistProfile.findUnique({ where: { id } });
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Checklist profile not found');
-      before = {
+      const before = {
         name: existing.name,
         description: existing.description,
         isActive: existing.isActive,
@@ -301,7 +304,7 @@ export class ChecklistProfileService {
       };
       await assertMayDisable(tx, existing, data);
       await snapshotAndBump(tx, id, versionNotes(why, 'profile metadata updated'), ctx);
-      return tx.checklistProfile.update({
+      const updated = await tx.checklistProfile.update({
         where: { id },
         data: {
           ...(data.name !== undefined && { name: data.name }),
@@ -309,21 +312,21 @@ export class ChecklistProfileService {
           ...(data.isActive !== undefined && { isActive: data.isActive }),
         },
       });
-    });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATED',
-      targetType: 'checklist_profile', targetId: id,
-      beforeValue: before,
-      afterValue: {
-        name: updated.name, description: updated.description,
-        isActive: updated.isActive, version: updated.version,
-      },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-    });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATED',
+        targetType: 'checklist_profile', targetId: id,
+        beforeValue: before,
+        afterValue: {
+          name: updated.name, description: updated.description,
+          isActive: updated.isActive, version: updated.version,
+        },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
 
-    return updated;
+      return updated;
+    });
   }
 
   async delete(ctx: RequestContext, id: string, reason: string) {
@@ -336,31 +339,32 @@ export class ChecklistProfileService {
     // destroyed — precisely what the pin guard exists to prevent, and the one
     // window in which it is useless. Every other mutation in this service is
     // already transactional; this was the outlier.
-    const versionCount = await prisma.$transaction(async (tx) => {
+    await prisma.$transaction(async (tx) => {
       await assertNotInUse(tx, id);
       // The cascade below destroys every ChecklistProfileVersion row, so the audit
       // entry is the ONLY surviving trace of this profile — capture the identifying
       // state (and how much version history went with it) before the delete.
-      const count = await tx.checklistProfileVersion.count({ where: { profileId: id } });
+      const versionCount = await tx.checklistProfileVersion.count({ where: { profileId: id } });
 
       // ChecklistProfileVersion rows cascade-delete with the profile.
       await tx.checklistProfile.delete({ where: { id } });
-      return count;
-    });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
-      targetType: 'checklist_profile', targetId: id,
-      beforeValue: {
-        name: existing.name,
-        description: existing.description,
-        isActive: existing.isActive,
-        version: existing.version,
-        questionCount: existing.questions.length,
-        archivedVersionsDestroyed: versionCount,
-      },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      // In the delete's transaction (2026-12-03): a delete whose audit row
+      // fails rolls back, profile and version history with it.
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
+        targetType: 'checklist_profile', targetId: id,
+        beforeValue: {
+          name: existing.name,
+          description: existing.description,
+          isActive: existing.isActive,
+          version: existing.version,
+          questionCount: existing.questions.length,
+          archivedVersionsDestroyed: versionCount,
+        },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
     });
 
     return { success: true };
@@ -372,15 +376,12 @@ export class ChecklistProfileService {
     const why = changeReason(reason);
     // `name` is the owning profile's — the audit renderer resolves {targetName}
     // from it, and a question row has no name of its own to show an inspector.
-    let profileName = '';
-
-    const created = await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
       const profile = await tx.checklistProfile.findUnique({ where: { id: profileId } });
       if (!profile) throw new AppError(404, 'NOT_FOUND', 'Checklist profile not found');
-      profileName = profile.name;
       await snapshotAndBump(tx, profileId, versionNotes(why, `question added: ${data.question}`), ctx);
       const maxOrder = await tx.checklistQuestion.aggregate({ where: { profileId }, _max: { sortOrder: true } });
-      return tx.checklistQuestion.create({
+      const created = await tx.checklistQuestion.create({
         data: {
           profileId,
           question: data.question,
@@ -393,44 +394,42 @@ export class ChecklistProfileService {
           sortOrder: data.sortOrder ?? ((maxOrder._max.sortOrder ?? -1) + 1),
         },
       });
-    });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTION_ADDED',
-      targetType: 'checklist_profile', targetId: profileId,
-      afterValue: {
-        name: profileName,
-        questionId: created.id,
-        question: created.question,
-        questionType: created.questionType,
-        required: created.required,
-        section: created.section,
-        sortOrder: created.sortOrder,
-      },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-    });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTION_ADDED',
+        targetType: 'checklist_profile', targetId: profileId,
+        afterValue: {
+          name: profile.name,
+          questionId: created.id,
+          question: created.question,
+          questionType: created.questionType,
+          required: created.required,
+          section: created.section,
+          sortOrder: created.sortOrder,
+        },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
 
-    return created;
+      return created;
+    });
   }
 
   async updateQuestion(ctx: RequestContext, profileId: string, questionId: string, data: any, reason: string) {
     const why = changeReason(reason);
-    let profileName = '';
-    let before: Record<string, unknown> | undefined;
 
-    const updated = await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
       const q = await tx.checklistQuestion.findFirst({ where: { id: questionId, profileId } });
       if (!q) throw new AppError(404, 'NOT_FOUND', 'Question not found');
       const profile = await tx.checklistProfile.findUnique({ where: { id: profileId } });
       if (!profile) throw new AppError(404, 'NOT_FOUND', 'Checklist profile not found');
-      profileName = profile.name;
-      before = {
+      const profileName = profile.name;
+      const before = {
         question: q.question, questionType: q.questionType, required: q.required,
         section: q.section, sortOrder: q.sortOrder,
       };
       await snapshotAndBump(tx, profileId, versionNotes(why, `question updated: ${data.question ?? q.question}`), ctx);
-      return tx.checklistQuestion.update({
+      const updated = await tx.checklistQuestion.update({
         where: { id: questionId },
         data: {
           ...(data.question !== undefined && { question: data.question }),
@@ -443,90 +442,82 @@ export class ChecklistProfileService {
           ...(data.sortOrder !== undefined && { sortOrder: data.sortOrder }),
         },
       });
-    });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTION_UPDATED',
-      targetType: 'checklist_profile', targetId: profileId,
-      beforeValue: { name: profileName, questionId, ...before },
-      afterValue: {
-        name: profileName,
-        questionId,
-        question: updated.question,
-        questionType: updated.questionType,
-        required: updated.required,
-        section: updated.section,
-        sortOrder: updated.sortOrder,
-      },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-    });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTION_UPDATED',
+        targetType: 'checklist_profile', targetId: profileId,
+        beforeValue: { name: profileName, questionId, ...before },
+        afterValue: {
+          name: profileName,
+          questionId,
+          question: updated.question,
+          questionType: updated.questionType,
+          required: updated.required,
+          section: updated.section,
+          sortOrder: updated.sortOrder,
+        },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
 
-    return updated;
+      return updated;
+    });
   }
 
   async deleteQuestion(ctx: RequestContext, profileId: string, questionId: string, reason: string) {
     const why = changeReason(reason);
-    let profileName = '';
-    let deleted: Record<string, unknown> | undefined;
 
-    const result = await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
       const q = await tx.checklistQuestion.findFirst({ where: { id: questionId, profileId } });
       if (!q) throw new AppError(404, 'NOT_FOUND', 'Question not found');
       const profile = await tx.checklistProfile.findUnique({ where: { id: profileId } });
       if (!profile) throw new AppError(404, 'NOT_FOUND', 'Checklist profile not found');
-      profileName = profile.name;
-      deleted = {
+      const deleted = {
         question: q.question, questionType: q.questionType, required: q.required,
         section: q.section, sortOrder: q.sortOrder,
       };
       await snapshotAndBump(tx, profileId, versionNotes(why, `question deleted: ${q.question}`), ctx);
       await tx.checklistQuestion.delete({ where: { id: questionId } });
+
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTION_DELETED',
+        targetType: 'checklist_profile', targetId: profileId,
+        beforeValue: { name: profile.name, questionId, ...deleted },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
+
       return { success: true };
     });
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTION_DELETED',
-      targetType: 'checklist_profile', targetId: profileId,
-      beforeValue: { name: profileName, questionId, ...deleted },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-    });
-
-    return result;
   }
 
   /** `reason` is optional here (one request per up/down click — see routes.ts). */
   async reorderQuestions(ctx: RequestContext, profileId: string, questionIds: string[], reason?: string) {
     const why = reason !== undefined && reason.trim() !== '' ? changeReason(reason) : undefined;
-    let profileName = '';
-    let previousOrder: string[] = [];
 
-    const result = await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
       const profile = await tx.checklistProfile.findUnique({ where: { id: profileId } });
       if (!profile) throw new AppError(404, 'NOT_FOUND', 'Checklist profile not found');
-      profileName = profile.name;
       const current = await tx.checklistQuestion.findMany({
         where: { profileId }, orderBy: { sortOrder: 'asc' }, select: { id: true },
       });
-      previousOrder = current.map((q) => q.id);
+      const previousOrder = current.map((q) => q.id);
       assertQuestionOrder(previousOrder, questionIds);
       await snapshotAndBump(tx, profileId, versionNotes(why, 'questions reordered'), ctx);
       await Promise.all(questionIds.map((qId, i) =>
         tx.checklistQuestion.update({ where: { id: qId }, data: { sortOrder: i } })
       ));
+
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTIONS_REORDERED',
+        targetType: 'checklist_profile', targetId: profileId,
+        beforeValue: { name: profile.name, questionOrder: previousOrder },
+        afterValue: { name: profile.name, questionOrder: questionIds },
+        ...(why ? { reason: why } : {}),
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
+
       return { success: true };
     });
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CHECKLIST_QUESTIONS_REORDERED',
-      targetType: 'checklist_profile', targetId: profileId,
-      beforeValue: { name: profileName, questionOrder: previousOrder },
-      afterValue: { name: profileName, questionOrder: questionIds },
-      ...(why ? { reason: why } : {}),
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-    });
-
-    return result;
   }
 }

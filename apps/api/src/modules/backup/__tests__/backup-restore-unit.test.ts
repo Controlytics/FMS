@@ -29,7 +29,11 @@ vi.mock('../../../lib/reference-list-cache.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   clearReferenceListCache: m.clearReferenceListCache,
 }));
-vi.mock('../../../lib/audit.js', () => ({ auditLog: m.auditLog }));
+// The real lockAuditChain (it runs on the fake transaction client); auditLog is the recording fake.
+vi.mock('../../../lib/audit.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  auditLog: m.auditLog,
+}));
 vi.mock('../pg-tools.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   runPgDump: m.runPgDump,
@@ -61,6 +65,11 @@ const lazy = <T>(run: () => Promise<T>) => ({ then: (res: (v: T) => unknown, rej
 const LIFT = 'LIFT TIME LIMITS';
 /** How the reference-list cache counter move (P-1, 2026-12-03) shows in a recorded statement order. */
 const BUMP = 'MOVE CACHE COUNTERS';
+/** How the audit-chain advisory lock (lib/audit.ts lockAuditChain) shows in a recorded statement order. */
+const CHAIN_LOCK = 'TAKE THE CHAIN LOCK';
+/** The BACKUP_RESTORED entry a restore is given (2026-12-03: written inside its transaction). */
+const restoredEntry = (auditRowsPreserved: number) => ({ userId: 'cov-sa', action: 'BACKUP_RESTORED', afterValue: { auditRowsPreserved } });
+const withAudit = { auditEntry: restoredEntry };
 const note = (sql: string) => (sql === LIFT_QUERY_TIMEOUTS_SQL ? LIFT : sql === BUMP_ALL_CACHE_VERSIONS_SQL ? BUMP : sql);
 
 const SENTINEL = '__BACKUP_STRIPPED__';
@@ -100,7 +109,18 @@ function wire(opts: { keepCount?: number; keepCols?: string[]; dbCols?: Record<s
       throw new Error(`unexpected tx query: ${sql}`);
     }),
     $executeRawUnsafe: vi.fn(async (sql: string, ...args: unknown[]) => { log.push({ kind: 'x', sql, args }); return 0; }),
+    // lockAuditChain's tagged-template call
+    $executeRaw: vi.fn(async (strings: TemplateStringsArray, ...args: unknown[]) => {
+      const sql = strings.join('?');
+      log.push({ kind: 'x', sql: sql.includes('pg_advisory_xact_lock') ? CHAIN_LOCK : sql, args });
+      return 0;
+    }),
   };
+  // The audit writer records into the same order, with the client it was given.
+  m.auditLog.mockImplementation(async (entry: { action: string }, client?: unknown) => {
+    log.push({ kind: 'x', sql: `AUDIT ${entry.action}`, args: [entry, client] });
+    return 'audit-row-id';
+  });
   m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown, o?: unknown) => { log.push({ kind: 'x', sql: `TX ${JSON.stringify(o)}`, args: [] }); return fn(tx); }));
   const idx = (pred: (s: string) => boolean) => log.findIndex(e => pred(e.sql));
   const all = (pred: (s: string) => boolean) => log.filter(e => pred(e.sql));
@@ -135,17 +155,24 @@ beforeEach(() => {
   // clearAllMocks keeps implementations: start every test from a batch-aware transaction.
   m.prisma.$transaction.mockImplementation(batchOr(async () => undefined));
   m.prisma.$executeRawUnsafe.mockImplementation(async () => 0);
+  m.auditLog.mockImplementation(async () => 'audit-row-id');
 });
 
 describe('restoreFromBackup — inside the transaction', () => {
   it('runs the full, ordered statement sequence and returns the preserved-row count', async () => {
     const w = wire({ keepCount: 3 });
-    const preserved = await restoreFromBackup(fullBackup({ retired_table: [{ id: 1 }] }), { force: true });
+    const preserved = await restoreFromBackup(fullBackup({ retired_table: [{ id: 1 }] }), { force: true, ...withAudit });
     expect(preserved).toBe(3);
 
     expect(w.log[0].sql).toBe('TX {"timeout":300000,"maxWait":30000}');
     // 2026-12-02 (F-03): the first statement lifts the database time limits for this transaction only.
     expect(w.log[1].sql).toBe(LIFT_QUERY_TIMEOUTS_SQL);
+    // 2026-12-03: then the audit-chain lock, before anything locks audit_trail (the TRUNCATE): the
+    // transaction writes its BACKUP_RESTORED row at the end, and one lock order (chain, then table)
+    // keeps it from deadlocking with an audit writer.
+    expect(w.log[2].sql).toBe(CHAIN_LOCK);
+    expect(w.all(s => s === CHAIN_LOCK)).toHaveLength(1);
+    expect(w.idx(s => s.includes('DISABLE TRIGGER'))).toBeGreaterThan(2);
     // 1) every user trigger on the restored tables is disabled, then re-enabled
     const disables = w.all(s => s.includes('DISABLE TRIGGER')).map(e => e.sql);
     const enables = w.all(s => s.includes('ENABLE TRIGGER') && !s.includes('DISABLE')).map(e => e.sql);
@@ -206,11 +233,41 @@ describe('restoreFromBackup — inside the transaction', () => {
     // 8) A12 (2026-12-03): every session ends inside the same transaction, just before the bump.
     expect(w.log[w.log.length - 2].sql).toBe(END_ALL_SESSIONS_SQL);
     expect(w.all(s => s === END_ALL_SESSIONS_SQL)).toHaveLength(1);
+    // 9) 2026-12-03: the BACKUP_RESTORED row is written in the SAME transaction (through its client),
+    // after the last sequence resync and before the sessions end - built from the preserved-row count.
+    const auditAt = w.idx(s => s === 'AUDIT BACKUP_RESTORED');
+    expect(auditAt).toBe(w.log.length - 3);
+    expect(w.all(s => s.startsWith('AUDIT '))).toHaveLength(1);
+    const lastSetval = w.log.map(e => e.sql).findLastIndex(s => s.includes('setval'));
+    expect(auditAt).toBeGreaterThan(lastSetval);
+    expect(w.log[auditAt].args).toEqual([restoredEntry(3), w.tx]);
+  });
+
+  it('a failed BACKUP_RESTORED write fails the restore inside its transaction: no session end, no counter move after it', async () => {
+    const w = wire();
+    m.auditLog.mockImplementation(async (entry: { action: string }) => {
+      w.log.push({ kind: 'x', sql: `AUDIT ${entry.action}`, args: [] });
+      throw new Error('audit write failed');
+    });
+    await expect(restoreFromBackup(fullBackup(), { force: true, ...withAudit })).rejects.toThrow('audit write failed');
+    // The error propagated out of the transaction callback (so Prisma rolls the whole restore back):
+    // nothing ran after the failed write.
+    expect(w.log.at(-1)!.sql).toBe('AUDIT BACKUP_RESTORED');
+    expect(w.all(s => s === END_ALL_SESSIONS_SQL)).toHaveLength(0);
+    expect(w.all(s => s === BUMP_ALL_CACHE_VERSIONS_SQL)).toHaveLength(0);
+  });
+
+  it('refuses to run without the BACKUP_RESTORED entry, before reading anything', async () => {
+    const w = wire();
+    await expect(restoreFromBackup(fullBackup(), { force: true } as any)).rejects.toThrow(/auditEntry is required/);
+    expect(m.prisma.$queryRawUnsafe).not.toHaveBeenCalled();
+    expect(m.prisma.$transaction).not.toHaveBeenCalled();
+    expect(w.log).toEqual([]);
   });
 
   it('passes only well-formed uuids from the backup into the audit parking filter', async () => {
     const w = wire();
-    await restoreFromBackup(fullBackup({ audit_trail: [{ id: uuid(7), action: 'A' }, { id: 'not-a-uuid', action: 'B' }, { id: 42, action: 'C' }] }), { force: true });
+    await restoreFromBackup(fullBackup({ audit_trail: [{ id: uuid(7), action: 'A' }, { id: 'not-a-uuid', action: 'B' }, { id: 42, action: 'C' }] }), { force: true, ...withAudit });
     expect(w.log[w.idx(s => s.includes('CREATE TEMP TABLE audit_trail_keep'))].args).toEqual([[uuid(7)]]);
   });
 
@@ -218,7 +275,7 @@ describe('restoreFromBackup — inside the transaction', () => {
     const w = wire();
     const b = fullBackup();
     delete b.data.audit_trail;
-    await restoreFromBackup(b, { force: true });
+    await restoreFromBackup(b, { force: true, ...withAudit });
     expect(w.all(s => s.includes("'audit_trail_chain_position_seq'"))).toHaveLength(1);
   });
 });
@@ -228,7 +285,7 @@ describe('restoreFromBackup — before the transaction', () => {
     wire();
     const b = fullBackup();
     delete b.data.deviations;
-    const err = await restoreFromBackup(b).catch(e => e);
+    const err = await restoreFromBackup(b, withAudit).catch(e => e);
     expect(err).toMatchObject({ statusCode: 400, code: 'BACKUP_INCOMPLETE' });
     expect(err.message).toBe(
       'Backup omits 1 table(s) that exist in this database: deviations. Restore truncates every table, so these would be permanently emptied. '

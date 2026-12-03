@@ -385,9 +385,10 @@ describe('ChecklistProfileService versioning (Phase A.1 / 8.4a)', () => {
       });
     });
 
-    // Gotcha 1: auditLog's chain write must not ride inside the business tx.
-    // A rollback would otherwise leave a phantom audit row for a change that
-    // never persisted.
+    // The audit row is written LAST, inside the business tx (2026-12-03): a write
+    // that fails before it never reaches auditLog, and a rollback after it takes
+    // the row with it (checklist-profile-audit-atomic.e2e.test.ts proves the
+    // reverse — a failed audit write rolls the change back).
     it('does not audit when the transaction throws', async () => {
       mockPrisma.checklistProfile.findUnique.mockResolvedValue({
         id: PROFILE_ID, name: 'Profile A', version: 1, questions: [],

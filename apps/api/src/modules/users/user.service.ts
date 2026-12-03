@@ -235,7 +235,10 @@ export const userService = {
     const passwordHash = await hashPassword(data.password);
     const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
 
-    const user = await userRepository.create({
+    // The user, its first password-history row and USER_CREATED commit together
+    // (2026-12-03): no account exists without the record of its creation. The
+    // notification and the dispatch below run after the commit, as before.
+    const user = await userRepository.createAudited({
       username: data.username,
       fullName: data.fullName,
       email,
@@ -247,19 +250,15 @@ export const userService = {
       isTemporaryPassword: true,
       passwordExpiresAt,
       createdBy: ctx.userId,
-    });
-
-    await userRepository.addPasswordHistory(user.id, passwordHash);
-
-    await auditLog({
+    }, (tx, created) => auditLog({
       userId: ctx.userId, userRole: ctx.userRole,
       action: 'USER_CREATED',
       targetType: 'user',
-      targetId: user.id,
-      afterValue: { username: data.username, fullName: data.fullName, email: data.email, department: user.department, role: data.role, status: data.status },
+      targetId: created.id,
+      afterValue: { username: data.username, fullName: data.fullName, email: data.email, department: created.department, role: data.role, status: data.status },
       signatureMeaning: 'New user account created by administrator',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    }, tx));
 
     await createNotification({
       type: 'USER_CREATED',

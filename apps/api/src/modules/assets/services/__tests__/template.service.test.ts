@@ -21,6 +21,11 @@ vi.mock('../../repositories/template.repository.js', () => ({ templateRepository
 vi.mock('../../../../lib/audit.js', () => ({ auditLog: mockAuditLog }));
 
 import { templateService } from '../template.service.js';
+import { prisma } from '../../../../lib/prisma.js';
+
+// 2026-12-03: create / update / delete run their writes and audit rows in ONE
+// prisma transaction; the stand-in hands every call the same TX handle.
+const TX = { tx: 'template-write' };
 
 const ctx = { userId: 'admin', userSub: 'sub-1', userRole: 'ADMIN', ipAddress: '127.0.0.1', userAgent: 'test', sessionId: 'sess-1' };
 
@@ -28,6 +33,7 @@ describe('templateService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAuditLog.mockResolvedValue(undefined);
+    vi.spyOn(prisma, '$transaction').mockImplementation(async (fn: any) => fn(TX));
   });
 
   describe('list', () => {
@@ -73,8 +79,10 @@ describe('templateService', () => {
 
       const result = await templateService.create({ name: 'Pump', description: 'A pump' }, ctx);
       expect(result.name).toBe('Pump');
-      expect(mockTemplateRepo.createVersion).toHaveBeenCalledWith(expect.objectContaining({ versionNumber: 1 }));
+      expect(mockTemplateRepo.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Pump' }), TX);
+      expect(mockTemplateRepo.createVersion).toHaveBeenCalledWith(expect.objectContaining({ versionNumber: 1 }), TX);
       expect(mockAuditLog).toHaveBeenCalledTimes(2); // version + template created
+      expect(mockAuditLog.mock.calls.map((c: any[]) => c[1])).toEqual([TX, TX]);
     });
 
     it('rejects duplicate name', async () => {
@@ -98,7 +106,9 @@ describe('templateService', () => {
 
       const result = await templateService.update('t1', { name: 'Pump V3' }, ctx);
       expect(result.version).toBe(3);
-      expect(mockTemplateRepo.createVersion).toHaveBeenCalledWith(expect.objectContaining({ versionNumber: 3 }));
+      expect(mockTemplateRepo.update).toHaveBeenCalledWith('t1', expect.objectContaining({ version: 3 }), TX);
+      expect(mockTemplateRepo.createVersion).toHaveBeenCalledWith(expect.objectContaining({ versionNumber: 3 }), TX);
+      expect(mockAuditLog.mock.calls.map((c: any[]) => [c[0].action, c[1]])).toEqual([['ASSET_TEMPLATE_VERSION_CREATED', TX], ['ASSET_TEMPLATE_UPDATED', TX]]);
     });
 
     it('rejects rename to existing name', async () => {
@@ -116,7 +126,8 @@ describe('templateService', () => {
 
       await templateService.delete('t1', ctx);
       expect(mockTemplateRepo.findFilterProfileBindings).toHaveBeenCalledWith('t1');
-      expect(mockTemplateRepo.softDelete).toHaveBeenCalledWith('t1', 'admin');
+      expect(mockTemplateRepo.softDelete).toHaveBeenCalledWith('t1', 'admin', TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ASSET_TEMPLATE_DELETED' }), TX);
     });
 
     // Step 4 guard (2026-05-02): block delete with 409 IN_USE when any

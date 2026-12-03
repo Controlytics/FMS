@@ -14,13 +14,17 @@ const { mockRepo, mockLdap, mockVerify, mockSign, mockAudit } = vi.hoisted(() =>
   mockRepo: {
     findUserByUsername: vi.fn(), updateUser: vi.fn(), findActiveSessions: vi.fn(), createSession: vi.fn(),
     getSessionConfig: vi.fn(), getPasswordPolicyRow: vi.fn(), getPasswordPolicyConfig: vi.fn(),
-    terminateActiveSessions: vi.fn(),
+    terminateActiveSessions: vi.fn(), transaction: vi.fn(),
   },
   mockLdap: { getConfig: vi.fn(), authenticateUser: vi.fn(), provisionUser: vi.fn(), syncUserAttributes: vi.fn() },
   mockVerify: vi.fn(),
   mockSign: vi.fn(),
   mockAudit: vi.fn(),
 }));
+
+// 2026-12-03: the session / user writes and their audit rows share one
+// transaction (`authRepository.transaction`); the fake runs it with this marker.
+const TX = { transaction: 'auth-ldap-test' };
 
 vi.mock('../auth.repository.js', () => ({ authRepository: mockRepo }));
 vi.mock('../../ldap/ldap.service.js', () => ({ ldapService: mockLdap }));
@@ -45,6 +49,9 @@ const OFF = { enabled: false };
 describe('authService.login — LDAP', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRepo.transaction.mockImplementation((fn: (tx: unknown) => unknown) => fn(TX));
+    mockRepo.updateUser.mockResolvedValue({});
+    mockRepo.terminateActiveSessions.mockResolvedValue({ count: 0, sessionIds: [] });
     mockRepo.findActiveSessions.mockResolvedValue([]);
     mockRepo.createSession.mockResolvedValue({ id: 'sess-1' });
     mockRepo.getSessionConfig.mockResolvedValue({ sessionDurationHours: 4 });
@@ -72,7 +79,7 @@ describe('authService.login — LDAP', () => {
     expect(r).toMatchObject({ success: true, token: 'jwt-token', user: { username: 'jdoe', role: 'OPERATOR' }, expiresIn: '4h' });
     expect(mockLdap.provisionUser).toHaveBeenCalledWith('jdoe', { dn: 'cn=jdoe', groups: [] }, ON);
     expect(mockLdap.syncUserAttributes).toHaveBeenCalledWith('u-ldap', { dn: 'cn=jdoe', groups: [] }, ON);
-    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'LOGIN_SUCCESS', sessionId: 'sess-1' }));
+    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'LOGIN_SUCCESS', sessionId: 'sess-1' }), TX);
   });
 
   it('an unknown user whose LDAP bind fails, or whose LDAP lookup throws, gets the unified 401', async () => {
@@ -137,8 +144,8 @@ describe('authService.login — LDAP', () => {
     mockLdap.authenticateUser.mockResolvedValue({ dn: 'cn=jdoe' });
     const r = await authService.login('jdoe', 'pw', 'ip', 'ua');
     expect(r.user).toMatchObject({ forcePasswordChange: false, isTemporaryPassword: false, directoryManaged: true });
-    expect(mockRepo.updateUser).not.toHaveBeenCalledWith('u-ldap', { forcePasswordChange: true });
-    expect(mockAudit).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED' }));
+    expect(mockRepo.updateUser.mock.calls.some((c) => 'forcePasswordChange' in c[1])).toBe(false);
+    expect(mockAudit.mock.calls.map((c) => c[0].action)).not.toContain('PASSWORD_EXPIRED');
     expect(mockRepo.getPasswordPolicyRow).not.toHaveBeenCalled();
 
     // Stale local flags (an earlier admin reset) are reported false, not written.
@@ -152,7 +159,7 @@ describe('authService.login — LDAP', () => {
     mockLdap.authenticateUser.mockResolvedValue({ dn: 'cn=jdoe' });
     const r2 = await authService.login('jdoe', 'pw', 'ip', 'ua');
     expect(r2.user).toMatchObject({ forcePasswordChange: false, isTemporaryPassword: false, directoryManaged: true });
-    expect(mockRepo.updateUser).not.toHaveBeenCalledWith('u-ldap', expect.objectContaining({ forcePasswordChange: expect.anything() }));
+    expect(mockRepo.updateUser.mock.calls.some((c) => 'forcePasswordChange' in c[1])).toBe(false);
   });
 
   it('control: the same old password on a LOCAL account is expired at login (flag + PASSWORD_EXPIRED row)', async () => {
@@ -162,7 +169,7 @@ describe('authService.login — LDAP', () => {
     mockVerify.mockResolvedValue(true);
     const r = await authService.login('jdoe', 'pw', 'ip', 'ua');
     expect(r.user).toMatchObject({ forcePasswordChange: true, directoryManaged: false });
-    expect(mockRepo.updateUser).toHaveBeenCalledWith('u-ldap', { forcePasswordChange: true });
-    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED' }));
+    expect(mockRepo.updateUser).toHaveBeenCalledWith('u-ldap', { forcePasswordChange: true }, TX);
+    expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_EXPIRED' }), TX);
   });
 });

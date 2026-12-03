@@ -147,27 +147,32 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     preHandler: [app.requirePermission('DASHBOARD_CREATE')],
   }, async (req, reply) => {
     const body = req.body as any;
-    // If setting as default, unset other defaults
-    if (body.isDefault) {
-      await prisma.dashboard.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
-    }
+    // The change (including un-setting the previous default) and its audit row
+    // commit together or not at all (2026-12-03).
+    const dashboard = await prisma.$transaction(async (tx) => {
+      // If setting as default, unset other defaults
+      if (body.isDefault) {
+        await tx.dashboard.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
+      }
 
-    const dashboard = await prisma.dashboard.create({
-      data: {
-        title: body.title,
-        description: body.description,
-        layout: body.layout || {},
-        isDefault: body.isDefault || false,
-        createdBy: req.user.sub,
-      },
-    });
+      const created = await tx.dashboard.create({
+        data: {
+          title: body.title,
+          description: body.description,
+          layout: body.layout || {},
+          isDefault: body.isDefault || false,
+          createdBy: req.user.sub,
+        },
+      });
 
-    await auditLog({
-      userId: req.user.username, userRole: req.user.role,
-      action: 'DASHBOARD_CREATED', targetType: 'dashboard', targetId: dashboard.id,
-      afterValue: { title: dashboard.title },
-      ipAddress: req.ip, userAgent: req.headers['user-agent'],
-      sessionId: req.user.sessionId,
+      await auditLog({
+        userId: req.user.username, userRole: req.user.role,
+        action: 'DASHBOARD_CREATED', targetType: 'dashboard', targetId: created.id,
+        afterValue: { title: created.title },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'],
+        sessionId: req.user.sessionId,
+      }, tx);
+      return created;
     });
 
     return reply.code(201).send(dashboard);
@@ -202,17 +207,21 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     const existing = await prisma.dashboard.findFirst({ where: { id } });
     if (!existing) return reply.code(404).send({ error: 'Dashboard not found' });
 
-    if (body.isDefault) {
-      await prisma.dashboard.updateMany({ where: { isDefault: true, id: { not: id } }, data: { isDefault: false } });
-    }
+    // The change and its audit row commit together or not at all (2026-12-03).
+    const dashboard = await prisma.$transaction(async (tx) => {
+      if (body.isDefault) {
+        await tx.dashboard.updateMany({ where: { isDefault: true, id: { not: id } }, data: { isDefault: false } });
+      }
 
-    const dashboard = await prisma.dashboard.update({ where: { id }, data: body });
-    // Audit 2026-09-24 (compliance F1): 8 of 9 dashboard mutations wrote no audit row.
-    await auditLog({
-      userId: req.user.username, userRole: req.user.role,
-      action: 'DASHBOARD_UPDATED', targetType: 'dashboard', targetId: id,
-      beforeValue: existing, afterValue: dashboard,
-      ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+      const updated = await tx.dashboard.update({ where: { id }, data: body });
+      // Audit 2026-09-24 (compliance F1): 8 of 9 dashboard mutations wrote no audit row.
+      await auditLog({
+        userId: req.user.username, userRole: req.user.role,
+        action: 'DASHBOARD_UPDATED', targetType: 'dashboard', targetId: id,
+        beforeValue: existing, afterValue: updated,
+        ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+      }, tx);
+      return updated;
     });
     return dashboard;
   });
@@ -230,12 +239,14 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     const existing = await prisma.dashboard.findFirst({ where: { id } });
     if (!existing) return reply.code(404).send({ error: 'Dashboard not found' });
 
-    await prisma.dashboard.update({ where: { id }, data: { isActive: false } });
-    await auditLog({
-      userId: req.user.username, userRole: req.user.role,
-      action: 'DASHBOARD_DELETED', targetType: 'dashboard', targetId: id,
-      beforeValue: existing, afterValue: { isActive: false },
-      ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+    await prisma.$transaction(async (tx) => {
+      await tx.dashboard.update({ where: { id }, data: { isActive: false } });
+      await auditLog({
+        userId: req.user.username, userRole: req.user.role,
+        action: 'DASHBOARD_DELETED', targetType: 'dashboard', targetId: id,
+        beforeValue: existing, afterValue: { isActive: false },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+      }, tx);
     });
     return { success: true };
   });
@@ -270,22 +281,25 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     const dashboard = await prisma.dashboard.findFirst({ where: { id } });
     if (!dashboard) return reply.code(404).send({ error: 'Dashboard not found' });
 
-    const widget = await prisma.dashboardWidget.create({
-      data: {
-        dashboardId: id,
-        widgetType: body.widgetType,
-        title: body.title,
-        config: body.config || {},
-        position: body.position || { x: 0, y: 0, w: 4, h: 3 },
-        dataSource: body.dataSource || {},
-        refreshInterval: body.refreshInterval ?? 30,
-      },
-    });
-    await auditLog({
-      userId: req.user.username, userRole: req.user.role,
-      action: 'DASHBOARD_WIDGET_CREATED', targetType: 'dashboard_widget', targetId: widget.id,
-      afterValue: { dashboardId: id, dashboardTitle: dashboard.title, widgetType: widget.widgetType, title: widget.title, config: widget.config, dataSource: widget.dataSource, position: widget.position },
-      ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+    const widget = await prisma.$transaction(async (tx) => {
+      const created = await tx.dashboardWidget.create({
+        data: {
+          dashboardId: id,
+          widgetType: body.widgetType,
+          title: body.title,
+          config: body.config || {},
+          position: body.position || { x: 0, y: 0, w: 4, h: 3 },
+          dataSource: body.dataSource || {},
+          refreshInterval: body.refreshInterval ?? 30,
+        },
+      });
+      await auditLog({
+        userId: req.user.username, userRole: req.user.role,
+        action: 'DASHBOARD_WIDGET_CREATED', targetType: 'dashboard_widget', targetId: created.id,
+        afterValue: { dashboardId: id, dashboardTitle: dashboard.title, widgetType: created.widgetType, title: created.title, config: created.config, dataSource: created.dataSource, position: created.position },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+      }, tx);
+      return created;
     });
 
     return reply.code(201).send(widget);
@@ -325,12 +339,15 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     const widget = await prisma.dashboardWidget.findFirst({ where: { id: widgetId, dashboardId: id } });
     if (!widget) return reply.code(404).send({ error: 'Widget not found' });
 
-    const updated = await prisma.dashboardWidget.update({ where: { id: widgetId }, data: body });
-    await auditLog({
-      userId: req.user.username, userRole: req.user.role,
-      action: 'DASHBOARD_WIDGET_UPDATED', targetType: 'dashboard_widget', targetId: widgetId,
-      beforeValue: widget, afterValue: updated,
-      ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.dashboardWidget.update({ where: { id: widgetId }, data: body });
+      await auditLog({
+        userId: req.user.username, userRole: req.user.role,
+        action: 'DASHBOARD_WIDGET_UPDATED', targetType: 'dashboard_widget', targetId: widgetId,
+        beforeValue: widget, afterValue: row,
+        ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+      }, tx);
+      return row;
     });
     return updated;
   });
@@ -471,19 +488,22 @@ export default async function dashboardRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'Role not found' });
     }
 
-    const assignment = await prisma.dashboardAssignment.create({
-      data: {
-        dashboardId: id,
-        assigneeType: body.assigneeType,
-        userId: body.userId || null,
-        roleValue: body.roleValue || null,
-      },
-    });
-    await auditLog({
-      userId: req.user.username, userRole: req.user.role,
-      action: 'DASHBOARD_ASSIGNED', targetType: 'dashboard', targetId: id,
-      afterValue: { assignmentId: assignment.id, assigneeType: assignment.assigneeType, userId: assignment.userId, roleValue: assignment.roleValue },
-      ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+    const assignment = await prisma.$transaction(async (tx) => {
+      const created = await tx.dashboardAssignment.create({
+        data: {
+          dashboardId: id,
+          assigneeType: body.assigneeType,
+          userId: body.userId || null,
+          roleValue: body.roleValue || null,
+        },
+      });
+      await auditLog({
+        userId: req.user.username, userRole: req.user.role,
+        action: 'DASHBOARD_ASSIGNED', targetType: 'dashboard', targetId: id,
+        afterValue: { assignmentId: created.id, assigneeType: created.assigneeType, userId: created.userId, roleValue: created.roleValue },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
+      }, tx);
+      return created;
     });
 
     return reply.code(201).send(assignment);

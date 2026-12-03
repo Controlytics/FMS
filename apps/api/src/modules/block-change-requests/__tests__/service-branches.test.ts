@@ -79,7 +79,8 @@ describe('a failed notification never fails the write', () => {
     // Decision remarks are required (>= 3, 2026-12-01).
     const r = await blockChangeService.process(ctx, 'req-2', 'reject', 'not needed');
     expect(r).toMatchObject({ status: 'REJECTED' });
-    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BLOCK_CHANGE_REJECTED', afterValue: { status: 'REJECTED', comment: 'not needed' }, reason: 'not needed' }));
+    // Written through the decision's own transaction (2026-12-03).
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BLOCK_CHANGE_REJECTED', afterValue: { status: 'REJECTED', comment: 'not needed' }, reason: 'not needed' }), mockPrisma);
   });
 });
 

@@ -13,8 +13,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * editApprovedEntry, getPmWorkflowConfig and generateQnn run for real, so this
  * exercises the whole overwrite→QNN chain against mocked storage.
  */
-const { mockPrisma } = vi.hoisted(() => ({
-  mockPrisma: {
+const { mockPrisma } = vi.hoisted(() => {
+  const m: any = {
     systemConfig: { findUnique: vi.fn() },
     // findMany backs the 2026-08-27 separation guard, which reads the entry's
     // siblings before allowing a date change.
@@ -22,8 +22,12 @@ const { mockPrisma } = vi.hoisted(() => ({
     qualityNotification: { create: vi.fn() },
     assetInstance: { findMany: vi.fn() },
     $queryRaw: vi.fn(),
-  },
-}));
+  };
+  // The change and its audit row commit in one interactive transaction
+  // (2026-12-03); here the transaction client is the same mock.
+  m.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(m));
+  return { mockPrisma: m };
+});
 vi.mock('../../../lib/prisma.js', () => ({ prisma: mockPrisma }));
 vi.mock('../pm-shared.js', async (importOriginal) => ({
   checkPmEnabled: vi.fn(async () => {}),

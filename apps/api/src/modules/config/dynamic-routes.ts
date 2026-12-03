@@ -146,37 +146,42 @@ export default async function dynamicConfigRoutes(app: FastifyInstance) {
 
       const ctx = buildContext(req);
 
-      await prisma.systemConfig.upsert({
-        where: { configKey: def.moduleKey },
-        create: {
-          configKey: def.moduleKey,
-          configValue: newValue,
-          configType: def.category,
-          requiresReauth: def.requiresReauth,
-          updatedBy: ctx.userId,
-        },
-        update: {
-          configValue: newValue,
-          updatedAt: new Date(),
-          updatedBy: ctx.userId,
-        },
-      });
-
       // Strip declared-secret fields (def type:'secret') so credentials on
       // dynamically-rendered config pages are never persisted in the audit
       // trail or shown in the now-all-roles before/after view.
       const secretKeys = new Set(
         (def.settings ?? []).filter((s) => s.type === 'secret').map((s) => s.key),
       );
-      await auditLog({
-        userId: ctx.userId, userRole: ctx.userRole,
-        action: 'CONFIG_CHANGED',
-        targetType: 'config', targetId: def.moduleKey,
-        beforeValue: sanitizeAuditValue(redactConfigSecrets(oldValue, secretKeys)) as any,
-        afterValue: sanitizeAuditValue(redactConfigSecrets(newValue, secretKeys)),
-        signatureMeaning: `${def.moduleName} configuration updated`,
-        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-        sessionId: ctx.sessionId,
+
+      // The change and its audit row commit together or not at all (2026-12-03);
+      // the afterUpdate hook (side effects outside this row) runs after commit.
+      await prisma.$transaction(async (tx) => {
+        await tx.systemConfig.upsert({
+          where: { configKey: def.moduleKey },
+          create: {
+            configKey: def.moduleKey,
+            configValue: newValue,
+            configType: def.category,
+            requiresReauth: def.requiresReauth,
+            updatedBy: ctx.userId,
+          },
+          update: {
+            configValue: newValue,
+            updatedAt: new Date(),
+            updatedBy: ctx.userId,
+          },
+        });
+
+        await auditLog({
+          userId: ctx.userId, userRole: ctx.userRole,
+          action: 'CONFIG_CHANGED',
+          targetType: 'config', targetId: def.moduleKey,
+          beforeValue: sanitizeAuditValue(redactConfigSecrets(oldValue, secretKeys)) as any,
+          afterValue: sanitizeAuditValue(redactConfigSecrets(newValue, secretKeys)),
+          signatureMeaning: `${def.moduleName} configuration updated`,
+          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+          sessionId: ctx.sessionId,
+        }, tx);
       });
 
       if (def.hooks?.afterUpdate) {

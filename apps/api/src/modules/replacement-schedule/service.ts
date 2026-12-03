@@ -367,24 +367,26 @@ export async function processUpload(
         submittedBy: ctx.userSub, submittedByName: ctx.userId,
       })),
     });
+    // The audit row joins the upload's transaction (2026-12-03): it was written
+    // after the commit, so a failed audit write left an uploaded schedule with
+    // no §11 record. The QNN below still follows the commit.
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole,
+      action: 'REPLACEMENT_SCHEDULE_UPLOADED', targetType: 'replacement_schedule', targetId: sch.id,
+      afterValue: {
+        fileName: fileName ?? null,
+        entries: toCreate.length,
+        // Detail drill-down: which AHUs/filters were in this upload batch (titled
+        // values so each token is self-explanatory, matching the workflow rows).
+        ahus: toCreate.map((c) => `AHU: ${c.ahuName}${c.filterSize ? ` · Size: ${c.filterSize}` : ''}${c.filterMicron ? ` · Micron: ${c.filterMicron}µ` : ''} · Qty: ${c.qty}`),
+        ...(skipped > 0 ? { skippedAlreadyScheduled: skipped } : {}),
+        ...superAdminExemptionFields(reviewSkipped ? ['REPLACEMENT_REVIEW'] : []),
+      },
+      // The typed reason first, verbatim; the system sentence kept after it (remarks plan rule 2).
+      reason: `${reason} — Uploaded replacement schedule with ${toCreate.length} entr${toCreate.length === 1 ? 'y' : 'ies'}`,
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    }, tx);
     return sch;
-  });
-
-  await auditLog({
-    userId: ctx.userId, userRole: ctx.userRole,
-    action: 'REPLACEMENT_SCHEDULE_UPLOADED', targetType: 'replacement_schedule', targetId: schedule.id,
-    afterValue: {
-      fileName: fileName ?? null,
-      entries: toCreate.length,
-      // Detail drill-down: which AHUs/filters were in this upload batch (titled
-      // values so each token is self-explanatory, matching the workflow rows).
-      ahus: toCreate.map((c) => `AHU: ${c.ahuName}${c.filterSize ? ` · Size: ${c.filterSize}` : ''}${c.filterMicron ? ` · Micron: ${c.filterMicron}µ` : ''} · Qty: ${c.qty}`),
-      ...(skipped > 0 ? { skippedAlreadyScheduled: skipped } : {}),
-      ...superAdminExemptionFields(reviewSkipped ? ['REPLACEMENT_REVIEW'] : []),
-    },
-    // The typed reason first, verbatim; the system sentence kept after it (remarks plan rule 2).
-    reason: `${reason} — Uploaded replacement schedule with ${toCreate.length} entr${toCreate.length === 1 ? 'y' : 'ies'}`,
-    ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
   });
 
   // One QNN per upload action (surfaced in the Notifications center).

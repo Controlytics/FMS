@@ -1,5 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
-import { auditLog } from '../../lib/audit.js';
+import { auditLog, type AuditTx } from '../../lib/audit.js';
 import { stripHtml } from '../../lib/sanitize.js';
 import { AppError, NotFoundError, ValidationError } from '../../lib/errors.js';
 import { userService, assertCanManageTarget, assertNotLocked } from '../users/user.service.js';
@@ -201,52 +201,62 @@ export const adminRequestService = {
       const department = requireRequestDepartment((data.requestData ?? {}).department);
       data = { ...data, requestData: { ...(data.requestData ?? {}), department: requireRequestDepartment(stripHtml(department)) } };
     }
-    const request = await prisma.adminRequest.create({
-      data: {
-        requestType: data.requestType,
-        requesterName,
-        requesterEmployeeId: data.requesterEmployeeId ? stripHtml(data.requesterEmployeeId) : null,
-        requesterEmail: data.requesterEmail ?? null,
-        requestData: data.requestData as any,
-        remarks,
-        status: 'PENDING',
-      },
-    });
+    const requesterEmployeeId = data.requesterEmployeeId ? stripHtml(data.requesterEmployeeId) : null;
+    // A read, resolved before the transaction opens (same value the audit row
+    // always carried: the role of the user the stored employee id names).
+    const requesterRole = await resolveRequesterRole(requesterEmployeeId);
 
-    // Audit log (no userId since this is a public endpoint)
-    const requesterLabel = request.requesterEmployeeId
-      ? `${request.requesterName} (${request.requesterEmployeeId})`
-      : request.requesterName;
-    // The NAME describes the subject; the requester is carried separately by
-    // {requesterClause}. It used to be the requester in both places.
-    const subject = describeRequestSubject(request.requestType, data.requestData ?? {});
-    const submittedName = `${formatRequestType(request.requestType)}: ${subject}`;
-    const requesterRole = await resolveRequesterRole(request.requesterEmployeeId);
-    await auditLog({
-      // Audit 2026-09-24 (api #4): the submit endpoint is PUBLIC, so the typed
-      // employee id is a claim, not an identity — it must not land in user_id
-      // as if that user had acted. The claim stays in afterValue.
-      userId: `unverified:${request.requesterEmployeeId ?? 'unknown'}`,
-      // Was omitted entirely, leaving audit_trail.user_role blank on every
-      // submission. The requester's authority is part of the record.
-      userRole: requesterRole ?? undefined,
-      action: 'ADMIN_REQUEST_SUBMITTED',
-      targetType: 'admin_request',
-      targetId: request.id,
-      afterValue: {
-        name: submittedName,
-        requestType: request.requestType,
-        operation: formatRequestType(request.requestType),
-        requesterName: request.requesterName,
-        requesterEmployeeId: request.requesterEmployeeId,
-        requesterRole,
-        ...subjectFields(request.requestType, data.requestData ?? {}),
-        remarks,
-      },
-      // 2026-12-01 (contract rule 2): the requester's typed remarks first, verbatim,
-      // then the system sentence this column carried before.
-      reason: `${remarks} — ${formatRequestType(request.requestType)} request for ${subject}, submitted by ${requesterLabel}`,
-      signatureMeaning: `Admin request (${formatRequestType(request.requestType)}) for ${subject}, submitted by ${requesterLabel}`,
+    // The request and its ADMIN_REQUEST_SUBMITTED row are one transaction
+    // (2026-12-03): a stored request never lacks the record of its submission.
+    // The admins' notification is written after the commit, as before.
+    const request = await prisma.$transaction(async (tx) => {
+      const request = await tx.adminRequest.create({
+        data: {
+          requestType: data.requestType,
+          requesterName,
+          requesterEmployeeId,
+          requesterEmail: data.requesterEmail ?? null,
+          requestData: data.requestData as any,
+          remarks,
+          status: 'PENDING',
+        },
+      });
+
+      // Audit log (no userId since this is a public endpoint)
+      const requesterLabel = request.requesterEmployeeId
+        ? `${request.requesterName} (${request.requesterEmployeeId})`
+        : request.requesterName;
+      // The NAME describes the subject; the requester is carried separately by
+      // {requesterClause}. It used to be the requester in both places.
+      const subject = describeRequestSubject(request.requestType, data.requestData ?? {});
+      const submittedName = `${formatRequestType(request.requestType)}: ${subject}`;
+      await auditLog({
+        // Audit 2026-09-24 (api #4): the submit endpoint is PUBLIC, so the typed
+        // employee id is a claim, not an identity — it must not land in user_id
+        // as if that user had acted. The claim stays in afterValue.
+        userId: `unverified:${request.requesterEmployeeId ?? 'unknown'}`,
+        // Was omitted entirely, leaving audit_trail.user_role blank on every
+        // submission. The requester's authority is part of the record.
+        userRole: requesterRole ?? undefined,
+        action: 'ADMIN_REQUEST_SUBMITTED',
+        targetType: 'admin_request',
+        targetId: request.id,
+        afterValue: {
+          name: submittedName,
+          requestType: request.requestType,
+          operation: formatRequestType(request.requestType),
+          requesterName: request.requesterName,
+          requesterEmployeeId: request.requesterEmployeeId,
+          requesterRole,
+          ...subjectFields(request.requestType, data.requestData ?? {}),
+          remarks,
+        },
+        // 2026-12-01 (contract rule 2): the requester's typed remarks first, verbatim,
+        // then the system sentence this column carried before.
+        reason: `${remarks} — ${formatRequestType(request.requestType)} request for ${subject}, submitted by ${requesterLabel}`,
+        signatureMeaning: `Admin request (${formatRequestType(request.requestType)}) for ${subject}, submitted by ${requesterLabel}`,
+      }, tx);
+      return request;
     });
 
     // Create notification for admins
@@ -354,7 +364,7 @@ export const adminRequestService = {
     //
     // Claiming atomically means the loser matches zero rows and stops before any
     // side effect. The retry-on-failure contract is preserved by the catch below.
-    const claimed = await prisma.adminRequest.updateMany({
+    const claim = (db: Pick<AuditTx, 'adminRequest'>) => db.adminRequest.updateMany({
       where: { id, status: 'PENDING' },
       data: {
         status: newStatus,
@@ -363,74 +373,100 @@ export const adminRequestService = {
         processedAt: new Date(),
       },
     });
+
+    // The decision's audit row. `requesterRole` is resolved by the caller AFTER
+    // any approval ran (see below), exactly when it always was.
+    const decisionAudit = (actionOutcome: ActionOutcome, requesterRole: string | null) => {
+      const requesterLabel = request.requesterEmployeeId
+        ? `${request.requesterName} (${request.requesterEmployeeId})`
+        : request.requesterName;
+      const subject = describeRequestSubject(request.requestType, (request.requestData ?? {}) as Record<string, any>);
+      const processedName = `${formatRequestType(request.requestType)}: ${subject}`;
+      const auditCommon = {
+        operation: formatRequestType(request.requestType),
+        requesterName: request.requesterName,
+        requesterEmployeeId: request.requesterEmployeeId,
+        requesterRole,
+        ...subjectFields(request.requestType, (request.requestData ?? {}) as Record<string, any>),
+      };
+      return {
+        userId: ctx.userId,
+        userRole: ctx.userRole,
+        action: action === 'approve' ? 'ADMIN_REQUEST_APPROVED' : 'ADMIN_REQUEST_REJECTED',
+        targetType: 'admin_request',
+        targetId: id,
+        beforeValue: { name: processedName, status: 'PENDING', ...auditCommon },
+        afterValue: {
+          name: processedName, status: newStatus, adminRemarks, ...auditCommon,
+          // Only meaningful on an APPROVAL. A rejection never calls
+          // executeApproval, so `actionOutcome` is empty and the old
+          // `!== false` default made every rejected row claim actionTaken=true —
+          // asserting an action for a request that was explicitly refused.
+          actionTaken: action === 'approve' ? actionOutcome.actionTaken !== false : false,
+          outcome: actionOutcome.message ?? null,
+        },
+        // 2026-09-02: both of these named neither the subject nor the signer —
+        // the signature meaning read literally "... approved by admin", the word
+        // "admin", on a 21 CFR Part 11 electronic signature. The meaning of a
+        // signature has to say who signed it and what for.
+        // 2026-12-01 (contract rule 2): the approver's typed remarks first, verbatim,
+        // then the system sentence (it used to lead and end with the remarks).
+        reason: `${adminRemarks} — ${formatRequestType(request.requestType)} request for ${subject} ${newStatus.toLowerCase()} by ${ctx.userId}`
+          + (actionOutcome.message ? ` (${actionOutcome.message})` : ''),
+        signatureMeaning: `Admin request (${formatRequestType(request.requestType)}) for ${subject}, `
+          + `${newStatus.toLowerCase()} by ${ctx.userId} (${ctx.userRole})`
+          + (action === 'approve' && actionOutcome.actionTaken === false ? ' — no action was required' : ''),
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        sessionId: ctx.sessionId,
+      };
+    };
+
+    // Re-resolved at decision time rather than read back from anything the
+    // submit path stashed — the role is whatever it is now, and the submitted
+    // payload must not become a channel for asserting authority.
+    if (action === 'reject') {
+      // A rejection runs nothing else: the claim and its audit row are ONE
+      // transaction (2026-12-03). It used to commit the claim and write the row
+      // afterwards, so a failed audit write left a REJECTED request with no
+      // §11 record of who rejected it; now the request stays PENDING.
+      const requesterRole = await resolveRequesterRole(request.requesterEmployeeId);
+      const updated = await prisma.$transaction(async (tx) => {
+        const claimed = await claim(tx);
+        if (claimed.count === 0) throw new ValidationError('Request has already been processed');
+        const row = await tx.adminRequest.findUniqueOrThrow({ where: { id } });
+        await auditLog(decisionAudit({}, requesterRole), tx);
+        return row;
+      });
+      return { ...updated };
+    }
+
+    // An APPROVAL cannot be one transaction: the claim must COMMIT before
+    // executeApproval runs (two simultaneous approvals would otherwise both
+    // execute), and each action is a userService write with its own audited
+    // transaction (USER_CREATED / USER_UPDATED / PASSWORD_RESET / ...). The
+    // decision row is therefore still written after the action, on its own —
+    // a known gap, reported in the 2026-12-03 audit-in-transaction sweep.
+    const claimed = await claim(prisma);
     if (claimed.count === 0) throw new ValidationError('Request has already been processed');
 
     let actionOutcome: ActionOutcome = {};
-    if (action === 'approve') {
-      try {
-        actionOutcome = await executeApproval(request, ctx, adminRemarks);
-      } catch (err) {
-        // Hand the request back so the admin can retry — the original
-        // "if it fails, leave it PENDING" intent. Scoped to our own claim, so a
-        // revert can never clobber someone else's decision.
-        await prisma.adminRequest.updateMany({
-          where: { id, status: newStatus, processedBy: ctx.userId },
-          data: { status: 'PENDING', adminRemarks: null, processedBy: null, processedAt: null },
-        });
-        throw err;
-      }
+    try {
+      actionOutcome = await executeApproval(request, ctx, adminRemarks);
+    } catch (err) {
+      // Hand the request back so the admin can retry — the original
+      // "if it fails, leave it PENDING" intent. Scoped to our own claim, so a
+      // revert can never clobber someone else's decision.
+      await prisma.adminRequest.updateMany({
+        where: { id, status: newStatus, processedBy: ctx.userId },
+        data: { status: 'PENDING', adminRemarks: null, processedBy: null, processedAt: null },
+      });
+      throw err;
     }
 
     const updated = await prisma.adminRequest.findUniqueOrThrow({ where: { id } });
-
-    // Audit log
-    const requesterLabel = request.requesterEmployeeId
-      ? `${request.requesterName} (${request.requesterEmployeeId})`
-      : request.requesterName;
-    const subject = describeRequestSubject(request.requestType, (request.requestData ?? {}) as Record<string, any>);
-    const processedName = `${formatRequestType(request.requestType)}: ${subject}`;
-    // Re-resolved at approval time rather than read back from anything the
-    // submit path stashed — the role is whatever it is now, and the submitted
-    // payload must not become a channel for asserting authority.
     const requesterRole = await resolveRequesterRole(request.requesterEmployeeId);
-    const auditCommon = {
-      operation: formatRequestType(request.requestType),
-      requesterName: request.requesterName,
-      requesterEmployeeId: request.requesterEmployeeId,
-      requesterRole,
-      ...subjectFields(request.requestType, (request.requestData ?? {}) as Record<string, any>),
-    };
-    await auditLog({
-      userId: ctx.userId,
-      userRole: ctx.userRole,
-      action: action === 'approve' ? 'ADMIN_REQUEST_APPROVED' : 'ADMIN_REQUEST_REJECTED',
-      targetType: 'admin_request',
-      targetId: id,
-      beforeValue: { name: processedName, status: 'PENDING', ...auditCommon },
-      afterValue: {
-        name: processedName, status: newStatus, adminRemarks, ...auditCommon,
-        // Only meaningful on an APPROVAL. A rejection never calls
-        // executeApproval, so `actionOutcome` is empty and the old
-        // `!== false` default made every rejected row claim actionTaken=true —
-        // asserting an action for a request that was explicitly refused.
-        actionTaken: action === 'approve' ? actionOutcome.actionTaken !== false : false,
-        outcome: actionOutcome.message ?? null,
-      },
-      // 2026-09-02: both of these named neither the subject nor the signer —
-      // the signature meaning read literally "... approved by admin", the word
-      // "admin", on a 21 CFR Part 11 electronic signature. The meaning of a
-      // signature has to say who signed it and what for.
-      // 2026-12-01 (contract rule 2): the approver's typed remarks first, verbatim,
-      // then the system sentence (it used to lead and end with the remarks).
-      reason: `${adminRemarks} — ${formatRequestType(request.requestType)} request for ${subject} ${newStatus.toLowerCase()} by ${ctx.userId}`
-        + (actionOutcome.message ? ` (${actionOutcome.message})` : ''),
-      signatureMeaning: `Admin request (${formatRequestType(request.requestType)}) for ${subject}, `
-        + `${newStatus.toLowerCase()} by ${ctx.userId} (${ctx.userRole})`
-        + (action === 'approve' && actionOutcome.actionTaken === false ? ' — no action was required' : ''),
-      ipAddress: ctx.ipAddress,
-      userAgent: ctx.userAgent,
-      sessionId: ctx.sessionId,
-    });
+    await auditLog(decisionAudit(actionOutcome, requesterRole));
 
     return { ...updated, ...actionOutcome };
   },

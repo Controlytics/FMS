@@ -29,6 +29,9 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+/** The BACKUP_RESTORED entry every restore is given (2026-12-03: written inside its transaction). */
+const withAudit = { auditEntry: (auditRowsPreserved: number) => ({ userId: 'u', action: 'BACKUP_RESTORED', afterValue: { auditRowsPreserved } }) };
+
 describe('backup.repository', () => {
   /**
    * Restore TRUNCATEs every table but repopulates only those the backup carries,
@@ -49,7 +52,7 @@ describe('backup.repository', () => {
     it('refuses a backup that omits audit_trail, naming the §11 consequence', async () => {
       stubSchema(['users', 'audit_trail']);
       await expect(
-        restoreFromBackup({ data: { users: [] } } as any),
+        restoreFromBackup({ data: { users: [] } } as any, withAudit),
       ).rejects.toMatchObject({ code: 'BACKUP_INCOMPLETE' });
       // Nothing may be truncated when we refuse.
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
@@ -57,28 +60,28 @@ describe('backup.repository', () => {
 
     it('names every omitted table so the operator can tell what would be lost', async () => {
       stubSchema(['users', 'audit_trail', 'filters']);
-      await expect(restoreFromBackup({ data: { users: [] } } as any))
+      await expect(restoreFromBackup({ data: { users: [] } } as any, withAudit))
         .rejects.toThrow(/audit_trail.*filters|filters.*audit_trail/s);
     });
 
     it('force=true is the explicit escape hatch and proceeds', async () => {
       stubSchema(['users', 'audit_trail']);
       mockPrisma.$transaction.mockResolvedValueOnce(undefined);
-      await restoreFromBackup({ data: { users: [] } } as any, { force: true });
+      await restoreFromBackup({ data: { users: [] } } as any, { force: true, ...withAudit });
       expect(mockPrisma.$transaction).toHaveBeenCalled();
     });
 
     it('a complete backup restores without the guard firing', async () => {
       stubSchema(['users', 'audit_trail']);
       mockPrisma.$transaction.mockResolvedValueOnce(undefined);
-      await restoreFromBackup({ data: { users: [], audit_trail: [] } } as any);
+      await restoreFromBackup({ data: { users: [], audit_trail: [] } } as any, withAudit);
       expect(mockPrisma.$transaction).toHaveBeenCalled();
     });
 
     it('ignores _prisma_migrations — excluded, never restored, must not trip the guard', async () => {
       stubSchema(['users', '_prisma_migrations']);
       mockPrisma.$transaction.mockResolvedValueOnce(undefined);
-      await restoreFromBackup({ data: { users: [] } } as any);
+      await restoreFromBackup({ data: { users: [] } } as any, withAudit);
       expect(mockPrisma.$transaction).toHaveBeenCalled();
     });
   });

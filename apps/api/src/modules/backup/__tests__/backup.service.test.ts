@@ -159,7 +159,14 @@ describe('backup.service', () => {
       expect(mockRestoreFromBackup).toHaveBeenCalled();
       // Sequence realignment now happens inside restoreFromBackup's transaction
       // (resyncSequencesAfterRestore), not as a separate service-level call.
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BACKUP_RESTORED' }));
+      // 2026-12-03: so does the BACKUP_RESTORED row - the service hands the
+      // repository the entry and writes no row of its own.
+      const { auditEntry } = mockRestoreFromBackup.mock.calls[0][1];
+      expect(auditEntry(2)).toMatchObject({
+        action: 'BACKUP_RESTORED', userId: ctx.userId, reason: 'Unit test restore reason',
+        afterValue: expect.objectContaining({ auditRowsPreserved: 2, allSessionsEnded: true, forced: false }),
+      });
+      expect(mockAuditLog).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'BACKUP_RESTORED' }));
       // P-1: restoreFromBackup moved the cache counters in its transaction; the in-process copies go too.
       expect(mockClearCache).toHaveBeenCalledTimes(1);
     });

@@ -1,5 +1,12 @@
 import { prisma } from '../../../lib/prisma.js';
 
+/**
+ * The client a write runs on: the shared client by default, or a transaction's
+ * `tx` so a template write and its audit rows commit together (2026-12-03,
+ * template.service.ts). Only the four write methods take it.
+ */
+type TemplateDb = Pick<typeof prisma, 'assetTemplate' | 'assetTemplateVersion'>;
+
 export const templateRepository = {
   async findMany(where: Record<string, unknown>, page: number, limit?: number) {
     // Sort order: active templates first, then ones that actually have
@@ -56,8 +63,8 @@ export const templateRepository = {
     defaultMaxDataRate?: number;
     autoProvision?: boolean;
     createdBy: string;
-  }) {
-    return prisma.assetTemplate.create({
+  }, db: TemplateDb = prisma) {
+    return db.assetTemplate.create({
       data: {
         name: data.name,
         description: data.description,
@@ -84,12 +91,12 @@ export const templateRepository = {
     });
   },
 
-  async update(id: string, data: Record<string, unknown>) {
-    return prisma.assetTemplate.update({ where: { id }, data: data as any });
+  async update(id: string, data: Record<string, unknown>, db: TemplateDb = prisma) {
+    return db.assetTemplate.update({ where: { id }, data: data as any });
   },
 
-  async softDelete(id: string, username: string) {
-    return prisma.assetTemplate.update({
+  async softDelete(id: string, username: string, db: TemplateDb = prisma) {
+    return db.assetTemplate.update({
       where: { id },
       data: { isActive: false, updatedBy: username },
     });
@@ -101,8 +108,8 @@ export const templateRepository = {
     snapshot: any;
     changeNotes: string;
     createdBy: string;
-  }) {
-    return prisma.assetTemplateVersion.create({ data });
+  }, db: TemplateDb = prisma) {
+    return db.assetTemplateVersion.create({ data });
   },
 
   async findVersions(templateId: string) {

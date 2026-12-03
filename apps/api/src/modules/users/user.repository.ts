@@ -8,6 +8,35 @@ type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 const DELETABLE_USER_SELECT = { id: true, username: true, fullName: true, email: true, role: true, status: true } as const;
 export type DeletableUser = { id: string; username: string; fullName: string; email: string | null; role: string; status: string };
 
+/** What create / createAudited take: one shape, one row mapping. */
+type NewUserData = {
+  username: string;
+  fullName: string;
+  email?: string | null;
+  department?: string;
+  role: string;
+  passwordHash: string;
+  status: string;
+  forcePasswordChange: boolean;
+  isTemporaryPassword: boolean;
+  passwordExpiresAt: Date | null;
+  createdBy: string;
+};
+const newUserRow = (data: NewUserData) => ({
+  username: data.username,
+  fullName: data.fullName,
+  email: data.email,
+  department: data.department,
+  role: data.role as any,
+  passwordHash: data.passwordHash,
+  status: data.status as any,
+  forcePasswordChange: data.forcePasswordChange,
+  isTemporaryPassword: data.isTemporaryPassword,
+  passwordChangedAt: new Date(),
+  passwordExpiresAt: data.passwordExpiresAt,
+  createdBy: data.createdBy,
+});
+
 /**
  * Remove every row that holds an ON DELETE RESTRICT foreign key to the users
  * being deleted, so `user.delete` can proceed. Without this a user who ever
@@ -79,34 +108,24 @@ export const userRepository = {
     });
   },
 
-  async create(data: {
-    username: string;
-    fullName: string;
-    email?: string | null;
-    department?: string;
-    role: string;
-    passwordHash: string;
-    status: string;
-    forcePasswordChange: boolean;
-    isTemporaryPassword: boolean;
-    passwordExpiresAt: Date | null;
-    createdBy: string;
-  }) {
-    return prisma.user.create({
-      data: {
-        username: data.username,
-        fullName: data.fullName,
-        email: data.email,
-        department: data.department,
-        role: data.role as any,
-        passwordHash: data.passwordHash,
-        status: data.status as any,
-        forcePasswordChange: data.forcePasswordChange,
-        isTemporaryPassword: data.isTemporaryPassword,
-        passwordChangedAt: new Date(),
-        passwordExpiresAt: data.passwordExpiresAt,
-        createdBy: data.createdBy,
-      },
+  async create(data: NewUserData) {
+    return prisma.user.create({ data: newUserRow(data) });
+  },
+
+  /**
+   * Create a user, its first password-history row and its audit row in ONE
+   * transaction (2026-12-03, same pattern as updateAudited). userService.create
+   * used to commit the user, then the password history, then write USER_CREATED
+   * on its own: an audit write that failed left an account nobody recorded
+   * creating (§11.10(e)). `audit` writes through `tx` after both rows (its
+   * afterValue needs the created row); if it throws, nothing is created.
+   */
+  async createAudited(data: NewUserData, audit: (tx: Tx, created: { id: string; username: string; fullName: string; email: string | null; department: string | null; role: string; status: string; createdAt: Date }) => Promise<unknown>) {
+    return prisma.$transaction(async (tx) => {
+      const row = await tx.user.create({ data: newUserRow(data) });
+      await tx.passwordHistory.create({ data: { userId: row.id, passwordHash: data.passwordHash } });
+      await audit(tx, row);
+      return row;
     });
   },
 

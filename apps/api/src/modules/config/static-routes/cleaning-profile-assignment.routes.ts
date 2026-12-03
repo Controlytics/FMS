@@ -63,18 +63,21 @@ export async function cleaningProfileAssignmentRoutes(app: FastifyInstance) {
 
     const existing = await prisma.systemConfig.findUnique({ where: { configKey: 'cleaning-profile-assignment' } });
 
-    await prisma.systemConfig.upsert({
-      where: { configKey: 'cleaning-profile-assignment' },
-      update: { configValue: body },
-      create: { configKey: 'cleaning-profile-assignment', configValue: body as any, configType: 'filter' },
-    });
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: 'cleaning-profile-assignment' },
+        update: { configValue: body },
+        create: { configKey: 'cleaning-profile-assignment', configValue: body as any, configType: 'filter' },
+      });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'system_config', targetId: 'cleaning-profile-assignment',
-      beforeValue: existing?.configValue,
-      afterValue: body,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'system_config', targetId: 'cleaning-profile-assignment',
+        beforeValue: existing?.configValue,
+        afterValue: body,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
 
     return { success: true };

@@ -158,19 +158,22 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     // sends every field, so its behaviour is unchanged; a field is cleared by
     // sending it empty.
     const mergedEmail = { ...((beforeCfg ?? {}) as Record<string, unknown>), ...body };
-    await prisma.systemConfig.upsert({
-      where: { configKey: 'notification-email' },
-      update: { configValue: mergedEmail as any, updatedBy: ctx.userId },
-      create: { configKey: 'notification-email', configValue: mergedEmail as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
+    // The change and its audit row commit together or not at all (2026-12-03);
+    // the config cache is dropped only once the new value is committed.
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: 'notification-email' },
+        update: { configValue: mergedEmail as any, updatedBy: ctx.userId },
+        create: { configKey: 'notification-email', configValue: mergedEmail as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATE_EMAIL_CONFIG', targetType: 'system_config', targetId: 'notification-email',
+        beforeValue: beforeCfg ? maskSecrets(beforeCfg, EMAIL_AUDIT_SAFE_KEYS) : undefined,
+        afterValue: maskSecrets(mergedEmail, EMAIL_AUDIT_SAFE_KEYS),
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
-
     invalidateNotificationConfigCache();
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATE_EMAIL_CONFIG', targetType: 'system_config', targetId: 'notification-email',
-      beforeValue: beforeCfg ? maskSecrets(beforeCfg, EMAIL_AUDIT_SAFE_KEYS) : undefined,
-      afterValue: maskSecrets(mergedEmail, EMAIL_AUDIT_SAFE_KEYS),
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
     return { success: true };
   });
 
@@ -515,19 +518,22 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
     // P5-05 (2026-10-21): merge, never replace - see the email handler.
     const mergedSms = { ...existingValue, ...body };
-    await prisma.systemConfig.upsert({
-      where: { configKey: 'notification-sms' },
-      update: { configValue: mergedSms as any, updatedBy: ctx.userId },
-      create: { configKey: 'notification-sms', configValue: mergedSms as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
+    // The change and its audit row commit together or not at all (2026-12-03);
+    // the config cache is dropped only once the new value is committed.
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: 'notification-sms' },
+        update: { configValue: mergedSms as any, updatedBy: ctx.userId },
+        create: { configKey: 'notification-sms', configValue: mergedSms as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATE_SMS_CONFIG', targetType: 'system_config', targetId: 'notification-sms',
+        beforeValue: existing ? maskSecrets(existingValue, SMS_AUDIT_SAFE_KEYS) : undefined,
+        afterValue: maskSecrets(mergedSms, SMS_AUDIT_SAFE_KEYS),
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
-
     invalidateNotificationConfigCache();
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATE_SMS_CONFIG', targetType: 'system_config', targetId: 'notification-sms',
-      beforeValue: existing ? maskSecrets(existingValue, SMS_AUDIT_SAFE_KEYS) : undefined,
-      afterValue: maskSecrets(mergedSms, SMS_AUDIT_SAFE_KEYS),
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
     return { success: true };
   });
 

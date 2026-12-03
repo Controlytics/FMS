@@ -6,6 +6,68 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-04 - A change never commits without its audit row: the remaining saves swept (compliance)
+
+Follow-up 1 of `tasks/FOLLOWUPS-2026-12-03-PLAN.md` (operator: "fix the open things"). The 12-02 rule ("write the
+change and its `auditLog(…, tx)` in ONE transaction") covered users, assets, the Super Admin console and the AHU
+check. Before this sweep, **129** `auditLog(` calls in 48 files ran outside the change's transaction. A failed or
+crashed audit write could therefore leave a committed change with no record.
+
+**Pattern:** data writes first, `auditLog(…, tx)` LAST (it takes the global chain lock and holds it only until
+commit). Caches, QNNs, notifications and follow-ups run AFTER commit. Batches keep their partial progress, one
+transaction per entry. Error codes, messages and response shapes are unchanged.
+
+**Converted (about 110 sites):**
+- **Config:** `config.service` (6 saves); the 9 single-setting routes; the generic config route (its `afterUpdate`
+  hook runs only after commit).
+- **Roles:** create / update / delete (the role-perms cache is dropped after the transaction, failure included).
+- **Dashboards:** 6 saves. The "unset the previous default" step now rolls back with a failed save.
+- **Other admin modules:**
+  - notification rules (4) and e-mail / SMS settings;
+  - help articles (3) and user groups (3);
+  - LDAP config, JIT provisioning and attribute sync.
+- **PM:**
+  - schedules: 8 workflow decisions, create / update / delete, AHU filter-set mode, missed-PM write-offs;
+  - the upload: one `PM_SCHEDULE_IMPORTED` row per (AHU, year), inside that bucket's transaction, plus the
+    summary row (now `summary: true`);
+  - deviations: 7 sites.
+- **Replacement schedule:** 6 decisions and the upload.
+- **Block change:** approve / reject.
+- **Profiles and templates:** checklist profiles (7), cleaning profiles (4), equipment groups (3), filter profiles (3),
+  asset templates (3), filter delete.
+- **Filter review / approve / reject:** chunks of 100 filters, one transaction each at the default timeout. Each
+  filter's status and its audit row commit together. A failed chunk leaves earlier chunks committed and later ones
+  untouched, and logs a warning.
+- **Admin requests:** submit and reject. USER_CREATED (user row + first password-history row + audit row).
+- **Auth:** lock, password-expiry flag, forced logout, login, logout, tab-closed logout, profile, password change,
+  forgot password. The failed-attempt counter is still committed on its own first, so it always persists.
+- **JSON/BAK restore:** `BACKUP_RESTORED` is written inside the restore's transaction, which takes the audit-chain
+  lock FIRST (before its TRUNCATE) so it cannot deadlock a live audit writer. The cache-version bump stays last.
+
+**Left standalone on purpose (they record events, not data changes):** login failed, re-auth, the test e-mail / SMS,
+report generated, backup exports, deviation-open-blocked, and the pg_dump restore (pg_restore runs outside the app).
+
+**Behaviour changes when an audit write fails:**
+- Logout, password change and forced logout leave the session or password as it was and answer 5xx. Before, the
+  change was kept with no row.
+- The tab-closed logout no longer swallows a database error.
+- LDAP JIT provisioning / attribute sync are no longer best-effort: no account / no change, login refused. Before, an
+  account or role change could exist with no record. The login's own LOGIN_SUCCESS row was already required, so
+  nothing that worked before now fails.
+
+**Still open (operator decisions):**
+- `ADMIN_REQUEST_APPROVED` is written after the approved action runs. Its claim must commit first or two approvals
+  could both run; making it atomic needs a schema change.
+- The e-mail OAuth2 authorize / callback routes save settings with NO audit row; the callback has no signed-in user.
+- login() writes three statuses with no audit row: Super Admin auto-unlock, Super Admin recovery from EXPIRED, and a
+  temporary-password account EXPIRED→ENABLED. They need new audit actions.
+- A notification that fails after commit is not retried (pre-existing).
+
+**Tests:** 18 new `*-audit-atomic.e2e.test.ts` files. Each makes the audit write fail and asserts nothing changed,
+then asserts exactly one row with auditing working. Run against the old code, the files fail. The restore test runs a
+real restore on a private scratch database. Updated unit mocks expect the transaction argument. Full suites: see the
+commit.
+
 ### 2026-12-03 - Indexing review I-1: Stage Approvals "All" tab is paged (it failed at volume)
 
 - **Cause (MEASURED, one-year copy):** the page's All tab asked for every PENDING approval plus 30 days at once.

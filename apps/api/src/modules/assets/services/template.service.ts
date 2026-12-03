@@ -60,76 +60,81 @@ export const templateService = {
     // the regex shape; this enforces existence in the lookup table.
     await assertTemplateKindExists(data.templateKind ?? 'OTHER');
 
-    const template = await templateRepository.create({
-      name: data.name,
-      description: data.description,
-      category: data.category,
-      icon: data.icon,
-      templateKind: data.templateKind,
-      attributeSchema: data.attributeSchema,
-      telemetrySchema: data.telemetrySchema,
-      expectedIdentifiers: data.expectedIdentifiers,
-      expectedRelationships: data.expectedRelationships,
-      statusLifecycle: data.statusLifecycle,
-      checklistSchema: data.checklistSchema,
-      maxParentConnections: data.maxParentConnections,
-      maxConnections: data.maxConnections,
-      dataIngestionEnabled: data.dataIngestionEnabled,
-      transportType: data.transportType,
-      credentialType: data.credentialType,
-      inactivityTimeout: data.inactivityTimeout,
-      defaultMaxDataRate: data.defaultMaxDataRate,
-      autoProvision: data.autoProvision,
-      createdBy: ctx.userId,
-    });
+    // The template, its version-1 snapshot and both audit rows are ONE
+    // transaction (2026-12-03): they used to be four separate commits, so a failed
+    // audit write left a template (and its version) with no §11 record.
+    return prisma.$transaction(async (tx) => {
+      const template = await templateRepository.create({
+        name: data.name,
+        description: data.description,
+        category: data.category,
+        icon: data.icon,
+        templateKind: data.templateKind,
+        attributeSchema: data.attributeSchema,
+        telemetrySchema: data.telemetrySchema,
+        expectedIdentifiers: data.expectedIdentifiers,
+        expectedRelationships: data.expectedRelationships,
+        statusLifecycle: data.statusLifecycle,
+        checklistSchema: data.checklistSchema,
+        maxParentConnections: data.maxParentConnections,
+        maxConnections: data.maxConnections,
+        dataIngestionEnabled: data.dataIngestionEnabled,
+        transportType: data.transportType,
+        credentialType: data.credentialType,
+        inactivityTimeout: data.inactivityTimeout,
+        defaultMaxDataRate: data.defaultMaxDataRate,
+        autoProvision: data.autoProvision,
+        createdBy: ctx.userId,
+      }, tx);
 
-    await templateRepository.createVersion({
-      templateId: template.id,
-      versionNumber: 1,
-      snapshot: {
-        name: template.name,
-        description: template.description,
-        category: template.category,
-        icon: template.icon,
-        attributeSchema: template.attributeSchema,
-        telemetrySchema: template.telemetrySchema,
-        expectedIdentifiers: template.expectedIdentifiers,
-        expectedRelationships: template.expectedRelationships,
-        statusLifecycle: template.statusLifecycle,
-        checklistSchema: template.checklistSchema,
-        maxParentConnections: template.maxParentConnections,
-        maxConnections: template.maxConnections,
-        dataIngestionEnabled: template.dataIngestionEnabled,
-        transportType: template.transportType,
-        credentialType: template.credentialType,
-        inactivityTimeout: template.inactivityTimeout,
-        defaultMaxDataRate: template.defaultMaxDataRate,
-        autoProvision: template.autoProvision,
-      },
-      changeNotes: 'Initial version',
-      createdBy: ctx.userId,
-    });
+      await templateRepository.createVersion({
+        templateId: template.id,
+        versionNumber: 1,
+        snapshot: {
+          name: template.name,
+          description: template.description,
+          category: template.category,
+          icon: template.icon,
+          attributeSchema: template.attributeSchema,
+          telemetrySchema: template.telemetrySchema,
+          expectedIdentifiers: template.expectedIdentifiers,
+          expectedRelationships: template.expectedRelationships,
+          statusLifecycle: template.statusLifecycle,
+          checklistSchema: template.checklistSchema,
+          maxParentConnections: template.maxParentConnections,
+          maxConnections: template.maxConnections,
+          dataIngestionEnabled: template.dataIngestionEnabled,
+          transportType: template.transportType,
+          credentialType: template.credentialType,
+          inactivityTimeout: template.inactivityTimeout,
+          defaultMaxDataRate: template.defaultMaxDataRate,
+          autoProvision: template.autoProvision,
+        },
+        changeNotes: 'Initial version',
+        createdBy: ctx.userId,
+      }, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_TEMPLATE_VERSION_CREATED',
-      targetType: 'asset_template_version',
-      targetId: template.id,
-      afterValue: { name: template.name, templateId: template.id, versionNumber: 1, changeNotes: 'Initial version' },
-      signatureMeaning: `Version 1 of template "${template.name}" created`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_TEMPLATE_VERSION_CREATED',
+        targetType: 'asset_template_version',
+        targetId: template.id,
+        afterValue: { name: template.name, templateId: template.id, versionNumber: 1, changeNotes: 'Initial version' },
+        signatureMeaning: `Version 1 of template "${template.name}" created`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_TEMPLATE_CREATED',
-      targetType: 'asset_template',
-      targetId: template.id,
-      afterValue: template,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_TEMPLATE_CREATED',
+        targetType: 'asset_template',
+        targetId: template.id,
+        afterValue: template,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
 
-    return template;
+      return template;
+    });
   },
 
   async update(id: string, data: Record<string, any>, ctx: RequestContext) {
@@ -158,60 +163,64 @@ export const templateService = {
       if (data[key] !== undefined) updateData[key] = data[key] as any;
     }
 
-    const template = await templateRepository.update(id, updateData);
-
-    await templateRepository.createVersion({
-      templateId: template.id,
-      versionNumber: newVersion,
-      snapshot: {
-        name: template.name,
-        description: template.description,
-        category: template.category,
-        icon: template.icon,
-        attributeSchema: template.attributeSchema,
-        telemetrySchema: template.telemetrySchema,
-        expectedIdentifiers: template.expectedIdentifiers,
-        expectedRelationships: template.expectedRelationships,
-        statusLifecycle: template.statusLifecycle,
-        checklistSchema: template.checklistSchema,
-        maxParentConnections: template.maxParentConnections,
-        maxConnections: template.maxConnections,
-        dataIngestionEnabled: template.dataIngestionEnabled,
-        transportType: template.transportType,
-        credentialType: template.credentialType,
-        inactivityTimeout: template.inactivityTimeout,
-        defaultMaxDataRate: template.defaultMaxDataRate,
-        autoProvision: template.autoProvision,
-      },
-      changeNotes: `Updated to version ${newVersion}`,
-      createdBy: ctx.userId,
-    });
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_TEMPLATE_VERSION_CREATED',
-      targetType: 'asset_template_version',
-      targetId: template.id,
-      afterValue: { name: template.name, templateId: template.id, versionNumber: newVersion, changeNotes: `Updated to version ${newVersion}` },
-      signatureMeaning: `Version ${newVersion} of template "${template.name}" created`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
-
     const changes = buildChangeSummary(existing, data);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_TEMPLATE_UPDATED',
-      targetType: 'asset_template',
-      targetId: template.id,
-      beforeValue: existing,
-      afterValue: template,
-      reason: changes.length > 0 ? changes.join('; ') : 'Template updated',
-      signatureMeaning: `Template "${template.name}" v${newVersion}: ${changes.length > 0 ? changes.join(', ') : 'updated'}`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    // The update, its version snapshot and both audit rows are ONE transaction
+    // (2026-12-03; they used to be four separate commits).
+    return prisma.$transaction(async (tx) => {
+      const template = await templateRepository.update(id, updateData, tx);
 
-    return template;
+      await templateRepository.createVersion({
+        templateId: template.id,
+        versionNumber: newVersion,
+        snapshot: {
+          name: template.name,
+          description: template.description,
+          category: template.category,
+          icon: template.icon,
+          attributeSchema: template.attributeSchema,
+          telemetrySchema: template.telemetrySchema,
+          expectedIdentifiers: template.expectedIdentifiers,
+          expectedRelationships: template.expectedRelationships,
+          statusLifecycle: template.statusLifecycle,
+          checklistSchema: template.checklistSchema,
+          maxParentConnections: template.maxParentConnections,
+          maxConnections: template.maxConnections,
+          dataIngestionEnabled: template.dataIngestionEnabled,
+          transportType: template.transportType,
+          credentialType: template.credentialType,
+          inactivityTimeout: template.inactivityTimeout,
+          defaultMaxDataRate: template.defaultMaxDataRate,
+          autoProvision: template.autoProvision,
+        },
+        changeNotes: `Updated to version ${newVersion}`,
+        createdBy: ctx.userId,
+      }, tx);
+
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_TEMPLATE_VERSION_CREATED',
+        targetType: 'asset_template_version',
+        targetId: template.id,
+        afterValue: { name: template.name, templateId: template.id, versionNumber: newVersion, changeNotes: `Updated to version ${newVersion}` },
+        signatureMeaning: `Version ${newVersion} of template "${template.name}" created`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_TEMPLATE_UPDATED',
+        targetType: 'asset_template',
+        targetId: template.id,
+        beforeValue: existing,
+        afterValue: template,
+        reason: changes.length > 0 ? changes.join('; ') : 'Template updated',
+        signatureMeaning: `Template "${template.name}" v${newVersion}: ${changes.length > 0 ? changes.join(', ') : 'updated'}`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+
+      return template;
+    });
   },
 
   async delete(id: string, ctx: RequestContext) {
@@ -239,17 +248,20 @@ export const templateService = {
       );
     }
 
-    await templateRepository.softDelete(id, ctx.userId);
+    // The soft delete and its audit row are one transaction (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await templateRepository.softDelete(id, ctx.userId, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_TEMPLATE_DELETED',
-      targetType: 'asset_template',
-      targetId: id,
-      beforeValue: { name: existing.name, isActive: existing.isActive },
-      afterValue: { isActive: false },
-      signatureMeaning: `Entity template "${existing.name}" deactivated`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_TEMPLATE_DELETED',
+        targetType: 'asset_template',
+        targetId: id,
+        beforeValue: { name: existing.name, isActive: existing.isActive },
+        afterValue: { isActive: false },
+        signatureMeaning: `Entity template "${existing.name}" deactivated`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
   },
 

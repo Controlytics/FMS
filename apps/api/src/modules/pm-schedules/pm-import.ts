@@ -354,6 +354,31 @@ export async function importSchedules(ctx: RequestContext, rows: Array<Record<st
             ...approvalFields,
           })),
         });
+
+        // This (AHU, year)'s own PM_SCHEDULE_IMPORTED row, in the bucket's
+        // transaction (2026-12-03, operator decision B): the only audit row of an
+        // upload used to be the summary written after EVERY bucket had committed,
+        // so a failed summary write left committed visits with no §11 record. A
+        // bucket whose row cannot be written now rolls back with it and is
+        // reported like any other failed bucket; the others still import. The
+        // end-of-upload summary below stays as the upload event (`summary: true`).
+        // `name` fills the template's {targetName} ("AHU-1 (2026)").
+        await auditLog({
+          userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_IMPORTED',
+          targetType: 'pm_schedule', targetId: sid,
+          afterValue: {
+            name: `${ahu.name} (${year})`,
+            ahuName: ahu.name,
+            year,
+            scheduleCreated: !schedule,
+            entriesAdded: toAdd.length,
+            visits: toAdd.map((p) => ({ row: p.rowNum, plannedDate: p.plannedDate.toISOString().slice(0, 10), toleranceDays: p.toleranceDays })),
+            approvalStatus: approvalFields.approvalStatus,
+            ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []),
+          },
+          reason,
+          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+        }, tx);
         return sid;
       });
 
@@ -393,10 +418,14 @@ export async function importSchedules(ctx: RequestContext, rows: Array<Record<st
   imported.sort((a, b) => a.row - b.row);
   skipped.sort((a, b) => a.row - b.row);
 
+  // The upload EVENT: one summary row per upload, after the buckets (each of
+  // which wrote its own row with its visits, above). Written even when nothing
+  // was imported, so the skipped rows of an upload are always on record.
+  // `summary: true` tells it apart from a bucket's row (targetId = scheduleId).
   await auditLog({
     userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_IMPORTED',
     targetType: 'pm_schedule', targetId: 'bulk',
-    afterValue: { imported: imported.length, skipped: skipped.length, ahuNames: [...new Set(imported.map((i) => i.ahuName))], ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []) },
+    afterValue: { summary: true, imported: imported.length, skipped: skipped.length, ahuNames: [...new Set(imported.map((i) => i.ahuName))], ...superAdminExemptionFields(pmReviewSkippedBySuperAdmin(ctx) ? ['PM_REVIEW'] : []) },
     reason,
     ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
   });

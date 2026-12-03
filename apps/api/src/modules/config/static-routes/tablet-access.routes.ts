@@ -58,16 +58,19 @@ export async function tabletAccessRoutes(app: FastifyInstance) {
     const { ok } = await enforceReauthAlways('UPDATE_TABLET_ACCESS', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);
-    await prisma.systemConfig.upsert({
-      where: { configKey: 'tablet-access' },
-      update: { configValue: body as any },
-      create: { configKey: 'tablet-access', configValue: body as any, configType: 'security' },
-    });
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'system_config', targetId: 'tablet-access',
-      afterValue: body,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: 'tablet-access' },
+        update: { configValue: body as any },
+        create: { configKey: 'tablet-access', configValue: body as any, configType: 'security' },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'system_config', targetId: 'tablet-access',
+        afterValue: body,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
     return { success: true };
   });

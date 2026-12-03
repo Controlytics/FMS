@@ -374,16 +374,19 @@ export const filterService = {
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         }, tx);
       }
+      // The delete's own row joins the same transaction (2026-12-03; it was
+      // written after the commit, so a failed audit left a deleted filter with
+      // only its identifiers' rows). Still written after those rows, as before.
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'ASSET_DELETED', targetType: 'asset_instance', targetId: id,
+        beforeValue: { name: existing.name }, afterValue: { isActive: false, templateKind: 'FILTER' },
+        ...(opts.reason ? { reason: opts.reason } : {}),
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
       return f;
     });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole,
-      action: 'ASSET_DELETED', targetType: 'asset_instance', targetId: id,
-      beforeValue: { name: existing.name }, afterValue: { isActive: false, templateKind: 'FILTER' },
-      ...(opts.reason ? { reason: opts.reason } : {}),
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
     return updated;
   },
 };

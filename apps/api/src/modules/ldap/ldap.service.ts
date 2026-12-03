@@ -1,4 +1,5 @@
 import { Client } from 'ldapts';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { invalidateUserAuthCache } from '../../plugins/auth.js';
@@ -339,7 +340,11 @@ export const ldapService = {
     return { ...DEFAULT_CONFIG, ...(config.configValue as Record<string, unknown>) } as LdapConfig;
   },
 
-  async saveConfig(config: Partial<LdapConfig>, updatedBy: string): Promise<void> {
+  /**
+   * `db`: pass the caller's transaction so the save commits with its audit row
+   * (PUT /api/ldap/config, 2026-12-03). No network here, only the stored row.
+   */
+  async saveConfig(config: Partial<LdapConfig>, updatedBy: string, db: Pick<Prisma.TransactionClient, 'systemConfig'> = prisma): Promise<void> {
     const existing = await this.getConfig();
 
     // If bindPassword is masked placeholder, keep existing
@@ -348,7 +353,7 @@ export const ldapService = {
       merged.bindPassword = existing.bindPassword;
     }
 
-    await prisma.systemConfig.upsert({
+    await db.systemConfig.upsert({
       where: { configKey: 'ldap' },
       update: { configValue: merged as any, updatedBy, updatedAt: new Date() },
       create: { configKey: 'ldap', configValue: merged as any, configType: 'security', requiresReauth: true, updatedBy },
@@ -527,41 +532,47 @@ export const ldapService = {
   async provisionUser(username: string, ldapResult: LdapAuthResult, config: LdapConfig) {
     const role = this.mapGroupsToRole(ldapResult.groups, config);
 
-    const user = await prisma.user.create({
-      data: {
-        username,
-        fullName: ldapResult.attributes.fullName || username,
-        email: ldapResult.attributes.email || `${username}@ldap.local`,
-        passwordHash: 'LDAP_EXTERNAL_AUTH',
-        role,
-        authSource: 'ldap',
-        ldapDn: ldapResult.userDn,
-        department: ldapResult.attributes.department || null,
-        status: 'ENABLED',
-        forcePasswordChange: false,
-        isTemporaryPassword: false,
-      },
-    });
-
     // 21 CFR §11.10(e): auto-provisioning creates a user record with a
     // group-mapped role — with an ADMIN mapping, an unknown directory user
     // becomes an ADMIN. The local-admin path emits USER_CREATED; so must this.
-    // Best-effort: the caller (auth.service.login) swallows provisioning errors,
-    // so an audit failure must not fail an otherwise valid login. Logged loudly.
-    try {
+    //
+    // 2026-12-03: the account and its USER_CREATED row commit together or not at
+    // all. This used to be best-effort (an audit failure was logged and the
+    // account kept), i.e. an account could exist with no record of its creation.
+    // Nothing was bought by it: the login that follows writes LOGIN_SUCCESS with
+    // no such guard, so an audit outage refused the login anyway. Now a failed
+    // audit leaves no account; auth.service.login treats the throw as "not
+    // provisioned" and answers the usual 401. The directory bind ran before this
+    // call, so no network is inside the transaction.
+    const user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          username,
+          fullName: ldapResult.attributes.fullName || username,
+          email: ldapResult.attributes.email || `${username}@ldap.local`,
+          passwordHash: 'LDAP_EXTERNAL_AUTH',
+          role,
+          authSource: 'ldap',
+          ldapDn: ldapResult.userDn,
+          department: ldapResult.attributes.department || null,
+          status: 'ENABLED',
+          forcePasswordChange: false,
+          isTemporaryPassword: false,
+        },
+      });
+
       await auditLog({
         userId: username, userRole: role,
-        action: 'USER_CREATED', targetType: 'user', targetId: user.id,
+        action: 'USER_CREATED', targetType: 'user', targetId: created.id,
         afterValue: {
           username, role, authSource: 'ldap', ldapDn: ldapResult.userDn,
           status: 'ENABLED', ldapGroups: ldapResult.groups,
         },
         reason: 'LDAP auto-provisioning on first successful directory login',
         signatureMeaning: `User "${username}" auto-provisioned from LDAP with role "${role}"`,
-      });
-    } catch (auditErr: any) {
-      ldapLog.error({ err: auditErr, username }, 'Audit write FAILED for auto-provisioned LDAP user');
-    }
+      }, tx);
+      return created;
+    });
 
     return user;
   },
@@ -586,8 +597,6 @@ export const ldapService = {
         where: { id: userId },
         select: { username: true, fullName: true, email: true, department: true, role: true, ldapDn: true },
       });
-      await prisma.user.update({ where: { id: userId }, data: updates });
-      invalidateUserAuthCache(userId);
 
       // Only audit fields that actually changed — this runs on EVERY LDAP login,
       // and a row per login with no delta is noise that buries the real ones.
@@ -597,11 +606,17 @@ export const ldapService = {
         if (prior !== value) changed[key] = { from: prior ?? null, to: value };
       }
 
-      if (Object.keys(changed).length > 0) {
+      if (Object.keys(changed).length === 0) {
+        // Nothing differs from the directory: the same write as always, and no row.
+        await prisma.user.update({ where: { id: userId }, data: updates });
+      } else {
         const roleChanged = changed.role !== undefined;
-        // Best-effort: auth.service wraps this call in a try/catch, so an audit
-        // failure must not break login.
-        try {
+        // 2026-12-03: the change and its USER_UPDATED row commit together or not
+        // at all (this was best-effort: a failed audit kept a silent role change).
+        // A failure now leaves the account as it was and refuses this login —
+        // auth.service answers 401 LDAP_ERROR, as for any failed sync.
+        await prisma.$transaction(async (tx) => {
+          await tx.user.update({ where: { id: userId }, data: updates });
           await auditLog({
             userId: before?.username ?? userId, userRole: before?.role ?? undefined,
             action: 'USER_UPDATED', targetType: 'user', targetId: userId,
@@ -611,11 +626,11 @@ export const ldapService = {
             signatureMeaning: roleChanged
               ? `User "${before?.username ?? userId}" role changed "${changed.role.from}" → "${changed.role.to}" by LDAP group mapping`
               : `User "${before?.username ?? userId}" attributes synced from LDAP`,
-          });
-        } catch (auditErr: any) {
-          ldapLog.error({ err: auditErr, userId }, 'Audit write FAILED for LDAP attribute sync');
-        }
+          }, tx);
+        });
       }
+      // After commit: a cached copy must never be refilled from the old row.
+      invalidateUserAuthCache(userId);
     }
   },
 };

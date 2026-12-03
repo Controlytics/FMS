@@ -12,7 +12,7 @@ import { assertDepartmentForEdit } from '../../lib/department.js';
 import { authRepository } from './auth.repository.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { dispatchNotification } from '../notification-delivery/notification-dispatcher.js';
-import { invalidateSessionAuthCache } from '../../plugins/auth.js';
+import { invalidateSessionAuthCache, invalidateUserAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
 import { resolveTabletAccess, tabletLoginAllowed } from '../../lib/tablet-access.js';
 import { checkUserPassword, countsTowardLock, assertNotDirectoryManaged, isDirectoryManagedNow, DUMMY_HASH } from './password-check.js';
@@ -27,6 +27,19 @@ export const ACCOUNT_LOCKED_MESSAGE = 'Your account is locked. Contact administr
 
 /** Log type 7 — who logged in, who was refused, who was locked out. */
 const authLog = getLogger('auth', 'security');
+
+/*
+ * A change never commits without its audit row (2026-12-03, the auth half of the
+ * 2026-12-02 rule). The lock, the password-expiry flag, a forced logout, a new
+ * session, a logout, a profile edit, a password change and a forgot-password
+ * request each write their data AND `auditLog(entry, tx)` in ONE transaction
+ * (`authRepository.transaction`, the repository writes given its `tx`): they used
+ * to commit and then audit on their own, so a failed audit write left a committed
+ * change with no §11 record. Inside each transaction the data writes come first
+ * and the audit row last (lock order: the row, then the audit chain). The auth
+ * caches are evicted only AFTER the commit: evicted inside, a concurrent request
+ * could re-read the old row and cache it again for 30 s.
+ */
 
 /**
  * Record a failed password verification and apply the account-lockout policy.
@@ -67,16 +80,22 @@ export async function applyFailedPasswordAttempt(
     return { locked: false };
   }
 
-  await authRepository.updateUser(user.id, {
-    failedLoginAttempts: newAttempts, status: 'LOCKED' as const, lockedAt: new Date(),
+  // The attempt is counted on its own commit first, exactly as below the
+  // threshold: the lockout keeps counting even when the lock's audit row cannot
+  // be written, and the next wrong attempt re-trips the threshold. The LOCK and
+  // its ACCOUNT_LOCKED row then commit together (2026-12-03) — a locked account
+  // always has the record of why.
+  await authRepository.updateUser(user.id, { failedLoginAttempts: newAttempts });
+  await authRepository.transaction(async (tx) => {
+    await authRepository.updateUser(user.id, { status: 'LOCKED', lockedAt: new Date() }, tx);
+    await auditLog({
+      userId: user.username, userRole: user.role, action: 'ACCOUNT_LOCKED',
+      targetType: 'user', targetId: user.id,
+      afterValue: { username: user.username, fullName: user.fullName },
+      ipAddress: ip, userAgent,
+    }, tx);
   });
-
-  await auditLog({
-    userId: user.username, userRole: user.role, action: 'ACCOUNT_LOCKED',
-    targetType: 'user', targetId: user.id,
-    afterValue: { username: user.username, fullName: user.fullName },
-    ipAddress: ip, userAgent,
-  });
+  invalidateUserAuthCache(user.id);
   await createNotification({
     type: 'ACCOUNT_LOCKED', title: 'Account Locked',
     message: `User ${user.fullName} (${user.username}) has been locked due to multiple failed login attempts.`,
@@ -249,16 +268,20 @@ export const authService = {
     if (user.role !== 'SUPER_ADMIN' && !directorySignIn
         && isPasswordExpired(user.passwordChangedAt, user.createdAt, expiryDays, policyRow?.updatedAt ?? null)
         && !user.forcePasswordChange) {
-      await authRepository.updateUser(user.id, { forcePasswordChange: true });
-      user.forcePasswordChange = true;
-
-      await auditLog({
-        userId: user.username, userRole: user.role, action: 'PASSWORD_EXPIRED',
-        targetType: 'user', targetId: user.id,
-        afterValue: { username: user.username, fullName: user.fullName },
-        signatureMeaning: 'System detected expired password at login',
-        ipAddress: ip, userAgent,
+      // Its own transaction, not the session's: the flag (with its row) stands
+      // even when this sign-in is then refused (tablet access, session conflict).
+      await authRepository.transaction(async (tx) => {
+        await authRepository.updateUser(user.id, { forcePasswordChange: true }, tx);
+        await auditLog({
+          userId: user.username, userRole: user.role, action: 'PASSWORD_EXPIRED',
+          targetType: 'user', targetId: user.id,
+          afterValue: { username: user.username, fullName: user.fullName },
+          signatureMeaning: 'System detected expired password at login',
+          ipAddress: ip, userAgent,
+        }, tx);
       });
+      invalidateUserAuthCache(user.id);
+      user.forcePasswordChange = true;
     }
 
     // Tablet access — decided BEFORE the session check (2026-10-13). The tablet
@@ -299,35 +322,44 @@ export const authService = {
         throw err;
       }
 
-      // force=true: terminate existing sessions and proceed
-      await authRepository.terminateActiveSessions(user.id, 'new_login');
-      await auditLog({
-        userId: user.username, userRole: user.role, action: 'FORCED_LOGOUT',
-        targetType: 'session', targetId: existingSessions.map((s: any) => s.id).join(','),
-        afterValue: { username: user.username, fullName: user.fullName },
-        signatureMeaning: 'Previous sessions terminated by user on new login',
-        ipAddress: ip, userAgent,
+      // force=true: terminate existing sessions and proceed. Their own
+      // transaction with FORCED_LOGOUT, separate from the new session's (as
+      // before: the old sessions stay ended if this sign-in then fails).
+      const { sessionIds: endedIds } = await authRepository.transaction(async (tx) => {
+        const ended = await authRepository.terminateActiveSessions(user.id, 'new_login', tx);
+        await auditLog({
+          userId: user.username, userRole: user.role, action: 'FORCED_LOGOUT',
+          targetType: 'session', targetId: existingSessions.map((s: any) => s.id).join(','),
+          afterValue: { username: user.username, fullName: user.fullName },
+          signatureMeaning: 'Previous sessions terminated by user on new login',
+          ipAddress: ip, userAgent,
+        }, tx);
+        return ended;
       });
+      for (const id of endedIds) invalidateSessionAuthCache(id);
     }
 
-    // Create session
+    // Create session: the session, the counter reset / last login and
+    // LOGIN_SUCCESS commit together. The token is signed inside, so a signing
+    // failure leaves no session behind either.
     const sessionCfg = await authRepository.getSessionConfig();
     const sessionDurationHours = sessionCfg.sessionDurationHours ?? 8;
-    const session = await authRepository.createSession(user.id, ip, userAgent, sessionDurationHours);
-
-    const token = await signToken({
-      sub: user.id, username: user.username, role: user.role, sessionId: session.id,
-    }, sessionDurationHours);
-
-    await authRepository.updateUser(user.id, { failedLoginAttempts: 0, lastLogin: new Date(), lockoutUntil: null });
-
-    await auditLog({
-      userId: user.username, userRole: user.role, action: 'LOGIN_SUCCESS',
-      targetType: 'user', targetId: user.id,
-      afterValue: { username: user.username, fullName: user.fullName },
-      signatureMeaning: 'User authenticated with username and password',
-      ipAddress: ip, userAgent, sessionId: session.id,
+    const token = await authRepository.transaction(async (tx) => {
+      const created = await authRepository.createSession(user.id, ip, userAgent, sessionDurationHours, tx);
+      const signed = await signToken({
+        sub: user.id, username: user.username, role: user.role, sessionId: created.id,
+      }, sessionDurationHours);
+      await authRepository.updateUser(user.id, { failedLoginAttempts: 0, lastLogin: new Date(), lockoutUntil: null }, tx);
+      await auditLog({
+        userId: user.username, userRole: user.role, action: 'LOGIN_SUCCESS',
+        targetType: 'user', targetId: user.id,
+        afterValue: { username: user.username, fullName: user.fullName },
+        signatureMeaning: 'User authenticated with username and password',
+        ipAddress: ip, userAgent, sessionId: created.id,
+      }, tx);
+      return signed;
     });
+    invalidateUserAuthCache(user.id);
 
     // Dispatch USER_LOGIN notification
     dispatchNotification({
@@ -353,36 +385,44 @@ export const authService = {
   },
 
   async logout(sessionId: string, username: string, role: string, ip: string, userAgent: string | undefined, reason: 'manual' | 'idle_timeout' = 'manual') {
-    await authRepository.terminateSession(sessionId, reason);
-    invalidateSessionAuthCache(sessionId);
-    await auditLog({
-      userId: username, userRole: role, action: 'LOGOUT',
-      targetType: 'session', targetId: sessionId,
-      afterValue: { username, reason },
-      signatureMeaning: reason === 'idle_timeout'
-        ? `Session ended by idle auto-logout for "${username}"`
-        : `User "${username}" logged out`,
-      ipAddress: ip, userAgent, sessionId,
+    await authRepository.transaction(async (tx) => {
+      await authRepository.terminateSession(sessionId, reason, tx);
+      await auditLog({
+        userId: username, userRole: role, action: 'LOGOUT',
+        targetType: 'session', targetId: sessionId,
+        afterValue: { username, reason },
+        signatureMeaning: reason === 'idle_timeout'
+          ? `Session ended by idle auto-logout for "${username}"`
+          : `User "${username}" logged out`,
+        ipAddress: ip, userAgent, sessionId,
+      }, tx);
     });
+    invalidateSessionAuthCache(sessionId);
   },
 
   async beaconLogout(token: string, ip: string, userAgent: string | undefined) {
+    let payload: Awaited<ReturnType<typeof verifyToken>>;
     try {
-      const payload = await verifyToken(token);
-      const session = await authRepository.findSessionById(payload.sessionId);
-      if (session) {
-        await authRepository.terminateSession(session.id, 'tab_closed');
-        invalidateSessionAuthCache(session.id);
-        await auditLog({
-          userId: payload.username, userRole: payload.role, action: 'LOGOUT',
-          targetType: 'session', targetId: payload.sessionId,
-          afterValue: { username: payload.username, reason: 'tab_closed' },
-          ipAddress: ip, userAgent, sessionId: payload.sessionId,
-        });
-      }
+      payload = await verifyToken(token);
     } catch {
       // Token invalid/expired — session is already dead
+      return;
     }
+    // Only the token check is answered quietly (2026-12-03). The whole body used
+    // to sit in that catch, so a failed write or audit was swallowed too; now it
+    // reaches the error handler and its log like any other failure.
+    const session = await authRepository.findSessionById(payload.sessionId);
+    if (!session) return;
+    await authRepository.transaction(async (tx) => {
+      await authRepository.terminateSession(session.id, 'tab_closed', tx);
+      await auditLog({
+        userId: payload.username, userRole: payload.role, action: 'LOGOUT',
+        targetType: 'session', targetId: payload.sessionId,
+        afterValue: { username: payload.username, reason: 'tab_closed' },
+        ipAddress: ip, userAgent, sessionId: payload.sessionId,
+      }, tx);
+    });
+    invalidateSessionAuthCache(session.id);
   },
 
   async getProfile(userId: string) {
@@ -456,14 +496,17 @@ export const authService = {
     if (data.department !== undefined) updateData.department = data.department; // trimmed, never blank (checked above)
     if (data.photoUrl !== undefined) updateData.photoUrl = data.photoUrl || null;
 
-    const updatedUser = await authRepository.updateUserProfile(userId, updateData);
-
-    await auditLog({
-      userId: user.username, userRole: user.role, action: 'PROFILE_UPDATED',
-      targetType: 'user', targetId: user.id,
-      beforeValue, afterValue: { ...updateData, username: user.username, fullName: updatedUser.fullName },
-      ipAddress: ip, userAgent, sessionId,
+    const updatedUser = await authRepository.transaction(async (tx) => {
+      const updated = await authRepository.updateUserProfile(userId, updateData, tx);
+      await auditLog({
+        userId: user.username, userRole: user.role, action: 'PROFILE_UPDATED',
+        targetType: 'user', targetId: user.id,
+        beforeValue, afterValue: { ...updateData, username: user.username, fullName: updated.fullName },
+        ipAddress: ip, userAgent, sessionId,
+      }, tx);
+      return updated;
     });
+    invalidateUserAuthCache(userId);
 
     return updatedUser;
   },
@@ -539,18 +582,23 @@ export const authService = {
     const expiryDays = (policy.passwordExpiryDays as number) ?? 90;
     const passwordExpiresAt = expiryDays > 0 ? new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000) : null;
 
-    await authRepository.changePassword(user.id, newHash, passwordExpiresAt);
-
-    // Terminate all other sessions (security: invalidate potentially compromised sessions)
-    await authRepository.terminateOtherSessions(user.id, sessionId, 'password_changed');
-
-    await auditLog({
-      userId: user.username, userRole: user.role, action: 'PASSWORD_CHANGED',
-      targetType: 'user', targetId: user.id,
-      afterValue: { username: user.username, fullName: user.fullName },
-      signatureMeaning: 'User changed password',
-      ipAddress: ip, userAgent, sessionId,
+    // The new hash, its history row, ending the other sessions and
+    // PASSWORD_CHANGED commit together.
+    const { sessionIds: endedIds } = await authRepository.transaction(async (tx) => {
+      await authRepository.changePassword(user.id, newHash, passwordExpiresAt, tx);
+      // Terminate all other sessions (security: invalidate potentially compromised sessions)
+      const ended = await authRepository.terminateOtherSessions(user.id, sessionId, 'password_changed', tx);
+      await auditLog({
+        userId: user.username, userRole: user.role, action: 'PASSWORD_CHANGED',
+        targetType: 'user', targetId: user.id,
+        afterValue: { username: user.username, fullName: user.fullName },
+        signatureMeaning: 'User changed password',
+        ipAddress: ip, userAgent, sessionId,
+      }, tx);
+      return ended;
     });
+    invalidateUserAuthCache(user.id);
+    for (const id of endedIds) invalidateSessionAuthCache(id);
   },
 
   /**
@@ -612,16 +660,18 @@ export const authService = {
     const existingRequest = await authRepository.findPendingResetRequest(user.id);
     if (existingRequest) return 'pending';
 
-    await authRepository.createResetRequest(user.id);
-
     // Audit 2026-09-24: the request that later justifies PASSWORD_RESET_REQUEST_APPROVED
     // had no row of its own — the trail showed an approval of a request that, as far as
     // the trail knew, was never made. Unauthenticated, so the subject is the actor.
-    await auditLog({
-      userId: user.username, userRole: user.role, action: 'PASSWORD_RESET_REQUESTED',
-      targetType: 'user', targetId: user.id,
-      afterValue: { username: user.username, fullName: user.fullName },
-      ipAddress: ip, userAgent,
+    // The request and its row commit together (2026-12-03).
+    await authRepository.transaction(async (tx) => {
+      await authRepository.createResetRequest(user.id, tx);
+      await auditLog({
+        userId: user.username, userRole: user.role, action: 'PASSWORD_RESET_REQUESTED',
+        targetType: 'user', targetId: user.id,
+        afterValue: { username: user.username, fullName: user.fullName },
+        ipAddress: ip, userAgent,
+      }, tx);
     });
 
     await createNotification({

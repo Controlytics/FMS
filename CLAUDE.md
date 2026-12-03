@@ -298,8 +298,16 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   "Filter Cleaning Requests (FCR)" is a different, signed-in feature and stays.
 - 🔴 **A change never commits without its audit row (2026-12-02).** Write the change and its `auditLog(…, tx)` in
   ONE transaction (users, assets, every Super Admin console write and the AHU check now do). Lock order: filter_details
-  → AHU rows → stage approvals → the audit chain (taken by the first `auditLog`). Known exception: the FDM filter edit
-  composite's marker row. Many config/other saves still audit after commit — a follow-up sweep, not yet done.
+  → AHU rows → stage approvals → the audit chain (taken by the first `auditLog`). **Swept everywhere on 2026-12-03**
+  (config, roles, dashboards, notification rules / settings, help, user groups, LDAP, PM, deviations, replacement,
+  block change, profiles, templates, users, auth, JSON/BAK restore): data writes first, `auditLog(…, tx)` LAST (it
+  takes the global chain lock, held only to commit); caches, QNNs and notifications AFTER commit. A restore takes the
+  chain lock FIRST (`lockAuditChain`, before its TRUNCATE) or it deadlocks a live audit writer. Batches commit per
+  entry; filter review / approve / reject per chunk of 100 (`DECISION_CHUNK_SIZE`). Event-only rows stay standalone
+  (login failed, re-auth, test e-mail / SMS, report generated, backup exports, the pg_dump restore). LDAP JIT
+  provisioning and attribute sync are NO LONGER best-effort: a failed audit = no account / no change, login refused.
+  Known exceptions: the FDM filter edit composite's marker row; `ADMIN_REQUEST_APPROVED` (its claim must commit before
+  the action runs; atomic needs a redesign). Guards: the `*-audit-atomic.e2e.test.ts` files.
 - 🔴 **A locked account never unlocks by itself, and only Unlock lifts a lock (operator 2026-12-02, DECISIONS #46).**
   LOCKED (any role but SUPER_ADMIN, which stays exempt) until an administrator UNLOCKS it. Enable, Disable, a status
   edit, Reset Password and approving a reset / FORGOT_PASSWORD request answer 409 `ACCOUNT_LOCKED_USE_UNLOCK` ("This

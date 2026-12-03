@@ -206,14 +206,15 @@ export default async function helpRoutes(app: FastifyInstance) {
         },
       });
 
-      return created;
-    });
+      // Same transaction as the article (2026-12-03): no article without its row.
+      await auditLog({
+        userId: user.username, userRole: user.role, action: 'HELP_ARTICLE_CREATED',
+        targetType: 'help_article', targetId: created.id,
+        afterValue: { key, title, category },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'],
+      }, tx);
 
-    await auditLog({
-      userId: user.username, userRole: user.role, action: 'HELP_ARTICLE_CREATED',
-      targetType: 'help_article', targetId: article.id,
-      afterValue: { key, title, category },
-      ipAddress: req.ip, userAgent: req.headers['user-agent'],
+      return created;
     });
 
     return reply.code(201).send(article);
@@ -310,15 +311,16 @@ export default async function helpRoutes(app: FastifyInstance) {
         },
       });
 
-      return article;
-    });
+      // Same transaction as the change (2026-12-03).
+      await auditLog({
+        userId: user.username, userRole: user.role, action: 'HELP_ARTICLE_UPDATED',
+        targetType: 'help_article', targetId: id,
+        beforeValue: { title: existing.title, category: existing.category },
+        afterValue: { title: article.title, category: article.category, version: article.currentVersion },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'],
+      }, tx);
 
-    await auditLog({
-      userId: user.username, userRole: user.role, action: 'HELP_ARTICLE_UPDATED',
-      targetType: 'help_article', targetId: id,
-      beforeValue: { title: existing.title, category: existing.category },
-      afterValue: { title: updated.title, category: updated.category, version: updated.currentVersion },
-      ipAddress: req.ip, userAgent: req.headers['user-agent'],
+      return article;
     });
 
     return updated;
@@ -404,16 +406,19 @@ export default async function helpRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'Help article not found' });
     }
 
-    await prisma.helpArticle.update({
-      where: { id },
-      data: { isActive: false },
-    });
+    // The soft delete and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.helpArticle.update({
+        where: { id },
+        data: { isActive: false },
+      });
 
-    await auditLog({
-      userId: user.username, userRole: user.role, action: 'HELP_ARTICLE_DELETED',
-      targetType: 'help_article', targetId: id,
-      beforeValue: { key: existing.key, title: existing.title },
-      ipAddress: req.ip, userAgent: req.headers['user-agent'],
+      await auditLog({
+        userId: user.username, userRole: user.role, action: 'HELP_ARTICLE_DELETED',
+        targetType: 'help_article', targetId: id,
+        beforeValue: { key: existing.key, title: existing.title },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'],
+      }, tx);
     });
 
     return { deleted: true };

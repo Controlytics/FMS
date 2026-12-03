@@ -32,6 +32,13 @@ function zip(entries: Record<string, string>): Buffer {
   return z.toBuffer();
 }
 const parsed = () => (mockRestoreFromBackup.mock.calls.at(-1) as any[])[0];
+/**
+ * The BACKUP_RESTORED row the restore would write. Since 2026-12-03 the repository
+ * writes it inside its own transaction from the `auditEntry` the service passes,
+ * so the service itself writes no row: build it as the repository would (with the
+ * preserved count the mock returns, 4) and assert on it.
+ */
+const restoredRow = (preserved = 4) => ((mockRestoreFromBackup.mock.calls.at(-1) as any[])[1]).auditEntry(preserved);
 
 beforeEach(() => {
   mockRestoreFromBackup.mockClear();
@@ -74,10 +81,11 @@ describe('CSV (ZIP) importer', () => {
     });
     expect(res).toEqual({ success: true, message: 'Database restored successfully', backupTimestamp: '2026-02-02T00:00:00.000Z', backupVersion: '1.0.0' });
     // no checksum gate for CSV (it would be a self-comparison)
-    expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+    expect(restoredRow()).toMatchObject({
       action: 'BACKUP_RESTORED', userId: 'cov-sa',
       afterValue: expect.objectContaining({ generatedBy: 'csv-user', forced: false, auditRowsPreserved: 4 }),
-    }));
+    });
+    expect(mockAuditLog).not.toHaveBeenCalled();
   });
 
   // D4 (2026-10-21): rows were split on '\n' BEFORE quotes were honoured, so any
@@ -158,12 +166,12 @@ describe('CSV (ZIP) importer', () => {
 
   it('force=true reaches the repository and is recorded on the BACKUP_RESTORED row as a bypass', async () => {
     await restore(zip({ 'users.csv': 'id\nu1' }), saCtx, { force: true, reason: 'Unit test restore reason' });
-    expect(mockRestoreFromBackup.mock.calls.at(-1)![1]).toEqual({ force: true });
-    expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mockRestoreFromBackup.mock.calls.at(-1)![1]).toEqual({ force: true, auditEntry: expect.any(Function) });
+    expect(restoredRow()).toMatchObject({
       action: 'BACKUP_RESTORED',
       afterValue: expect.objectContaining({ forced: true }),
       signatureMeaning: 'Database restored from backup by administrator (audit-chain verification BYPASSED)',
-    }));
+    });
   });
 
   it('a CSV file is Super-Admin-only (no server signature to check)', async () => {

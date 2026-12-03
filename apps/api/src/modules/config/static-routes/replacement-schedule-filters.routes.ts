@@ -32,16 +32,19 @@ export async function replacementScheduleFiltersRoutes(app: FastifyInstance) {
     const body = req.body as Record<string, boolean>;
     const ctx = buildContext(req);
     const existing = await prisma.systemConfig.findUnique({ where: { configKey: 'replacement-schedule-filters' } });
-    await prisma.systemConfig.upsert({
-      where: { configKey: 'replacement-schedule-filters' },
-      update: { configValue: body },
-      create: { configKey: 'replacement-schedule-filters', configValue: body as any, configType: 'security' },
-    });
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'system_config', targetId: 'replacement-schedule-filters',
-      beforeValue: existing?.configValue, afterValue: body,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: 'replacement-schedule-filters' },
+        update: { configValue: body },
+        create: { configKey: 'replacement-schedule-filters', configValue: body as any, configType: 'security' },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'system_config', targetId: 'replacement-schedule-filters',
+        beforeValue: existing?.configValue, afterValue: body,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
     return { success: true };
   });

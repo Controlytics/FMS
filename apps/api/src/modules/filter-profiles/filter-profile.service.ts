@@ -259,17 +259,17 @@ export class FilterProfileService {
           data: incomingTemplateIds.map(templateId => ({ profileId: created.id, templateId })),
         });
       }
+      // In the creating transaction (2026-12-03; it was written after the commit).
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
+        targetType: 'filter_profile', targetId: created.id,
+        afterValue: { name, cleaningProfileId, applicableTemplates: incomingTemplateIds },
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
       return tx.filterProfile.findUnique({
         where: { id: created.id },
         include: { applicableTemplates: { select: { templateId: true } } },
       });
-    });
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CREATED',
-      targetType: 'filter_profile', targetId: fp!.id,
-      afterValue: { name, cleaningProfileId, applicableTemplates: incomingTemplateIds },
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return flattenApplicableTemplates(fp!);
@@ -308,18 +308,20 @@ export class FilterProfileService {
           });
         }
       }
-      return tx.filterProfile.findUnique({
+      const row = await tx.filterProfile.findUnique({
         where: { id: live.id },
         include: { applicableTemplates: { select: { templateId: true } } },
       });
-    });
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATED',
-      targetType: 'filter_profile', targetId: id,
-      beforeValue: { name: existing.name, version: existing.version },
-      afterValue: { name: updated!.name, version: updated!.version },
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      // In the versioning transaction (2026-12-03; it was written after the
+      // commit): version snapshot, live change and audit row commit together.
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATED',
+        targetType: 'filter_profile', targetId: id,
+        beforeValue: { name: existing.name, version: existing.version },
+        afterValue: { name: row!.name, version: row!.version },
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
+      return row;
     });
 
     return flattenApplicableTemplates(updated!);
@@ -333,13 +335,16 @@ export class FilterProfileService {
     // (Phase A.3 decision): we keep hard-delete-with-guard rather than
     // soft-archive — once a profile has no live filters pointing at it and no
     // cycles will ever reference it, history is moot.
-    await prisma.filterProfile.delete({ where: { id } });
+    // The delete and its audit row are one transaction (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.filterProfile.delete({ where: { id } });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
-      targetType: 'filter_profile', targetId: id,
-      beforeValue: { name: existing.name, version: existing.version },
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
+        targetType: 'filter_profile', targetId: id,
+        beforeValue: { name: existing.name, version: existing.version },
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
     });
 
     return { success: true };

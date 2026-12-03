@@ -18,6 +18,33 @@ import { configRepository } from '../config.repository.js';
 describe('config.repository', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  // 2026-12-03: every write takes the caller's transaction as an optional last
+  // argument, so the change commits with its audit row; omitted = shared client.
+  describe('optional transaction client', () => {
+    const tx = {
+      systemConfig: { findUnique: vi.fn().mockResolvedValue(null), upsert: vi.fn().mockResolvedValue({}) },
+      roleConfig: { upsert: vi.fn().mockResolvedValue({}) },
+      userConfig: { upsert: vi.fn().mockResolvedValue({}) },
+      fieldIdConfig: { update: vi.fn().mockResolvedValue({}) },
+    } as any;
+
+    it('runs every write (and getSystemConfig) on the given client, never on the shared one', async () => {
+      await configRepository.getSystemConfig('k', tx);
+      await configRepository.upsertSystemConfig('k', { a: 1 }, 't', false, 'u', tx);
+      await configRepository.upsertRoleConfig('R', { sidebarItems: [] }, null, 'u', tx);
+      await configRepository.upsertUserConfig('id', { sidebarItems: [] }, null, 'u', tx);
+      await configRepository.updateFieldId('f', ' Name ', 'u', tx);
+      expect(tx.systemConfig.findUnique).toHaveBeenCalledTimes(1);
+      expect(tx.systemConfig.upsert).toHaveBeenCalledTimes(1);
+      expect(tx.roleConfig.upsert).toHaveBeenCalledTimes(1);
+      expect(tx.userConfig.upsert).toHaveBeenCalledTimes(1);
+      expect(tx.fieldIdConfig.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ displayName: 'Name' }) }));
+      for (const fn of [mockPrisma.systemConfig.findUnique, mockPrisma.systemConfig.upsert, mockPrisma.roleConfig.upsert, mockPrisma.userConfig.upsert, mockPrisma.fieldIdConfig.update]) {
+        expect(fn).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   describe('getSystemConfig', () => {
     it('returns config by key', async () => {
       mockPrisma.systemConfig.findUnique.mockResolvedValue({

@@ -4,6 +4,8 @@ import { auditLog } from '../../lib/audit.js';
 import { AppError, NotFoundError, ConflictError, ValidationError } from '../../lib/errors.js';
 import type { RequestContext } from '../../types/context.js';
 import { requireChangeReason } from '../../lib/change-reason.js';
+import { prisma } from '../../lib/prisma.js';
+import { invalidateRolePermsCache } from '../../plugins/rbac.js';
 import { roleRepository } from './role.repository.js';
 
 /**
@@ -302,27 +304,31 @@ export const roleService = {
     const why = roleChangeReason(reason);
     const parsed = { data: await roleService.assertCanCreate(data, ctx) };
 
-    const role = await roleRepository.create({
-      name: parsed.data.name,
-      displayName: parsed.data.displayName,
-      description: parsed.data.description,
-      hierarchyLevel: parsed.data.hierarchyLevel,
-      permissions: parsed.data.permissions,
-      color: parsed.data.color,
-      createdBy: ctx.userId,
-    });
+    // The role and its audit row commit together or not at all (2026-12-03).
+    const role = await prisma.$transaction(async (tx) => {
+      const created = await roleRepository.create({
+        name: parsed.data.name,
+        displayName: parsed.data.displayName,
+        description: parsed.data.description,
+        hierarchyLevel: parsed.data.hierarchyLevel,
+        permissions: parsed.data.permissions,
+        color: parsed.data.color,
+        createdBy: ctx.userId,
+      }, tx);
 
-    await auditLog({
-      userId: ctx.userId,
-      userRole: ctx.userRole,
-      action: 'ROLE_CREATED',
-      targetType: 'role',
-      targetId: role.name,
-      afterValue: role,
-      reason: why,
-      ipAddress: ctx.ipAddress,
-      userAgent: ctx.userAgent,
-      sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId,
+        userRole: ctx.userRole,
+        action: 'ROLE_CREATED',
+        targetType: 'role',
+        targetId: created.name,
+        afterValue: created,
+        reason: why,
+        ipAddress: ctx.ipAddress,
+        userAgent: ctx.userAgent,
+        sessionId: ctx.sessionId,
+      }, tx);
+      return created;
     });
 
     return { success: true, data: role };
@@ -355,7 +361,7 @@ export const roleService = {
     const parsed = { data: checked.parsed };
     const existing = checked.existing;
 
-    let role;
+    let changes: Record<string, unknown>;
 
     // System roles can only have permissions, color, displayName, and description updated
     if (existing.isSystem) {
@@ -365,31 +371,39 @@ export const roleService = {
       if (parsed.data.displayName !== undefined) allowedUpdates.displayName = parsed.data.displayName;
       if (parsed.data.description !== undefined) allowedUpdates.description = parsed.data.description;
 
-      role = await roleRepository.update(name, {
-        ...allowedUpdates,
-        updatedBy: ctx.userId,
-      });
+      changes = { ...allowedUpdates, updatedBy: ctx.userId };
     } else {
       // Non-system roles can be fully updated
-      role = await roleRepository.update(name, {
-        ...parsed.data,
-        updatedBy: ctx.userId,
-      });
+      changes = { ...parsed.data, updatedBy: ctx.userId };
     }
 
-    await auditLog({
-      userId: ctx.userId,
-      userRole: ctx.userRole,
-      action: 'ROLE_UPDATED',
-      targetType: 'role',
-      targetId: role.name,
-      beforeValue: existing,
-      afterValue: role,
-      reason: why,
-      ipAddress: ctx.ipAddress,
-      userAgent: ctx.userAgent,
-      sessionId: ctx.sessionId,
-    });
+    // The change and its audit row commit together or not at all (2026-12-03).
+    let role: Awaited<ReturnType<typeof roleRepository.update>>;
+    try {
+      role = await prisma.$transaction(async (tx) => {
+        const updated = await roleRepository.update(name, changes, tx);
+
+        await auditLog({
+          userId: ctx.userId,
+          userRole: ctx.userRole,
+          action: 'ROLE_UPDATED',
+          targetType: 'role',
+          targetId: updated.name,
+          beforeValue: existing,
+          afterValue: updated,
+          reason: why,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          sessionId: ctx.sessionId,
+        }, tx);
+        return updated;
+      });
+    } finally {
+      // The rbac plugin's role-perms cache, dropped once the transaction has
+      // settled: dropped before the commit (as the repository did), a request in
+      // between would re-cache the old permissions for the whole TTL.
+      invalidateRolePermsCache(name);
+    }
 
     return { success: true, data: role };
   },
@@ -430,27 +444,36 @@ export const roleService = {
     const why = roleChangeReason(reason);
     const existing = await roleService.assertCanDelete(name, ctx);
 
-    await roleRepository.delete(name);
+    // The delete (role + its role_configs row) and its audit row commit together
+    // or not at all (2026-12-03).
+    try {
+      await prisma.$transaction(async (tx) => {
+        await roleRepository.delete(name, tx);
 
-    await auditLog({
-      userId: ctx.userId,
-      userRole: ctx.userRole,
-      action: 'ROLE_DELETED',
-      targetType: 'role',
-      targetId: name,
-      beforeValue: {
-        name: existing.name,
-        displayName: existing.displayName,
-        hierarchyLevel: existing.hierarchyLevel,
-        permissions: existing.permissions,
-      },
-      afterValue: { deleted: true },
-      reason: why,
-      signatureMeaning: `Custom role "${existing.displayName}" permanently deleted`,
-      ipAddress: ctx.ipAddress,
-      userAgent: ctx.userAgent,
-      sessionId: ctx.sessionId,
-    });
+        await auditLog({
+          userId: ctx.userId,
+          userRole: ctx.userRole,
+          action: 'ROLE_DELETED',
+          targetType: 'role',
+          targetId: name,
+          beforeValue: {
+            name: existing.name,
+            displayName: existing.displayName,
+            hierarchyLevel: existing.hierarchyLevel,
+            permissions: existing.permissions,
+          },
+          afterValue: { deleted: true },
+          reason: why,
+          signatureMeaning: `Custom role "${existing.displayName}" permanently deleted`,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          sessionId: ctx.sessionId,
+        }, tx);
+      });
+    } finally {
+      // Same as update(): the role-perms cache is dropped once the transaction has settled.
+      invalidateRolePermsCache(name);
+    }
 
     return { success: true };
   },

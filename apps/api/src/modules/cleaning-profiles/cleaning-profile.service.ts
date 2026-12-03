@@ -327,10 +327,9 @@ export class CleaningProfileService {
       }
     }
 
-    return newProfile;
-    }); // end transaction
-    const newProfile = result;
-
+    // In the versioning transaction (2026-12-03; it was written after the
+    // commit): the new version, the migrated assignments and the audit row
+    // commit together or not at all.
     await auditLog({
       userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATED',
       targetType: 'cleaning_profile', targetId: newProfile.id,
@@ -338,7 +337,11 @@ export class CleaningProfileService {
       afterValue: { version: newProfile.version },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
-    });
+    }, tx);
+
+    return newProfile;
+    }); // end transaction
+    const newProfile = result;
 
     return this.getById(ctx, newProfile.id);
   }
@@ -347,18 +350,21 @@ export class CleaningProfileService {
     const why = changeReason(reason);
     const { existing, newStatus } = await this.assertCanToggle(ctx, id);
 
-    await prisma.filterCleaningProfile.update({
-      where: { id },
-      data: { status: newStatus },
-    });
+    // The status change and its audit row are one transaction (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.filterCleaningProfile.update({
+        where: { id },
+        data: { status: newStatus },
+      });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: newStatus === 'ACTIVE' ? 'ACTIVATED' : 'DEACTIVATED',
-      targetType: 'cleaning_profile', targetId: id,
-      beforeValue: { status: existing.status },
-      afterValue: { status: newStatus },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: newStatus === 'ACTIVE' ? 'ACTIVATED' : 'DEACTIVATED',
+        targetType: 'cleaning_profile', targetId: id,
+        beforeValue: { status: existing.status },
+        afterValue: { status: newStatus },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
     });
 
     return { success: true, status: newStatus === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE' };
@@ -368,18 +374,20 @@ export class CleaningProfileService {
     const why = changeReason(reason);
     const existing = await this.assertCanArchive(ctx, id);
 
-    await prisma.filterCleaningProfile.update({
-      where: { id },
-      data: { status: 'ARCHIVED' },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.filterCleaningProfile.update({
+        where: { id },
+        data: { status: 'ARCHIVED' },
+      });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'ARCHIVED',
-      targetType: 'cleaning_profile', targetId: id,
-      beforeValue: { status: existing.status },
-      afterValue: { status: 'ARCHIVED' },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'ARCHIVED',
+        targetType: 'cleaning_profile', targetId: id,
+        beforeValue: { status: existing.status },
+        afterValue: { status: 'ARCHIVED' },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
     });
 
     return { success: true };
@@ -469,13 +477,17 @@ export class CleaningProfileService {
       );
     }
 
-    await prisma.filterCleaningProfile.delete({ where: { id } });
+    // The delete and its audit row are one transaction (2026-12-03): the row is
+    // the only surviving trace of this version once it is gone.
+    await prisma.$transaction(async (tx) => {
+      await tx.filterCleaningProfile.delete({ where: { id } });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
-      targetType: 'cleaning_profile', targetId: id,
-      beforeValue: { name: existing.name, version: existing.version, lineageId: existing.lineageId },
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'DELETED',
+        targetType: 'cleaning_profile', targetId: id,
+        beforeValue: { name: existing.name, version: existing.version, lineageId: existing.lineageId },
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
     });
 
     return { success: true };

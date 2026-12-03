@@ -1,10 +1,9 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
-import { Prisma } from '@prisma/client';
 import { pinTimeZone } from '../../../lib/__tests__/pin-time-zone.js';
 
 // ── Mocks ───────────────────────────────────────────────────────────────────
-vi.mock('../../../lib/prisma.js', () => ({
-  prisma: {
+vi.mock('../../../lib/prisma.js', () => {
+  const prisma: any = {
     systemConfig: { findUnique: vi.fn() },
     pmScheduleEntry: { findMany: vi.fn() },
     assetInstance: { findMany: vi.fn() },
@@ -14,8 +13,12 @@ vi.mock('../../../lib/prisma.js', () => ({
     filterEvent: { findFirst: vi.fn() },
     user: { findUnique: vi.fn() },
     deviation: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), count: vi.fn() },
-  },
-}));
+  };
+  // Each deviation write and its audit row run in one interactive transaction
+  // (2026-12-03); here the transaction client is the same mock.
+  prisma.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
+  return { prisma };
+});
 // resolvePmReasonKeys is stubbed per-test via P.pmReasonKeys (see beforeEach):
 // null = no PM reason configured (legacy any-reason fallback), a Set = only those
 // reasons satisfy a scheduled PM.

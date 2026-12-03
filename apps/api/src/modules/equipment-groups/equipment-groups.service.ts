@@ -274,18 +274,20 @@ export class EquipmentGroupsService {
         });
       }
 
+      // In the creating transaction (2026-12-03; it was written after the
+      // commit): the group, its 3 instruments and the audit row commit together.
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_CREATED',
+        targetType: 'equipment_group', targetId: created.id,
+        afterValue: { name, blockId },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
+
       return tx.equipmentGroup.findUnique({
         where: { id: created.id },
         include: { instruments: { orderBy: { sortOrder: 'asc' } } },
       });
-    });
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_CREATED',
-      targetType: 'equipment_group', targetId: group!.id,
-      afterValue: { name, blockId },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
     });
 
     return group;
@@ -338,19 +340,23 @@ export class EquipmentGroupsService {
         }
       }
 
-      return tx.equipmentGroup.findUnique({
+      const updated = await tx.equipmentGroup.findUnique({
         where: { id },
         include: { instruments: { orderBy: { sortOrder: 'asc' } } },
       });
-    });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_UPDATED',
-      targetType: 'equipment_group', targetId: id,
-      beforeValue: { name: existing.name, version: existing.version },
-      afterValue: { name: name?.trim() ?? existing.name, version: (group?.version ?? existing.version + 1) },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      // In the versioning transaction (2026-12-03; it was written after the
+      // commit): version snapshot, live change and audit row commit together.
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_UPDATED',
+        targetType: 'equipment_group', targetId: id,
+        beforeValue: { name: existing.name, version: existing.version },
+        afterValue: { name: name?.trim() ?? existing.name, version: (updated?.version ?? existing.version + 1) },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
+
+      return updated;
     });
 
     return group;
@@ -594,14 +600,15 @@ export class EquipmentGroupsService {
         where: { id },
         data: { isActive: false },
       });
-    });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_DELETED',
-      targetType: 'equipment_group', targetId: id,
-      afterValue: { name: existing.name },
-      reason: why,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      // In the delete's transaction (2026-12-03; it was written after the commit).
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'EQUIPMENT_GROUP_DELETED',
+        targetType: 'equipment_group', targetId: id,
+        afterValue: { name: existing.name },
+        reason: why,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+      }, tx);
     });
 
     return { success: true };

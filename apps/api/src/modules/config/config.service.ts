@@ -113,12 +113,6 @@ export const configService = {
     const parsed = schema.safeParse(toValidate);
     if (!parsed.success) throw new ValidationError('VALIDATION_ERROR', parsed.error.flatten());
 
-    await configRepository.upsertSystemConfig(key, parsed.data, configType, requiresReauth, ctx.userId);
-
-    // Bust the auth-plugin's policy cache so new passwordExpiryDays takes
-    // effect on the next request instead of after up to 60s of TTL lag.
-    if (key === 'password-policy') invalidatePasswordPolicyCache();
-
     const secretKeys = new Set(
       (configRegistry.get(key)?.settings ?? [])
         .filter((s) => s.type === 'secret')
@@ -127,13 +121,26 @@ export const configService = {
     const auditBefore = sanitizeAuditValue(redactConfigSecrets(beforeValue, secretKeys));
     const auditAfter = sanitizeAuditValue(redactConfigSecrets(parsed.data, secretKeys));
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'config', targetId: key,
-      beforeValue: auditBefore as any, afterValue: auditAfter,
-      signatureMeaning: `System configuration modified: ${key}`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    // The change and its audit row commit together or not at all (2026-12-03).
+    try {
+      await prisma.$transaction(async (tx) => {
+        await configRepository.upsertSystemConfig(key, parsed.data, configType, requiresReauth, ctx.userId, tx);
+        await auditLog({
+          userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+          targetType: 'config', targetId: key,
+          beforeValue: auditBefore as any, afterValue: auditAfter,
+          signatureMeaning: `System configuration modified: ${key}`,
+          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+        }, tx);
+      });
+    } finally {
+      // Bust the auth-plugin's policy cache so new passwordExpiryDays takes
+      // effect on the next request instead of after up to 60s of TTL lag.
+      // Once the transaction has settled: dropped before the commit, a request
+      // in between would re-cache the old policy. (On a failure nothing was
+      // written, so re-reading costs one query and changes nothing.)
+      if (key === 'password-policy') invalidatePasswordPolicyCache();
+    }
 
     return parsed.data;
   },
@@ -247,55 +254,67 @@ export const configService = {
       });
     }
 
-    const config = await configRepository.upsertRoleConfig(role, data, existing, ctx.userId);
+    // 2026-12-03: every write below (role_configs, roles.permissions, the QNN
+    // visible-roles row) and the audit row commit together or not at all.
+    let config: Awaited<ReturnType<typeof configRepository.upsertRoleConfig>>;
+    try {
+      config = await prisma.$transaction(async (tx) => {
+        const saved = await configRepository.upsertRoleConfig(role, data, existing, ctx.userId, tx);
 
-    if (permissionsArray) {
-      await prisma.role.updateMany({
-        where: { name: role },
-        data: { permissions: permissionsArray },
+        if (permissionsArray) {
+          await tx.role.updateMany({
+            where: { name: role },
+            data: { permissions: permissionsArray },
+          });
+        }
+
+        // Link the Quality Notifications (QNN) report. Unlike the other reports it
+        // has NO feature permission — visibility is governed by its own config
+        // `qnn-notifications.visibleRoles`, which ALSO gates the backend QNN data
+        // route (canSeeQnn). So granting a permission can't reveal it; the role must
+        // be in that list. When a Sidebar save enables the QNN report for a role,
+        // add the role to visibleRoles so the report (and its data) are reachable —
+        // matching the sidebar↔permission link for every other report. Additive:
+        // disabling the menu hides it via the allow-list but does not remove the
+        // role here (mirrors the no-revoke permission behaviour above).
+        if (data.sidebarItems !== undefined && role !== 'SUPER_ADMIN') {
+          const effectiveSidebar = data.sidebarItems ?? [];
+          if (effectiveSidebar.includes('quality-notifications')) {
+            const row = await configRepository.getSystemConfig('qnn-notifications', tx);
+            const val = (row?.configValue as Record<string, unknown> | null) ?? {};
+            const roles = Array.isArray(val.visibleRoles) ? (val.visibleRoles as string[]) : ['ADMIN'];
+            if (!roles.includes(role)) {
+              await configRepository.upsertSystemConfig(
+                'qnn-notifications',
+                { ...val, visibleRoles: [...roles, role] },
+                (row?.configType as string) ?? 'notification',
+                row?.requiresReauth ?? false,
+                ctx.userId,
+                tx,
+              );
+            }
+          }
+        }
+
+        await auditLog({
+          userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+          targetType: 'role_config', targetId: role,
+          beforeValue: beforeValue as any,
+          afterValue: { sidebarItems: saved.sidebarItems, homeWidgets: saved.homeWidgets, permissions: saved.permissions },
+          reason,
+          signatureMeaning: `Role configuration updated for ${role}`,
+          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+        }, tx);
+        return saved;
       });
+    } finally {
       // Audit 2026-05-04 fix (api-supporting M11): rbac plugin caches role
       // permissions for 5s; invalidate so the new config takes effect on the
-      // very next request rather than waiting up to 5s.
-      invalidateRolePermsCache(role);
+      // very next request rather than waiting up to 5s. Once the transaction has
+      // settled (2026-12-03): dropped before the commit, a request in between
+      // would re-cache the old permissions for the whole TTL.
+      if (permissionsArray) invalidateRolePermsCache(role);
     }
-
-    // Link the Quality Notifications (QNN) report. Unlike the other reports it
-    // has NO feature permission — visibility is governed by its own config
-    // `qnn-notifications.visibleRoles`, which ALSO gates the backend QNN data
-    // route (canSeeQnn). So granting a permission can't reveal it; the role must
-    // be in that list. When a Sidebar save enables the QNN report for a role,
-    // add the role to visibleRoles so the report (and its data) are reachable —
-    // matching the sidebar↔permission link for every other report. Additive:
-    // disabling the menu hides it via the allow-list but does not remove the
-    // role here (mirrors the no-revoke permission behaviour above).
-    if (data.sidebarItems !== undefined && role !== 'SUPER_ADMIN') {
-      const effectiveSidebar = data.sidebarItems ?? [];
-      if (effectiveSidebar.includes('quality-notifications')) {
-        const row = await configRepository.getSystemConfig('qnn-notifications');
-        const val = (row?.configValue as Record<string, unknown> | null) ?? {};
-        const roles = Array.isArray(val.visibleRoles) ? (val.visibleRoles as string[]) : ['ADMIN'];
-        if (!roles.includes(role)) {
-          await configRepository.upsertSystemConfig(
-            'qnn-notifications',
-            { ...val, visibleRoles: [...roles, role] },
-            (row?.configType as string) ?? 'notification',
-            row?.requiresReauth ?? false,
-            ctx.userId,
-          );
-        }
-      }
-    }
-
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'role_config', targetId: role,
-      beforeValue: beforeValue as any,
-      afterValue: { sidebarItems: config.sidebarItems, homeWidgets: config.homeWidgets, permissions: config.permissions },
-      reason,
-      signatureMeaning: `Role configuration updated for ${role}`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
 
     return config;
   },
@@ -317,19 +336,22 @@ export const configService = {
     const existing = await configRepository.findUserConfig(userId);
     const beforeValue = existing ? { sidebarItems: existing.sidebarItems, homeWidgets: existing.homeWidgets, permissions: existing.permissions } : null;
 
-    const config = await configRepository.upsertUserConfig(userId, data, existing, ctx.userId);
+    // The change and its audit row commit together or not at all (2026-12-03).
+    return prisma.$transaction(async (tx) => {
+      const config = await configRepository.upsertUserConfig(userId, data, existing, ctx.userId, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'user_config', targetId: userId,
-      beforeValue: beforeValue as any,
-      afterValue: { sidebarItems: config.sidebarItems, homeWidgets: config.homeWidgets, permissions: config.permissions },
-      reason,
-      signatureMeaning: `User-specific configuration updated for ${userId}`,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'user_config', targetId: userId,
+        beforeValue: beforeValue as any,
+        afterValue: { sidebarItems: config.sidebarItems, homeWidgets: config.homeWidgets, permissions: config.permissions },
+        reason,
+        signatureMeaning: `User-specific configuration updated for ${userId}`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+
+      return config;
     });
-
-    return config;
   },
 
   async getMyConfig(username: string) {
@@ -357,13 +379,16 @@ export const configService = {
     if (!field) throw new NotFoundError('Field ID not found');
 
     const beforeValue = { displayName: field.displayName };
-    await configRepository.updateFieldId(fieldId, displayName, ctx.userId);
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await configRepository.updateFieldId(fieldId, displayName, ctx.userId, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'field_id_config', targetId: fieldId,
-      beforeValue, afterValue: { displayName: displayName.trim() },
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'field_id_config', targetId: fieldId,
+        beforeValue, afterValue: { displayName: displayName.trim() },
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
   },
 
@@ -395,16 +420,24 @@ export const configService = {
     const existing = await configRepository.getSystemConfig('action-reauth');
     const beforeValue = existing?.configValue;
 
-    await configRepository.upsertSystemConfig('action-reauth', parsed.data, 'security', false, ctx.userId);
-    invalidateReauthCache();
+    // The change and its audit row commit together or not at all (2026-12-03).
+    try {
+      await prisma.$transaction(async (tx) => {
+        await configRepository.upsertSystemConfig('action-reauth', parsed.data, 'security', false, ctx.userId, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'config', targetId: 'action-reauth',
-      beforeValue: beforeValue as any, afterValue: parsed.data,
-      signatureMeaning: 'Action re-authentication configuration modified',
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+        await auditLog({
+          userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+          targetType: 'config', targetId: 'action-reauth',
+          beforeValue: beforeValue as any, afterValue: parsed.data,
+          signatureMeaning: 'Action re-authentication configuration modified',
+          ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+        }, tx);
+      });
+    } finally {
+      // Once the transaction has settled: dropped before the commit, a request
+      // in between would re-cache the old policy for the cache's lifetime.
+      invalidateReauthCache();
+    }
 
     return parsed.data;
   },
@@ -438,14 +471,17 @@ export const configService = {
     const existing = await configRepository.getSystemConfig('audit-templates');
     const beforeValue = existing?.configValue;
 
-    await configRepository.upsertSystemConfig('audit-templates', parsed.data, 'display', false, ctx.userId);
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await configRepository.upsertSystemConfig('audit-templates', parsed.data, 'display', false, ctx.userId, tx);
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'config', targetId: 'audit-templates',
-      beforeValue: beforeValue as any, afterValue: parsed.data,
-      signatureMeaning: 'Audit text templates configuration modified',
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'config', targetId: 'audit-templates',
+        beforeValue: beforeValue as any, afterValue: parsed.data,
+        signatureMeaning: 'Audit text templates configuration modified',
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
 
     return parsed.data;

@@ -35,17 +35,20 @@ export async function exportOptionsRoutes(app: FastifyInstance) {
     const body = req.body as Record<string, Record<string, string>>;
     const ctx = buildContext(req);
     const existing = await prisma.systemConfig.findUnique({ where: { configKey: 'export-options' } });
-    await prisma.systemConfig.upsert({
-      where: { configKey: 'export-options' },
-      update: { configValue: body },
-      create: { configKey: 'export-options', configValue: body as any, configType: 'security' },
-    });
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'system_config', targetId: 'export-options',
-      beforeValue: existing?.configValue,
-      afterValue: body,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: 'export-options' },
+        update: { configValue: body },
+        create: { configKey: 'export-options', configValue: body as any, configType: 'security' },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'system_config', targetId: 'export-options',
+        beforeValue: existing?.configValue,
+        afterValue: body,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
     return { success: true };
   });

@@ -14,9 +14,11 @@
  *
  * Only APPROVED filters can be operated (assertFilterOperable).
  */
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
-import { auditLog } from '../../lib/audit.js';
+import { auditLog, type AuditTx } from '../../lib/audit.js';
+import { getLogger } from '../../lib/logger.js';
 import type { RequestContext } from '../../types/context.js';
 import { getFilterWorkflowConfig, assertPmRole, initialApprovalStatus, filterReviewSkippedBySuperAdmin } from './filter-workflow.js';
 import { superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
@@ -26,6 +28,8 @@ import { requireRemark } from '../../lib/remarks.js';
 import { filterService } from './services/filter.service.js';
 import { lockFilterAndAssertAhuOffTx } from './ahu-gate-targets.js';
 import type { FilterEditFields } from './filter-edit-fields.js';
+
+const approvalLog = getLogger('filter-approval');
 
 /** Filters in the workflow, for the Filters page's review actions. */
 export async function listPendingFilters(_ctx: RequestContext, status?: string) {
@@ -103,7 +107,7 @@ function assertNotOwnFilter(
   }
 }
 
-async function auditEach(rows: { id: string; name: string }[], ctx: RequestContext, action: string, after: Record<string, unknown>, reason?: string) {
+async function auditEach(tx: AuditTx, rows: { id: string; name: string }[], ctx: RequestContext, action: string, after: Record<string, unknown>, reason?: string) {
   // One row per filter, not one per batch: an inspector asks "who approved THIS
   // filter", and a batch-level row cannot answer that.
   for (const r of rows) {
@@ -113,7 +117,68 @@ async function auditEach(rows: { id: string; name: string }[], ctx: RequestConte
       afterValue: { filterName: r.name, ...after },
       ...(reason ? { reason } : {}),
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    });
+    }, tx);
+  }
+}
+
+/**
+ * How many filters one decision transaction covers (2026-12-03, lead decision).
+ * 100 rows measured ≈ 0.5–0.7 s on an idle test DB, well inside Prisma's default
+ * 5 s interactive-transaction timeout, which every chunk uses.
+ */
+export const DECISION_CHUNK_SIZE = 100;
+
+/**
+ * A review / approval / rejection changes each filter's status and writes that
+ * filter's audit row in the SAME transaction (2026-12-03): a decided filter never
+ * lacks its §11 record. Before, one updateMany committed the whole batch's status
+ * and the rows were written afterwards, one by one, on their own.
+ *
+ * A batch has no size limit (a bulk upload alone makes up to 200 filters), so it
+ * runs in chunks of DECISION_CHUNK_SIZE, one transaction each, in the order the
+ * caller listed the filters. The audit-chain lock is then held for one chunk at a
+ * time — as it was when every row was its own transaction — instead of for the
+ * whole batch, and no batch that used to succeed is refused by a timeout.
+ *
+ * Partial progress: if a chunk fails, the chunks before it STAY committed (each
+ * filter with its row), the failing chunk and every later one are untouched, and
+ * the chunk's error is thrown UNCHANGED. That is the answer the caller got before
+ * this change too — a failed audit write threw, after the whole batch's status had
+ * already committed — and neither version returns a partial result: the decided
+ * filters show their new status and their audit rows, and a retry of the same
+ * selection is refused 409 INVALID_STATUS naming them (loadInState). The split is
+ * logged (warn, so it also lands in the error log). No QNN is minted when a chunk
+ * fails, as before.
+ */
+async function decideInChunks(
+  verb: 'review' | 'approve' | 'reject',
+  rows: Array<{ id: string; name: string }>,
+  filterIds: string[],
+  data: Prisma.AssetInstanceUpdateManyMutationInput,
+  ctx: RequestContext, action: string, after: Record<string, unknown>, reason: string,
+) {
+  const position = new Map(filterIds.map((id, i) => [id, i]));
+  const ordered = [...rows].sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0));
+  const chunks: Array<typeof ordered> = [];
+  for (let i = 0; i < ordered.length; i += DECISION_CHUNK_SIZE) chunks.push(ordered.slice(i, i + DECISION_CHUNK_SIZE));
+
+  let committed = 0;
+  for (const [index, chunk] of chunks.entries()) {
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.assetInstance.updateMany({ where: { id: { in: chunk.map((r) => r.id) } }, data });
+        await auditEach(tx, chunk, ctx, action, after, reason);
+      });
+    } catch (err) {
+      if (chunks.length > 1) {
+        approvalLog.warn(
+          { verb, chunk: index + 1, chunks: chunks.length, committedFilters: committed, uncommittedFilters: ordered.length - committed, user: ctx.userId },
+          `Filter ${verb} stopped at chunk ${index + 1} of ${chunks.length}: ${committed} of ${ordered.length} filters were decided (each with its audit row); the other ${ordered.length - committed} are unchanged`,
+        );
+      }
+      throw err;
+    }
+    committed += chunk.length;
   }
 }
 
@@ -150,15 +215,11 @@ export async function assertCanReview(ctx: RequestContext, filterIds: string[], 
 export async function reviewFilters(ctx: RequestContext, filterIds: string[], remarks?: string) {
   const { why, rows } = await assertCanReview(ctx, filterIds, remarks);
 
-  await prisma.assetInstance.updateMany({
-    where: { id: { in: filterIds } },
-    data: {
-      approvalStatus: 'PENDING_APPROVAL',
-      reviewedBy: ctx.userSub ?? null, reviewedByName: ctx.userId ?? null,
-      reviewedAt: new Date(), reviewRemarks: why,
-    },
-  });
-  await auditEach(rows, ctx, 'FILTER_REVIEWED', { reviewRemarks: why }, why);
+  await decideInChunks('review', rows, filterIds, {
+    approvalStatus: 'PENDING_APPROVAL',
+    reviewedBy: ctx.userSub ?? null, reviewedByName: ctx.userId ?? null,
+    reviewedAt: new Date(), reviewRemarks: why,
+  }, ctx, 'FILTER_REVIEWED', { reviewRemarks: why }, why);
   // One QNN per filter, tagged for the approval role (2026-10-24, filter-qnn.ts).
   const qnns = await mintFilterQnns('REVIEW', rows, ctx, 'reviewed. Sent for approval.');
   return { reviewed: rows.length, filters: rows.map(r => r.name), qnns };
@@ -183,15 +244,11 @@ export async function assertCanApprove(ctx: RequestContext, filterIds: string[],
 export async function approveFilters(ctx: RequestContext, filterIds: string[], remarks?: string) {
   const { why, rows } = await assertCanApprove(ctx, filterIds, remarks);
 
-  await prisma.assetInstance.updateMany({
-    where: { id: { in: filterIds } },
-    data: {
-      approvalStatus: 'APPROVED',
-      approvedBy: ctx.userSub ?? null, approvedByName: ctx.userId ?? null,
-      approvedAt: new Date(), approvalRemarks: why,
-    },
-  });
-  await auditEach(rows, ctx, 'FILTER_APPROVED', { approvalRemarks: why }, why);
+  await decideInChunks('approve', rows, filterIds, {
+    approvalStatus: 'APPROVED',
+    approvedBy: ctx.userSub ?? null, approvedByName: ctx.userId ?? null,
+    approvedAt: new Date(), approvalRemarks: why,
+  }, ctx, 'FILTER_APPROVED', { approvalRemarks: why }, why);
   const qnns = await mintFilterQnns('APPROVE', rows, ctx, 'approved. It can now be cleaned.');
   return { approved: rows.length, filters: rows.map(r => r.name), qnns };
 }
@@ -226,15 +283,11 @@ export async function assertCanReject(ctx: RequestContext, filterIds: string[], 
 export async function rejectFilters(ctx: RequestContext, filterIds: string[], remarks: string) {
   const { why, rows } = await assertCanReject(ctx, filterIds, remarks);
 
-  await prisma.assetInstance.updateMany({
-    where: { id: { in: filterIds } },
-    data: {
-      approvalStatus: 'REJECTED',
-      rejectedBy: ctx.userSub ?? null, rejectedByName: ctx.userId ?? null,
-      rejectedAt: new Date(), rejectionRemarks: why,
-    },
-  });
-  await auditEach(rows, ctx, 'FILTER_REJECTED', { rejectionRemarks: why }, why);
+  await decideInChunks('reject', rows, filterIds, {
+    approvalStatus: 'REJECTED',
+    rejectedBy: ctx.userSub ?? null, rejectedByName: ctx.userId ?? null,
+    rejectedAt: new Date(), rejectionRemarks: why,
+  }, ctx, 'FILTER_REJECTED', { rejectionRemarks: why }, why);
   // The step each filter was rejected at, from the status it had (rows were read before the update).
   const stepOf = new Map(rows.map((r) => [r.id, r.approvalStatus === 'PENDING_REVIEW' ? 'review' : 'approval']));
   const qnns = await mintFilterQnns('REJECT', rows, ctx, (f) => `rejected at ${stepOf.get(f.id)}.${qnnReason(why)}`);

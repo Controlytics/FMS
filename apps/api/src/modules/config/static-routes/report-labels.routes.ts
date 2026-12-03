@@ -48,18 +48,21 @@ export async function reportLabelsRoutes(app: FastifyInstance) {
 
     const existing = await prisma.systemConfig.findUnique({ where: { configKey: 'report-labels' } });
 
-    await prisma.systemConfig.upsert({
-      where: { configKey: 'report-labels' },
-      update: { configValue: body as any },
-      create: { configKey: 'report-labels', configValue: body as any, configType: 'display' },
-    });
+    // The change and its audit row commit together or not at all (2026-12-03).
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
+        where: { configKey: 'report-labels' },
+        update: { configValue: body as any },
+        create: { configKey: 'report-labels', configValue: body as any, configType: 'display' },
+      });
 
-    await auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
-      targetType: 'system_config', targetId: 'report-labels',
-      beforeValue: existing?.configValue,
-      afterValue: body,
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',
+        targetType: 'system_config', targetId: 'report-labels',
+        beforeValue: existing?.configValue,
+        afterValue: body,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
 
     return { success: true };

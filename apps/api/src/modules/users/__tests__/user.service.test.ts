@@ -16,6 +16,7 @@ const {
     findByEmail: vi.fn(),
     findByUsernameOrEmail: vi.fn(),
     create: vi.fn(),
+    createAudited: vi.fn(),
     updateAudited: vi.fn(),
     clearLock: vi.fn(),
     deleteAudited: vi.fn(),
@@ -170,8 +171,8 @@ describe('userService', () => {
       mockUserRepo.findByUsernameOrEmail.mockResolvedValue(null);
       mockHashPassword.mockResolvedValue('hashed');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
-      mockUserRepo.create.mockResolvedValue({ id: 'new-1', username: 'EMP001', fullName: 'Test', email: 't@t.com', role: 'OPERATOR', status: 'ENABLED', department: null, createdAt: new Date() });
-      mockUserRepo.addPasswordHistory.mockResolvedValue({});
+      // 2026-12-03: user + password history + USER_CREATED in one transaction.
+      mockUserRepo.createAudited.mockImplementation(withRow({ id: 'new-1', username: 'EMP001', fullName: 'Test', email: 't@t.com', role: 'OPERATOR', status: 'ENABLED', department: 'QA', createdAt: new Date() }));
 
       // Creator has higher hierarchy than target role
       const adminCtx = { ...ctx, userRole: 'ADMIN' };
@@ -185,7 +186,8 @@ describe('userService', () => {
       }, adminCtx);
 
       expect(result.username).toBe('EMP001');
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_CREATED' }));
+      expect(mockUserRepo.createAudited).toHaveBeenCalledWith(expect.objectContaining({ username: 'EMP001', passwordHash: 'hashed' }), expect.any(Function));
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_CREATED', targetId: 'new-1' }), TXU);
     });
 
     it('rejects invalid user ID', async () => {
@@ -477,7 +479,7 @@ describe('userService', () => {
       await expect(userService.create({ username: 'EMP009', fullName: 'T', department, role: 'OP', password: 'Test@Pass1234' } as any, ctx))
         .rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_REQUIRED' });
       expect(mockUserRepo.findRole).not.toHaveBeenCalled();
-      expect(mockUserRepo.create).not.toHaveBeenCalled();
+      expect(mockUserRepo.createAudited).not.toHaveBeenCalled();
     });
 
     it('create refuses a department over 50 characters (after sanitising)', async () => {

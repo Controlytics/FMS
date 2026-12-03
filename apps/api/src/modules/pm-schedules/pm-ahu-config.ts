@@ -106,17 +106,21 @@ export async function updateAhuFilterSetMode(
   const currentAttrs = (ahu.customAttributes as any) ?? {};
   const newAttrs = { ...currentAttrs, pmFilterSetMode: mode };
 
-  await prisma.assetInstance.update({
-    where: { id: ahuId },
-    data: { customAttributes: newAttrs },
-  });
-
-  await auditLog({
-    userId: ctx.userId, userRole: ctx.userRole, action: 'AHU_PM_FILTER_SET_MODE_UPDATED',
-    targetType: 'asset_instance', targetId: ahuId,
-    beforeValue: { pmFilterSetMode: currentAttrs.pmFilterSetMode ?? 'BOTH' },
-    afterValue: { pmFilterSetMode: mode, ahuName: ahu.name },
-    ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+  // The change and its audit row commit together (2026-12-03): the row used to
+  // be written after the commit, so a failed audit write left a changed PM
+  // filter-set mode with no §11 record.
+  await prisma.$transaction(async (tx) => {
+    await tx.assetInstance.update({
+      where: { id: ahuId },
+      data: { customAttributes: newAttrs },
+    });
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'AHU_PM_FILTER_SET_MODE_UPDATED',
+      targetType: 'asset_instance', targetId: ahuId,
+      beforeValue: { pmFilterSetMode: currentAttrs.pmFilterSetMode ?? 'BOTH' },
+      afterValue: { pmFilterSetMode: mode, ahuName: ahu.name },
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+    }, tx);
   });
 
   return { ahuId, ahuName: ahu.name, mode };

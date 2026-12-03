@@ -310,26 +310,34 @@ async function sweepOnce(ctx?: RequestContext): Promise<{ opened: number; closed
     const known = existingByEntry.get(entry.id);
     if (known) { await onExisting(entry, ahu, known); continue; }
     try {
-      const dev = await prisma.deviation.create({
-        data: {
-          pmScheduleEntryId: entry.id,
-          ahuId: ahu.ahuId, ahuName: ahu.ahuName,
-          filterIds, filterCount: filterIds.length,
-          scheduledDate: entry.plannedDate, windowStart: entry.windowStart, windowEnd: entry.windowEnd,
-          overdueDaysAtOpen: dayDiff(now, entry.plannedDate), status: 'OPEN',
-        },
+      // The deviation and its DEVIATION_OPENED row commit together (2026-12-03):
+      // the row used to be written after the notification, so a failed audit
+      // write (or a failed notification) left an open deviation with no §11
+      // record. A P2002 aborts this transaction and reaches the catch below as
+      // before. The notification and its notifiedAt guard follow the commit.
+      const dev = await prisma.$transaction(async (tx) => {
+        const created = await tx.deviation.create({
+          data: {
+            pmScheduleEntryId: entry.id,
+            ahuId: ahu.ahuId, ahuName: ahu.ahuName,
+            filterIds, filterCount: filterIds.length,
+            scheduledDate: entry.plannedDate, windowStart: entry.windowStart, windowEnd: entry.windowEnd,
+            overdueDaysAtOpen: dayDiff(now, entry.plannedDate), status: 'OPEN',
+          },
+        });
+        await auditLog({
+          userId: ctx?.userId, userRole: ctx?.userRole ?? 'SYSTEM', // username, not uuid (compliance F3)
+          action: 'DEVIATION_OPENED', targetType: 'deviation', targetId: created.id,
+          afterValue: { deviationNumber: created.deviationNumber, ahuName: ahu.ahuName, overdueDays: created.overdueDaysAtOpen, filterCount: filterIds.length },
+          reason: `PM task for ${ahu.ahuName} overdue by ${created.overdueDaysAtOpen} day(s) — deviation ${created.deviationNumber} opened`,
+          signatureMeaning: `Deviation ${created.deviationNumber} auto-opened for overdue AHU "${ahu.ahuName}" cleaning`,
+          ipAddress: ctx?.ipAddress ?? '127.0.0.1', userAgent: ctx?.userAgent, sessionId: ctx?.sessionId,
+        }, tx);
+        return created;
       });
       opened++;
       await notifyOverdue(dev, ahu, roles, now);
       await prisma.deviation.update({ where: { id: dev.id }, data: { notifiedAt: new Date() } });
-      await auditLog({
-        userId: ctx?.userId, userRole: ctx?.userRole ?? 'SYSTEM', // username, not uuid (compliance F3)
-        action: 'DEVIATION_OPENED', targetType: 'deviation', targetId: dev.id,
-        afterValue: { deviationNumber: dev.deviationNumber, ahuName: ahu.ahuName, overdueDays: dev.overdueDaysAtOpen, filterCount: filterIds.length },
-        reason: `PM task for ${ahu.ahuName} overdue by ${dev.overdueDaysAtOpen} day(s) — deviation ${dev.deviationNumber} opened`,
-        signatureMeaning: `Deviation ${dev.deviationNumber} auto-opened for overdue AHU "${ahu.ahuName}" cleaning`,
-        ipAddress: ctx?.ipAddress ?? '127.0.0.1', userAgent: ctx?.userAgent, sessionId: ctx?.sessionId,
-      });
     } catch (e: any) {
       if (e?.code === 'P2002') {
         // Created since the read above (another writer): the same branches, on a fresh read.
@@ -371,20 +379,23 @@ async function sweepOnce(ctx?: RequestContext): Promise<{ opened: number; closed
   for (let dev of open) {
     if (writtenOff.has(dev.pmScheduleEntryId)) {
       const closureReason = writtenOff.get(dev.pmScheduleEntryId) ?? null;
-      await prisma.deviation.update({
-        where: { id: dev.id },
-        data: { status: 'CLOSED', closedAt: now, closureKind: 'SKIPPED', closureReason },
+      // The close and its audit row commit together (2026-12-03).
+      await prisma.$transaction(async (tx) => {
+        await tx.deviation.update({
+          where: { id: dev.id },
+          data: { status: 'CLOSED', closedAt: now, closureKind: 'SKIPPED', closureReason },
+        });
+        await auditLog({
+          userId: ctx?.userId, userRole: ctx?.userRole ?? 'SYSTEM', // username, not uuid (compliance F3)
+          action: 'DEVIATION_CLOSED', targetType: 'deviation', targetId: dev.id,
+          beforeValue: { status: dev.status },
+          afterValue: { deviationNumber: dev.deviationNumber, closureKind: 'SKIPPED', closureReason },
+          reason: `PM task for ${dev.ahuName} was written off as not performed — deviation ${dev.deviationNumber} closed as SKIPPED`,
+          signatureMeaning: `Deviation ${dev.deviationNumber} closed: the scheduled PM for AHU "${dev.ahuName}" was written off as NOT performed`,
+          ipAddress: ctx?.ipAddress ?? '127.0.0.1', userAgent: ctx?.userAgent, sessionId: ctx?.sessionId,
+        }, tx);
       });
       closed++;
-      await auditLog({
-        userId: ctx?.userId, userRole: ctx?.userRole ?? 'SYSTEM', // username, not uuid (compliance F3)
-        action: 'DEVIATION_CLOSED', targetType: 'deviation', targetId: dev.id,
-        beforeValue: { status: dev.status },
-        afterValue: { deviationNumber: dev.deviationNumber, closureKind: 'SKIPPED', closureReason },
-        reason: `PM task for ${dev.ahuName} was written off as not performed — deviation ${dev.deviationNumber} closed as SKIPPED`,
-        signatureMeaning: `Deviation ${dev.deviationNumber} closed: the scheduled PM for AHU "${dev.ahuName}" was written off as NOT performed`,
-        ipAddress: ctx?.ipAddress ?? '127.0.0.1', userAgent: ctx?.userAgent, sessionId: ctx?.sessionId,
-      });
       continue;
     }
     // A visit whose date changed: the deviation follows it (closed RESCHEDULED
@@ -431,23 +442,30 @@ async function sweepOnce(ctx?: RequestContext): Promise<{ opened: number; closed
       completedByName = perf?.name ?? null;
     }
     const delayDays = dayDiff(latestAt, dev.scheduledDate);
-    await prisma.deviation.update({
-      where: { id: dev.id },
-      data: { status: 'CLOSED', completedBy, completedByName, completedAt: latestAt, delayDays, closedAt: now },
+    // The close and its audit row commit together (2026-12-03); the completion
+    // notification and its completionNotifiedAt guard follow the commit (the row
+    // used to be written after the notification, so a failed notification left a
+    // closed deviation with no §11 record).
+    const closing = dev;
+    await prisma.$transaction(async (tx) => {
+      await tx.deviation.update({
+        where: { id: closing.id },
+        data: { status: 'CLOSED', completedBy, completedByName, completedAt: latestAt, delayDays, closedAt: now },
+      });
+      await auditLog({
+        userId: ctx?.userId, userRole: ctx?.userRole ?? 'SYSTEM', // username, not uuid (compliance F3)
+        action: 'DEVIATION_CLOSED', targetType: 'deviation', targetId: closing.id,
+        afterValue: { deviationNumber: closing.deviationNumber, completedByName, delayDays, completedAt: latestAt.toISOString() },
+        reason: `Overdue cleaning for ${closing.ahuName} completed — deviation ${closing.deviationNumber} closed (${delayDays}-day delay)`,
+        signatureMeaning: `Deviation ${closing.deviationNumber} auto-closed: overdue AHU "${closing.ahuName}" cleaning completed by ${completedByName ?? 'operator'}`,
+        ipAddress: ctx?.ipAddress ?? '127.0.0.1', userAgent: ctx?.userAgent, sessionId: ctx?.sessionId,
+      }, tx);
     });
     closed++;
     if (!dev.completionNotifiedAt) {
       await notifyCompletion(dev, completedByName, delayDays, roles);
       await prisma.deviation.update({ where: { id: dev.id }, data: { completionNotifiedAt: new Date() } });
     }
-    await auditLog({
-      userId: ctx?.userId, userRole: ctx?.userRole ?? 'SYSTEM', // username, not uuid (compliance F3)
-      action: 'DEVIATION_CLOSED', targetType: 'deviation', targetId: dev.id,
-      afterValue: { deviationNumber: dev.deviationNumber, completedByName, delayDays, completedAt: latestAt.toISOString() },
-      reason: `Overdue cleaning for ${dev.ahuName} completed — deviation ${dev.deviationNumber} closed (${delayDays}-day delay)`,
-      signatureMeaning: `Deviation ${dev.deviationNumber} auto-closed: overdue AHU "${dev.ahuName}" cleaning completed by ${completedByName ?? 'operator'}`,
-      ipAddress: ctx?.ipAddress ?? '127.0.0.1', userAgent: ctx?.userAgent, sessionId: ctx?.sessionId,
-    });
   }
 
   return { opened, closed, blocked };
@@ -514,27 +532,35 @@ export async function syncDeviationWithVisit(
   };
   const to = await formatConfiguredDateColumn(entry.plannedDate);
 
+  // Each write below and its audit row commit together (2026-12-03): the row was
+  // written after the update committed, so a failed audit write left a moved,
+  // reopened or closed deviation with no §11 record. A write that matches no row
+  // (count 0) writes no audit row. Notifications follow the commit.
   if (overdue) {
     if (isOpen && sameVisit) return 'none';
     const overdueDaysAtOpen = dayDiff(now, entry.plannedDate);
-    // Conditional on the state read: a date change and the sweep must not both write it.
-    const res = await prisma.deviation.updateMany({
-      where: { id: dev.id, status: dev.status, scheduledDate: dev.scheduledDate },
-      data: {
-        scheduledDate: entry.plannedDate, windowStart: entry.windowStart, windowEnd: entry.windowEnd, overdueDaysAtOpen,
-        ...(wasRescheduled ? { status: 'OPEN' as const, closedAt: null, closureKind: null, closureReason: null } : {}),
-      },
-    });
-    if (res.count === 0) return 'none';
     const after = { status: wasRescheduled ? 'OPEN' : dev.status, scheduledDate: isoDay(entry.plannedDate), windowStart: isoDay(entry.windowStart), windowEnd: isoDay(entry.windowEnd), overdueDaysAtOpen };
     const what = wasRescheduled ? 'reopened' : 'moved';
-    await auditLog({
-      ...actor, action: 'DEVIATION_UPDATED', targetType: 'deviation', targetId: dev.id,
-      beforeValue: before,
-      afterValue: { deviationNumber: dev.deviationNumber, ahuName: dev.ahuName, ...after, ...(opts.movedBy ? { movedBy: opts.movedBy } : {}) },
-      reason: `PM task for ${dev.ahuName} now scheduled ${to} and overdue by ${overdueDaysAtOpen} day(s) — deviation ${dev.deviationNumber} ${what} to that date`,
-      signatureMeaning: `Deviation ${dev.deviationNumber} ${what}: the scheduled PM for AHU "${dev.ahuName}" was moved to ${to}, whose window has closed`,
+    const written = await prisma.$transaction(async (tx) => {
+      // Conditional on the state read: a date change and the sweep must not both write it.
+      const res = await tx.deviation.updateMany({
+        where: { id: dev.id, status: dev.status, scheduledDate: dev.scheduledDate },
+        data: {
+          scheduledDate: entry.plannedDate, windowStart: entry.windowStart, windowEnd: entry.windowEnd, overdueDaysAtOpen,
+          ...(wasRescheduled ? { status: 'OPEN' as const, closedAt: null, closureKind: null, closureReason: null } : {}),
+        },
+      });
+      if (res.count === 0) return false;
+      await auditLog({
+        ...actor, action: 'DEVIATION_UPDATED', targetType: 'deviation', targetId: dev.id,
+        beforeValue: before,
+        afterValue: { deviationNumber: dev.deviationNumber, ahuName: dev.ahuName, ...after, ...(opts.movedBy ? { movedBy: opts.movedBy } : {}) },
+        reason: `PM task for ${dev.ahuName} now scheduled ${to} and overdue by ${overdueDaysAtOpen} day(s) — deviation ${dev.deviationNumber} ${what} to that date`,
+        signatureMeaning: `Deviation ${dev.deviationNumber} ${what}: the scheduled PM for AHU "${dev.ahuName}" was moved to ${to}, whose window has closed`,
+      }, tx);
+      return true;
     });
+    if (!written) return 'none';
     if (wasRescheduled) {
       const filterIds = Array.isArray(dev.filterIds) ? (dev.filterIds as string[]) : [];
       const roles = opts.roles ?? await readNotifyRoles();
@@ -555,36 +581,42 @@ export async function syncDeviationWithVisit(
   // "Rescheduled" (15.3mm at 7.5pt) would split mid-word.
   const closureReason = `Moved from ${from} to ${to}${by}`;
   if (isOpen) {
-    const res = await prisma.deviation.updateMany({
-      where: { id: dev.id, status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
-      data: { status: 'CLOSED', closedAt: now, closureKind: 'RESCHEDULED', closureReason },
+    const written = await prisma.$transaction(async (tx) => {
+      const res = await tx.deviation.updateMany({
+        where: { id: dev.id, status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
+        data: { status: 'CLOSED', closedAt: now, closureKind: 'RESCHEDULED', closureReason },
+      });
+      if (res.count === 0) return false;
+      await auditLog({
+        ...actor, action: 'DEVIATION_CLOSED', targetType: 'deviation', targetId: dev.id,
+        beforeValue: { status: dev.status, scheduledDate: isoDay(dev.scheduledDate) },
+        afterValue: { deviationNumber: dev.deviationNumber, closureKind: 'RESCHEDULED', closureReason, rescheduledTo: isoDay(entry.plannedDate) },
+        reason: `PM task for ${dev.ahuName} was rescheduled from ${from} to ${to} — deviation ${dev.deviationNumber} closed as RESCHEDULED`,
+        signatureMeaning: `Deviation ${dev.deviationNumber} closed: the scheduled PM for AHU "${dev.ahuName}" was moved to ${to}; no PM was performed for ${from}`,
+      }, tx);
+      return true;
     });
-    if (res.count === 0) return 'none';
-    await auditLog({
-      ...actor, action: 'DEVIATION_CLOSED', targetType: 'deviation', targetId: dev.id,
-      beforeValue: { status: dev.status, scheduledDate: isoDay(dev.scheduledDate) },
-      afterValue: { deviationNumber: dev.deviationNumber, closureKind: 'RESCHEDULED', closureReason, rescheduledTo: isoDay(entry.plannedDate) },
-      reason: `PM task for ${dev.ahuName} was rescheduled from ${from} to ${to} — deviation ${dev.deviationNumber} closed as RESCHEDULED`,
-      signatureMeaning: `Deviation ${dev.deviationNumber} closed: the scheduled PM for AHU "${dev.ahuName}" was moved to ${to}; no PM was performed for ${from}`,
-    });
-    return 'closed';
+    return written ? 'closed' : 'none';
   }
   // Already closed as rescheduled and moved again to a date still ahead: the
   // note follows the latest date.
   if (closureReason === dev.closureReason) return 'none';
-  const res = await prisma.deviation.updateMany({
-    where: { id: dev.id, status: 'CLOSED', closureKind: 'RESCHEDULED' },
-    data: { closureReason },
+  const written = await prisma.$transaction(async (tx) => {
+    const res = await tx.deviation.updateMany({
+      where: { id: dev.id, status: 'CLOSED', closureKind: 'RESCHEDULED' },
+      data: { closureReason },
+    });
+    if (res.count === 0) return false;
+    await auditLog({
+      ...actor, action: 'DEVIATION_UPDATED', targetType: 'deviation', targetId: dev.id,
+      beforeValue: { closureReason: dev.closureReason },
+      afterValue: { deviationNumber: dev.deviationNumber, ahuName: dev.ahuName, closureReason, rescheduledTo: isoDay(entry.plannedDate) },
+      reason: `PM task for ${dev.ahuName} rescheduled again to ${to} — deviation ${dev.deviationNumber} note updated`,
+      signatureMeaning: `Deviation ${dev.deviationNumber} (closed, rescheduled): the PM for AHU "${dev.ahuName}" is now scheduled ${to}`,
+    }, tx);
+    return true;
   });
-  if (res.count === 0) return 'none';
-  await auditLog({
-    ...actor, action: 'DEVIATION_UPDATED', targetType: 'deviation', targetId: dev.id,
-    beforeValue: { closureReason: dev.closureReason },
-    afterValue: { deviationNumber: dev.deviationNumber, ahuName: dev.ahuName, closureReason, rescheduledTo: isoDay(entry.plannedDate) },
-    reason: `PM task for ${dev.ahuName} rescheduled again to ${to} — deviation ${dev.deviationNumber} note updated`,
-    signatureMeaning: `Deviation ${dev.deviationNumber} (closed, rescheduled): the PM for AHU "${dev.ahuName}" is now scheduled ${to}`,
-  });
-  return 'updated';
+  return written ? 'updated' : 'none';
 }
 
 /** Operator confirms (with password, enforced at the route) an overdue task before cleaning. */
@@ -602,26 +634,29 @@ export async function assertCanAcknowledgeDeviation(id: string, reasonInput: unk
 
 export async function acknowledgeDeviation(ctx: RequestContext, id: string, reasonInput: unknown) {
   const { dev, reason } = await assertCanAcknowledgeDeviation(id, reasonInput);
-  const updated = await prisma.deviation.update({
-    where: { id },
-    data: {
-      status: 'ACKNOWLEDGED',
-      acknowledgedBy: ctx.userSub, acknowledgedByName: ctx.userId, acknowledgedAt: new Date(),
-      passwordVerified: true, assignedUserId: dev.assignedUserId ?? ctx.userSub,
-    },
+  // The acknowledgement and its audit row commit together (2026-12-03).
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.deviation.update({
+      where: { id },
+      data: {
+        status: 'ACKNOWLEDGED',
+        acknowledgedBy: ctx.userSub, acknowledgedByName: ctx.userId, acknowledgedAt: new Date(),
+        passwordVerified: true, assignedUserId: dev.assignedUserId ?? ctx.userSub,
+      },
+    });
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, // username, not uuid (compliance F3)
+      action: 'ACKNOWLEDGE_PM_OVERDUE', targetType: 'deviation', targetId: id,
+      beforeValue: { status: dev.status },
+      afterValue: { status: 'ACKNOWLEDGED', passwordVerified: true, overdueDays: dev.overdueDaysAtOpen },
+      // The operator's typed reason first, verbatim; the system sentence it used
+      // to be is kept after it (2026-12-01, remarks plan rule 2).
+      reason: `${reason} — Acknowledged overdue cleaning for ${dev.ahuName} (overdue by ${dev.overdueDaysAtOpen} day(s)) — password re-verified before completion`,
+      signatureMeaning: `${ctx.userId} confirmed and authorized overdue cleaning for AHU "${dev.ahuName}" (deviation ${dev.deviationNumber})`,
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    }, tx);
+    return updated;
   });
-  await auditLog({
-    userId: ctx.userId, userRole: ctx.userRole, // username, not uuid (compliance F3)
-    action: 'ACKNOWLEDGE_PM_OVERDUE', targetType: 'deviation', targetId: id,
-    beforeValue: { status: dev.status },
-    afterValue: { status: 'ACKNOWLEDGED', passwordVerified: true, overdueDays: dev.overdueDaysAtOpen },
-    // The operator's typed reason first, verbatim; the system sentence it used
-    // to be is kept after it (2026-12-01, remarks plan rule 2).
-    reason: `${reason} — Acknowledged overdue cleaning for ${dev.ahuName} (overdue by ${dev.overdueDaysAtOpen} day(s)) — password re-verified before completion`,
-    signatureMeaning: `${ctx.userId} confirmed and authorized overdue cleaning for AHU "${dev.ahuName}" (deviation ${dev.deviationNumber})`,
-    ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-  });
-  return updated;
 }
 
 /** Paginated deviation list for the Deviations page (rows are self-describing). */

@@ -1,12 +1,20 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 
+/**
+ * Every write (and getSystemConfig, read inside a read-modify-write) takes an
+ * optional trailing `db`: the caller's transaction, so the change commits with
+ * its audit row (2026-12-03). Omitted = the shared client, exactly as before.
+ */
+type Db = Prisma.TransactionClient;
+
 export const configRepository = {
-  async getSystemConfig(key: string) {
-    return prisma.systemConfig.findUnique({ where: { configKey: key } });
+  async getSystemConfig(key: string, db: Db = prisma) {
+    return db.systemConfig.findUnique({ where: { configKey: key } });
   },
 
-  async upsertSystemConfig(key: string, value: any, configType: string, requiresReauth: boolean, updatedBy: string) {
-    return prisma.systemConfig.upsert({
+  async upsertSystemConfig(key: string, value: any, configType: string, requiresReauth: boolean, updatedBy: string, db: Db = prisma) {
+    return db.systemConfig.upsert({
       where: { configKey: key },
       create: { configKey: key, configValue: value, configType, requiresReauth, updatedBy },
       update: { configValue: value, updatedAt: new Date(), updatedBy },
@@ -22,7 +30,7 @@ export const configRepository = {
     return prisma.roleConfig.findUnique({ where: { role: role as any } });
   },
 
-  async upsertRoleConfig(role: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, existing: any, updatedBy: string) {
+  async upsertRoleConfig(role: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, existing: any, updatedBy: string, db: Db = prisma) {
     // Build update object — only include fields that are explicitly provided,
     // otherwise preserve existing values (supports partial saves from different tabs)
     const updateData: Record<string, any> = { updatedAt: new Date(), updatedBy };
@@ -30,7 +38,7 @@ export const configRepository = {
     if (data.homeWidgets !== undefined) updateData.homeWidgets = data.homeWidgets;
     if (data.permissions !== undefined) updateData.permissions = data.permissions;
 
-    return prisma.roleConfig.upsert({
+    return db.roleConfig.upsert({
       where: { role: role as any },
       create: {
         role: role as any,
@@ -48,13 +56,13 @@ export const configRepository = {
     return prisma.userConfig.findUnique({ where: { userId } });
   },
 
-  async upsertUserConfig(userId: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, existing: any, updatedBy: string) {
+  async upsertUserConfig(userId: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, existing: any, updatedBy: string, db: Db = prisma) {
     const updateData: Record<string, any> = { updatedAt: new Date(), updatedBy };
     if (data.sidebarItems !== undefined) updateData.sidebarItems = data.sidebarItems;
     if (data.homeWidgets !== undefined) updateData.homeWidgets = data.homeWidgets;
     if (data.permissions !== undefined) updateData.permissions = data.permissions;
 
-    return prisma.userConfig.upsert({
+    return db.userConfig.upsert({
       where: { userId },
       create: {
         userId,
@@ -84,8 +92,8 @@ export const configRepository = {
     return prisma.fieldIdConfig.findUnique({ where: { fieldId } });
   },
 
-  async updateFieldId(fieldId: string, displayName: string, updatedBy: string) {
-    return prisma.fieldIdConfig.update({
+  async updateFieldId(fieldId: string, displayName: string, updatedBy: string, db: Db = prisma) {
+    return db.fieldIdConfig.update({
       where: { fieldId },
       data: { displayName: displayName.trim(), updatedBy, updatedAt: new Date() },
     });

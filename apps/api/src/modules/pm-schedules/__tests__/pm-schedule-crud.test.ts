@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../../../lib/prisma.js', () => ({
   prisma: {
     pmSchedule: { findUnique: vi.fn(), update: vi.fn(), create: vi.fn() },
-    // Array form — resolve the ops as handed in.
+    // Wired in beforeEach: an interactive tx runs on this same mock.
     $transaction: vi.fn(),
   },
 }));
@@ -75,7 +75,8 @@ describe('update — archive + recreate atomicity', () => {
     expect(P.pmSchedule.create.mock.calls[0][0].data).toMatchObject({ version: 2, status: 'ACTIVE' });
     expect(result).toMatchObject({ id: 'sched-2' });
     // The typed reason, trimmed, is the UPDATED audit row's reason (2026-12-01).
-    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'UPDATED', reason: 'new version' }));
+    // Inside the archive + recreate transaction (2026-12-03).
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'UPDATED', reason: 'new version' }), P);
   });
 
   it('derives the tolerance window from plannedDate ± toleranceDays', async () => {

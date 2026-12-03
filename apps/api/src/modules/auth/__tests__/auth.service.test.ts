@@ -34,6 +34,7 @@ const {
     findPendingResetRequest: vi.fn(),
     createResetRequest: vi.fn(),
     terminateOtherSessions: vi.fn(),
+    transaction: vi.fn(),
   },
   mockHashPassword: vi.fn(),
   mockVerifyPassword: vi.fn(),
@@ -45,11 +46,23 @@ const {
   mockResolveTabletAccess: vi.fn(),
 }));
 
+// 2026-12-03: every change and its audit row commit in ONE transaction
+// (`authRepository.transaction`). The fake runs the callback with this marker,
+// and each write and its `auditLog` are asserted to receive it.
+const TX = { transaction: 'auth-test' };
+
 vi.mock('../auth.repository.js', () => ({ authRepository: mockRepo }));
 vi.mock('../../../lib/password.js', () => ({ hashPassword: mockHashPassword, verifyPassword: mockVerifyPassword }));
 vi.mock('../../../lib/jwt.js', () => ({ signToken: mockSignToken, signVerificationToken: mockSignVerificationToken, verifyToken: mockVerifyToken }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: mockAuditLog }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: mockCreateNotification }));
+// The login / lock notifications are fire-and-forget; unmocked they queried the
+// real database after the test had moved on (and logged "Engine is not yet
+// connected" as the file ended). The sibling coverage tests mock it the same way.
+vi.mock('../../notification-delivery/notification-dispatcher.js', async (orig) => ({
+  ...(await orig<object>()),
+  dispatchNotification: async () => undefined,
+}));
 vi.mock('../../../lib/tablet-access.js', async () => ({
   ...(await vi.importActual<object>('../../../lib/tablet-access.js')),
   resolveTabletAccess: mockResolveTabletAccess,
@@ -83,7 +96,15 @@ describe('authService', () => {
       configValue: { passwordExpiryDays: 90 },
       updatedAt: new Date(Date.now() - 365 * 86400000),
     });
-    mockRepo.terminateOtherSessions.mockResolvedValue({ count: 0 });
+    mockRepo.transaction.mockImplementation((fn: (tx: unknown) => unknown) => fn(TX));
+    mockRepo.updateUser.mockResolvedValue({ id: 'user-1' });
+    mockRepo.createSession.mockResolvedValue({ id: 'sess-tx' });
+    mockRepo.terminateSession.mockResolvedValue({});
+    mockRepo.terminateActiveSessions.mockResolvedValue({ count: 0, sessionIds: [] });
+    mockRepo.terminateOtherSessions.mockResolvedValue({ count: 0, sessionIds: [] });
+    mockRepo.updateUserProfile.mockResolvedValue({ id: 'user-1' });
+    mockRepo.changePassword.mockResolvedValue([]);
+    mockRepo.createResetRequest.mockResolvedValue({});
   });
 
   // ── login ──
@@ -95,13 +116,17 @@ describe('authService', () => {
       mockRepo.findActiveSessions.mockResolvedValue([]);
       mockRepo.createSession.mockResolvedValue({ id: 'sess-1' });
       mockSignToken.mockResolvedValue('jwt-token');
-      mockRepo.updateUser.mockResolvedValue(user);
 
       const result = await authService.login('admin', 'pass', '127.0.0.1', 'agent');
 
       expect(result.success).toBe(true);
       expect(result.token).toBe('jwt-token');
       expect(result.user.username).toBe('admin');
+      // The session, the counter reset and LOGIN_SUCCESS share one transaction.
+      expect(mockRepo.createSession).toHaveBeenCalledWith(user.id, '127.0.0.1', 'agent', 8, TX);
+      expect(mockSignToken).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 8);
+      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, expect.objectContaining({ failedLoginAttempts: 0, lockoutUntil: null }), TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'LOGIN_SUCCESS', sessionId: 'sess-1' }), TX);
     });
 
     it('throws USER_NOT_FOUND when no user matches the username', async () => {
@@ -185,9 +210,26 @@ describe('authService', () => {
       await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined))
         .rejects.toThrow('locked');
 
-      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, expect.objectContaining({ status: 'LOCKED' }));
+      // 2026-12-03: the attempt is counted on its own commit; the LOCK and its
+      // ACCOUNT_LOCKED row then commit together.
+      expect(mockRepo.updateUser).toHaveBeenNthCalledWith(1, user.id, { failedLoginAttempts: 5 });
+      expect(mockRepo.updateUser).toHaveBeenNthCalledWith(2, user.id, expect.objectContaining({ status: 'LOCKED' }), TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ACCOUNT_LOCKED' }), TX);
       // 2026-12-02: no expiry is written — the lock lasts until an admin unlocks it.
-      expect(mockRepo.updateUser.mock.calls[0][1]).not.toHaveProperty('lockoutUntil');
+      expect(mockRepo.updateUser.mock.calls[1][1]).not.toHaveProperty('lockoutUntil');
+    });
+
+    it('a failed ACCOUNT_LOCKED audit write leaves the attempt counted but sends no lock notification', async () => {
+      const user = makeUser({ failedLoginAttempts: 4 });
+      mockRepo.findUserByUsername.mockResolvedValue(user);
+      mockVerifyPassword.mockResolvedValue(false);
+      mockAuditLog.mockImplementation(async (entry: { action: string }) => {
+        if (entry.action === 'ACCOUNT_LOCKED') throw new Error('audit down');
+      });
+
+      await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined)).rejects.toThrow('audit down');
+      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, { failedLoginAttempts: 5 });
+      expect(mockCreateNotification).not.toHaveBeenCalled();
     });
 
     // SUPER_ADMIN is EXEMPT from lockout and from password expiry (policy: the
@@ -202,7 +244,8 @@ describe('authService', () => {
       await expect(authService.login('superadmin', 'wrong', '127.0.0.1', undefined))
         .rejects.toThrow('incorrect');
       // Never marked LOCKED.
-      expect(mockRepo.updateUser).not.toHaveBeenCalledWith(user.id, expect.objectContaining({ status: 'LOCKED' }));
+      expect(mockRepo.updateUser.mock.calls.some((c) => c[1]?.status === 'LOCKED')).toBe(false);
+      expect(mockRepo.transaction).not.toHaveBeenCalled();
     });
 
     it('auto-unlocks a LOCKED SUPER_ADMIN on login (exempt)', async () => {
@@ -235,14 +278,16 @@ describe('authService', () => {
       mockRepo.findUserByUsername.mockResolvedValue(user);
       mockVerifyPassword.mockResolvedValue(true);
       mockRepo.findActiveSessions.mockResolvedValue([{ id: 'old-sess', ipAddress: '10.0.0.1', createdAt: new Date(), lastActiveAt: new Date() }]);
-      mockRepo.terminateActiveSessions.mockResolvedValue({ count: 1 });
+      mockRepo.terminateActiveSessions.mockResolvedValue({ count: 1, sessionIds: ['old-sess'] });
       mockRepo.createSession.mockResolvedValue({ id: 'new-sess' });
       mockSignToken.mockResolvedValue('token');
-      mockRepo.updateUser.mockResolvedValue(user);
 
       const result = await authService.login('admin', 'pass', '127.0.0.1', undefined, true);
       expect(result.success).toBe(true);
-      expect(mockRepo.terminateActiveSessions).toHaveBeenCalledWith(user.id, 'new_login');
+      expect(mockRepo.terminateActiveSessions).toHaveBeenCalledWith(user.id, 'new_login', TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'FORCED_LOGOUT', targetId: 'old-sess' }), TX);
+      // Two transactions: ending the old sessions, then the new session.
+      expect(mockRepo.transaction).toHaveBeenCalledTimes(2);
     });
 
     // 2026-10-13: a tablet login for a role without tablet access is refused
@@ -289,7 +334,7 @@ describe('authService', () => {
         mockResolveTabletAccess.mockResolvedValue({ allowed: ['login', 'logout'], configured: true });
         const res = await authService.login('admin', 'pass', '127.0.0.1', undefined, true, 'tablet');
         expect(res.success).toBe(true);
-        expect(mockRepo.terminateActiveSessions).toHaveBeenCalledWith('user-1', 'new_login');
+        expect(mockRepo.terminateActiveSessions).toHaveBeenCalledWith('user-1', 'new_login', TX);
       });
 
       it('lets everyone through when tablet access was never configured (legacy default-allow)', async () => {
@@ -311,25 +356,21 @@ describe('authService', () => {
   // ── logout ──
   describe('logout', () => {
     it('terminates session and logs audit (default reason manual)', async () => {
-      mockRepo.terminateSession.mockResolvedValue({});
-
       await authService.logout('sess-1', 'admin', 'ADMIN', '127.0.0.1', 'agent');
 
-      expect(mockRepo.terminateSession).toHaveBeenCalledWith('sess-1', 'manual');
+      expect(mockRepo.terminateSession).toHaveBeenCalledWith('sess-1', 'manual', TX);
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
         action: 'LOGOUT', afterValue: expect.objectContaining({ reason: 'manual' }),
-      }));
+      }), TX);
     });
 
     it('records the idle_timeout reason when passed', async () => {
-      mockRepo.terminateSession.mockResolvedValue({});
-
       await authService.logout('sess-2', 'op', 'OPERATOR', '127.0.0.1', 'agent', 'idle_timeout');
 
-      expect(mockRepo.terminateSession).toHaveBeenCalledWith('sess-2', 'idle_timeout');
+      expect(mockRepo.terminateSession).toHaveBeenCalledWith('sess-2', 'idle_timeout', TX);
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({
         action: 'LOGOUT', afterValue: expect.objectContaining({ reason: 'idle_timeout' }),
-      }));
+      }), TX);
     });
   });
 
@@ -338,17 +379,27 @@ describe('authService', () => {
     it('terminates session from token', async () => {
       mockVerifyToken.mockResolvedValue({ sub: 'user-1', username: 'admin', role: 'ADMIN', sessionId: 'sess-1' });
       mockRepo.findSessionById.mockResolvedValue({ id: 'sess-1' });
-      mockRepo.terminateSession.mockResolvedValue({});
 
       await authService.beaconLogout('valid-token', '127.0.0.1', 'agent');
 
-      expect(mockRepo.terminateSession).toHaveBeenCalledWith('sess-1', 'tab_closed');
+      expect(mockRepo.terminateSession).toHaveBeenCalledWith('sess-1', 'tab_closed', TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'LOGOUT' }), TX);
     });
 
     it('does not throw when token is invalid', async () => {
       mockVerifyToken.mockRejectedValue(new Error('expired'));
 
       await expect(authService.beaconLogout('bad-token', '127.0.0.1', undefined)).resolves.toBeUndefined();
+    });
+
+    // 2026-12-03: only the token check is answered quietly; a failed write or
+    // audit used to be swallowed by the same catch.
+    it('does not swallow a failed write once the token is valid', async () => {
+      mockVerifyToken.mockResolvedValue({ sub: 'user-1', username: 'admin', role: 'ADMIN', sessionId: 'sess-1' });
+      mockRepo.findSessionById.mockResolvedValue({ id: 'sess-1' });
+      mockAuditLog.mockRejectedValue(new Error('audit down'));
+
+      await expect(authService.beaconLogout('valid-token', '127.0.0.1', 'agent')).rejects.toThrow('audit down');
     });
   });
 
@@ -377,7 +428,8 @@ describe('authService', () => {
 
       const result = await authService.updateProfile('user-1', { fullName: 'New Name' }, '127.0.0.1', 'agent', 'sess-1');
       expect(result.fullName).toBe('New Name');
-      expect(mockAuditLog).toHaveBeenCalled();
+      expect(mockRepo.updateUserProfile).toHaveBeenCalledWith('user-1', { fullName: 'New Name' }, TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'PROFILE_UPDATED' }), TX);
     });
 
     it('throws for invalid email', async () => {
@@ -419,12 +471,13 @@ describe('authService', () => {
       mockRepo.getPasswordPolicyConfig.mockResolvedValue({ minLength: 8, maxLength: 128, preventReuseCount: 1 });
       mockRepo.getPasswordHistory.mockResolvedValue([]);
       mockHashPassword.mockResolvedValue('new-hash');
-      mockRepo.changePassword.mockResolvedValue([]);
 
       await authService.changePassword('user-1', 'OldPass@1', 'NewPass@123', '127.0.0.1', 'agent', 'sess-1');
 
-      expect(mockRepo.changePassword).toHaveBeenCalled();
-      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_CHANGED' }));
+      // Hash, history row, the other sessions ended and PASSWORD_CHANGED: one transaction.
+      expect(mockRepo.changePassword).toHaveBeenCalledWith('user-1', 'new-hash', expect.any(Date), TX);
+      expect(mockRepo.terminateOtherSessions).toHaveBeenCalledWith('user-1', 'sess-1', 'password_changed', TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_CHANGED' }), TX);
     });
 
     it('rejects when current password is wrong', async () => {
@@ -505,11 +558,11 @@ describe('authService', () => {
     it('creates reset request and notifies admins', async () => {
       mockRepo.findUserByUsername.mockResolvedValue(makeUser());
       mockRepo.findPendingResetRequest.mockResolvedValue(null);
-      mockRepo.createResetRequest.mockResolvedValue({});
 
       await authService.forgotPassword('admin', '127.0.0.1', 'agent');
 
-      expect(mockRepo.createResetRequest).toHaveBeenCalled();
+      expect(mockRepo.createResetRequest).toHaveBeenCalledWith('user-1', TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_RESET_REQUESTED' }), TX);
       expect(mockCreateNotification).toHaveBeenCalled();
     });
 

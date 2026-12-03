@@ -1290,41 +1290,47 @@ export async function restore(
 
   // Audit 2026-05-04 fix #7: pass force-flag through to restoreFromBackup so
   // a tampered audit_trail chain is refused unless the operator explicitly
-  // overrides. Force is itself audited in the BACKUP_RESTORED row below
+  // overrides. Force is itself audited in the BACKUP_RESTORED row
   // (afterValue.forced=true).
-  const auditRowsPreserved = await restoreFromBackup(backup, { force: opts.force });
+  //
+  // The BACKUP_RESTORED row is written INSIDE the restore's transaction
+  // (2026-12-03): restoreFromBackup calls `auditEntry` with the number of live
+  // audit rows it kept and writes the row before it commits, so the restore
+  // and its record commit together or not at all. It used to be written here,
+  // after the commit.
+  await restoreFromBackup(backup, {
+    force: opts.force,
+    auditEntry: (auditRowsPreserved) => ({
+      userId: ctx.userId,
+      userRole: ctx.userRole,
+      action: 'BACKUP_RESTORED',
+      targetType: 'system',
+      targetId: 'database_restore',
+      afterValue: {
+        backupTimestamp: backup.metadata.timestamp,
+        backupVersion: backup.metadata.version,
+        backupChecksum: backup.metadata.checksum,
+        generatedBy: backup.metadata.generatedBy,
+        forced: opts.force === true,
+        // F5 (2026-09-25): live audit rows the backup lacked, kept through the restore.
+        auditRowsPreserved,
+        // A12 (2026-12-03): every session ends in the restore's transaction.
+        allSessionsEnded: true,
+      },
+      reason,
+      signatureMeaning: opts.force
+        ? 'Database restored from backup by administrator (audit-chain verification BYPASSED)'
+        : 'Database restored from backup by administrator',
+      ipAddress: ctx.ipAddress,
+      userAgent: ctx.userAgent,
+      sessionId: ctx.sessionId,
+    }),
+  });
   // P-1 (2026-12-03): restoreFromBackup moved the cache counters inside its transaction; the in-process
   // copies of the reference lists are dropped too, so no poll is answered from pre-restore data.
   clearReferenceListCache();
   // A12 (2026-12-03): restoreFromBackup ended every session in its transaction; drop the cached ones.
   clearAuthCaches();
-
-  // Audit log the restore
-  await auditLog({
-    userId: ctx.userId,
-    userRole: ctx.userRole,
-    action: 'BACKUP_RESTORED',
-    targetType: 'system',
-    targetId: 'database_restore',
-    afterValue: {
-      backupTimestamp: backup.metadata.timestamp,
-      backupVersion: backup.metadata.version,
-      backupChecksum: backup.metadata.checksum,
-      generatedBy: backup.metadata.generatedBy,
-      forced: opts.force === true,
-      // F5 (2026-09-25): live audit rows the backup lacked, kept through the restore.
-      auditRowsPreserved,
-      // A12 (2026-12-03): every session ended in the restore's transaction.
-      allSessionsEnded: true,
-    },
-    reason,
-    signatureMeaning: opts.force
-      ? 'Database restored from backup by administrator (audit-chain verification BYPASSED)'
-      : 'Database restored from backup by administrator',
-    ipAddress: ctx.ipAddress,
-    userAgent: ctx.userAgent,
-    sessionId: ctx.sessionId,
-  });
 
   return {
     success: true,

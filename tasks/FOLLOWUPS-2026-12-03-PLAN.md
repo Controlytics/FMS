@@ -1,11 +1,36 @@
-# Follow-ups after 2026-12-03 — plan, awaiting the operator's go-ahead
+# Follow-ups after 2026-12-03 — status
+
+**Operator decisions (2026-12-03):**
+- **Item 1:** "fix the open things" → **DONE 2026-12-03/04** (see its section).
+- **Items 2 and 3:** "After go-live" → **DEFERRED**. They touch the tablet's protected offline sync, and the
+  100-user test passes.
+- **P-7 compression:** not started (a new dependency, its own decision).
 
 Three items left open by the 12-02 "fix everything" and the 12-03 performance audit. Each changes a lot of code
 or the tablet's protected offline sync, so each needs an explicit "go" before any code is written.
 Context: the 100-user test now PASSES (12-03: 10 min, 0 errors, p95 230 ms; `batch-states` p95 959 ms), so items
 2 and 3 are no longer blocking go-live; item 1 is a compliance item.
 
-## 1. Audit row in the SAME transaction as the change — the remaining saves (compliance) — RECOMMENDED FIRST
+## 1. Audit row in the SAME transaction as the change — the remaining saves (compliance) — DONE 2026-12-04
+
+**Done by four helpers, one module group each, reviewed by the lead.**
+- **Converted:** about 110 change sites. Event-only rows were left standalone, as planned. Each group has
+  `*-audit-atomic.e2e.test.ts`: a forced audit failure leaves everything unchanged; a working audit writes
+  exactly 1 row.
+- **Decisions taken on the way:**
+  - The PM upload writes one row per (AHU, year) inside that bucket's transaction, plus the summary row
+    (`summary: true`).
+  - Filter review / approve / reject commit in chunks of 100 (no wider timeout, no new maxItems).
+  - The JSON/BAK restore writes BACKUP_RESTORED inside the restore and takes the chain lock first.
+  - LDAP provisioning / sync are no longer best-effort.
+- **Left open, for the operator:**
+  - `ADMIN_REQUEST_APPROVED` (needs an intermediate claim status = a schema change).
+  - The e-mail OAuth2 authorize / callback write settings with NO audit row; the callback has no user.
+  - login() writes three statuses with no audit row: Super Admin auto-unlock, Super Admin recovery from EXPIRED,
+    and temporary-password EXPIRED→ENABLED. They need new audit actions.
+  - A notification that fails after commit is not retried (pre-existing).
+
+The original plan follows.
 
 **Rule (CLAUDE.md, 2026-12-02):** a change never commits without its audit row. Users, assets, every Super Admin
 console write and the AHU check already follow it.
