@@ -211,7 +211,9 @@ export class FilterOperationsService {
     }
 
     // F-05 (2026-12-02): refused BEFORE the read is built, on the same filter.
-    await assertAnswerWithinCap(opts.rowCap, page, limit, (skip, take) => prisma.filterEvent.count({ where, skip, take }));
+    // orderBy on every bounded count: P-4 (2026-12-03), lib/capped-count.ts - without it Prisma orders the
+    // counted subquery by the uuid `id` and Postgres can walk the primary key in random order.
+    await assertAnswerWithinCap(opts.rowCap, page, limit, (skip, take) => prisma.filterEvent.count({ where, skip, take, orderBy: { performedAt: 'desc' } }));
 
     // "10,000+" (operator decision 2026-10-22): the total stops at LIST_TOTAL_CAP.
     const [data, counted] = await Promise.all([
@@ -220,8 +222,8 @@ export class FilterOperationsService {
         orderBy: { performedAt: 'desc' },
       }),
       cappedCount((take) => isUnscoped(where)
-        ? listCount(['events', take, where], () => prisma.filterEvent.count({ where, take }))
-        : prisma.filterEvent.count({ where, take })),
+        ? listCount(['events', take, where], () => prisma.filterEvent.count({ where, take, orderBy: { performedAt: 'desc' } }))
+        : prisma.filterEvent.count({ where, take, orderBy: { performedAt: 'desc' } })),
     ]);
 
     return { data, ...counted, page, limit, totalPages: cappedTotalPages(counted, page, limit, data.length) };
@@ -634,7 +636,8 @@ export class FilterOperationsService {
     }
 
     if (!ids) {
-      await assertAnswerWithinCap(opts.rowCap, page, limit, (skip, take) => prisma.cleaningCycle.count({ where, skip, take }));
+      // orderBy: P-4 (2026-12-03), lib/capped-count.ts - a bounded count must not walk the uuid primary key.
+      await assertAnswerWithinCap(opts.rowCap, page, limit, (skip, take) => prisma.cleaningCycle.count({ where, skip, take, orderBy: { startedAt: 'desc' } }));
     }
 
     const includeEvents = query.includeEvents === 'true' || query.includeEvents === true;

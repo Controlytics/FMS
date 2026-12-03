@@ -6,6 +6,28 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Performance P-4: the slow first view of Audit Trail / Filter Events found and fixed (capped counts walked the uuid primary key)
+
+Perf audit 2026-12-03, step 2 (capture, then fix). The FIRST view of a 30–90-day Audit Trail / Filter Events
+window took 0.9–13 s while psql answered "the same" count in 24–82 ms. auto_explain needs a superuser this PC does
+not have, so the app's exact statements were captured in-process on the one-year copy (full SQL + params).
+
+- **Cause (MEASURED):** Prisma turns `count({ where, take })` into
+  `SELECT COUNT(*) FROM (SELECT id … ORDER BY id ASC LIMIT 10001)` (and `orderBy: []` changes nothing). With the
+  uuid `id` order Postgres walks the PRIMARY KEY in random order, testing every row's date until it has 10,001
+  matches. EXPLAIN (ANALYZE, BUFFERS) on a cold month: `Index Scan using audit_trail_pkey`, 118,647 rows examined,
+  **115,377 pages read**, 2.6 s (13.3 s in the app on another cold month). The same count ordered by `timestamp`:
+  `audit_trail_timestamp_idx`, **646 pages**, 86 ms. The 12-03 psql tests had used the statement WITHOUT the
+  `ORDER BY`, which is why they were fast.
+- **Fix:** every bounded count passes an `orderBy` on its list's date column (a count does not depend on the order;
+  it only steers the plan): Audit Trail list (`timestamp`), Debug Traces (`timestamp`), Filter Events capped total +
+  the 5,000-row page cap (`performedAt`), cleaning cycles page cap (`startedAt`). Rule written in
+  `lib/capped-count.ts`.
+- **After (MEASURED, first view of windows never read before):** Audit Trail 30 days 13.3 s → 254 ms, 60 days 84 ms,
+  90-day search for a common term 230 ms (6.0 s on 12-03); Filter Events 90 days 6.0 s → 167 ms, 30 days 11 ms.
+- **Still open (P-3):** a search over a whole year for a RARE term still ends at the 30 s limit (503) - the page read
+  itself scans the year (`ILIKE '%term%'` cannot use a b-tree). That is the pg_trgm study.
+
 ### 2026-12-03 - The "Guest filter cleaning request" feature is removed (app, API, database, its data and audit records)
 
 Operator 2026-12-03: "remove entire concept of guest filter cleaning request from application, code wise, in

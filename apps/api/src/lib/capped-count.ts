@@ -19,7 +19,16 @@ export interface CappedTotal {
   totalCapped: boolean;
 }
 
-/** `count(take)` must count at most `take` rows (Prisma: `model.count({ where, take })`). */
+/**
+ * `count(take)` must count at most `take` rows (Prisma: `model.count({ where, take, orderBy })`).
+ *
+ * 🔴 Always pass an `orderBy` on the list's date column (P-4, perf audit 2026-12-03). Prisma turns
+ * `count({ where, take })` into `SELECT COUNT(*) FROM (SELECT id … ORDER BY id LIMIT take)`, and `orderBy: []`
+ * changes nothing. With the uuid `id` order Postgres walked the PRIMARY KEY in random order, testing every
+ * row's date until it had `take` matches: the first view of one month of audit trail read 115,377 pages
+ * (2.6–13 s); ordered by `timestamp` it reads 646 pages (86 ms). A count does not depend on the order, so the
+ * date order is only a plan hint. The same holds for `count({ where, skip, take })` (page-row-cap.ts).
+ */
 export async function cappedCount(count: (take: number) => Promise<number>, cap = LIST_TOTAL_CAP): Promise<CappedTotal> {
   const n = await count(cap + 1);
   return n > cap ? { total: cap, totalCapped: true } : { total: n, totalCapped: false };

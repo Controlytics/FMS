@@ -252,7 +252,9 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
 - **Big totals are capped (operator 2026-10-22).** `GET /api/audit` and `/api/filters/events` count to
   10,000 and return `totalCapped: true` beyond it ("10,000+" in the UI); an export asks for
   `exactTotal=true`. `ALL_ROWS` (`lib/page-size.ts`) is only for tables that stay small; page or
-  narrow anything that grows with use. The audit name search (values inside rows) runs only within a
+  narrow anything that grows with use. 🔴 **Every bounded count passes an `orderBy` on its date column** (P-4, 2026-12-03, `lib/capped-count.ts`):
+  Prisma turns `count({ where, take })` into `… ORDER BY id LIMIT take`, and the uuid order walked the primary key —
+  115,377 pages / 2.6–13 s for one cold month of audit trail; ordered by `timestamp` it reads 646 pages / 86 ms. The audit name search (values inside rows) runs only within a
   date range of 31 days or less (37 s at one year without one). Since 2026-12-02 the Audit Trail (page + FDM tab)
   OPENS on the last 31 days (`routes/audit/default-range.ts`), its sort is total (column, `chain_position`, `id`)
   and its export pins the end instant; Debug Traces counts to 10,000 too.

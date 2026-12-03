@@ -141,7 +141,8 @@ export default async function debugTraceRoutes(app: FastifyInstance) {
         skip: (page - 1) * limit,
         take: limit,
       }),
-      cappedCount((take) => prisma.auditTrail.count({ where: scopedWhere, take })),
+      // orderBy: P-4 (2026-12-03), lib/capped-count.ts - never let the capped count walk the uuid primary key.
+      cappedCount((take) => prisma.auditTrail.count({ where: scopedWhere, take, orderBy: { timestamp: 'desc' } })),
     ]);
 
     return {

@@ -92,7 +92,11 @@ async function cachedAuditCount(where: unknown, exact: boolean, cacheKey: unknow
   // unbounded search is exactly what statement_timeout must stop.
   const total = exact
     ? { total: await readWithoutQueryTimeouts(prisma.auditTrail.count({ where: where as any })), totalCapped: false }
-    : await cappedCount((take) => prisma.auditTrail.count({ where: where as any, take }));
+    // orderBy: P-4 (2026-12-03) - see lib/capped-count.ts. Without it Prisma orders the capped subquery
+    // by the uuid `id`, and Postgres walked the primary key in random order: 115,377 pages read, 2.6-13 s,
+    // for the first view of one month; by timestamp it reads 646 pages, 86 ms. A count does not depend on
+    // the order.
+    : await cappedCount((take) => prisma.auditTrail.count({ where: where as any, take, orderBy: { timestamp: 'desc' } }));
   if (auditCountCache.size >= 200) auditCountCache.clear();
   auditCountCache.set(key, { total, at: Date.now() });
   return total;
