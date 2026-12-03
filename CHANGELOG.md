@@ -6,6 +6,38 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Indexing review I-1: Stage Approvals "All" tab is paged (it failed at volume)
+
+- **Cause (MEASURED, one-year copy):** the page's All tab asked for every PENDING approval plus 30 days at once.
+  - 30 days held 84,080 approvals: the stage-details lookup put more than 32,767 ids into one statement → 500
+    after 4.6 s.
+  - One year took 55 s, then 400.
+  - Not an index problem: the list had no page.
+- **Fix (API):** `GET /api/stage-approvals` takes `page` / `limit`.
+  - One page, newest first (`requested_at`, `id`): the window, then the PENDING rows requested before it. Two
+    index-friendly reads, never the `PENDING OR …` that walked the index (2026-10-22).
+  - The total stops at 10,000 ("10,000+").
+- **Old apps:** without `page` / `limit` (tablet apps built before 2026-12-04) the answer is unchanged up to 5,000
+  rows. Past that it is refused with 400 `PAGE_TOO_LARGE` before any row is read, the rule of the cycles / events
+  lists (operator B1, 2026-12-02).
+- **Unchanged:** role scope (own role or own requests), the To Action queue, select-all / bulk decide (they read the
+  queue), every decision gate.
+- **Web / tablet:** the All tab has a pager (the shared `Pagination`, "10,000+" aware). It is the same page on the
+  tablet, so tablets get it with the next APK.
+- **MEASURED after:**
+  - 30 days, page 1: 27–429 ms;
+  - page 100: 24–50 ms;
+  - one year, page 1: 19–25 ms;
+  - the old app's unpaged call: refused in 4–31 ms.
+- **Tests:**
+  - new `stage-approvals/__tests__/list-paging.e2e.test.ts`, 5,004 real rows: page 1, the last page, walking every
+    page gives every row once and in order, the 5,000-row page cap, role scope, the old-app refusal, an unchanged
+    answer under the cap;
+  - `list-window` unit test updated to the two disjoint sets;
+  - stage-approvals 118/118;
+  - web Stage Approvals 41/41 (a new test: "10,000+" and Next asks for page 2);
+  - api and web `tsc`: 0 errors.
+
 ### 2026-12-03 - Indexing review I-5: the tablet's missed-PM map reads each filter's PM cleanings once
 
 - **Cause (MEASURED, one-year copy):** `GET /api/pm-schedules/pending-tasks-map` (the tablet's offline missed-PM

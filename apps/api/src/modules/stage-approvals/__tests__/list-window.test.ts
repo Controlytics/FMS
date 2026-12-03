@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  */
 vi.mock('../../../lib/prisma.js', () => ({
   prisma: {
-    cleaningStageApproval: { findMany: vi.fn().mockResolvedValue([]), findUnique: vi.fn(), updateMany: vi.fn() },
+    cleaningStageApproval: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(0), findUnique: vi.fn(), updateMany: vi.fn() },
     filterDetails: { findMany: vi.fn().mockResolvedValue([]), findUnique: vi.fn() },
     cleaningCycle: { findMany: vi.fn().mockResolvedValue([]) },
     filterEvent: { findMany: vi.fn().mockResolvedValue([]) },
@@ -39,18 +39,19 @@ describe('stage-approvals list window (`from`)', () => {
     expect(whereOfLastCall()).toEqual({ AND: [{ OR: [{ approverRole: 'QA' }, { requestedBy: 'sub-qa1' }] }] });
   });
 
-  // 2026-10-22: the window is read as two index-friendly queries (PENDING of
-  // any age; requested on/after `from`), each keeping the role scope, merged in
-  // the service — one OR made the planner walk the whole requested_at index.
+  // 2026-10-22: the window is read as two index-friendly queries, each keeping the
+  // role scope — one OR made the planner walk the whole requested_at index. Since
+  // 2026-12-03 (I-1) the two sets are disjoint: the window, then the PENDING rows
+  // requested BEFORE it (a PENDING row inside the window is a window row).
   const whereOfCalls = () => vi.mocked(prisma.cleaningStageApproval.findMany).mock.calls.map((c) => c[0]!.where as any);
 
-  it('`from`: PENDING rows of any age + rows requested on/after from, each AND the role scope', async () => {
+  it('`from`: rows requested on/after from + PENDING rows requested before it, each AND the role scope', async () => {
     const from = '2026-09-17T00:00:00.000Z';
     await stageApprovalService.list(qa, { from });
     const scope = { OR: [{ approverRole: 'QA' }, { requestedBy: 'sub-qa1' }] };
     expect(whereOfCalls()).toEqual([
-      { AND: [scope, { status: 'PENDING' }] },
       { AND: [scope, { requestedAt: { gte: new Date(from) } }] },
+      { AND: [scope, { status: 'PENDING' }, { requestedAt: { lt: new Date(from) } }] },
     ]);
   });
 
@@ -58,19 +59,25 @@ describe('stage-approvals list window (`from`)', () => {
     const from = '2026-09-17T00:00:00.000Z';
     await stageApprovalService.list(sa, { status: 'APPROVED', from });
     expect(whereOfCalls()).toEqual([
-      { status: 'APPROVED', AND: [{ status: 'PENDING' }] },
       { status: 'APPROVED', AND: [{ requestedAt: { gte: new Date(from) } }] },
+      { status: 'APPROVED', AND: [{ status: 'PENDING' }, { requestedAt: { lt: new Date(from) } }] },
     ]);
   });
 
-  it('the two halves are merged once per row, newest requestedAt first', async () => {
+  it('the window comes first (newest first), then the older PENDING rows', async () => {
     const at = (d: string) => new Date(`2026-10-${d}T00:00:00.000Z`);
     const findMany = vi.mocked(prisma.cleaningStageApproval.findMany);
     findMany
-      .mockResolvedValueOnce([{ id: 'old-pending', requestedAt: at('01') }, { id: 'both', requestedAt: at('20') }] as any)
-      .mockResolvedValueOnce([{ id: 'new', requestedAt: at('21') }, { id: 'both', requestedAt: at('20') }] as any);
-    const rows = await stageApprovalService.list(sa, { from: '2026-10-15T00:00:00.000Z' });
-    expect(rows.map((r: any) => r.id)).toEqual(['new', 'both', 'old-pending']);
+      .mockResolvedValueOnce([{ id: 'new', requestedAt: at('21') }, { id: 'pending-in-window', requestedAt: at('20') }] as any)
+      .mockResolvedValueOnce([{ id: 'old-pending', requestedAt: at('01') }] as any);
+    const { data } = await stageApprovalService.list(sa, { from: '2026-10-15T00:00:00.000Z' });
+    expect(data.map((r: any) => r.id)).toEqual(['new', 'pending-in-window', 'old-pending']);
+  });
+
+  it('unpaged: past 5,000 matching rows the answer is refused (PAGE_TOO_LARGE), never sent', async () => {
+    vi.mocked(prisma.cleaningStageApproval.count).mockResolvedValueOnce(5001);
+    await expect(stageApprovalService.list(sa, { from: '2026-10-15T00:00:00.000Z' })).rejects.toMatchObject({ statusCode: 400, code: 'PAGE_TOO_LARGE' });
+    expect(prisma.cleaningStageApproval.findMany).not.toHaveBeenCalled();
   });
 
   it('an unparseable `from` is ignored rather than turned into an empty list', async () => {

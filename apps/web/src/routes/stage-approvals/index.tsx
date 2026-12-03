@@ -14,6 +14,8 @@ import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, user
 import { SuperAdminCycleEditDialog } from '@/components/super-admin-cycle-edit';
 import { PageHeader } from '@/components/ui/page-header';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { Pagination } from '@/components/ui/pagination';
+import { usePageSize } from '@/hooks/use-pagination-config';
 
 const APPROVAL_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'SUPERSEDED'];
 /** Sentinel for the decided-by picker: "" means keep, this means clear. */
@@ -55,6 +57,9 @@ interface StageApprovalsPageProps {
    */
   overlayBackRef?: MutableRefObject<(() => boolean) | null>;
 }
+
+/** The most rows one page of the All tab may ask for (the API's LIST_ANSWER_ROW_CAP). */
+const ALL_LIST_MAX_PAGE = 5_000;
 
 export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps = {}) {
   const { toast } = useToast();
@@ -131,10 +136,18 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
 
   const { data: queueData, error: queueError, mutate: mutateQueue } = useSWR<{ data: StageApprovalSummary[] }>('/api/stage-approvals/queue', { refreshInterval: 30000 });
   // 2026-10-17 load test (operator decision): the "All" tab asked for every
-  // approval ever made (1.0 M rows after a year → 39 s, then failure). It now
-  // shows every PENDING row plus the last 30 days; the key is fixed per mount.
+  // approval ever made (1.0 M rows after a year → 39 s, then failure). It shows
+  // every PENDING row plus the last 30 days; the key is fixed per mount. Paged
+  // since 2026-12-03 (I-1): 30 days alone was 84,080 approvals on the one-year
+  // copy and failed (500). The server answers one page, newest first, the
+  // window then the older PENDING rows, with a "10,000+" total.
   const [allSince] = useState(() => new Date(Date.now() - 30 * 86_400_000).toISOString());
-  const { data: allData, error: allError, mutate: mutateAll } = useSWR<{ data: StageApprovalSummary[] }>(`/api/stage-approvals?from=${encodeURIComponent(allSince)}`);
+  const [allPage, setAllPage] = useState(1);
+  const [pickedPageSize, setAllPageSize] = usePageSize();
+  const allLimit = Math.min(pickedPageSize, ALL_LIST_MAX_PAGE);
+  const { data: allData, error: allError, mutate: mutateAll } = useSWR<{ data: StageApprovalSummary[]; total?: number; totalCapped?: boolean }>(
+    `/api/stage-approvals?from=${encodeURIComponent(allSince)}&page=${allPage}&limit=${allLimit}`,
+  );
 
   const queue = queueData?.data ?? [];
   const all = allData?.data ?? [];
@@ -392,6 +405,18 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
           list.map((r) => renderRow(r, tab === 'queue'))
         )}
       </div>
+      {tab === 'all' && !listError && (allData?.total ?? 0) > 0 && (
+        <Pagination
+          className="mt-2"
+          page={allPage}
+          pageSize={allLimit}
+          totalItems={allData?.total ?? 0}
+          totalCapped={!!allData?.totalCapped}
+          pageRows={all.length}
+          onPageChange={setAllPage}
+          onPageSizeChange={(size) => { setAllPageSize(size); setAllPage(1); }}
+        />
+      )}
 
       {/* Verify + decide dialog (single) */}
       {dlg && (

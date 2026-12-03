@@ -32,11 +32,21 @@ export default async function stageApprovalRoutes(app: FastifyInstance) {
     preHandler: [app.requireAnyPermission('STAGE_APPROVAL_VIEW', 'FILTER_OPERATE')],
     schema: {
       tags: ['Stage Approvals'], summary: 'List stage approvals',
-      querystring: { type: 'object', properties: { status: { type: 'string' }, from: { type: 'string', format: 'date-time', description: 'Keep PENDING rows plus rows requested on/after this instant (2026-10-17)' } } },
+      querystring: {
+        type: 'object',
+        properties: {
+          status: { type: 'string' },
+          from: { type: 'string', format: 'date-time', description: 'Keep PENDING rows plus rows requested on/after this instant (2026-10-17)' },
+          // Paged since 2026-12-03 (indexing review I-1): send page and/or limit to get one page with a
+          // "10,000+" total. Without them the answer is every matching row, refused past 5,000 (PAGE_TOO_LARGE).
+          page: { type: 'integer', minimum: 1 },
+          limit: { type: 'integer', minimum: 1 },
+        },
+      },
     },
   }, async (req) => {
-    const q = req.query as { status?: string; from?: string };
-    return { data: await svc.list(buildContext(req), { status: q.status, from: q.from }) };
+    const q = req.query as { status?: string; from?: string; page?: number; limit?: number };
+    return svc.list(buildContext(req), { status: q.status, from: q.from, page: q.page, limit: q.limit });
   });
 
   // Full record incl. the frozen details snapshot.

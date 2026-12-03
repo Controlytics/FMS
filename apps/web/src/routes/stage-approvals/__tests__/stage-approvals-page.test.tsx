@@ -123,12 +123,30 @@ describe('Stage Approvals — queue and archive', () => {
     expect(api.unmatched).toEqual([]);
   });
 
+  it('the All tab pages a capped history: "10,000+" and Next while the page is full', async () => {
+    const page = Array.from({ length: 20 }, (_, i) => row(`p${i}`, { status: 'APPROVED', decidedByName: 'qa1', decidedAt: AT }));
+    const { api } = open(DECIDER, routes(undefined, undefined, [
+      { path: '/api/stage-approvals', body: { data: page, total: 10000, totalCapped: true, page: 1, limit: 20, totalPages: 500 } },
+    ]));
+    fireEvent.click(await screen.findByRole('button', { name: 'All' }));
+    expect(await screen.findByText('FLT-p0')).toBeInTheDocument();
+    expect(document.body.textContent).toMatch(/10,000+/);
+    const next = screen.getByRole('button', { name: 'Next page' });
+    expect(next).toBeEnabled();
+    fireEvent.click(next);
+    await waitFor(() => expect(api.calls('GET', '/api/stage-approvals').some((c) => c.query.get('page') === '2')).toBe(true));
+  });
+
   it('the All tab asks for every pending row plus the last 30 days, and labels each status', async () => {
     const { api } = open();
     await screen.findByText('FLT-a');
     const read = api.calls('GET', '/api/stage-approvals')[0];
     const since = Date.parse(read.query.get('from')!);
     expect(Math.abs(Date.now() - 30 * 86_400_000 - since)).toBeLessThan(60_000);
+    // Paged since 2026-12-03 (I-1): one page, never every row at once.
+    expect(read.query.get('page')).toBe('1');
+    expect(Number(read.query.get('limit'))).toBeGreaterThan(0);
+    expect(Number(read.query.get('limit'))).toBeLessThanOrEqual(5000);
 
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
     expect(await screen.findByText('Approved')).toBeInTheDocument();

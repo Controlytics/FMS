@@ -28,6 +28,8 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { parseRangeStart } from '../../lib/date-range-guard.js';
+import { cappedCount, cappedTotalPages, LIST_TOTAL_CAP } from '../../lib/capped-count.js';
+import { assertAnswerWithinCap, LIST_ANSWER_ROW_CAP } from '../filter-operations/page-row-cap.js';
 import { requireDecisionRemarks } from '../../lib/decision-remarks.js';
 import { requireRemark } from '../../lib/remarks.js';
 import * as executor from '@digilog/shared';
@@ -217,6 +219,118 @@ async function approvalCompletesCycle(
   return { sequenceNumber: rawCycle.sequenceNumber };
 }
 
+/** Newest first; `id` breaks ties, so a page boundary never repeats or skips a row. */
+const LIST_ORDER: Prisma.CleaningStageApprovalOrderByWithRelationInput[] = [{ requestedAt: 'desc' }, { id: 'desc' }];
+
+/**
+ * The list's filters. Non-super-admins see approvals routed to their role (to act on) AND approvals they
+ * themselves REQUESTED (the tablet operator who advanced into a gated stage tracks whether QA decided it; without
+ * the requestedBy arm the operator's screen was empty). `from` (2026-10-17 load test, operator decision: with no
+ * window the list returned every approval ever made, 1.0 M rows after a year) keeps every PENDING row whatever its
+ * age plus everything requested on/after `from`. That is read as TWO index-friendly sets, never one
+ * `PENDING OR requested_at >= from` (2026-10-22: the planner walked the whole requested_at index backwards for the
+ * OR, 3.9-4.3 s): the window, and the PENDING rows requested before it.
+ */
+function listWheres(ctx: RequestContext, opts: { status?: string; from?: string }) {
+  const where: Record<string, unknown> = {};
+  if (opts.status) where.status = opts.status;
+  const clauses: Record<string, unknown>[] = [];
+  if (ctx.userRole !== 'SUPER_ADMIN') {
+    clauses.push({ OR: [{ approverRole: ctx.userRole }, { requestedBy: ctx.userSub }] });
+  }
+  if (clauses.length) where.AND = clauses;
+  const from = opts.from ? parseRangeStart(opts.from) : null;
+  if (!from) return { all: where, window: null, olderPending: null };
+  return {
+    all: where,
+    window: { ...where, AND: [...clauses, { requestedAt: { gte: from } }] },
+    // PENDING rows requested BEFORE the window: every one of them sorts after every window row.
+    olderPending: { ...where, AND: [...clauses, { status: 'PENDING' }, { requestedAt: { lt: from } }] },
+  };
+}
+
+/**
+ * One page, newest first (requested_at, id). With `from`, the list is the window's rows followed by the older
+ * PENDING rows (they are all older than every window row), so a page is a slice of the window, then of the older
+ * pending rows: two index-friendly reads, never the `PENDING OR requested_at >= from` OR (2026-10-22).
+ */
+async function listPage(ctx: RequestContext, opts: { status?: string; from?: string; page?: number; limit?: number }) {
+  const page = Math.max(1, Math.floor(opts.page ?? 1));
+  const limit = Math.max(1, Math.floor(opts.limit ?? 50));
+  const skip = (page - 1) * limit;
+  const w = listWheres(ctx, opts);
+  const main = w.window ?? w.all;
+  const countIn = (where: unknown) => cappedCount((take) => prisma.cleaningStageApproval.count({ where: where as any, take, orderBy: { requestedAt: 'desc' } }));
+  await assertAnswerWithinCap(LIST_ANSWER_ROW_CAP, page, limit, async (s, take) => {
+    const inMain = await prisma.cleaningStageApproval.count({ where: main as any, skip: s, take, orderBy: { requestedAt: 'desc' } });
+    if (inMain >= take || !w.olderPending) return inMain;
+    return inMain + await prisma.cleaningStageApproval.count({ where: w.olderPending as any, take: take - inMain, orderBy: { requestedAt: 'desc' } });
+  });
+  const [mainTotal, olderTotal] = await Promise.all([
+    countIn(main),
+    w.olderPending ? countIn(w.olderPending) : Promise.resolve({ total: 0, totalCapped: false }),
+  ]);
+  const rows = await prisma.cleaningStageApproval.findMany({ where: main as any, orderBy: LIST_ORDER, skip, take: limit, select: SUMMARY_SELECT });
+  if (rows.length < limit && w.olderPending) {
+    // Where the window ends: exact from this page when the page holds some of it, else counted.
+    const mainEnd = rows.length > 0 || skip === 0 ? skip + rows.length : await prisma.cleaningStageApproval.count({ where: main as any });
+    const older = await prisma.cleaningStageApproval.findMany({
+      where: w.olderPending as any, orderBy: LIST_ORDER, skip: Math.max(0, skip - mainEnd), take: limit - rows.length, select: SUMMARY_SELECT,
+    });
+    rows.push(...older);
+  }
+  const counted = {
+    total: Math.min(mainTotal.total + olderTotal.total, LIST_TOTAL_CAP),
+    totalCapped: mainTotal.totalCapped || olderTotal.totalCapped || mainTotal.total + olderTotal.total > LIST_TOTAL_CAP,
+  };
+  return {
+    data: await withStageDetails(await withSelfFlag(ctx, rows)),
+    total: counted.total,
+    totalCapped: counted.totalCapped,
+    page,
+    limit,
+    totalPages: cappedTotalPages(counted, page, limit, rows.length),
+  };
+}
+
+/** Unpaged (older clients): every matching row, refused past LIST_ANSWER_ROW_CAP rows. */
+async function listAll(ctx: RequestContext, opts: { status?: string; from?: string }) {
+  const w = listWheres(ctx, opts);
+  const probe = async (where: unknown, take: number) => prisma.cleaningStageApproval.count({ where: where as any, take, orderBy: { requestedAt: 'desc' } });
+  const inMain = await probe(w.window ?? w.all, LIST_ANSWER_ROW_CAP + 1);
+  const answerRows = inMain + (w.olderPending && inMain <= LIST_ANSWER_ROW_CAP ? await probe(w.olderPending, LIST_ANSWER_ROW_CAP + 1 - inMain) : 0);
+  if (answerRows > LIST_ANSWER_ROW_CAP) {
+    throw new AppError(
+      400,
+      'PAGE_TOO_LARGE',
+      `More than ${LIST_ANSWER_ROW_CAP.toLocaleString('en-US')} stage approvals match. Open the list page by page `
+      + '(install the current FMS app on a tablet: apps built before 4 Dec 2026 ask for every approval at once) '
+      + 'or choose a shorter period.',
+      { maxRows: LIST_ANSWER_ROW_CAP },
+    );
+  }
+  return listAllRows(ctx, opts);
+}
+
+/**
+ * The unpaged rows: the window newest first, then the older PENDING rows (or, with no window, every row the filters
+ * match). The same set as the 2026-10-22 two-query merge (PENDING of any age + the window): a PENDING row inside the
+ * window is a window row.
+ */
+async function listAllRows(ctx: RequestContext, opts: { status?: string; from?: string }) {
+  const w = listWheres(ctx, opts);
+  if (!w.window) {
+    return withStageDetails(await withSelfFlag(ctx, await prisma.cleaningStageApproval.findMany({
+      where: w.all as any, orderBy: LIST_ORDER, select: SUMMARY_SELECT,
+    })));
+  }
+  const [recent, older] = await Promise.all([
+    prisma.cleaningStageApproval.findMany({ where: w.window as any, orderBy: LIST_ORDER, select: SUMMARY_SELECT }),
+    prisma.cleaningStageApproval.findMany({ where: w.olderPending as any, orderBy: LIST_ORDER, select: SUMMARY_SELECT }),
+  ]);
+  return withStageDetails(await withSelfFlag(ctx, [...recent, ...older]));
+}
+
 export const stageApprovalService = {
   /**
    * AHU ON/OFF (2026-12-01): a decision on a stage of a filter whose AHU is ON is
@@ -274,52 +388,19 @@ export const stageApprovalService = {
     return withStageDetails(await withSelfFlag(ctx, actionable));
   },
 
-  /** Broader list — ?status=APPROVED|REJECTED|PENDING for the archive. */
-  async list(ctx: RequestContext, opts: { status?: string; from?: string }) {
-    const where: Record<string, unknown> = {};
-    if (opts.status) where.status = opts.status;
-    const clauses: Record<string, unknown>[] = [];
-    // Non-super-admins see approvals routed to their role (to act on) AND
-    // approvals they themselves REQUESTED (to track the status of their own
-    // requests — the tablet operator who advanced into a gated stage needs to
-    // see whether QA approved/rejected it). Without the requestedBy arm the
-    // operator saw an empty approvals screen because stage approvals are routed
-    // to the QA/approver role, never to OPERATOR.
-    if (ctx.userRole !== 'SUPER_ADMIN') {
-      clauses.push({ OR: [{ approverRole: ctx.userRole }, { requestedBy: ctx.userSub }] });
-    }
-    // 2026-10-17 load test (operator decision): with no window the list returned
-    // every approval ever made — 1.0 M rows after one year, 39 s and then a hard
-    // failure. `from` keeps every PENDING row (whatever its age) plus everything
-    // requested on/after `from`; older decided rows stay reachable with a status
-    // filter and no `from`.
-    const from = opts.from ? parseRangeStart(opts.from) : null; // a bare date = local midnight
-    if (clauses.length) where.AND = clauses;
-    if (!from) {
-      return withStageDetails(await withSelfFlag(ctx, await prisma.cleaningStageApproval.findMany({
-        where,
-        orderBy: { requestedAt: 'desc' },
-        select: SUMMARY_SELECT,
-      })));
-    }
-    // The window is read as TWO queries, merged here, not one `PENDING OR
-    // requested_at >= from` (2026-10-22). With cleaning_stage_approvals_requested_at_idx
-    // the planner answered the OR by walking the whole index backwards and
-    // filtering 0.94 M of 1.0 M rows: 3.9-4.3 s against 2.1-3.0 s without the
-    // index (digilog_perf, alternating A/B; up to 70 s on a loaded machine).
-    // Split, PENDING is ~2 ms and the window an index range: 0.4-2.1 s.
-    const [pending, recent] = await Promise.all([
-      prisma.cleaningStageApproval.findMany({ where: { ...where, AND: [...clauses, { status: 'PENDING' }] }, select: SUMMARY_SELECT }),
-      prisma.cleaningStageApproval.findMany({
-        where: { ...where, AND: [...clauses, { requestedAt: { gte: from } }] },
-        orderBy: { requestedAt: 'desc' },
-        select: SUMMARY_SELECT,
-      }),
-    ]);
-    const byId = new Map<string, (typeof recent)[number]>();
-    for (const r of [...recent, ...pending]) if (!byId.has(r.id)) byId.set(r.id, r);
-    const rows = [...byId.values()].sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime());
-    return withStageDetails(await withSelfFlag(ctx, rows));
+  /**
+   * Broader list — ?status=APPROVED|REJECTED|PENDING for the archive.
+   *
+   * PAGED when the caller sends `page` or `limit` (indexing review I-1, 2026-12-03): one page of the rows below,
+   * newest first, with a "10,000+" total. Unpaged (APKs built before 2026-12-04 send neither) it answers as before
+   * while the answer is at most LIST_ANSWER_ROW_CAP (5,000) rows, and refuses a larger one with 400 PAGE_TOO_LARGE
+   * (the rule of the cycles / events lists, operator B1 2026-12-02). Before, the web page's default "pending +
+   * last 30 days" read every row: 84,080 approvals on the one-year copy put more than 32,767 ids into one
+   * statement (500), and one year took 55 s.
+   */
+  async list(ctx: RequestContext, opts: { status?: string; from?: string; page?: number; limit?: number }) {
+    if (opts.page != null || opts.limit != null) return listPage(ctx, opts);
+    return { data: await listAll(ctx, opts) };
   },
 
   async getById(id: string) {
