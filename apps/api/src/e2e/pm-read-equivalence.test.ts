@@ -2,10 +2,14 @@
  * The 2026-12-02 PM read rewrite answers EXACTLY as the code it replaced.
  *
  * What changed (production-readiness report 2026-11-17):
- *  - F-11  settlePmVisits reads, per (lineage filter, visit), only the earliest PM
+ *  - F-11  settlePmVisits uses, per (lineage filter, visit), only the earliest PM
  *          completion at/after the window opened, instead of every PM completion
  *          since the earliest window (the missed-PM gate passed the AHU's whole
- *          history);
+ *          history). Since 2026-12-03 (I-5) readFirstPmCompletions READS each
+ *          filter's PM completions since its earliest opening once (index-only,
+ *          partial cleaning_cycles_pm_completion_idx) and picks per pair in code —
+ *          the last test of 'readFirstPmCompletions' below locks it to the per-pair
+ *          SQL, probe for probe;
  *  - F-10  GET /pending-tasks-map settles every AHU in one pass instead of calling
  *          the gate AHU by AHU;
  *  - F-25  the deviation sweep's close half settles every open deviation's visit in

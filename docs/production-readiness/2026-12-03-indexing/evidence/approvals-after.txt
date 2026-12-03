@@ -1,14 +1,14 @@
-SA 30 days, page 1 x 50                      first     429 ms  50 rows, total 10000+
-SA 30 days, page 1 x 50                      repeat     27 ms  50 rows, total 10000+
-SA 30 days, page 100 x 50                    first      50 ms  50 rows, total 10000+
-SA 30 days, page 100 x 50                    repeat     24 ms  50 rows, total 10000+
-SA 1 year, page 1 x 50                       first      19 ms  50 rows, total 10000+
-SA 1 year, page 1 x 50                       repeat     25 ms  50 rows, total 10000+
-SA 30 days, page 1 x 500                     first     262 ms  500 rows, total 10000+
-SA 30 days, page 1 x 500                     repeat    137 ms  500 rows, total 10000+
-QA 30 days, page 1 x 50 (role scope)         first     818 ms  0 rows, total 0
-QA 30 days, page 1 x 50 (role scope)         repeat    148 ms  0 rows, total 0
-SA 30 days, unpaged (old app)                first      31 ms  refused 400 PAGE_TOO_LARGE
+SA 30 days, page 1 x 50                      first     210 ms  50 rows + 4 pinned pending, total 10000+
+SA 30 days, page 1 x 50                      repeat     30 ms  50 rows + 4 pinned pending, total 10000+
+SA 30 days, page 100 x 50                    first      39 ms  50 rows + 4 pinned pending, total 10000+
+SA 30 days, page 100 x 50                    repeat     21 ms  50 rows + 4 pinned pending, total 10000+
+SA 1 year, page 1 x 50                       first      19 ms  50 rows + 4 pinned pending, total 10000+
+SA 1 year, page 1 x 50                       repeat     22 ms  50 rows + 4 pinned pending, total 10000+
+SA 30 days, page 1 x 500                     first     135 ms  500 rows + 4 pinned pending, total 10000+
+SA 30 days, page 1 x 500                     repeat    160 ms  500 rows + 4 pinned pending, total 10000+
+QA 30 days, page 1 x 50 (role scope)         first     793 ms  0 rows + 0 pinned pending, total 0
+QA 30 days, page 1 x 50 (role scope)         repeat     67 ms  0 rows + 0 pinned pending, total 0
+SA 30 days, unpaged (old app)                first      26 ms  refused 400 PAGE_TOO_LARGE
 SA 30 days, unpaged (old app)                repeat      4 ms  refused 400 PAGE_TOO_LARGE
-SA 1 year, unpaged (old app)                 first       5 ms  refused 400 PAGE_TOO_LARGE
-SA 1 year, unpaged (old app)                 repeat      4 ms  refused 400 PAGE_TOO_LARGE
+SA 1 year, unpaged (old app)                 first       3 ms  refused 400 PAGE_TOO_LARGE
+SA 1 year, unpaged (old app)                 repeat      3 ms  refused 400 PAGE_TOO_LARGE

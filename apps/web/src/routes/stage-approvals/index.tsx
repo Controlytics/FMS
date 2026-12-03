@@ -139,18 +139,20 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
   // approval ever made (1.0 M rows after a year → 39 s, then failure). It shows
   // every PENDING row plus the last 30 days; the key is fixed per mount. Paged
   // since 2026-12-03 (I-1): 30 days alone was 84,080 approvals on the one-year
-  // copy and failed (500). The server answers one page, newest first, the
-  // window then the older PENDING rows, with a "10,000+" total.
+  // copy and failed (500). The server answers EVERY pending row pinned
+  // (`pending`, any age) plus one page of the decided rows, newest first,
+  // with a "10,000+" total — pending rows are never pushed onto a later page.
   const [allSince] = useState(() => new Date(Date.now() - 30 * 86_400_000).toISOString());
   const [allPage, setAllPage] = useState(1);
   const [pickedPageSize, setAllPageSize] = usePageSize();
   const allLimit = Math.min(pickedPageSize, ALL_LIST_MAX_PAGE);
-  const { data: allData, error: allError, mutate: mutateAll } = useSWR<{ data: StageApprovalSummary[]; total?: number; totalCapped?: boolean }>(
+  const { data: allData, error: allError, mutate: mutateAll } = useSWR<{ data: StageApprovalSummary[]; pending?: StageApprovalSummary[]; total?: number; totalCapped?: boolean }>(
     `/api/stage-approvals?from=${encodeURIComponent(allSince)}&page=${allPage}&limit=${allLimit}`,
   );
 
   const queue = queueData?.data ?? [];
   const all = allData?.data ?? [];
+  const allPinnedPending = allData?.pending ?? [];
 
   // Single-item decision dialog.
   const [dlg, setDlg] = useState<{ item: StageApprovalSummary; action: 'approve' | 'reject' } | null>(null);
@@ -327,7 +329,7 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
     </div>
   );
 
-  const list = tab === 'queue' ? queue : all;
+  const list = tab === 'queue' ? queue : [...allPinnedPending, ...all];
   // A failed read is an error with Retry, never "Nothing awaiting your approval."
   // (2026-10-21, D-OPS-6; the PM pages' M79 pattern). Only while there is no
   // data to show: a failed background refresh keeps the last good list.

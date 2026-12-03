@@ -284,9 +284,16 @@ export async function settlePmVisits(
   // below only ever uses, per filter and visit, the EARLIEST PM completion at or
   // after the window opened (`doneAt`; an open window takes it only when it is
   // before the window closes, and when the earliest is not, no completion is).
-  // So exactly that one row is read per (lineage filter, visit opening) pair —
+  // So exactly that one row is USED per (lineage filter, visit opening) pair —
   // the same `doneAt` for every visit, open or closed, whatever the history
-  // holds. Deciding "already done" in SQL instead was rejected: done is not
+  // holds. HOW it is read changed on 2026-12-03 (I-5, readFirstPmCompletions):
+  // one descent per pair cost 39,221 probes / 650-820 ms for the pending map, so
+  // with PM reasons each filter's PM completions since its earliest probed
+  // opening are read once (~12 rows a filter a year, growing with the PM history
+  // the probes reach) INDEX-ONLY from the partial cleaning_cycles_pm_completion_idx,
+  // and the earliest per pair is picked in code. That is the shape F-11 moved away
+  // from, made cheap by that index: do not put it back to per-pair probes, and do
+  // not drop the index (without it the same read took 5.5 s). Deciding "already done" in SQL instead was rejected: done is not
   // monotonic (a visit whose filters all leave, a cycle edited in Filter Data
   // Management, a changed PM reason can undo it), so it would be a second copy
   // of this rule.

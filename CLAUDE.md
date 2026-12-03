@@ -262,8 +262,8 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   and its export pins the end instant; Debug Traces counts to 10,000 too. Every sortable column has a
   `(column, chain_position)` index (I-2, migration `20261203180000`; role, one year: 7.3 s → 0.5 ms). A new
   sortable column needs one too (`audit-sort-column-indexes.test.ts`).
-- 🔴 **Stage Approvals list is paged (2026-12-03, I-1):** `GET /api/stage-approvals?page=&limit=` (window newest first,
-  then the older PENDING rows; "10,000+"). Unpaged (APKs before 2026-12-04) = the old answer up to 5,000 rows, 400
+- 🔴 **Stage Approvals list is paged (2026-12-03, I-1):** `GET /api/stage-approvals?page=&limit=` → `pending` (EVERY
+  PENDING row, any age, pinned) + `data` (one page of the window's decided rows, newest first, "10,000+"). Unpaged (APKs before 2026-12-04) = the old answer up to 5,000 rows, 400
   `PAGE_TOO_LARGE` past it. 30 days was 84,080 rows on the one-year copy and failed with a 500.
 - 🔴 **One list answer of `/api/filters/cycles` or `/events` carries at most 5,000 rows (operator B1,
   2026-12-02; `filter-operations/page-row-cap.ts`, DECISIONS #44).** 400 `PAGE_TOO_LARGE` only when a page would

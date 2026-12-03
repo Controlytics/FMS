@@ -12,7 +12,7 @@ async function time(label: string, fn: () => Promise<any>) {
   for (const pass of ['first', 'repeat']) {
     const t0 = performance.now();
     let out: string;
-    try { const r = await fn(); out = `${r.data.length} rows, total ${r.total ?? '-'}${r.totalCapped ? '+' : ''}`; }
+    try { const r = await fn(); out = `${r.data.length} rows + ${r.pending?.length ?? 0} pinned pending, total ${r.total ?? "-"}${r.totalCapped ? "+" : ""}`; }
     catch (e: any) { out = `refused ${e.statusCode} ${e.code}`; }
     console.log(`${label.padEnd(44)} ${pass.padEnd(6)} ${String(Math.round(performance.now() - t0)).padStart(6)} ms  ${out}`);
   }

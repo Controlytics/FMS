@@ -137,6 +137,21 @@ describe('Stage Approvals — queue and archive', () => {
     await waitFor(() => expect(api.calls('GET', '/api/stage-approvals').some((c) => c.query.get('page') === '2')).toBe(true));
   });
 
+  it('the All tab pins every PENDING row above the page of decided rows, on every page', async () => {
+    const decided = Array.from({ length: 10 }, (_, i) => row(`d${i}`, { status: 'APPROVED', decidedByName: 'qa1', decidedAt: AT }));
+    const pinned = [row('old-pending')];
+    open(DECIDER, routes(undefined, undefined, [
+      { path: '/api/stage-approvals', body: (req: MockRequest) => ({ pending: pinned, data: req.query.get('page') === '2' ? [row('d10', { status: 'APPROVED' })] : decided, total: 1000, totalCapped: false, page: Number(req.query.get('page')), limit: 10, totalPages: 100 }) },
+    ]));
+    fireEvent.click(await screen.findByRole('button', { name: 'All' }));
+    expect(await screen.findByText('FLT-d0')).toBeInTheDocument();
+    const order = () => [...(document.body.textContent ?? '').matchAll(/FLT-(old-pending|d[0-9]+)/g)].map((m) => m[1]);
+    expect(order()).toEqual(['old-pending', ...decided.map((r) => r.id)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText('FLT-d10')).toBeInTheDocument();
+    expect(order()).toEqual(['old-pending', 'd10']); // still pinned on page 2
+  });
+
   it('the All tab asks for every pending row plus the last 30 days, and labels each status', async () => {
     const { api } = open();
     await screen.findByText('FLT-a');

@@ -13,29 +13,40 @@ clean-machine install, Super Admin probe session and the performance / endurance
     after 4.6 s.
   - One year took 55 s, then 400.
   - Not an index problem: the list had no page.
-- **Fix (API):** `GET /api/stage-approvals` takes `page` / `limit`.
-  - One page, newest first (`requested_at`, `id`): the window, then the PENDING rows requested before it. Two
-    index-friendly reads, never the `PENDING OR …` that walked the index (2026-10-22).
-  - The total stops at 10,000 ("10,000+").
+- **Fix (API):** `GET /api/stage-approvals` takes `page` / `limit`, in the shape the operator approved: "all PENDING
+  rows still shown, decided rows shown in pages".
+  - `pending`: every PENDING row the reader may see, whatever its age, newest first. At most 5,000, with its own
+    capped count.
+  - `data`: one page of the window's DECIDED rows, newest first (`requested_at`, `id`), counted "10,000+".
+  - Each part is one index-friendly read, never the `PENDING OR …` that walked the index (2026-10-22).
+  - A status filter applies to both parts.
 - **Old apps:** without `page` / `limit` (tablet apps built before 2026-12-04) the answer is unchanged up to 5,000
   rows. Past that it is refused with 400 `PAGE_TOO_LARGE` before any row is read, the rule of the cycles / events
   lists (operator B1, 2026-12-02).
 - **Unchanged:** role scope (own role or own requests), the To Action queue, select-all / bulk decide (they read the
   queue), every decision gate.
-- **Web / tablet:** the All tab has a pager (the shared `Pagination`, "10,000+" aware). It is the same page on the
-  tablet, so tablets get it with the next APK.
+- **Web / tablet:** the All tab shows the pending rows pinned at the top of every page, then the page of decided
+  rows, with a pager (the shared `Pagination`, "10,000+" aware). It is the same page on the tablet, so tablets get
+  it with the next APK.
+- A first version (same day, before review) put PENDING rows in time order among the decided ones, so an old pending
+  request landed on the last page. It was changed to the approved shape before the work was reported.
 - **MEASURED after:**
   - 30 days, page 1: 27–429 ms;
   - page 100: 24–50 ms;
   - one year, page 1: 19–25 ms;
   - the old app's unpaged call: refused in 4–31 ms.
 - **Tests:**
-  - new `stage-approvals/__tests__/list-paging.e2e.test.ts`, 5,004 real rows: page 1, the last page, walking every
-    page gives every row once and in order, the 5,000-row page cap, role scope, the old-app refusal, an unchanged
-    answer under the cap;
+  - new `stage-approvals/__tests__/list-paging.e2e.test.ts`, 5,008 real rows:
+    - every PENDING row pinned on every page;
+    - walking every page gives every decided row once and in order;
+    - the 5,000-row page cap;
+    - the status filter on both parts;
+    - role scope;
+    - the old-app refusal, and an unchanged answer under the cap;
   - `list-window` unit test updated to the two disjoint sets;
-  - stage-approvals 118/118;
-  - web Stage Approvals 41/41 (a new test: "10,000+" and Next asks for page 2);
+  - stage-approvals and pm-read-equivalence 132/132;
+  - web Stage Approvals 46/46 (new tests: "10,000+" with Next asking for page 2, and pending rows pinned on pages
+    1 and 2);
   - api and web `tsc`: 0 errors.
 
 ### 2026-12-03 - Indexing review I-5: the tablet's missed-PM map reads each filter's PM cleanings once

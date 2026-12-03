@@ -28,7 +28,7 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { parseRangeStart } from '../../lib/date-range-guard.js';
-import { cappedCount, cappedTotalPages, LIST_TOTAL_CAP } from '../../lib/capped-count.js';
+import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
 import { assertAnswerWithinCap, LIST_ANSWER_ROW_CAP } from '../filter-operations/page-row-cap.js';
 import { requireDecisionRemarks } from '../../lib/decision-remarks.js';
 import { requireRemark } from '../../lib/remarks.js';
@@ -250,46 +250,45 @@ function listWheres(ctx: RequestContext, opts: { status?: string; from?: string 
 }
 
 /**
- * One page, newest first (requested_at, id). With `from`, the list is the window's rows followed by the older
- * PENDING rows (they are all older than every window row), so a page is a slice of the window, then of the older
- * pending rows: two index-friendly reads, never the `PENDING OR requested_at >= from` OR (2026-10-22).
+ * The paged answer (indexing review I-1, operator-approved shape 2026-12-03): EVERY PENDING row the reader may see,
+ * whatever its age, pinned in `pending` (newest first; at most LIST_ANSWER_ROW_CAP, with its own capped count), and
+ * one page of the DECIDED rows of the window in `data` (newest first, requested_at then id), counted "10,000+".
+ * A status filter applies to both: `status=PENDING` leaves `data` empty, a decided status leaves `pending` empty.
+ * Each part is one index-friendly read (2026-10-22: never one `PENDING OR requested_at >= from`).
  */
 async function listPage(ctx: RequestContext, opts: { status?: string; from?: string; page?: number; limit?: number }) {
   const page = Math.max(1, Math.floor(opts.page ?? 1));
   const limit = Math.max(1, Math.floor(opts.limit ?? 50));
   const skip = (page - 1) * limit;
   const w = listWheres(ctx, opts);
-  const main = w.window ?? w.all;
-  const countIn = (where: unknown) => cappedCount((take) => prisma.cleaningStageApproval.count({ where: where as any, take, orderBy: { requestedAt: 'desc' } }));
-  await assertAnswerWithinCap(LIST_ANSWER_ROW_CAP, page, limit, async (s, take) => {
-    const inMain = await prisma.cleaningStageApproval.count({ where: main as any, skip: s, take, orderBy: { requestedAt: 'desc' } });
-    if (inMain >= take || !w.olderPending) return inMain;
-    return inMain + await prisma.cleaningStageApproval.count({ where: w.olderPending as any, take: take - inMain, orderBy: { requestedAt: 'desc' } });
-  });
-  const [mainTotal, olderTotal] = await Promise.all([
-    countIn(main),
-    w.olderPending ? countIn(w.olderPending) : Promise.resolve({ total: 0, totalCapped: false }),
+  const scope = w.all as { AND?: Record<string, unknown>[] };
+  const clauses = scope.AND ?? [];
+  const from = opts.from ? parseRangeStart(opts.from) : null;
+  const decidedWhere = { ...scope, AND: [...clauses, { status: { not: 'PENDING' } }, ...(from ? [{ requestedAt: { gte: from } }] : [])] };
+  const pendingWhere = { ...scope, AND: [...clauses, { status: 'PENDING' }] };
+  const count = (where: unknown, take: number, skipRows = 0) =>
+    prisma.cleaningStageApproval.count({ where: where as any, skip: skipRows, take, orderBy: { requestedAt: 'desc' } });
+  await assertAnswerWithinCap(LIST_ANSWER_ROW_CAP, page, limit, (s, take) => count(decidedWhere, take, s));
+  const [decidedTotal, pendingTotal, decided, pending] = await Promise.all([
+    cappedCount((take) => count(decidedWhere, take)),
+    cappedCount((take) => count(pendingWhere, take), LIST_ANSWER_ROW_CAP),
+    prisma.cleaningStageApproval.findMany({ where: decidedWhere as any, orderBy: LIST_ORDER, skip, take: limit, select: SUMMARY_SELECT }),
+    prisma.cleaningStageApproval.findMany({ where: pendingWhere as any, orderBy: LIST_ORDER, take: LIST_ANSWER_ROW_CAP, select: SUMMARY_SELECT }),
   ]);
-  const rows = await prisma.cleaningStageApproval.findMany({ where: main as any, orderBy: LIST_ORDER, skip, take: limit, select: SUMMARY_SELECT });
-  if (rows.length < limit && w.olderPending) {
-    // Where the window ends: exact from this page when the page holds some of it, else counted.
-    const mainEnd = rows.length > 0 || skip === 0 ? skip + rows.length : await prisma.cleaningStageApproval.count({ where: main as any });
-    const older = await prisma.cleaningStageApproval.findMany({
-      where: w.olderPending as any, orderBy: LIST_ORDER, skip: Math.max(0, skip - mainEnd), take: limit - rows.length, select: SUMMARY_SELECT,
-    });
-    rows.push(...older);
-  }
-  const counted = {
-    total: Math.min(mainTotal.total + olderTotal.total, LIST_TOTAL_CAP),
-    totalCapped: mainTotal.totalCapped || olderTotal.totalCapped || mainTotal.total + olderTotal.total > LIST_TOTAL_CAP,
-  };
+  const [data, pendingRows] = await Promise.all([
+    withStageDetails(await withSelfFlag(ctx, decided)),
+    withStageDetails(await withSelfFlag(ctx, pending)),
+  ]);
   return {
-    data: await withStageDetails(await withSelfFlag(ctx, rows)),
-    total: counted.total,
-    totalCapped: counted.totalCapped,
+    pending: pendingRows,
+    pendingTotal: pendingTotal.total,
+    pendingCapped: pendingTotal.totalCapped,
+    data,
+    total: decidedTotal.total,
+    totalCapped: decidedTotal.totalCapped,
     page,
     limit,
-    totalPages: cappedTotalPages(counted, page, limit, rows.length),
+    totalPages: cappedTotalPages(decidedTotal, page, limit, decided.length),
   };
 }
 
@@ -391,8 +390,8 @@ export const stageApprovalService = {
   /**
    * Broader list — ?status=APPROVED|REJECTED|PENDING for the archive.
    *
-   * PAGED when the caller sends `page` or `limit` (indexing review I-1, 2026-12-03): one page of the rows below,
-   * newest first, with a "10,000+" total. Unpaged (APKs built before 2026-12-04 send neither) it answers as before
+   * PAGED when the caller sends `page` or `limit` (indexing review I-1, 2026-12-03): every PENDING row pinned in
+   * `pending`, and one page of the decided rows, newest first, with a "10,000+" total (listPage). Unpaged (APKs built before 2026-12-04 send neither) it answers as before
    * while the answer is at most LIST_ANSWER_ROW_CAP (5,000) rows, and refuses a larger one with 400 PAGE_TOO_LARGE
    * (the rule of the cycles / events lists, operator B1 2026-12-02). Before, the web page's default "pending +
    * last 30 days" read every row: 84,080 approvals on the one-year copy put more than 32,767 ids into one
