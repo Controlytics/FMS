@@ -1,0 +1,241 @@
+[heavy] waiting for lock held by: audit-auth 2026-12-03T17:37:57.425Z npx vitest run --pool=forks --poolOptions.forks.singleFork=true src/modules/auth src/modules/backup src/modules/admin-requests src/lib/reauth-check.test.ts src/lib/__tests__/reauth-always.coverage.test.ts src/lib/__tests__/reauth-audit.test.ts src/lib/__tests__/reauth-check.mutation.test.ts src/lib/__tests__/reauth-policy-normalize.coverage.test.ts src/e2e/access-matrix-reauth.test.ts src/e2e/admin-request-temp-password-length.test.ts src/e2e/auth-me-missing-user.test.ts src/e2e/auth-profile-reauth.test.ts src/e2e/auth.test.ts src/e2e/backup-redaction-restore.test.ts src/e2e/backup-routes.test.ts src/e2e/backup-too-large.test.ts src/e2e/c2-retire-replace-bulk-upload-reauth.test.ts src/e2e/config-page-reauth-static-route.test.ts src/e2e/config-reauth-gates.test.ts src/e2e/d0309-admin-profiles-pm.test.ts src/e2e/m1-m2-reauth-action-rename.test.ts src/e2e/notifications-periods-reauth.test.ts src/e2e/od01-always-reauth.test.ts src/e2e/password-expiry-sweep.test.ts src/e2e/phase5-decision-tape-backup.test.ts src/e2e/reauth-policy-shape.test.ts src/e2e/tablet-login-access.test.ts
+[heavy] lock taken by lead-sortstudy after 186 s (free RAM 4.5 GB): "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U digilog -h localhost -d digilog_perf -X -f "C:\Users\hello\AppData\Local\Temp\claude\91dafd097d089cfa\6733854d-fbc6-4584-abff-09ffae7eba5a\scratchpad\idx\sort-study-run.sql"
+Pager usage is off.
+Timing is on.
+SET
+Time: 1.158 ms
+=== BEFORE (existing indexes) ===
+-- role asc, 1 year
+                                                                                     QUERY PLAN                                                                                      
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=7235.077..7263.238 rows=25.00 loops=1)
+   Buffers: shared hit=4188 read=462948 written=729
+   ->  Gather Merge (actual time=7235.074..7263.233 rows=25.00 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=4188 read=462948 written=729
+         ->  Incremental Sort (actual time=2352.436..4739.361 rows=25.00 loops=3)
+               Sort Key: user_role, chain_position, id
+               Presorted Key: user_role
+               Full-sort Groups: 1  Sort Method: top-N heapsort  Average Memory: 26kB  Peak Memory: 26kB
+               Pre-sorted Groups: 1  Sort Method: top-N heapsort  Average Memory: 26kB  Peak Memory: 26kB
+               Buffers: shared hit=4188 read=462948 written=729
+               Worker 0:  Full-sort Groups: 1  Sort Method: top-N heapsort  Average Memory: 27kB  Peak Memory: 27kB
+                 Pre-sorted Groups: 2  Sort Methods: top-N heapsort, quicksort  Average Memory: 25kB  Peak Memory: 25kB
+               Worker 1:  Full-sort Groups: 1  Sort Method: top-N heapsort  Average Memory: 26kB  Peak Memory: 26kB
+                 Pre-sorted Groups: 1  Sort Method: top-N heapsort  Average Memory: 26kB  Peak Memory: 26kB
+               ->  Parallel Index Scan using audit_trail_user_role_idx on audit_trail (actual time=3.965..4092.011 rows=1777407.00 loops=3)
+                     Filter: (("timestamp" >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+                     Rows Removed by Filter: 2733
+                     Index Searches: 1
+                     Buffers: shared hit=3940 read=462947 written=729
+ Planning:
+   Buffers: shared hit=359 read=37
+ Planning Time: 28.638 ms
+ Execution Time: 7263.457 ms
+(25 rows)
+
+Time: 7319.300 ms (00:07.319)
+-- role asc, 1 month
+                                                                                       QUERY PLAN                                                                                        
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=567.249..594.831 rows=25.00 loops=1)
+   Buffers: shared hit=28565 read=26856
+   ->  Gather Merge (actual time=567.248..594.827 rows=25.00 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=28565 read=26856
+         ->  Sort (actual time=511.217..511.219 rows=20.67 loops=3)
+               Sort Key: user_role, chain_position, id
+               Sort Method: top-N heapsort  Memory: 27kB
+               Buffers: shared hit=28565 read=26856
+               Worker 0:  Sort Method: top-N heapsort  Memory: 28kB
+               Worker 1:  Sort Method: top-N heapsort  Memory: 28kB
+               ->  Parallel Index Scan using audit_trail_timestamp_idx on audit_trail (actual time=0.691..389.956 rows=205969.33 loops=3)
+                     Index Cond: (("timestamp" >= '2026-09-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+                     Index Searches: 1
+                     Buffers: shared hit=28525 read=26850
+ Planning:
+   Buffers: shared hit=1 read=3
+ Planning Time: 0.352 ms
+ Execution Time: 594.872 ms
+(20 rows)
+
+Time: 595.751 ms
+-- action asc, 1 month
+                                                                                       QUERY PLAN                                                                                        
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=658.116..690.437 rows=25.00 loops=1)
+   Buffers: shared hit=14623 read=40850
+   ->  Gather Merge (actual time=658.115..690.432 rows=25.00 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=14623 read=40850
+         ->  Sort (actual time=618.209..618.212 rows=18.67 loops=3)
+               Sort Key: action, chain_position, id
+               Sort Method: top-N heapsort  Memory: 29kB
+               Buffers: shared hit=14623 read=40850
+               Worker 0:  Sort Method: top-N heapsort  Memory: 28kB
+               Worker 1:  Sort Method: top-N heapsort  Memory: 29kB
+               ->  Parallel Index Scan using audit_trail_timestamp_idx on audit_trail (actual time=1.403..450.028 rows=205969.33 loops=3)
+                     Index Cond: (("timestamp" >= '2026-09-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+                     Index Searches: 1
+                     Buffers: shared hit=14580 read=40847
+ Planning:
+   Buffers: shared hit=1 read=6
+ Planning Time: 0.509 ms
+ Execution Time: 690.478 ms
+(20 rows)
+
+Time: 692.744 ms
+=== build study indexes ===
+CREATE INDEX
+Time: 25509.720 ms (00:25.510)
+CREATE INDEX
+Time: 28833.750 ms (00:28.834)
+        relname         | pg_size_pretty 
+------------------------+----------------
+ study_audit_action_pos | 331 MB
+ study_audit_role_pos   | 287 MB
+(2 rows)
+
+Time: 12.297 ms
+=== AFTER ===
+-- role asc, 1 year
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=0.515..0.519 rows=25.00 loops=1)
+   Buffers: shared hit=7 read=9
+   ->  Incremental Sort (actual time=0.512..0.514 rows=25.00 loops=1)
+         Sort Key: user_role, chain_position, id
+         Presorted Key: user_role, chain_position
+         Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+         Buffers: shared hit=7 read=9
+         ->  Index Scan using study_audit_role_pos on audit_trail (actual time=0.266..0.410 rows=26.00 loops=1)
+               Filter: (("timestamp" >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Index Searches: 1
+               Buffers: shared hit=4 read=9
+ Planning:
+   Buffers: shared hit=5 read=14
+ Planning Time: 3.382 ms
+ Execution Time: 0.616 ms
+(15 rows)
+
+Time: 4.561 ms
+-- role desc, 1 year
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=0.641..0.646 rows=25.00 loops=1)
+   Buffers: shared hit=19 read=26
+   ->  Incremental Sort (actual time=0.640..0.642 rows=25.00 loops=1)
+         Sort Key: user_role DESC, chain_position DESC, id DESC
+         Presorted Key: user_role, chain_position
+         Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+         Buffers: shared hit=19 read=26
+         ->  Index Scan Backward using study_audit_role_pos on audit_trail (actual time=0.165..0.609 rows=26.00 loops=1)
+               Filter: (("timestamp" >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Rows Removed by Filter: 227
+               Index Searches: 1
+               Buffers: shared hit=19 read=26
+ Planning:
+   Buffers: shared hit=17 read=5
+ Planning Time: 0.667 ms
+ Execution Time: 0.676 ms
+(16 rows)
+
+Time: 3.120 ms
+-- role asc, 1 month
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=0.054..0.058 rows=25.00 loops=1)
+   Buffers: shared hit=13
+   ->  Incremental Sort (actual time=0.054..0.055 rows=25.00 loops=1)
+         Sort Key: user_role, chain_position, id
+         Presorted Key: user_role, chain_position
+         Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+         Buffers: shared hit=13
+         ->  Index Scan using study_audit_role_pos on audit_trail (actual time=0.016..0.037 rows=26.00 loops=1)
+               Filter: (("timestamp" >= '2026-09-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Index Searches: 1
+               Buffers: shared hit=13
+ Planning:
+   Buffers: shared hit=4
+ Planning Time: 0.295 ms
+ Execution Time: 0.080 ms
+(15 rows)
+
+Time: 0.651 ms
+-- role asc, 1 day
+                                                                                    QUERY PLAN                                                                                     
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=21.715..21.719 rows=25.00 loops=1)
+   Buffers: shared hit=4654 read=691
+   ->  Sort (actual time=21.714..21.715 rows=25.00 loops=1)
+         Sort Key: user_role, chain_position, id
+         Sort Method: top-N heapsort  Memory: 27kB
+         Buffers: shared hit=4654 read=691
+         ->  Index Scan using audit_trail_timestamp_idx on audit_trail (actual time=0.009..14.136 rows=8123.00 loops=1)
+               Index Cond: (("timestamp" >= '2026-10-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Index Searches: 1
+               Buffers: shared hit=4654 read=691
+ Planning:
+   Buffers: shared hit=8
+ Planning Time: 0.220 ms
+ Execution Time: 21.742 ms
+(14 rows)
+
+Time: 22.233 ms
+-- action asc, 1 month
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=0.170..0.173 rows=25.00 loops=1)
+   Buffers: shared read=10
+   ->  Incremental Sort (actual time=0.170..0.171 rows=25.00 loops=1)
+         Sort Key: action, chain_position, id
+         Presorted Key: action, chain_position
+         Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+         Buffers: shared read=10
+         ->  Index Scan using study_audit_action_pos on audit_trail (actual time=0.090..0.151 rows=26.00 loops=1)
+               Filter: (("timestamp" >= '2026-09-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Index Searches: 1
+               Buffers: shared read=10
+ Planning:
+   Buffers: shared hit=4
+ Planning Time: 0.233 ms
+ Execution Time: 0.191 ms
+(15 rows)
+
+Time: 0.665 ms
+-- action asc, 1 year, page 400 (offset 9975)
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=142.454..142.750 rows=25.00 loops=1)
+   Buffers: shared hit=74 read=7355
+   ->  Incremental Sort (actual time=0.108..142.268 rows=10000.00 loops=1)
+         Sort Key: action, chain_position, id
+         Presorted Key: action, chain_position
+         Full-sort Groups: 313  Sort Method: quicksort  Average Memory: 27kB  Peak Memory: 27kB
+         Buffers: shared hit=74 read=7355
+         ->  Index Scan using study_audit_action_pos on audit_trail (actual time=0.013..135.275 rows=10001.00 loops=1)
+               Filter: (("timestamp" >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND ("timestamp" <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Rows Removed by Filter: 6161
+               Index Searches: 1
+               Buffers: shared hit=74 read=7355
+ Planning:
+   Buffers: shared hit=8
+ Planning Time: 0.340 ms
+ Execution Time: 142.817 ms
+(16 rows)
+
+Time: 144.564 ms
+=== drop study indexes ===
+DROP INDEX
+Time: 70.456 ms
+DROP INDEX
+Time: 65.257 ms
+ study_indexes_left 
+--------------------
+                  0
+(1 row)
+
+Time: 5.101 ms

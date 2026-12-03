@@ -1,0 +1,353 @@
+Pager usage is off.
+SET
+=== A. Tables: rows, size, scans (cumulative counters since stats_reset) ===
+       pg_uptime        | stats_reset 
+------------------------+-------------
+ 2 days 02:03:40.990604 | 
+
+                table                | rows_est | table_size | index_size | seq_scan | seq_tup_read | idx_scan | n_live_tup 
+-------------------------------------+----------+------------+------------+----------+--------------+----------+------------
+ audit_trail                         |  7407628 | 3586 MB    | 2817 MB    |       65 |    175409896 |      669 |        242
+ filter_events                       |  6233900 | 2683 MB    | 1320 MB    |        0 |            0 |   140066 |          0
+ cleaning_stage_approvals            |  1019166 | 444 MB     | 133 MB     |        0 |            0 |        3 |          0
+ cleaning_cycles                     |   569041 | 153 MB     | 202 MB     |       12 |      2845319 |    40019 |          0
+ asset_instances                     |     3232 | 6768 kB    | 1784 kB    |      148 |       478336 |      720 |          0
+ filters                             |     3061 | 4664 kB    | 1104 kB    |       48 |       146928 |        7 |          0
+ filter_details                      |     3061 | 1736 kB    | 1256 kB    |       48 |       146928 |      222 |          0
+ notifications                       |     1316 | 1032 kB    | 264 kB     |       13 |        17108 |       25 |       1316
+ asset_identifiers                   |     3038 | 432 kB     | 624 kB     |        7 |        21266 |        0 |          0
+ sessions                            |      439 | 144 kB     | 776 kB     |        3 |         1359 |       60 |         12
+ pm_schedule_entries                 |     2163 | 520 kB     | 400 kB     |        0 |            0 |       21 |          0
+ deviations                          |      309 | 608 kB     | 160 kB     |        5 |         1323 |      223 |        309
+ users                               |      309 | 120 kB     | 112 kB     |       75 |        23175 |       66 |          0
+ asset_relationships                 |      342 | 80 kB      | 152 kB     |        6 |         2052 |        0 |          0
+ pm_schedules                        |      306 | 64 kB      | 144 kB     |        9 |         2754 |        6 |          0
+ system_config                       |       44 | 144 kB     | 32 kB      |     1147 |        31464 |        1 |          1
+ ahus                                |      157 | 56 kB      | 112 kB     |       16 |         2512 |        0 |          0
+ password_history                    |      327 | 88 kB      | 80 kB      |        0 |            0 |        0 |          0
+ help_article_versions               |      359 | 88 kB      | 80 kB      |        0 |            0 |        0 |          0
+ filter_pipeline_connections         |      144 | 48 kB      | 96 kB      |       14 |         2744 |        0 |          0
+ filter_pipeline_stages              |      159 | 64 kB      | 80 kB      |       14 |         3108 |        0 |          0
+ equipment_group_versions            |       -1 | 88 kB      | 48 kB      |        0 |            0 |        0 |          0
+ quality_notifications               |       36 | 56 kB      | 80 kB      |       12 |          708 |       20 |          0
+ asset_templates                     |        4 | 48 kB      | 80 kB      |       39 |          156 |       24 |          0
+ roles                               |        7 | 56 kB      | 64 kB      |       44 |          101 |        2 |          0
+ checklist_profile_versions          |       -1 | 64 kB      | 48 kB      |        0 |            0 |        0 |          0
+ admin_requests                      |       27 | 48 kB      | 64 kB      |        0 |            0 |        0 |          0
+ filter_cleaning_profiles            |        4 | 48 kB      | 64 kB      |       14 |          406 |        0 |          0
+ help_articles                       |      180 | 72 kB      | 32 kB      |        0 |            0 |        0 |          0
+ areas                               |       -1 | 16 kB      | 80 kB      |        7 |           49 |        0 |          0
+ report_reviews                      |       -1 | 16 kB      | 80 kB      |        0 |            0 |        0 |          0
+ replacement_schedule_entries        |        6 | 16 kB      | 80 kB      |        0 |            0 |        0 |          0
+ asset_template_versions             |        4 | 48 kB      | 48 kB      |        0 |            0 |        0 |          0
+ role_configs                        |        6 | 56 kB      | 32 kB      |        7 |           39 |        2 |          0
+ blocks                              |       -1 | 16 kB      | 64 kB      |        7 |           49 |        0 |          0
+ notification_templates              |       -1 | 16 kB      | 64 kB      |        0 |            0 |        0 |          0
+ notification_rules                  |       -1 | 16 kB      | 64 kB      |       12 |           12 |        0 |          0
+ equipment_groups                    |       -1 | 16 kB      | 48 kB      |        0 |            0 |        0 |          0
+ template_kinds                      |       -1 | 16 kB      | 48 kB      |        0 |            0 |        0 |          0
+ equipment_group_instruments         |        0 | 32 kB      | 32 kB      |        0 |            0 |        0 |          0
+ ahu_state_requests                  |       -1 | 8192 bytes | 40 kB      |        6 |            0 |        0 |          0
+ checklist_profiles                  |       -1 | 16 kB      | 32 kB      |        0 |            0 |        0 |          0
+ field_id_config                     |       64 | 16 kB      | 32 kB      |        0 |            0 |        0 |          0
+ notification_logs                   |       -1 | 8192 bytes | 40 kB      |        2 |            0 |       13 |          0
+ replacement_schedules               |       -1 | 16 kB      | 32 kB      |        0 |            0 |        0 |          0
+ user_configs                        |       -1 | 16 kB      | 32 kB      |        0 |            0 |        0 |          0
+ user_groups                         |       -1 | 16 kB      | 32 kB      |        0 |            0 |        0 |          0
+ checklist_questions                 |       -1 | 16 kB      | 32 kB      |        0 |            0 |        0 |          0
+ replacement_executions              |       -1 | 16 kB      | 32 kB      |        0 |            0 |        0 |          0
+ fcr_requests                        |       -1 | 8192 bytes | 40 kB      |        5 |            0 |        0 |          0
+ block_change_requests               |       -1 | 8192 bytes | 32 kB      |        0 |            0 |        0 |          0
+ fcr_items                           |       -1 | 8192 bytes | 32 kB      |        5 |            0 |        0 |          0
+ pm_executions                       |       -1 | 8192 bytes | 24 kB      |        0 |            0 |        0 |          0
+ filter_profile_versions             |       -1 | 8192 bytes | 24 kB      |        0 |            0 |        0 |          0
+ password_reset_requests             |        0 | 16 kB      | 16 kB      |        0 |            0 |        0 |          0
+ _prisma_migrations                  |       -1 | 16 kB      | 16 kB      |       12 |          307 |       24 |         11
+ entity_assignments                  |       -1 | 8192 bytes | 24 kB      |        1 |            0 |        0 |          0
+ user_group_members                  |       -1 | 0 bytes    | 32 kB      |        0 |            0 |        0 |          0
+ filter_profiles                     |       -1 | 8192 bytes | 24 kB      |        0 |            0 |       14 |          0
+ cache_versions                      |       -1 | 16 kB      | 16 kB      |        1 |            0 |       46 |          2
+ dashboards                          |       -1 | 8192 bytes | 16 kB      |        0 |            0 |        0 |          0
+ dashboard_widgets                   |       -1 | 8192 bytes | 16 kB      |        0 |            0 |        0 |          0
+ template_assignments                |       -1 | 0 bytes    | 24 kB      |        1 |            0 |        0 |          0
+ dashboard_assignments               |       -1 | 0 bytes    | 24 kB      |        0 |            0 |        0 |          0
+ filter_profile_applicable_templates |       -1 | 0 bytes    | 16 kB      |        0 |            0 |        0 |          0
+ notification_rule_recipients        |       -1 | 0 bytes    | 16 kB      |        0 |            0 |        0 |          0
+
+=== B. Every index: table, name, definition, size, scans ===
+                table                |                              index                              |    size    | idx_scan | uniq | pk |                                               def                                                
+-------------------------------------+-----------------------------------------------------------------+------------+----------+------+----+--------------------------------------------------------------------------------------------------
+ _prisma_migrations                  | _prisma_migrations_pkey                                         | 16 kB      |       24 | t    | t  | btree (id)
+ admin_requests                      | admin_requests_pkey                                             | 16 kB      |        0 | t    | t  | btree (id)
+ admin_requests                      | admin_requests_request_type_idx                                 | 16 kB      |        0 | f    | f  | btree (request_type)
+ admin_requests                      | admin_requests_requested_at_idx                                 | 16 kB      |        0 | f    | f  | btree (requested_at DESC)
+ admin_requests                      | admin_requests_status_idx                                       | 16 kB      |        0 | f    | f  | btree (status)
+ ahu_state_requests                  | ahu_state_requests_ahu_id_status_idx                            | 8192 bytes |        0 | f    | f  | btree (ahu_id, status)
+ ahu_state_requests                  | ahu_state_requests_batch_id_idx                                 | 8192 bytes |        0 | f    | f  | btree (batch_id)
+ ahu_state_requests                  | ahu_state_requests_one_pending_per_ahu                          | 8192 bytes |        0 | t    | f  | btree (ahu_id) WHERE ((status)::text = 'PENDING'::text)
+ ahu_state_requests                  | ahu_state_requests_pkey                                         | 8192 bytes |        0 | t    | t  | btree (id)
+ ahu_state_requests                  | ahu_state_requests_requested_at_idx                             | 8192 bytes |        0 | f    | f  | btree (requested_at)
+ ahus                                | ahus_area_id_idx                                                | 16 kB      |        0 | f    | f  | btree (area_id)
+ ahus                                | ahus_block_id_idx                                               | 16 kB      |        0 | f    | f  | btree (block_id)
+ ahus                                | ahus_is_active_idx                                              | 16 kB      |        0 | f    | f  | btree (is_active)
+ ahus                                | ahus_name_idx                                                   | 16 kB      |        0 | f    | f  | btree (name)
+ ahus                                | ahus_pkey                                                       | 16 kB      |        0 | t    | t  | btree (id)
+ ahus                                | ahus_running_state_idx                                          | 16 kB      |        0 | f    | f  | btree (running_state)
+ ahus                                | ahus_status_idx                                                 | 16 kB      |        0 | f    | f  | btree (status)
+ areas                               | areas_block_id_idx                                              | 16 kB      |        0 | f    | f  | btree (block_id)
+ areas                               | areas_is_active_idx                                             | 16 kB      |        0 | f    | f  | btree (is_active)
+ areas                               | areas_name_idx                                                  | 16 kB      |        0 | f    | f  | btree (name)
+ areas                               | areas_pkey                                                      | 16 kB      |        0 | t    | t  | btree (id)
+ areas                               | areas_status_idx                                                | 16 kB      |        0 | f    | f  | btree (status)
+ asset_identifiers                   | asset_identifiers_asset_id_idx                                  | 152 kB     |        0 | f    | f  | btree (asset_id)
+ asset_identifiers                   | asset_identifiers_identifier_type_idx                           | 40 kB      |        0 | f    | f  | btree (identifier_type)
+ asset_identifiers                   | asset_identifiers_identifier_value_key                          | 168 kB     |        0 | t    | f  | btree (identifier_value)
+ asset_identifiers                   | asset_identifiers_one_per_asset                                 | 112 kB     |        0 | t    | f  | btree (asset_id)
+ asset_identifiers                   | asset_identifiers_pkey                                          | 152 kB     |        0 | t    | t  | btree (id)
+ asset_instances                     | asset_instances_active_name_key                                 | 256 kB     |        0 | t    | f  | btree (lower((name)::text)) WHERE is_active
+ asset_instances                     | asset_instances_approval_status_idx                             | 144 kB     |        1 | f    | f  | btree (approval_status)
+ asset_instances                     | asset_instances_is_active_idx                                   | 144 kB     |       30 | f    | f  | btree (is_active)
+ asset_instances                     | asset_instances_name_idx                                        | 312 kB     |        0 | f    | f  | btree (name)
+ asset_instances                     | asset_instances_parent_id_idx                                   | 160 kB     |       27 | f    | f  | btree (parent_id)
+ asset_instances                     | asset_instances_pkey                                            | 296 kB     |      650 | t    | t  | btree (id)
+ asset_instances                     | asset_instances_status_idx                                      | 152 kB     |        0 | f    | f  | btree (status)
+ asset_instances                     | asset_instances_template_id_idx                                 | 152 kB     |       12 | f    | f  | btree (template_id)
+ asset_relationships                 | asset_relationships_pkey                                        | 40 kB      |        0 | t    | t  | btree (id)
+ asset_relationships                 | asset_relationships_relationship_type_idx                       | 16 kB      |        0 | f    | f  | btree (relationship_type)
+ asset_relationships                 | asset_relationships_source_asset_id_idx                         | 16 kB      |        0 | f    | f  | btree (source_asset_id)
+ asset_relationships                 | asset_relationships_source_asset_id_target_asset_id_relatio_key | 64 kB      |        0 | t    | f  | btree (source_asset_id, target_asset_id, relationship_type)
+ asset_relationships                 | asset_relationships_target_asset_id_idx                         | 16 kB      |        0 | f    | f  | btree (target_asset_id)
+ asset_template_versions             | asset_template_versions_pkey                                    | 16 kB      |        0 | t    | t  | btree (id)
+ asset_template_versions             | asset_template_versions_template_id_idx                         | 16 kB      |        0 | f    | f  | btree (template_id)
+ asset_template_versions             | asset_template_versions_template_id_version_number_key          | 16 kB      |        0 | t    | f  | btree (template_id, version_number)
+ asset_templates                     | asset_templates_category_idx                                    | 16 kB      |        0 | f    | f  | btree (category)
+ asset_templates                     | asset_templates_is_active_idx                                   | 16 kB      |        0 | f    | f  | btree (is_active)
+ asset_templates                     | asset_templates_name_key                                        | 16 kB      |        0 | t    | f  | btree (name)
+ asset_templates                     | asset_templates_pkey                                            | 16 kB      |       24 | t    | t  | btree (id)
+ asset_templates                     | asset_templates_template_kind_idx                               | 16 kB      |        0 | f    | f  | btree (template_kind)
+ audit_trail                         | audit_trail_action_idx                                          | 46 MB      |       15 | f    | f  | btree (action)
+ audit_trail                         | audit_trail_action_trgm_idx                                     | 155 MB     |        6 | f    | f  | gin (action gin_trgm_ops)
+ audit_trail                         | audit_trail_chain_position_idx                                  | 159 MB     |      245 | f    | f  | btree (chain_position)
+ audit_trail                         | audit_trail_pkey                                                | 288 MB     |      134 | t    | t  | btree (id)
+ audit_trail                         | audit_trail_reason_trgm_idx                                     | 8408 kB    |        6 | f    | f  | gin (reason gin_trgm_ops)
+ audit_trail                         | audit_trail_replaced_new_filter_id_idx                          | 16 kB      |       36 | f    | f  | btree (((after_value ->> 'newFilterId'::text))) WHERE ((action)::text = 'FILTER_REPLACED'::text)
+ audit_trail                         | audit_trail_session_id_idx                                      | 58 MB      |        0 | f    | f  | btree (session_id)
+ audit_trail                         | audit_trail_signature_audit_id_idx                              | 77 MB      |        0 | f    | f  | btree (signature_audit_id)
+ audit_trail                         | audit_trail_target_id_trgm_idx                                  | 591 MB     |        6 | f    | f  | gin (target_id gin_trgm_ops)
+ audit_trail                         | audit_trail_target_type_target_id_idx                           | 221 MB     |        0 | f    | f  | btree (target_type, target_id)
+ audit_trail                         | audit_trail_target_type_trgm_idx                                | 90 MB      |        6 | f    | f  | gin (target_type gin_trgm_ops)
+ audit_trail                         | audit_trail_timestamp_idx                                       | 285 MB     |      197 | f    | f  | btree ("timestamp" DESC)
+ audit_trail                         | audit_trail_user_id_idx                                         | 47 MB      |        0 | f    | f  | btree (user_id)
+ audit_trail                         | audit_trail_user_id_timestamp_idx                               | 514 MB     |        0 | f    | f  | btree (user_id, "timestamp" DESC)
+ audit_trail                         | audit_trail_user_id_trgm_idx                                    | 133 MB     |        6 | f    | f  | gin (user_id gin_trgm_ops)
+ audit_trail                         | audit_trail_user_name_trgm_idx                                  | 8200 kB    |        6 | f    | f  | gin (user_name gin_trgm_ops)
+ audit_trail                         | audit_trail_user_role_idx                                       | 50 MB      |        0 | f    | f  | btree (user_role)
+ audit_trail                         | audit_trail_user_role_trgm_idx                                  | 86 MB      |        6 | f    | f  | gin (user_role gin_trgm_ops)
+ block_change_requests               | block_change_requests_filter_id_to_block_id_status_idx          | 8192 bytes |        0 | f    | f  | btree (filter_id, to_block_id, status)
+ block_change_requests               | block_change_requests_pkey                                      | 8192 bytes |        0 | t    | t  | btree (id)
+ block_change_requests               | block_change_requests_requested_by_idx                          | 8192 bytes |        0 | f    | f  | btree (requested_by)
+ block_change_requests               | block_change_requests_status_idx                                | 8192 bytes |        0 | f    | f  | btree (status)
+ blocks                              | blocks_is_active_idx                                            | 16 kB      |        0 | f    | f  | btree (is_active)
+ blocks                              | blocks_name_idx                                                 | 16 kB      |        0 | f    | f  | btree (name)
+ blocks                              | blocks_pkey                                                     | 16 kB      |        0 | t    | t  | btree (id)
+ blocks                              | blocks_status_idx                                               | 16 kB      |        0 | f    | f  | btree (status)
+ cache_versions                      | cache_versions_pkey                                             | 16 kB      |       46 | t    | t  | btree (domain)
+ checklist_profile_versions          | checklist_profile_versions_pkey                                 | 16 kB      |        0 | t    | t  | btree (id)
+ checklist_profile_versions          | checklist_profile_versions_profile_id_idx                       | 16 kB      |        0 | f    | f  | btree (profile_id)
+ checklist_profile_versions          | checklist_profile_versions_profile_id_version_number_key        | 16 kB      |        0 | t    | f  | btree (profile_id, version_number)
+ checklist_profiles                  | checklist_profiles_is_active_idx                                | 16 kB      |        0 | f    | f  | btree (is_active)
+ checklist_profiles                  | checklist_profiles_pkey                                         | 16 kB      |        0 | t    | t  | btree (id)
+ checklist_questions                 | checklist_questions_pkey                                        | 16 kB      |        0 | t    | t  | btree (id)
+ checklist_questions                 | checklist_questions_profile_id_sort_order_idx                   | 16 kB      |        0 | f    | f  | btree (profile_id, sort_order)
+ cleaning_cycles                     | cleaning_cycles_cleaning_reason_key_idx                         | 3616 kB    |        3 | f    | f  | btree (cleaning_reason_key)
+ cleaning_cycles                     | cleaning_cycles_cycle_code_key                                  | 47 MB      |        0 | t    | f  | btree (cycle_code)
+ cleaning_cycles                     | cleaning_cycles_equipment_group_id_idx                          | 3664 kB    |        0 | f    | f  | btree (equipment_group_id)
+ cleaning_cycles                     | cleaning_cycles_fcr_item_id_idx                                 | 3872 kB    |        1 | f    | f  | btree (fcr_item_id)
+ cleaning_cycles                     | cleaning_cycles_filter_id_started_at_idx                        | 22 MB      |        0 | f    | f  | btree (filter_id, started_at DESC)
+ cleaning_cycles                     | cleaning_cycles_filter_id_status_completed_at_idx               | 27 MB      |    39707 | f    | f  | btree (filter_id, status, completed_at)
+ cleaning_cycles                     | cleaning_cycles_filter_id_status_idx                            | 4736 kB    |        0 | f    | f  | btree (filter_id, status)
+ cleaning_cycles                     | cleaning_cycles_filter_id_status_started_at_idx                 | 37 MB      |        0 | f    | f  | btree (filter_id, status, started_at DESC)
+ cleaning_cycles                     | cleaning_cycles_pkey                                            | 21 MB      |      222 | t    | t  | btree (id)
+ cleaning_cycles                     | cleaning_cycles_pm_execution_id_idx                             | 3608 kB    |        0 | f    | f  | btree (pm_execution_id)
+ cleaning_cycles                     | cleaning_cycles_pm_schedule_entry_id_idx                        | 3608 kB    |        0 | f    | f  | btree (pm_schedule_entry_id)
+ cleaning_cycles                     | cleaning_cycles_profile_id_idx                                  | 3664 kB    |        0 | f    | f  | btree (profile_id)
+ cleaning_cycles                     | cleaning_cycles_started_at_idx                                  | 16 MB      |       86 | f    | f  | btree (started_at)
+ cleaning_cycles                     | cleaning_cycles_status_idx                                      | 5768 kB    |        0 | f    | f  | btree (status)
+ cleaning_cycles                     | idx_cleaning_cycles_one_in_progress_per_filter                  | 152 kB     |        0 | t    | f  | btree (filter_id) WHERE (status = 'IN_PROGRESS'::cleaning_cycle_status)
+ cleaning_stage_approvals            | cleaning_stage_approvals_cycle_id_stage_key_idx                 | 58 MB      |        0 | f    | f  | btree (cycle_id, stage_key)
+ cleaning_stage_approvals            | cleaning_stage_approvals_filter_id_idx                          | 9240 kB    |        0 | f    | f  | btree (filter_id)
+ cleaning_stage_approvals            | cleaning_stage_approvals_pkey                                   | 38 MB      |        0 | t    | t  | btree (id)
+ cleaning_stage_approvals            | cleaning_stage_approvals_requested_at_idx                       | 22 MB      |        0 | f    | f  | btree (requested_at)
+ cleaning_stage_approvals            | cleaning_stage_approvals_status_approver_role_idx               | 6360 kB    |        3 | f    | f  | btree (status, approver_role)
+ dashboard_assignments               | dashboard_assignments_dashboard_id_idx                          | 8192 bytes |        0 | f    | f  | btree (dashboard_id)
+ dashboard_assignments               | dashboard_assignments_pkey                                      | 8192 bytes |        0 | t    | t  | btree (id)
+ dashboard_assignments               | dashboard_assignments_user_id_idx                               | 8192 bytes |        0 | f    | f  | btree (user_id)
+ dashboard_widgets                   | dashboard_widgets_dashboard_id_idx                              | 8192 bytes |        0 | f    | f  | btree (dashboard_id)
+ dashboard_widgets                   | dashboard_widgets_pkey                                          | 8192 bytes |        0 | t    | t  | btree (id)
+ dashboards                          | dashboards_is_active_idx                                        | 8192 bytes |        0 | f    | f  | btree (is_active)
+ dashboards                          | dashboards_pkey                                                 | 8192 bytes |        0 | t    | t  | btree (id)
+ deviations                          | deviations_ahu_id_idx                                           | 16 kB      |        0 | f    | f  | btree (ahu_id)
+ deviations                          | deviations_created_at_idx                                       | 16 kB      |        0 | f    | f  | btree (created_at DESC)
+ deviations                          | deviations_deviation_number_key                                 | 32 kB      |        0 | t    | f  | btree (deviation_number)
+ deviations                          | deviations_pkey                                                 | 40 kB      |      222 | t    | t  | btree (id)
+ deviations                          | deviations_pm_schedule_entry_id_key                             | 40 kB      |        0 | t    | f  | btree (pm_schedule_entry_id)
+ deviations                          | deviations_status_idx                                           | 16 kB      |        1 | f    | f  | btree (status)
+ entity_assignments                  | entity_assignments_entity_id_idx                                | 8192 bytes |        0 | f    | f  | btree (entity_id)
+ entity_assignments                  | entity_assignments_pkey                                         | 8192 bytes |        0 | t    | t  | btree (id)
+ entity_assignments                  | entity_assignments_user_id_idx                                  | 8192 bytes |        0 | f    | f  | btree (user_id)
+ equipment_group_instruments         | equipment_group_instruments_group_id_sort_order_idx             | 16 kB      |        0 | f    | f  | btree (group_id, sort_order)
+ equipment_group_instruments         | equipment_group_instruments_pkey                                | 16 kB      |        0 | t    | t  | btree (id)
+ equipment_group_versions            | equipment_group_versions_group_id_idx                           | 16 kB      |        0 | f    | f  | btree (group_id)
+ equipment_group_versions            | equipment_group_versions_group_id_version_number_key            | 16 kB      |        0 | t    | f  | btree (group_id, version_number)
+ equipment_group_versions            | equipment_group_versions_pkey                                   | 16 kB      |        0 | t    | t  | btree (id)
+ equipment_groups                    | equipment_groups_block_id_idx                                   | 16 kB      |        0 | f    | f  | btree (block_id)
+ equipment_groups                    | equipment_groups_is_active_idx                                  | 16 kB      |        0 | f    | f  | btree (is_active)
+ equipment_groups                    | equipment_groups_pkey                                           | 16 kB      |        0 | t    | t  | btree (id)
+ fcr_items                           | fcr_items_ahu_id_idx                                            | 8192 bytes |        0 | f    | f  | btree (ahu_id)
+ fcr_items                           | fcr_items_filter_id_idx                                         | 8192 bytes |        0 | f    | f  | btree (filter_id)
+ fcr_items                           | fcr_items_pkey                                                  | 8192 bytes |        0 | t    | t  | btree (id)
+ fcr_items                           | fcr_items_request_id_idx                                        | 8192 bytes |        0 | f    | f  | btree (request_id)
+ fcr_requests                        | fcr_requests_pkey                                               | 8192 bytes |        0 | t    | t  | btree (id)
+ fcr_requests                        | fcr_requests_request_number_key                                 | 8192 bytes |        0 | t    | f  | btree (request_number)
+ fcr_requests                        | fcr_requests_requested_at_idx                                   | 8192 bytes |        0 | f    | f  | btree (requested_at)
+ fcr_requests                        | fcr_requests_requested_by_idx                                   | 8192 bytes |        0 | f    | f  | btree (requested_by)
+ fcr_requests                        | fcr_requests_status_idx                                         | 8192 bytes |        0 | f    | f  | btree (status)
+ field_id_config                     | field_id_config_field_id_key                                    | 16 kB      |        0 | t    | f  | btree (field_id)
+ field_id_config                     | field_id_config_pkey                                            | 16 kB      |        0 | t    | t  | btree (id)
+ filter_cleaning_profiles            | filter_cleaning_profiles_lineage_id_idx                         | 16 kB      |        0 | f    | f  | btree (lineage_id)
+ filter_cleaning_profiles            | filter_cleaning_profiles_lineage_id_version_key                 | 16 kB      |        0 | t    | f  | btree (lineage_id, version)
+ filter_cleaning_profiles            | filter_cleaning_profiles_pkey                                   | 16 kB      |        0 | t    | t  | btree (id)
+ filter_cleaning_profiles            | filter_cleaning_profiles_status_idx                             | 16 kB      |        0 | f    | f  | btree (status)
+ filter_details                      | filter_details_asset_instance_id_key                            | 280 kB     |      222 | t    | f  | btree (asset_instance_id)
+ filter_details                      | filter_details_current_cycle_id_idx                             | 256 kB     |        0 | f    | f  | btree (current_cycle_id)
+ filter_details                      | filter_details_current_lifecycle_state_idx                      | 216 kB     |        0 | f    | f  | btree (current_lifecycle_state)
+ filter_details                      | filter_details_filter_profile_id_idx                            | 144 kB     |        0 | f    | f  | btree (filter_profile_id)
+ filter_details                      | filter_details_pkey                                             | 264 kB     |        0 | t    | t  | btree (id)
+ filter_events                       | filter_events_cycle_id_idx                                      | 76 MB      |    10839 | f    | f  | btree (cycle_id)
+ filter_events                       | filter_events_event_type_filter_id_idx                          | 66 MB      |        2 | f    | f  | btree (event_type, filter_id)
+ filter_events                       | filter_events_filter_id_cycle_id_event_type_idx                 | 242 MB     |        0 | f    | f  | btree (filter_id, cycle_id, event_type)
+ filter_events                       | filter_events_filter_id_cycle_id_idx                            | 88 MB      |        0 | f    | f  | btree (filter_id, cycle_id)
+ filter_events                       | filter_events_filter_id_performed_at_idx                        | 422 MB     |   129175 | f    | f  | btree (filter_id, performed_at DESC)
+ filter_events                       | filter_events_performed_at_idx                                  | 174 MB     |       47 | f    | f  | btree (performed_at)
+ filter_events                       | filter_events_pkey                                              | 252 MB     |        3 | t    | t  | btree (id)
+ filter_pipeline_connections         | filter_pipeline_connections_from_stage_id_idx                   | 40 kB      |        0 | f    | f  | btree (from_stage_id)
+ filter_pipeline_connections         | filter_pipeline_connections_pkey                                | 40 kB      |        0 | t    | t  | btree (id)
+ filter_pipeline_connections         | filter_pipeline_connections_profile_id_idx                      | 16 kB      |        0 | f    | f  | btree (profile_id)
+ filter_pipeline_stages              | filter_pipeline_stages_pkey                                     | 40 kB      |        0 | t    | t  | btree (id)
+ filter_pipeline_stages              | filter_pipeline_stages_profile_id_sort_order_idx                | 40 kB      |        0 | f    | f  | btree (profile_id, sort_order)
+ filter_profile_applicable_templates | filter_profile_applicable_templates_pkey                        | 8192 bytes |        0 | t    | t  | btree (profile_id, template_id)
+ filter_profile_applicable_templates | filter_profile_applicable_templates_template_id_idx             | 8192 bytes |        0 | f    | f  | btree (template_id)
+ filter_profile_versions             | filter_profile_versions_pkey                                    | 8192 bytes |        0 | t    | t  | btree (id)
+ filter_profile_versions             | filter_profile_versions_profile_id_idx                          | 8192 bytes |        0 | f    | f  | btree (profile_id)
+ filter_profile_versions             | filter_profile_versions_profile_id_version_number_key           | 8192 bytes |        0 | t    | f  | btree (profile_id, version_number)
+ filter_profiles                     | filter_profiles_cleaning_profile_id_idx                         | 8192 bytes |        0 | f    | f  | btree (cleaning_profile_id)
+ filter_profiles                     | filter_profiles_is_active_idx                                   | 8192 bytes |        0 | f    | f  | btree (is_active)
+ filter_profiles                     | filter_profiles_pkey                                            | 8192 bytes |       14 | t    | t  | btree (id)
+ filters                             | filters_ahu_id_idx                                              | 112 kB     |        0 | f    | f  | btree (ahu_id)
+ filters                             | filters_is_active_idx                                           | 168 kB     |        7 | f    | f  | btree (is_active)
+ filters                             | filters_name_idx                                                | 280 kB     |        0 | f    | f  | btree (name)
+ filters                             | filters_pkey                                                    | 288 kB     |        0 | t    | t  | btree (id)
+ filters                             | filters_status_idx                                              | 160 kB     |        0 | f    | f  | btree (status)
+ help_article_versions               | help_article_versions_help_article_id_version_key               | 40 kB      |        0 | t    | f  | btree (help_article_id, version)
+ help_article_versions               | help_article_versions_pkey                                      | 40 kB      |        0 | t    | t  | btree (id)
+ help_articles                       | help_articles_key_key                                           | 16 kB      |        0 | t    | f  | btree (key)
+ help_articles                       | help_articles_pkey                                              | 16 kB      |        0 | t    | t  | btree (id)
+ notification_logs                   | notification_logs_channel_idx                                   | 8192 bytes |        0 | f    | f  | btree (channel)
+ notification_logs                   | notification_logs_created_at_idx                                | 8192 bytes |       10 | f    | f  | btree (created_at DESC)
+ notification_logs                   | notification_logs_pkey                                          | 8192 bytes |        0 | t    | t  | btree (id)
+ notification_logs                   | notification_logs_recipient_idx                                 | 8192 bytes |        0 | f    | f  | btree (recipient)
+ notification_logs                   | notification_logs_status_idx                                    | 8192 bytes |        3 | f    | f  | btree (status)
+ notification_rule_recipients        | notification_rule_recipients_pkey                               | 8192 bytes |        0 | t    | t  | btree (id)
+ notification_rule_recipients        | notification_rule_recipients_rule_id_idx                        | 8192 bytes |        0 | f    | f  | btree (rule_id)
+ notification_rules                  | notification_rules_event_type_idx                               | 16 kB      |        0 | f    | f  | btree (event_type)
+ notification_rules                  | notification_rules_is_active_idx                                | 16 kB      |        0 | f    | f  | btree (is_active)
+ notification_rules                  | notification_rules_is_active_priority_idx                       | 16 kB      |        0 | f    | f  | btree (is_active, priority DESC)
+ notification_rules                  | notification_rules_pkey                                         | 16 kB      |        0 | t    | t  | btree (id)
+ notification_templates              | notification_templates_channel_idx                              | 16 kB      |        0 | f    | f  | btree (channel)
+ notification_templates              | notification_templates_is_active_idx                            | 16 kB      |        0 | f    | f  | btree (is_active)
+ notification_templates              | notification_templates_name_key                                 | 16 kB      |        0 | t    | f  | btree (name)
+ notification_templates              | notification_templates_pkey                                     | 16 kB      |        0 | t    | t  | btree (id)
+ notifications                       | notifications_created_at_idx                                    | 48 kB      |       25 | f    | f  | btree (created_at DESC)
+ notifications                       | notifications_for_role_idx                                      | 32 kB      |        0 | f    | f  | btree (for_role)
+ notifications                       | notifications_for_user_id_idx                                   | 32 kB      |        0 | f    | f  | btree (for_user_id)
+ notifications                       | notifications_for_user_id_is_read_created_at_idx                | 72 kB      |        0 | f    | f  | btree (for_user_id, is_read, created_at DESC)
+ notifications                       | notifications_is_read_idx                                       | 16 kB      |        0 | f    | f  | btree (is_read)
+ notifications                       | notifications_pkey                                              | 64 kB      |        0 | t    | t  | btree (id)
+ password_history                    | password_history_pkey                                           | 40 kB      |        0 | t    | t  | btree (id)
+ password_history                    | password_history_user_id_created_at_idx                         | 40 kB      |        0 | f    | f  | btree (user_id, created_at DESC)
+ password_reset_requests             | password_reset_requests_pkey                                    | 16 kB      |        0 | t    | t  | btree (id)
+ pm_executions                       | pm_executions_entity_id_status_idx                              | 8192 bytes |        0 | f    | f  | btree (entity_id, status)
+ pm_executions                       | pm_executions_pkey                                              | 8192 bytes |        0 | t    | t  | btree (id)
+ pm_executions                       | pm_executions_schedule_entry_id_idx                             | 8192 bytes |        0 | f    | f  | btree (schedule_entry_id)
+ pm_schedule_entries                 | pm_schedule_entries_approval_status_idx                         | 56 kB      |        0 | f    | f  | btree (approval_status)
+ pm_schedule_entries                 | pm_schedule_entries_pkey                                        | 88 kB      |       12 | t    | t  | btree (id)
+ pm_schedule_entries                 | pm_schedule_entries_schedule_id_idx                             | 56 kB      |        0 | f    | f  | btree (schedule_id)
+ pm_schedule_entries                 | pm_schedule_entries_schedule_id_planned_date_key                | 152 kB     |        6 | t    | f  | btree (schedule_id, planned_date)
+ pm_schedule_entries                 | pm_schedule_entries_window_start_window_end_idx                 | 48 kB      |        3 | f    | f  | btree (window_start, window_end)
+ pm_schedules                        | pm_schedules_entity_id_status_idx                               | 32 kB      |        0 | f    | f  | btree (entity_id, status)
+ pm_schedules                        | pm_schedules_entity_id_year_version_key                         | 40 kB      |        0 | t    | f  | btree (entity_id, year, version)
+ pm_schedules                        | pm_schedules_pkey                                               | 40 kB      |        6 | t    | t  | btree (id)
+ pm_schedules                        | pm_schedules_series_id_idx                                      | 16 kB      |        0 | f    | f  | btree (series_id)
+ pm_schedules                        | pm_schedules_year_idx                                           | 16 kB      |        0 | f    | f  | btree (year)
+ quality_notifications               | quality_notifications_created_at_idx                            | 16 kB      |       20 | f    | f  | btree (created_at DESC)
+ quality_notifications               | quality_notifications_pkey                                      | 16 kB      |        0 | t    | t  | btree (id)
+ quality_notifications               | quality_notifications_pm_schedule_entry_id_idx                  | 16 kB      |        0 | f    | f  | btree (pm_schedule_entry_id)
+ quality_notifications               | quality_notifications_qnn_key                                   | 16 kB      |        0 | t    | f  | btree (qnn)
+ quality_notifications               | quality_notifications_schedule_id_idx                           | 16 kB      |        0 | f    | f  | btree (schedule_id)
+ replacement_executions              | replacement_executions_entry_id_idx                             | 16 kB      |        0 | f    | f  | btree (entry_id)
+ replacement_executions              | replacement_executions_pkey                                     | 16 kB      |        0 | t    | t  | btree (id)
+ replacement_schedule_entries        | replacement_schedule_entries_ahu_id_idx                         | 16 kB      |        0 | f    | f  | btree (ahu_id)
+ replacement_schedule_entries        | replacement_schedule_entries_pkey                               | 16 kB      |        0 | t    | t  | btree (id)
+ replacement_schedule_entries        | replacement_schedule_entries_schedule_id_idx                    | 16 kB      |        0 | f    | f  | btree (schedule_id)
+ replacement_schedule_entries        | replacement_schedule_entries_status_idx                         | 16 kB      |        0 | f    | f  | btree (status)
+ replacement_schedule_entries        | replacement_schedule_entries_window_start_window_end_idx        | 16 kB      |        0 | f    | f  | btree (window_start, window_end)
+ replacement_schedules               | replacement_schedules_pkey                                      | 16 kB      |        0 | t    | t  | btree (id)
+ replacement_schedules               | replacement_schedules_status_idx                                | 16 kB      |        0 | f    | f  | btree (status)
+ report_reviews                      | report_reviews_assignee_role_idx                                | 16 kB      |        0 | f    | f  | btree (assignee_role)
+ report_reviews                      | report_reviews_assignee_user_id_idx                             | 16 kB      |        0 | f    | f  | btree (assignee_user_id)
+ report_reviews                      | report_reviews_generated_by_idx                                 | 16 kB      |        0 | f    | f  | btree (generated_by)
+ report_reviews                      | report_reviews_pkey                                             | 16 kB      |        0 | t    | t  | btree (id)
+ report_reviews                      | report_reviews_status_idx                                       | 16 kB      |        0 | f    | f  | btree (status)
+ role_configs                        | role_configs_pkey                                               | 16 kB      |        0 | t    | t  | btree (id)
+ role_configs                        | role_configs_role_key                                           | 16 kB      |        2 | t    | f  | btree (role)
+ roles                               | roles_hierarchy_level_idx                                       | 16 kB      |        0 | f    | f  | btree (hierarchy_level)
+ roles                               | roles_is_active_idx                                             | 16 kB      |        0 | f    | f  | btree (is_active)
+ roles                               | roles_name_key                                                  | 16 kB      |        2 | t    | f  | btree (name)
+ roles                               | roles_pkey                                                      | 16 kB      |        0 | t    | t  | btree (id)
+ sessions                            | sessions_pkey                                                   | 152 kB     |       32 | t    | t  | btree (id)
+ sessions                            | sessions_token_hash_key                                         | 424 kB     |        0 | t    | f  | btree (token_hash)
+ sessions                            | sessions_user_id_idx                                            | 48 kB      |        0 | f    | f  | btree (user_id)
+ sessions                            | sessions_user_id_is_active_idx                                  | 56 kB      |       28 | f    | f  | btree (user_id, is_active)
+ system_config                       | system_config_config_key_key                                    | 16 kB      |        1 | t    | f  | btree (config_key)
+ system_config                       | system_config_pkey                                              | 16 kB      |        0 | t    | t  | btree (id)
+ template_assignments                | template_assignments_pkey                                       | 8192 bytes |        0 | t    | t  | btree (id)
+ template_assignments                | template_assignments_template_id_idx                            | 8192 bytes |        0 | f    | f  | btree (template_id)
+ template_assignments                | template_assignments_user_id_idx                                | 8192 bytes |        0 | f    | f  | btree (user_id)
+ template_kinds                      | template_kinds_code_key                                         | 16 kB      |        0 | t    | f  | btree (code)
+ template_kinds                      | template_kinds_is_active_sort_order_idx                         | 16 kB      |        0 | f    | f  | btree (is_active, sort_order)
+ template_kinds                      | template_kinds_pkey                                             | 16 kB      |        0 | t    | t  | btree (id)
+ user_configs                        | user_configs_pkey                                               | 16 kB      |        0 | t    | t  | btree (id)
+ user_configs                        | user_configs_user_id_key                                        | 16 kB      |        0 | t    | f  | btree (user_id)
+ user_group_members                  | user_group_members_group_id_idx                                 | 8192 bytes |        0 | f    | f  | btree (group_id)
+ user_group_members                  | user_group_members_group_id_user_id_key                         | 8192 bytes |        0 | t    | f  | btree (group_id, user_id)
+ user_group_members                  | user_group_members_pkey                                         | 8192 bytes |        0 | t    | t  | btree (id)
+ user_group_members                  | user_group_members_user_id_idx                                  | 8192 bytes |        0 | f    | f  | btree (user_id)
+ user_groups                         | user_groups_name_key                                            | 16 kB      |        0 | t    | f  | btree (name)
+ user_groups                         | user_groups_pkey                                                | 16 kB      |        0 | t    | t  | btree (id)
+ users                               | users_email_key                                                 | 16 kB      |        0 | t    | f  | btree (email)
+ users                               | users_pkey                                                      | 32 kB      |       53 | t    | t  | btree (id)
+ users                               | users_role_idx                                                  | 16 kB      |        0 | f    | f  | btree (role)
+ users                               | users_status_idx                                                | 16 kB      |        0 | f    | f  | btree (status)
+ users                               | users_username_key                                              | 32 kB      |       13 | t    | f  | btree (username)
+
+=== C. Overlapping b-tree indexes: one is a leading prefix of another on the same table (non-unique, non-PK, no predicate) ===
+ table | shorter | longer | shorter_size 
+-------+---------+--------+--------------
+
+=== D. Foreign keys whose referencing columns are NOT the leading columns of any index ===
+            table             |                      fk                      |        columns         |       references       | rows_est 
+------------------------------+----------------------------------------------+------------------------+------------------------+----------
+ filter_pipeline_connections  | filter_pipeline_connections_to_stage_id_fkey | to_stage_id            | filter_pipeline_stages |      144
+ notification_rule_recipients | notification_rule_recipients_group_id_fkey   | group_id               | user_groups            |       -1
+ filter_profiles              | filter_profiles_default_pm_schedule_id_fkey  | default_pm_schedule_id | pm_schedules           |       -1
+

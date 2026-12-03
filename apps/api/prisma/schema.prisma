@@ -311,17 +311,21 @@ model AuditTrail {
   signatureAuditId String?   @map("signature_audit_id") @db.Uuid
 
   @@index([timestamp(sort: Desc)])
-  @@index([userId])
-  @@index([action])
   @@index([targetType, targetId])
   @@index([sessionId])
   @@index([userId, timestamp(sort: Desc)])
   @@index([chainPosition])
   @@index([signatureAuditId])
-  // Audit Trail "sort by role" (2026-12-02, F-14: 8.1 s at one year without it).
+  // Audit Trail sorted by a column (indexing review I-2, 2026-12-03, migration 20261203180000). The list's sort
+  // is TOTAL - column, chain_position, id (audit/routes.ts auditListOrderBy) - so each sortable column needs
+  // (column, chain_position): a single-column index made Postgres read the whole group to sort it by
+  // chain_position (role, one year: 7.3 s -> 0.6 ms; action, one month: 0.69 s -> 0.19 ms). These replace
+  // the single-column (user_role) / (action) / (user_id) indexes; equality filters on the column use them too.
   // Also migration-only (not expressible here): audit_trail_replaced_new_filter_id_idx,
   // (after_value->>'newFilterId') WHERE action = 'FILTER_REPLACED' (assets/filter-slots.ts).
-  @@index([userRole])
+  @@index([userRole, chainPosition])
+  @@index([action, chainPosition])
+  @@index([userId, chainPosition])
   // Audit Trail text search (perf audit P-3, 2026-12-03, migration 20261203170000): one trigram GIN index per
   // column the search ORs over (audit/routes.ts `where.OR`), so `ILIKE '%term%'` uses a BitmapOr at ANY date range
   // (one year, rare term: 17.8 s -> 1.5 ms; ~1.07 GB at 7.4 M rows; +0.14 ms per audit write). EVERY searched

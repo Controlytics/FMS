@@ -1,0 +1,127 @@
+admin-requests	GET	/api/admin-requests/	status	modules/admin-requests/routes.ts:159
+admin-requests	GET	/api/admin-requests/pending-count		modules/admin-requests/routes.ts:192
+admin-requests	GET	/api/admin-requests/user-lookup	username	modules/admin-requests/routes.ts:103
+ahu-state	GET	/api/ahu-state/ahus		modules/ahu-state/routes.ts:29
+ahu-state	GET	/api/ahu-state/requests	status,page,limit	modules/ahu-state/routes.ts:72
+ahu-state	GET	/api/ahu-state/running-map	status,page,limit	modules/ahu-state/routes.ts:40
+assets	GET	/api/assets/identifiers	assetId,type	modules/assets/routes/identifier.routes.ts:15
+assets	GET	/api/assets/identifiers/lookup/:value		modules/assets/routes/identifier.routes.ts:102
+assets	GET	/api/assets/identifiers/track-record	from,to,rfid,filterName,ahu,user,page,limit	modules/assets/routes/identifier.routes.ts:63
+assets	GET	/api/assets/instances	search,templateId,status,parentId,isActive,page,limit	modules/assets/routes/instance.routes.ts:47
+assets	GET	/api/assets/instances/:id		modules/assets/routes/instance.routes.ts:268
+assets	GET	/api/assets/instances/:id/children		modules/assets/routes/instance.routes.ts:944
+assets	GET	/api/assets/instances/approval-counts		modules/assets/routes/instance.routes.ts:577
+assets	GET	/api/assets/instances/filter-upload-template.xlsx	blockId,areaId,ahuId	modules/assets/routes/instance.routes.ts:348
+assets	GET	/api/assets/instances/pending-approval	status	modules/assets/routes/instance.routes.ts:559
+assets	GET	/api/assets/instances/tree		modules/assets/routes/instance.routes.ts:196
+assets	GET	/api/assets/templates	search,isActive,page,limit	modules/assets/routes/template.routes.ts:26
+assets	GET	/api/assets/templates/:id		modules/assets/routes/template.routes.ts:123
+audit	GET	/api/audit/	page,limit,period,startDate,endDate,search,userId,action,targetType,targetId,exactTotal,sortBy,sortOrder	modules/audit/routes.ts:208
+audit	GET	/api/audit/:id		modules/audit/routes.ts:585
+audit	GET	/api/audit/verify-chain	fromPosition,toPosition,maxAnomalies	modules/audit/routes.ts:1235
+auth	GET	/api/auth/me		modules/auth/routes.ts:224
+backup	GET	/api/backup/export	format	modules/backup/routes.ts:24
+block-change-requests	GET	/api/block-change-requests/	status,mine,page,limit,from,to,search	modules/block-change-requests/routes.ts:74
+block-change-requests	GET	/api/block-change-requests/pending-count		modules/block-change-requests/routes.ts:114
+checklist-profiles	GET	/api/checklist-profiles/	page,limit,isActive,expand	modules/checklist-profiles/routes.ts:36
+checklist-profiles	GET	/api/checklist-profiles/:id		modules/checklist-profiles/routes.ts:52
+checklist-profiles	GET	/api/checklist-profiles/:id/versions		modules/checklist-profiles/routes.ts:146
+checklist-profiles	GET	/api/checklist-profiles/:id/versions/:versionNumber		modules/checklist-profiles/routes.ts:152
+cleaning-profiles	GET	/api/filter-cleaning-profiles/	page,limit,status,search	modules/cleaning-profiles/routes.ts:32
+cleaning-profiles	GET	/api/filter-cleaning-profiles/:id		modules/cleaning-profiles/routes.ts:78
+cleaning-profiles	GET	/api/filter-cleaning-profiles/:id/versions		modules/cleaning-profiles/routes.ts:321
+cleaning-profiles	GET	/api/filter-cleaning-profiles/:id/versions/:versionNumber		modules/cleaning-profiles/routes.ts:349
+config	GET	/api/config/backup-format/current		modules/config/routes.ts:234
+config	GET	/api/config/datetime/current		modules/config/routes.ts:205
+config	GET	/api/config/export-limit/current		modules/config/routes.ts:219
+config	GET	/api/config/pagination/current		modules/config/routes.ts:194
+config	GET	/api/config/password-policy/current		modules/config/routes.ts:183
+config	GET	/api/config/registry/manifest		modules/config/dynamic-routes.ts:14
+deployment-check	GET	/api/deployment-check/		modules/deployment-check/routes.ts:457
+equipment-groups	GET	/api/equipment-groups/	blockId,includeInactive	modules/equipment-groups/routes.ts:43
+equipment-groups	GET	/api/equipment-groups/:id		modules/equipment-groups/routes.ts:63
+equipment-groups	GET	/api/equipment-groups/:id/versions		modules/equipment-groups/routes.ts:78
+equipment-groups	GET	/api/equipment-groups/:id/versions/:versionNumber		modules/equipment-groups/routes.ts:93
+equipment-groups	GET	/api/equipment-groups/by-block/:blockId		modules/equipment-groups/routes.ts:114
+fcr	GET	/api/fcr/requests	status,page,limit	modules/fcr/routes.ts:58
+fcr	GET	/api/fcr/scope		modules/fcr/routes.ts:111
+fcr	GET	/api/fcr/tasks		modules/fcr/routes.ts:100
+filter-operations	GET	/api/filters/:id/current-state	cleaningAreaId	modules/filter-operations/routes.ts:211
+filter-operations	GET	/api/filters/:id/stage-options		modules/filter-operations/routes.ts:153
+filter-operations	GET	/api/filters/ahu/:ahuId/completion-status	exclude,set	modules/filter-operations/routes.ts:1035
+filter-operations	GET	/api/filters/batch-states	cleaningAreaId,blockId	modules/filter-operations/routes.ts:334
+filter-operations	GET	/api/filters/cleaning-profiles/without-final-checklist	exclude,set	modules/filter-operations/routes.ts:998
+filter-operations	GET	/api/filters/cleaning-record	filterId,blockId,areaId,ahuId,search,status,cleaningReasonKey,from,to,page,limit	modules/filter-operations/events-routes.ts:91
+filter-operations	GET	/api/filters/cycles	filterId,ahuId,status,cleaningReasonKey,from,to,search,page,limit,includeEvents	modules/filter-operations/events-routes.ts:53
+filter-operations	GET	/api/filters/cycles/:id	profileId	modules/filter-operations/events-routes.ts:158
+filter-operations	GET	/api/filters/dashboard-stats	profileId	modules/filter-operations/events-routes.ts:173
+filter-operations	GET	/api/filters/events	filterId,ahuId,cycleId,eventType,from,to,search,page,limit	modules/filter-operations/events-routes.ts:14
+filter-operations	GET	/api/filters/field-options		modules/filter-operations/events-routes.ts:218
+filter-operations	GET	/api/filters/manual-status-changes	filterId,from,to,page,limit	modules/filter-operations/events-routes.ts:130
+filter-operations	GET	/api/filters/reasons	profileId	modules/filter-operations/events-routes.ts:185
+filter-operations	GET	/api/filters/replacements		modules/filter-operations/routes.ts:924
+filter-operations	GET	/api/filters/retirements		modules/filter-operations/routes.ts:889
+filter-profiles	GET	/api/filter-profiles/	page,limit	modules/filter-profiles/routes.ts:13
+filter-profiles	GET	/api/filter-profiles/:id		modules/filter-profiles/routes.ts:35
+filter-profiles	GET	/api/filter-profiles/:id/versions		modules/filter-profiles/routes.ts:50
+filter-profiles	GET	/api/filter-profiles/:id/versions/:versionNumber		modules/filter-profiles/routes.ts:65
+help	GET	/api/help/	category,search	modules/help/routes.ts:10
+help	GET	/api/help/:id/versions		modules/help/routes.ts:330
+help	GET	/api/help/:key		modules/help/routes.ts:79
+hierarchy	GET	/api/hierarchy/ahus	areaId,expand	modules/hierarchy/routes.ts:247
+hierarchy	GET	/api/hierarchy/ahus/:id	expand	modules/hierarchy/routes.ts:271
+hierarchy	GET	/api/hierarchy/areas	blockId,expand	modules/hierarchy/routes.ts:196
+hierarchy	GET	/api/hierarchy/areas/:id	expand	modules/hierarchy/routes.ts:220
+hierarchy	GET	/api/hierarchy/blocks	expand	modules/hierarchy/routes.ts:142
+hierarchy	GET	/api/hierarchy/blocks/:id	expand	modules/hierarchy/routes.ts:166
+hierarchy	GET	/api/hierarchy/filters	ahuId	modules/hierarchy/routes.ts:296
+hierarchy	GET	/api/hierarchy/filters/:id		modules/hierarchy/routes.ts:325
+hierarchy	GET	/api/hierarchy/tree		modules/hierarchy/routes.ts:465
+notification-delivery	GET	/api/notification-settings/email		modules/notification-delivery/routes.ts:73
+notification-delivery	GET	/api/notification-settings/email/oauth2/authorize		modules/notification-delivery/routes.ts:226
+notification-delivery	GET	/api/notification-settings/email/oauth2/code	code,error,error_description,state	modules/notification-delivery/routes.ts:289
+notification-delivery	GET	/api/notification-settings/email/oauth2/redirect-uri		modules/notification-delivery/routes.ts:210
+notification-delivery	GET	/api/notification-settings/email/oauth2/status		modules/notification-delivery/routes.ts:426
+notification-delivery	GET	/api/notification-settings/logs	page,limit,channel,status,startDate,endDate,search	modules/notification-delivery/routes.ts:564
+notification-delivery	GET	/api/notification-settings/logs/stats		modules/notification-delivery/routes.ts:614
+notification-delivery	GET	/api/notification-settings/sms		modules/notification-delivery/routes.ts:445
+notification-delivery	GET	/api/notification-settings/templates		modules/notification-delivery/routes.ts:671
+notification-rules	GET	/api/notification-rules/		modules/notification-rules/routes.ts:68
+notification-rules	GET	/api/notification-rules/:id		modules/notification-rules/routes.ts:111
+notification-rules	GET	/api/notification-rules/event-types		modules/notification-rules/routes.ts:57
+notifications	GET	/api/notifications/	page,limit,isRead,startDate,endDate,period,search	modules/notifications/routes.ts:21
+notifications	GET	/api/notifications/unread-count		modules/notifications/routes.ts:78
+pm-schedules	GET	/api/pm-schedules/:entityId	year	modules/pm-schedules/routes.ts:715
+pm-schedules	GET	/api/pm-schedules/:entityId/history		modules/pm-schedules/routes.ts:876
+pm-schedules	GET	/api/pm-schedules/ahu-configs		modules/pm-schedules/routes.ts:328
+pm-schedules	GET	/api/pm-schedules/deviations	status,ahuId,from,to,page,limit	modules/pm-schedules/routes.ts:620
+pm-schedules	GET	/api/pm-schedules/due	from,to	modules/pm-schedules/routes.ts:696
+pm-schedules	GET	/api/pm-schedules/entries	approvalStatus,year,page,limit	modules/pm-schedules/routes.ts:370
+pm-schedules	GET	/api/pm-schedules/entries/export.xlsx	year	modules/pm-schedules/routes.ts:413
+pm-schedules	GET	/api/pm-schedules/entries/pending-counts	year	modules/pm-schedules/routes.ts:400
+pm-schedules	GET	/api/pm-schedules/pending-tasks-map	from,to	modules/pm-schedules/routes.ts:682
+pm-schedules	GET	/api/pm-schedules/qnn	page,limit,from,to	modules/pm-schedules/routes.ts:120
+pm-schedules	GET	/api/pm-schedules/qnn/visible	page,limit,from,to	modules/pm-schedules/routes.ts:116
+pm-schedules	GET	/api/pm-schedules/settings		modules/pm-schedules/routes.ts:149
+pm-schedules	GET	/api/pm-schedules/template.csv		modules/pm-schedules/routes.ts:202
+pm-schedules	GET	/api/pm-schedules/workflow-config		modules/pm-schedules/routes.ts:178
+replacement-schedule	GET	/api/replacement-schedules/		modules/replacement-schedule/routes.ts:134
+replacement-schedule	GET	/api/replacement-schedules/blocked-filters		modules/replacement-schedule/routes.ts:247
+replacement-schedule	GET	/api/replacement-schedules/due		modules/replacement-schedule/routes.ts:225
+replacement-schedule	GET	/api/replacement-schedules/export.xlsx		modules/replacement-schedule/routes.ts:143
+replacement-schedule	GET	/api/replacement-schedules/tasks		modules/replacement-schedule/routes.ts:236
+replacement-schedule	GET	/api/replacement-schedules/template.xlsx		modules/replacement-schedule/routes.ts:58
+roles	GET	/api/roles/		modules/roles/routes.ts:29
+roles	GET	/api/roles/:name		modules/roles/routes.ts:152
+roles	GET	/api/roles/:name/creatable		modules/roles/routes.ts:392
+roles	GET	/api/roles/access-matrix		modules/roles/routes.ts:90
+roles	GET	/api/roles/active		modules/roles/routes.ts:61
+roles	GET	/api/roles/permissions/all		modules/roles/routes.ts:122
+sync	GET	/api/sync/since	profileVersion,filterProfileVersion,equipmentGroupVersion,checklistVersion,assetTemplateVersion,filterUpdatedSince	modules/sync/routes.ts:30
+user-groups	GET	/api/user-groups/		modules/user-groups/routes.ts:18
+user-groups	GET	/api/user-groups/:id/members		modules/user-groups/routes.ts:149
+users	GET	/api/users/	page,limit,role,status,search	modules/users/routes.ts:227
+users	GET	/api/users/:id		modules/users/routes.ts:271
+users	GET	/api/users/reset-requests		modules/users/routes.ts:143
+users	GET	/api/users/reset-requests/pending		modules/users/routes.ts:175
+users	GET	/api/users/stats		modules/users/routes.ts:78

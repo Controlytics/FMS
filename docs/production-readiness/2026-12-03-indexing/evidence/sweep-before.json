@@ -1,0 +1,1491 @@
+{
+  "at": "2026-12-03T17:30:24.714Z",
+  "target": "https://localhost:3100",
+  "results": [
+    {
+      "url": "/api/users?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 39,
+        "kb": 7,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 7,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/users?page=1&limit=25&search=perf_user_1",
+      "first": {
+        "status": 200,
+        "ms": 9,
+        "kb": 7,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 6,
+        "kb": 7,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/users/stats",
+      "first": {
+        "status": 200,
+        "ms": 196,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/users/reset-requests",
+      "first": {
+        "status": 200,
+        "ms": 12,
+        "kb": 1,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 1,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/roles",
+      "first": {
+        "status": 200,
+        "ms": 14,
+        "kb": 6,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 6,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/roles/access-matrix",
+      "first": {
+        "status": 200,
+        "ms": 12,
+        "kb": 6,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 6,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/user-groups",
+      "first": {
+        "status": 200,
+        "ms": 13,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 3,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/instances?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 65,
+        "kb": 18,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 18,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/instances?page=1&limit=25&search=F-1",
+      "first": {
+        "status": 200,
+        "ms": 10,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/instances",
+      "first": {
+        "status": 200,
+        "ms": 1392,
+        "kb": 2283,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 35,
+        "kb": 2283,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/identifiers",
+      "first": {
+        "status": 200,
+        "ms": 192,
+        "kb": 1112,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 24,
+        "kb": 1112,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/identifiers/lookup/CA000C3A",
+      "first": {
+        "status": 200,
+        "ms": 17,
+        "kb": 2,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 2,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/identifiers/track-record?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 628,
+        "kb": 8,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 497,
+        "kb": 8,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/identifiers/track-record?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 31,
+        "kb": 8,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 27,
+        "kb": 8,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/instances/pending-approval",
+      "first": {
+        "status": 200,
+        "ms": 7,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/instances/approval-counts",
+      "first": {
+        "status": 200,
+        "ms": 8,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/assets/templates",
+      "first": {
+        "status": 200,
+        "ms": 13,
+        "kb": 2,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 2,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/hierarchy/blocks",
+      "first": {
+        "status": 200,
+        "ms": 65,
+        "kb": 2,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 2,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/hierarchy/areas",
+      "first": {
+        "status": 200,
+        "ms": 30,
+        "kb": 2,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 6,
+        "kb": 2,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/hierarchy/ahus",
+      "first": {
+        "status": 200,
+        "ms": 26,
+        "kb": 53,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 10,
+        "kb": 53,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/hierarchy/filters?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 22,
+        "kb": 20,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 3,
+        "kb": 20,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/hierarchy/filters?ahuId=9b970181-f980-4c1f-837f-85ffd1ad3c67",
+      "first": {
+        "status": 200,
+        "ms": 6,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/hierarchy/tree",
+      "first": {
+        "status": 200,
+        "ms": 724,
+        "kb": 2462,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 31,
+        "kb": 2462,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cleaning-record?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 239,
+        "kb": 77,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 144,
+        "kb": 77,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cleaning-record?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 361,
+        "kb": 77,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 183,
+        "kb": 77,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cleaning-record?page=1&limit=25&blockId=3d4b007d-b8ae-4fce-9361-c0accfef8bf8&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 111,
+        "kb": 146,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 50,
+        "kb": 146,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cleaning-record?page=1&limit=25&ahuId=9b970181-f980-4c1f-837f-85ffd1ad3c67&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 3,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cleaning-record?page=1&limit=25&search=F-1&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 9,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 6,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cycles?page=1&limit=25&from=2026-09-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 30,
+        "kb": 30,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 18,
+        "kb": 30,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cycles?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 148,
+        "kb": 30,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 16,
+        "kb": 30,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cycles?page=1&limit=25&ahuId=9b970181-f980-4c1f-837f-85ffd1ad3c67&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 8,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 6,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cycles?page=1&limit=25&search=WASH&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 1173,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 891,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/events?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 30,
+        "kb": 22,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 6,
+        "kb": 22,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/events?page=1&limit=25&filterId=d224d267-22eb-493e-b1f1-06fd12d84c65",
+      "first": {
+        "status": 200,
+        "ms": 18,
+        "kb": 20,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 9,
+        "kb": 20,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/events?page=1&limit=25&ahuId=9b970181-f980-4c1f-837f-85ffd1ad3c67&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 9,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/manual-status-changes?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 348,
+        "kb": 19,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 128,
+        "kb": 19,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/dashboard-stats",
+      "first": {
+        "status": 200,
+        "ms": 1108,
+        "kb": 1,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 2,
+        "kb": 1,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/retirements",
+      "first": {
+        "status": 200,
+        "ms": 132,
+        "kb": 15,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 15,
+        "kb": 15,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/replacements",
+      "first": {
+        "status": 200,
+        "ms": 13,
+        "kb": 10,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 8,
+        "kb": 10,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/batch-states",
+      "first": {
+        "status": 200,
+        "ms": 2142,
+        "kb": 18770,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 1185,
+        "kb": 18770,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/batch-states?blockId=3d4b007d-b8ae-4fce-9361-c0accfef8bf8",
+      "first": {
+        "status": 200,
+        "ms": 236,
+        "kb": 113,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 300,
+        "kb": 113,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/ahu/9b970181-f980-4c1f-837f-85ffd1ad3c67/completion-status",
+      "first": {
+        "status": 200,
+        "ms": 8,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/d224d267-22eb-493e-b1f1-06fd12d84c65/current-state",
+      "first": {
+        "status": 200,
+        "ms": 39,
+        "kb": 7,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 21,
+        "kb": 7,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/entries?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 24,
+        "kb": 18,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 12,
+        "kb": 18,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/entries/pending-counts",
+      "first": {
+        "status": 200,
+        "ms": 7,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/deviations?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 14,
+        "kb": 39,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 39,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/deviations?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 8,
+        "kb": 39,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 39,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/qnn?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 12,
+        "kb": 8,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 3,
+        "kb": 8,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/qnn/visible?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 1,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 1,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/due",
+      "first": {
+        "status": 200,
+        "ms": 898,
+        "kb": 706,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 255,
+        "kb": 706,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/pending-tasks-map",
+      "first": {
+        "status": 200,
+        "ms": 1566,
+        "kb": 75,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 1327,
+        "kb": 75,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/ahu-configs",
+      "first": {
+        "status": 200,
+        "ms": 88,
+        "kb": 27,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 82,
+        "kb": 27,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/pm-schedules/9b970181-f980-4c1f-837f-85ffd1ad3c67/history",
+      "first": {
+        "status": 200,
+        "ms": 7,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/replacement-schedules",
+      "first": {
+        "status": 200,
+        "ms": 58,
+        "kb": 12,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 26,
+        "kb": 12,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/replacement-schedules/due",
+      "first": {
+        "status": 200,
+        "ms": 11,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 6,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/replacement-schedules/tasks",
+      "first": {
+        "status": 200,
+        "ms": 28,
+        "kb": 8,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 22,
+        "kb": 8,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/replacement-schedules/blocked-filters",
+      "first": {
+        "status": 200,
+        "ms": 45,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 25,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2026-09-17&endDate=2026-10-17",
+      "first": {
+        "status": 200,
+        "ms": 157,
+        "kb": 18,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 18,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17",
+      "first": {
+        "status": 200,
+        "ms": 9,
+        "kb": 18,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 18,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&sortBy=userRole&sortOrder=asc",
+      "first": {
+        "status": 200,
+        "ms": 7764,
+        "kb": 15,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7399,
+        "kb": 15,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&userId=perf_user_146",
+      "first": {
+        "status": 200,
+        "ms": 112,
+        "kb": 16,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 8,
+        "kb": 16,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&action=FILTER_RETIRED",
+      "first": {
+        "status": 200,
+        "ms": 11,
+        "kb": 15,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 8,
+        "kb": 15,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&search=perf_user_146",
+      "first": {
+        "status": 200,
+        "ms": 933,
+        "kb": 16,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 202,
+        "kb": 16,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2026-09-17&endDate=2026-10-17&search=WASH",
+      "first": {
+        "status": 200,
+        "ms": 3679,
+        "kb": 15,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 156,
+        "kb": 15,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 31,
+        "kb": 17,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 17,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/debug/traces?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 11,
+        "kb": 12,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 10,
+        "kb": 12,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/debug/traces/stats",
+      "first": {
+        "status": 200,
+        "ms": 6,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/stats",
+      "first": {
+        "status": 200,
+        "ms": 6,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/cleaning-cycles?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 118,
+        "kb": 22,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 108,
+        "kb": 22,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/filter-events?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 2645,
+        "kb": 22,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 980,
+        "kb": 22,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/audit-trail?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 2656,
+        "kb": 20,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 2714,
+        "kb": 20,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/notifications?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 17,
+        "kb": 17,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 17,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/admin-requests?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 9,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 2,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/block-change-requests?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 9,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 2,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/pm-schedules?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 14,
+        "kb": 50,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 11,
+        "kb": 50,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/super-admin/data/pm-entries?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 11,
+        "kb": 29,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 9,
+        "kb": 29,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/stage-approvals/queue",
+      "first": {
+        "status": 200,
+        "ms": 20,
+        "kb": 4,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 9,
+        "kb": 4,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/stage-approvals?from=2026-09-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 500,
+        "ms": 4571,
+        "kb": 0,
+        "code": "INTERNAL_ERROR"
+      },
+      "repeat": {
+        "status": 500,
+        "ms": 4223,
+        "kb": 0,
+        "code": "INTERNAL_ERROR"
+      }
+    },
+    {
+      "url": "/api/stage-approvals?from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 400,
+        "ms": 55151,
+        "kb": 0,
+        "code": "DATA_CONSTRAINT"
+      },
+      "repeat": {
+        "status": 400,
+        "ms": 49958,
+        "kb": 0,
+        "code": "DATA_CONSTRAINT"
+      }
+    },
+    {
+      "url": "/api/report-reviews/queue",
+      "first": {
+        "status": 200,
+        "ms": 43,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/report-reviews",
+      "first": {
+        "status": 200,
+        "ms": 6,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/admin-requests",
+      "first": {
+        "status": 200,
+        "ms": 11,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/block-change-requests?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 200,
+        "ms": 16,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/ahu-state/requests?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 16,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/ahu-state/running-map",
+      "first": {
+        "status": 200,
+        "ms": 7,
+        "kb": 7,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 7,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/fcr/requests?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 15,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/fcr/tasks",
+      "first": {
+        "status": 200,
+        "ms": 12,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/notifications?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 18,
+        "kb": 9,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 11,
+        "kb": 9,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/notifications?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17",
+      "first": {
+        "status": 200,
+        "ms": 13,
+        "kb": 9,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 9,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/notifications/unread-count",
+      "first": {
+        "status": 200,
+        "ms": 5,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/notification-settings/logs?page=1&limit=25",
+      "first": {
+        "status": 200,
+        "ms": 11,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 3,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/notification-settings/logs/stats",
+      "first": {
+        "status": 200,
+        "ms": 15,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/dashboards",
+      "first": {
+        "status": 200,
+        "ms": 16,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/equipment-groups",
+      "first": {
+        "status": 200,
+        "ms": 20,
+        "kb": 12,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 12,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/checklist-profiles?expand=questions",
+      "first": {
+        "status": 200,
+        "ms": 15,
+        "kb": 10,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 6,
+        "kb": 10,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filter-cleaning-profiles",
+      "first": {
+        "status": 200,
+        "ms": 13,
+        "kb": 3,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 7,
+        "kb": 3,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filter-profiles",
+      "first": {
+        "status": 200,
+        "ms": 7,
+        "kb": 0,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 0,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/help",
+      "first": {
+        "status": 200,
+        "ms": 11,
+        "kb": 1,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 3,
+        "kb": 1,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/notification-rules",
+      "first": {
+        "status": 200,
+        "ms": 15,
+        "kb": 1,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 4,
+        "kb": 1,
+        "code": ""
+      }
+    }
+  ]
+}

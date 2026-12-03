@@ -1,0 +1,381 @@
+{
+  "at": "2026-12-03T17:37:56.200Z",
+  "target": "https://localhost:3100",
+  "results": [
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2026-09-17&endDate=2026-10-17",
+      "first": {
+        "status": 200,
+        "ms": 37,
+        "kb": 18,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 9,
+        "kb": 18,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17",
+      "first": {
+        "status": 200,
+        "ms": 8,
+        "kb": 18,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 9,
+        "kb": 18,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17&search=perf_user_146",
+      "first": {
+        "status": 200,
+        "ms": 171,
+        "kb": 16,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 157,
+        "kb": 16,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=25&startDate=2026-09-17&endDate=2026-10-17&sortBy=action&sortOrder=asc",
+      "first": {
+        "status": 200,
+        "ms": 693,
+        "kb": 22,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 769,
+        "kb": 22,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=1&limit=200&startDate=2025-10-17&endDate=2026-10-17&exactTotal=true",
+      "first": {
+        "status": 200,
+        "ms": 26,
+        "kb": 135,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 23,
+        "kb": 135,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/audit?page=50&limit=200&startDate=2025-10-17&endDate=2026-10-17",
+      "first": {
+        "status": 200,
+        "ms": 56,
+        "kb": 129,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 33,
+        "kb": 129,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/stage-approvals/queue",
+      "first": {
+        "status": 403,
+        "ms": 3,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/stage-approvals?from=2026-10-10T00:00:00.000Z",
+      "first": {
+        "status": 403,
+        "ms": 3,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/notifications?page=1&limit=25&startDate=2025-10-17&endDate=2026-10-17",
+      "first": {
+        "status": 200,
+        "ms": 19,
+        "kb": 11,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 9,
+        "kb": 11,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/filters/cycles?page=1&limit=200&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/cycles?page=100&limit=200&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/events?page=1&limit=200&from=2026-09-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/cleaning-record?page=1&limit=200&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/cleaning-record?page=100&limit=200&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/retirements",
+      "first": {
+        "status": 403,
+        "ms": 1,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/replacements",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/pm-schedules/entries/export.xlsx",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/replacement-schedules/export.xlsx",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/pm-schedules/deviations?page=1&limit=200&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/assets/identifiers/track-record?page=1&limit=200&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 1,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 1,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/users?page=1&limit=25&search=perf",
+      "first": {
+        "status": 200,
+        "ms": 8,
+        "kb": 7,
+        "code": ""
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 5,
+        "kb": 7,
+        "code": ""
+      }
+    },
+    {
+      "url": "/api/block-change-requests?page=1&limit=25&from=2025-10-17T00:00:00.000Z&to=2026-10-17T23:59:59.999Z",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/dashboard-stats",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/pm-schedules/due",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    },
+    {
+      "url": "/api/filters/batch-states?ahuId=9b970181-f980-4c1f-837f-85ffd1ad3c67",
+      "first": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      },
+      "repeat": {
+        "status": 403,
+        "ms": 2,
+        "kb": 0,
+        "code": "FORBIDDEN"
+      }
+    }
+  ]
+}

@@ -259,7 +259,9 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   reason) is index-backed at any range since 2026-12-03 (7 pg_trgm GIN indexes, migration `20261203170000`; every
   searched column needs one, or the OR falls back to a full scan). Since 2026-12-02 the Audit Trail (page + FDM tab)
   OPENS on the last 31 days (`routes/audit/default-range.ts`), its sort is total (column, `chain_position`, `id`)
-  and its export pins the end instant; Debug Traces counts to 10,000 too.
+  and its export pins the end instant; Debug Traces counts to 10,000 too. Every sortable column has a
+  `(column, chain_position)` index (I-2, migration `20261203180000`; role, one year: 7.3 s → 0.5 ms). A new
+  sortable column needs one too (`audit-sort-column-indexes.test.ts`).
 - 🔴 **One list answer of `/api/filters/cycles` or `/events` carries at most 5,000 rows (operator B1,
   2026-12-02; `filter-operations/page-row-cap.ts`, DECISIONS #44).** 400 `PAGE_TOO_LARGE` only when a page would
   really send more; normal pages never pay for the check; the cleaning record and every other list are uncapped.

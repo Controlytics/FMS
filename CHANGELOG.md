@@ -6,6 +6,36 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Indexing review I-2: Audit Trail sorted by Role / Action / User is fast at any date range
+
+Application-wide indexing review (`docs/production-readiness/2026-12-03-indexing/README.md`; operator approved
+I-1 to I-6, declined dropping the redundant indexes). I-2:
+
+- **Cause:** since 2026-12-02 the Audit Trail sort is total: (column, `chain_position`, `id`). The single-column
+  `(user_role)` index added that day for F-14 could no longer give that order, so Postgres read the whole first
+  group (463 k pages at one year) to sort it. MEASURED on the one-year copy (7.4 M rows): role, one year 7.3 s;
+  action, one month 0.69 s.
+- **Fix:** migration `20261203180000_audit_sort_column_indexes` replaces `(user_role)`, `(action)` and `(user_id)`
+  (the last was already a redundant prefix of `(user_id, timestamp DESC)`) with `(user_role, chain_position)`,
+  `(action, chain_position)` and `(user_id, chain_position)`. Same number of index writes per audit insert.
+- **MEASURED after:**
+  - role, one year: 0.5 ms;
+  - role descending: 1.2 ms;
+  - action, one month: 0.17 ms;
+  - user, one year: 0.28 ms;
+  - a user filter still uses `(user_id, timestamp DESC)` (1.3 ms);
+  - the retirement-list action filter uses the new action index (0.3 ms).
+- **Cost:** +905 MB of new indexes, minus 143 MB dropped, at 7.4 M rows (about +0.76 GB per year at that volume).
+  Build ~90 s at that size, during the upgrade with the API stopped (Prisma migrations cannot use `CONCURRENTLY`).
+- **What did not change:** the results and their order (the sort is total, so it is fixed by the data, not the
+  plan), audit rows, checksums, the chain.
+- **Checks:**
+  - drift guard PASS (298 objects);
+  - guard test `src/__tests__/audit-sort-column-indexes.test.ts`, which also keeps the column list equal to the
+    route's `validSortFields`;
+  - the audit list / search / chain / enrichment tests: 120/120.
+- **Deployed on:** `digilog_db`, `digilog_test_db`, `digilog_perf` and `digilog_day1_perf`.
+
 ### 2026-12-03 - FCR: acknowledge instead of approve; Operator and Shift Officer request and acknowledge
 
 Operator decisions (same day): "FCR is not request / approve: the operator requests, and it is acknowledged by
