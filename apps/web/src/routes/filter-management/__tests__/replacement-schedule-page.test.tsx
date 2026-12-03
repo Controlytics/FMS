@@ -233,6 +233,17 @@ describe('Replacement Schedule page — table', () => {
     expect(screen.queryByText('S0')).toBeNull();
   });
 
+  it('2026-12-03 (D6): Reviewed by / Approved by show who signed each step and when; "--" until someone has', async () => {
+    const api = setup();
+    renderPage(<ReplacementSchedulePage />, { user: SA, api });
+    await screen.findByText('610x610');
+    // e2 (305x610) reviewed by mgr, not yet approved; e1 (610x610) still waiting for review; e3 approved by qa1
+    expect(within(rowOf('305x610')).getByTestId('replacement-reviewed-by')).toHaveTextContent('mgr');
+    expect(within(rowOf('305x610')).getByTestId('replacement-approved-by')).toHaveTextContent(/^--$/);
+    expect(within(rowOf('610x610')).getByTestId('replacement-reviewed-by')).toHaveTextContent(/^--$/);
+    expect(screen.getAllByTestId('replacement-approved-by').map((c) => c.textContent)).toContain('qa1');
+  });
+
   it('2026-12-01: a Remarks column between Approval and Actions shows review, approval, rejection (with its step) and execution remarks', async () => {
     const rows = [
       { id: 'k1', ahuName: 'AHU-K', ahuId: 'k', filterMicron: '1', filterSize: 'K1', qty: 1, scheduleDate: '2026-11-01T00:00:00Z', toleranceDays: 1, approvalStatus: 'APPROVED',
@@ -246,7 +257,8 @@ describe('Replacement Schedule page — table', () => {
     renderPage(<ReplacementSchedulePage />, { user: SA, api });
     await screen.findByText('K1');
     const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
-    expect(heads.slice(heads.indexOf('Approval'), heads.indexOf('Approval') + 3)).toEqual(['Approval', 'Remarks', 'Actions']);
+    // 2026-12-03 (D6): Reviewed by / Approved by sit between Approval and Remarks.
+    expect(heads.slice(heads.indexOf('Approval'), heads.indexOf('Approval') + 5)).toEqual(['Approval', 'Reviewed by', 'Approved by', 'Remarks', 'Actions']);
     const k1 = within(rowOf('K1')).getByTestId('replacement-remarks');
     expect(k1).toHaveTextContent('Review: sizes ok');
     expect(k1).toHaveTextContent('Approval: go ahead');
@@ -347,6 +359,26 @@ describe('Replacement Schedule page — review / approve / reject', () => {
     fireEvent.click(within(dlg).getByRole('button', { name: 'Reject' }));
     expect(await screen.findByText('1 entry rejected')).toBeInTheDocument();
     expect(api.calls('POST', '/api/replacement-schedules/entries/reject')[0].json).toEqual({ entryIds: ['e2'], remarks: 'Qty mismatch' });
+  });
+
+  it('a row the viewer uploaded or reviewed offers no Approve / Review, only the note (2026-12-03, SELF_APPROVAL_FORBIDDEN)', async () => {
+    const api = setup();
+    renderPage(<ReplacementSchedulePage />, { user: QA, api });
+    await screen.findByText('592x592');
+    // QA uploaded e5: the approval note, no buttons
+    expect(within(rowOf('592x592')).queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(rowOf('592x592')).toHaveTextContent('You submitted or reviewed this');
+    // e2 was uploaded and reviewed by others: Approve offered
+    expect(within(rowOf('305x610')).getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+
+  it('the Manager who uploaded a row is not offered its review', async () => {
+    const api = setup();
+    renderPage(<ReplacementSchedulePage />, { user: MANAGER, api });
+    await screen.findByText('500x500');
+    expect(within(rowOf('500x500')).queryByRole('button', { name: 'Review ✓' })).toBeNull();
+    expect(rowOf('500x500')).toHaveTextContent('You submitted this');
+    expect(within(rowOf('610x610')).getByRole('button', { name: 'Review ✓' })).toBeInTheDocument();
   });
 
   it('bulk: select-all picks only rows waiting on the viewer (never their own); bulk approve + clear', async () => {
@@ -629,7 +661,8 @@ describe('Replacement Schedule page — export + template', () => {
       { path: '/api/replacement-schedules/template.xlsx', times: 1, status: 503, body: { error: 'X' } },
       { path: '/api/replacement-schedules/template.xlsx', body: () => { throw new TypeError('Network down'); } },
     ]);
-    renderPage(<ReplacementSchedulePage />, { user: VIEWER, api });
+    // The template is offered only to a role that can upload (2026-12-03).
+    renderPage(<ReplacementSchedulePage />, { user: { ...VIEWER, permissions: [...VIEWER.permissions, 'REPLACEMENT_SCHEDULE_UPLOAD'] }, api });
     await screen.findByText('610x610');
     const btn = screen.getByRole('button', { name: /Download Template/ });
     fireEvent.click(btn);
@@ -700,6 +733,37 @@ describe('Replacement Schedule page — upload', () => {
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('heading', { name: 'Upload Replacement Schedule' })).toBeNull();
+  });
+
+  it('rows already on the schedule are listed as skipped (not errors); Upload counts only the new rows (2026-12-03)', async () => {
+    const api = setup([
+      { method: 'POST', path: '/api/replacement-schedules/validate', body: { rows: PREVIEW.rows, results: [
+        { row: 2, status: 'skipped', ahuName: 'AHU-9', error: 'Already on the schedule for AHU "AHU-9", micron 10, 2026-12-01 - skipped' },
+        { row: 3, status: 'success', ahuName: 'AHU-8' },
+      ] } },
+      { method: 'POST', path: '/api/replacement-schedules', body: { created: 1, failed: 0, skipped: 1, results: [
+        { row: 2, status: 'skipped', error: 'Already on the schedule for AHU "AHU-9", micron 10, 2026-12-01 - skipped' }, { row: 3, status: 'success' },
+      ] } },
+    ]);
+    await openAndPick(api);
+    expect(await screen.findByText('1 row(s) ready — no errors.')).toBeInTheDocument();
+    expect(screen.getByTestId('replacement-upload-skipped')).toHaveTextContent('Row 2: Already on the schedule for AHU "AHU-9"');
+    giveUploadReason();
+    fireEvent.click(screen.getByRole('button', { name: 'Upload 1 row(s)' }));
+    expect(await screen.findByText('1 entry created')).toBeInTheDocument();
+    expect(screen.getByText('1 row already scheduled — skipped, nothing changed')).toBeInTheDocument();
+    expect(screen.getByText(/All rows passed validation/)).toBeInTheDocument();
+  });
+
+  it('a file whose every row is already scheduled offers no Upload', async () => {
+    const api = setup([{ method: 'POST', path: '/api/replacement-schedules/validate', body: { rows: PREVIEW.rows, results: [
+      { row: 2, status: 'skipped', error: 'Already on the schedule - skipped' }, { row: 3, status: 'skipped', error: 'Same AHU, micron and date as row 2 - skipped' },
+    ] } }]);
+    await openAndPick(api);
+    expect(await screen.findByText('Every row is already on the schedule — nothing to upload.')).toBeInTheDocument();
+    giveUploadReason();
+    expect(screen.getByRole('button', { name: 'Upload 0 row(s)' })).toBeDisabled();
+    expect(api.calls('POST', '/api/replacement-schedules')).toHaveLength(0);
   });
 
   it('validation errors list each row and keep Upload disabled', async () => {
@@ -981,6 +1045,33 @@ describe('Replacement Schedule page — resubmit a rejected entry', () => {
     await clearGlobalSwrCache();
   });
 
+  it('is signed under its own row, "Resubmit Rejected Replacement Entry" - not the review row (2026-12-03, D5)', async () => {
+    const api = setup([{ method: 'POST', path: RESUBMIT, body: { id: 'e4', approvalStatus: 'PENDING_REVIEW' } }], { reauthActions: ['RESUBMIT_REPLACEMENT_ENTRY'] });
+    renderPage(<ReplacementSchedulePage />, { user: UPLOADER, api });
+    await screen.findByText('610x610');
+    await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
+    const dlg = openFor();
+    fireEvent.change(within(dlg).getByLabelText(/Reason/), { target: { value: 'quantity per drawing rev B' } });
+    fireEvent.click(saveBtn());
+    expect(await screen.findByText(/Performing "Resubmit Rejected Replacement Entry" requires identity verification/)).toBeInTheDocument();
+    await passReauth();
+    expect(await screen.findByText('Entry sent for review')).toBeInTheDocument();
+    expectSigned(api.calls('POST', RESUBMIT)[0]);
+  });
+
+  it('the review row alone no longer asks the uploader for a password on resubmit', async () => {
+    const api = setup([{ method: 'POST', path: RESUBMIT, body: { id: 'e4', approvalStatus: 'PENDING_REVIEW' } }], { reauthActions: ['REVIEW_REPLACEMENT_SCHEDULE'] });
+    renderPage(<ReplacementSchedulePage />, { user: UPLOADER, api });
+    await screen.findByText('610x610');
+    await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
+    const dlg = openFor();
+    fireEvent.change(within(dlg).getByLabelText(/Reason/), { target: { value: 'quantity per drawing rev B' } });
+    fireEvent.click(saveBtn());
+    expect(await screen.findByText('Entry sent for review')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Enter your password')).toBeNull();
+    expect(api.calls('POST', RESUBMIT)[0].headers['x-reauth-password']).toBeUndefined();
+  });
+
   it('an unchanged row is posted as it was (yyyy-mm-dd, numbers); an APPROVED answer (Super Admin own work) says so', async () => {
     const api = setup([{ method: 'POST', path: RESUBMIT, body: { id: 'e4', approvalStatus: 'APPROVED' } }]);
     renderPage(<ReplacementSchedulePage />, { user: SA, api });
@@ -1016,8 +1107,8 @@ describe('Replacement Schedule page — resubmit a rejected entry', () => {
     expect(calls[1].json).toEqual({ scheduleDate: '2026-11-04', toleranceDays: 7, qty: 3, reason: 'window widened' });
   });
 
-  it('gated (REVIEW_REPLACEMENT_SCHEDULE, the action the route enforces): a cancelled prompt sends nothing; the retry is signed', async () => {
-    const api = setup([{ method: 'POST', path: RESUBMIT, body: { id: 'e4', approvalStatus: 'PENDING_REVIEW' } }], { reauthActions: ['REVIEW_REPLACEMENT_SCHEDULE'] });
+  it('gated (RESUBMIT_REPLACEMENT_ENTRY, the action the route enforces since 2026-12-03): a cancelled prompt sends nothing; the retry is signed', async () => {
+    const api = setup([{ method: 'POST', path: RESUBMIT, body: { id: 'e4', approvalStatus: 'PENDING_REVIEW' } }], { reauthActions: ['RESUBMIT_REPLACEMENT_ENTRY'] });
     renderPage(<ReplacementSchedulePage />, { user: UPLOADER, api });
     await screen.findByText('610x610');
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));

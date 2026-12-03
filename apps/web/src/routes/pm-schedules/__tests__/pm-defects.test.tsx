@@ -500,6 +500,7 @@ describe('D03-04 — the upload result names the next step the configured workfl
     expect(pmImportedLabel(undefined, false)).toBe('Imported');
     expect(pmImportedLabel({ workflowEnabled: true, reviewRole: '  ', approvalRole: 'QA' } as any, false)).toBe('Imported (pending review)');
     expect(pmImportedLabel(WF_ON as any, false)).toBe('Imported (pending review by MANAGER)');
+    expect(pmImportedLabel(WF_ON as any, false, { MANAGER: 'Manager' })).toBe('Imported (pending review by Manager)');
     // 2026-10-24: a Super Admin's own upload is approved directly, workflow on or off.
     expect(pmImportedLabel(WF_ON as any, true)).toBe('Imported (approved)');
     expect(pmImportedLabel(undefined, true)).toBe('Imported (approved)');

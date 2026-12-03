@@ -280,7 +280,8 @@ export default async function backupRoutes(app: FastifyInstance) {
             tableSummary: { type: 'object', additionalProperties: { type: 'number' } },
             checksumValid: { type: 'boolean' },
             checksumSupported: { type: 'boolean' },
-            totalRecords: { type: 'number' },
+            // null = not counted (a pg_dump archive holds no row counts), never a fake 0 (2026-12-03)
+            totalRecords: { type: ['number', 'null'] },
             // Audit-chain integrity of the backup's audit_trail rows, reported
             // here (read-only) so the operator sees anomalies BEFORE restoring.
             // null when the backup carries no audit rows.

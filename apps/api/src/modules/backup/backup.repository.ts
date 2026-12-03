@@ -4,6 +4,7 @@ import { AppError } from '../../lib/errors.js';
 import type { BackupData } from './backup.helpers.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { bumpAllCacheVersions } from '../../lib/reference-list-cache.js';
+import { endAllSessionsAfterRestore } from './end-sessions.js';
 
 const restoreLog = getModuleLogger('backup');
 
@@ -824,6 +825,10 @@ export async function restoreFromBackup(backup: BackupData, opts: { force?: bool
     // P-1 (2026-12-03): the triggers that move the reference-list cache counters were disabled above, so
     // the restored data moved nothing. Move them here, in the restore's own transaction (atomic with it,
     // and last, so the counter rows are locked only for the commit). The caller clears the in-process copy.
+    // A12 (2026-12-03): the backup brought its own sessions table back; end every
+    // session, in this transaction, so no restored or pre-restore token works.
+    // Before the counter bump, which stays the LAST statement.
+    await endAllSessionsAfterRestore(tx);
     await bumpAllCacheVersions(tx);
     return preserved;
   }, { timeout: 300_000, maxWait: 30_000 });

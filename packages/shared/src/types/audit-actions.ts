@@ -212,7 +212,8 @@ export const AUDIT_ACTIONS = {
   // FCR — Filter Cleaning Request (2026-12-01). afterValue carries `name` = the
   // request number (FCR-000001).
   FCR_REQUESTED: 'FCR_REQUESTED',
-  FCR_APPROVED: 'FCR_APPROVED',
+  FCR_APPROVED: 'FCR_APPROVED', // written until 2026-12-03; kept for those rows (21 CFR §11)
+  FCR_ACKNOWLEDGED: 'FCR_ACKNOWLEDGED', // 2026-12-03: an FCR is acknowledged, not approved
   FCR_REJECTED: 'FCR_REJECTED',
   FCR_TASK_COMPLETED: 'FCR_TASK_COMPLETED',
 } as const;

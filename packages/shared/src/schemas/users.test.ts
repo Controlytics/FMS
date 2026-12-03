@@ -58,9 +58,10 @@ describe('createUserSchema', () => {
     expect(result.success).toBe(false);
   });
 
-  it('rejects password shorter than 8 characters', () => {
-    const result = createUserSchema.safeParse({ ...validUser, password: 'Ab@1', confirmPassword: 'Ab@1' });
+  it('rejects password shorter than 4 characters (2026-12-03; was 8 - the policy minimum is checked by the server)', () => {
+    const result = createUserSchema.safeParse({ ...validUser, password: 'A@1', confirmPassword: 'A@1' });
     expect(result.success).toBe(false);
+    expect(createUserSchema.safeParse({ ...validUser, password: 'Ab@1', confirmPassword: 'Ab@1' }).success).toBe(true);
   });
 
   it('rejects mismatching passwords', () => {
@@ -144,7 +145,8 @@ describe('resetPasswordSchema', () => {
   });
 
   it('rejects short password', () => {
-    expect(resetPasswordSchema.safeParse({ newPassword: 'Ab@1' }).success).toBe(false);
+    expect(resetPasswordSchema.safeParse({ newPassword: 'A@1' }).success).toBe(false);
+    expect(resetPasswordSchema.safeParse({ newPassword: 'Ab@1' }).success).toBe(true);
   });
 });
 

@@ -1,4 +1,5 @@
 import { useAuth } from '@/hooks/use-auth';
+import { useRoleColors } from '@/hooks/use-role-colors';
 import { useCan } from '@/hooks/use-can';
 import { useBranding } from '@/hooks/use-branding';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
@@ -19,6 +20,7 @@ const statCardIcons = {
 
 export function DashboardPage() {
   const { user } = useAuth();
+  const { roleLabels } = useRoleColors();
   const { branding } = useBranding();
   const { formatDate } = useDatetimeFormat();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
@@ -86,7 +88,8 @@ export function DashboardPage() {
         <div className="relative z-10 mt-6 pt-6 border-t border-white/20 flex items-center gap-8">
           <div>
             <p className="text-white/70 text-xs">Role</p>
-            <p className="text-lg font-semibold">{user?.role?.replace('_', ' ')}</p>
+            <p className="text-lg font-semibold">{/* The role's display name ("Shift Officer"), not its key ("SHIFTOFFICER"); the key, spaced, until the roles load. */}
+              {(user?.role && roleLabels[user.role]) || user?.role?.replace(/_/g, ' ')}</p>
           </div>
           <div className="h-10 w-px bg-white/20" />
           <div>

@@ -627,6 +627,8 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
         properties: {
           status: { type: 'string', enum: ['ALL', 'OPEN', 'ACKNOWLEDGED', 'CLOSED'] },
           ahuId: { type: 'string', format: 'uuid' },
+          from: { type: 'string', description: 'Scheduled on or after this day (yyyy-mm-dd, local day)' },
+          to: { type: 'string', description: 'Scheduled on or before this day (yyyy-mm-dd, local day)' },
           page: { type: 'integer', minimum: 1 },
           limit: { type: 'integer', minimum: 1 }, // no page-size cap (operator decision 2026-09-04): callers get the size they ask for
         },

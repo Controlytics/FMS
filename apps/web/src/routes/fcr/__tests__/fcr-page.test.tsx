@@ -13,7 +13,7 @@ vi.mock('@/lib/pdf-report', () => ({ createReport: vi.fn(async () => pdf) }));
 vi.mock('@/lib/excel-export', () => ({ exportToExcel: vi.fn() }));
 import { createReport } from '@/lib/pdf-report';
 import { exportToExcel } from '@/lib/excel-export';
-import { FcrPage, buildFcrItems, fcrItemLabel, fcrProgressText, fcrRequestReportRows, FCR_REQUEST_REPORT_COLS, type FcrRequest } from '../index';
+import { FcrPage, buildFcrItems, fcrItemLabel, fcrProgressText, fcrRequestReportRows, fcrAcknowledgementLabel, fcrCleaningLabel, FCR_REQUEST_REPORT_COLS, type FcrRequest } from '../index';
 
 usePageTestLifecycle();
 beforeEach(() => { vi.mocked(createReport).mockClear(); vi.mocked(exportToExcel).mockReset(); pdf.addTable.mockClear(); pdf.save.mockClear(); });
@@ -201,22 +201,34 @@ describe('FCR page — Request cleaning', () => {
 });
 
 describe('FCR page — Requests', () => {
-  it('shows FCR number, items, progress and status; the approver decides others\' requests only', async () => {
-    render({ ...APPROVER, id: 'u-test' });
+  it('opens on ALL requests (old ones too); shows FCR number, items, acknowledged or not and cleaning done or not; the requester may acknowledge their own', async () => {
+    const api = setup();
+    render({ ...APPROVER, id: 'u-test' }, api);
     openRequests();
+    // All requests, old and acknowledged ones included (operator 2026-12-03).
+    expect(await screen.findByText('go ahead')).toBeInTheDocument();
+    await waitFor(() => expect(api.calls('GET', '/api/fcr/requests').some((c) => !c.query.get('status'))).toBe(true));
+    expect(api.calls('GET', '/api/fcr/requests').every((c) => !c.query.get('status'))).toBe(true);
     const own = (await screen.findByText('mine')).closest('tr')!;
-    expect(within(own).queryByRole('checkbox')).not.toBeInTheDocument();
-    expect(within(own).getByText('Your request. Another approver decides it.')).toBeInTheDocument();
-    const r1 = screen.getByText('visible dust').closest('tr')!;
-    expect(within(r1).getByText('FCR-000001')).toBeInTheDocument();
+    expect(within(own).getByRole('checkbox')).toBeInTheDocument();
+    expect(within(own).getByRole('button', { name: 'Acknowledge' })).toBeInTheDocument();
+    expect(within(own).getByText('Your request')).toBeInTheDocument();
+    const r1 = screen.getByText('FCR-000001').closest('tr')!;
+    expect(within(r1).getByText('visible dust')).toBeInTheDocument();
     expect(within(r1).getByText('AHU-01 (whole AHU)')).toBeInTheDocument();
     expect(within(r1).getByText('F-202 (AHU-02)')).toBeInTheDocument();
-    // Progress has no meaning before approval.
+    expect(within(r1).getByTestId('fcr-ack')).toHaveTextContent('Not acknowledged');
+    expect(within(r1).getByTestId('fcr-cleaning')).toHaveTextContent('Not started (not acknowledged)');
+    // Progress has no meaning before acknowledgement.
     expect(within(r1).queryByRole('progressbar')).not.toBeInTheDocument();
-    expect(within(r1).getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(within(r1).getByRole('button', { name: 'Acknowledge' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Approved' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledged, cleaning not done' }));
+    await waitFor(() => expect(api.calls('GET', '/api/fcr/requests').some((c) => c.query.get('status') === 'APPROVED')).toBe(true));
     const r4 = (await screen.findByText('go ahead')).closest('tr')!;
+    expect(within(r4).getByTestId('fcr-ack')).toHaveTextContent('Acknowledged');
+    expect(within(r4).getByTestId('fcr-cleaning')).toHaveTextContent('Not done');
+    expect(within(r4).queryByRole('button', { name: 'Acknowledge' })).not.toBeInTheDocument();
     expect(within(r4).getByRole('progressbar', { name: '3 / 4 filters cleaned' })).toBeInTheDocument();
     expect(within(r4).getByText('1 of 2 items done')).toBeInTheDocument();
     expect(within(r4).getByText('2 / 3')).toBeInTheDocument(); // the AHU item, still open
@@ -228,15 +240,16 @@ describe('FCR page — Requests', () => {
     render(APPROVER, api);
     openRequests();
     await screen.findByText('after leak');
-    fireEvent.click(screen.getByLabelText('Select all requests you can decide'));
-    fireEvent.click(screen.getByRole('button', { name: 'Reject (2)' }));
+    fireEvent.click(screen.getByLabelText('Select all requests you can acknowledge or reject'));
+    // Every pending request on the page, the user's own included (r3).
+    fireEvent.click(screen.getByRole('button', { name: 'Reject (3)' }));
     const dialog = await screen.findByRole('dialog');
     typeRemarks('Cleaned last week');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reject' }));
     await passReauth();
     await waitFor(() => expect(api.calls('POST', '/api/fcr/requests/decide')).toHaveLength(2));
     const signed = api.calls('POST', '/api/fcr/requests/decide')[1];
-    expect(signed.json).toMatchObject({ requestIds: ['r1', 'r2'], action: 'REJECT', remarks: 'Cleaned last week' });
+    expect(signed.json).toMatchObject({ requestIds: ['r1', 'r2', 'r3'], action: 'REJECT', remarks: 'Cleaned last week' });
     expectSigned(signed);
   });
 
@@ -255,9 +268,10 @@ describe('FCR page — Requests', () => {
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ reportType: 'FCR Requests', format: 'Excel', recordCount: 4, filters: { Status: 'All' } });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
-    expect(arg.head).toEqual(['S.No', 'FCR No.', 'AHUs / Filters', 'Progress', 'Status', 'Requested By', 'Requested On', 'Request Remarks', 'Decided By', 'Decided On', 'Decision Remarks']);
-    expect(arg.rows[0].slice(1, 5)).toEqual(['FCR-000001', 'AHU-01 (whole AHU); F-202 (AHU-02)', '-', 'Under review']);
-    expect(arg.rows[3].slice(1, 5)).toEqual(['FCR-000004', 'AHU-01 (whole AHU); F-301 (AHU-03)', '3 / 4 filters, 1 / 2 items', 'Approved']);
+    expect(arg.head).toEqual(['S.No', 'FCR No.', 'AHUs / Filters', 'Cleaning', 'Acknowledged', 'Requested By', 'Requested On', 'Request Remarks',
+      'Acknowledged / Rejected By', 'Acknowledged / Rejected On', 'Acknowledgement Remarks']);
+    expect(arg.rows[0].slice(1, 5)).toEqual(['FCR-000001', 'AHU-01 (whole AHU); F-202 (AHU-02)', 'Not started (not acknowledged)', 'Not acknowledged']);
+    expect(arg.rows[3].slice(1, 5)).toEqual(['FCR-000004', 'AHU-01 (whole AHU); F-301 (AHU-03)', 'Not done, 3 / 4 filters, 1 / 2 items', 'Acknowledged']);
 
     fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
     fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
@@ -267,7 +281,7 @@ describe('FCR page — Requests', () => {
 });
 
 describe('FCR page — Super Admin and refresh', () => {
-  it('a Super Admin\'s own request is approved at once, and the page says so', async () => {
+  it('a Super Admin\'s own request is acknowledged at once, and the page says so', async () => {
     const api = setup({
       cfg: { requestRoles: [], approveRoles: [] },
       extra: [{ method: 'POST', path: '/api/fcr/requests', status: 201, body: { id: 'rx', requestNumber: 'FCR-000010', status: 'APPROVED', superAdminExempt: true } }],
@@ -276,10 +290,10 @@ describe('FCR page — Super Admin and refresh', () => {
     fireEvent.click(await screen.findByLabelText('Select AHU-03'));
     fireEvent.click(screen.getByRole('button', { name: 'Request cleaning' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Your own request is approved at once: the cleaning appears in My Tasks now.')).toBeInTheDocument();
+    expect(within(dialog).getByText('Your own request is acknowledged at once: the cleaning appears in My Tasks now.')).toBeInTheDocument();
     typeRemarks('Post shutdown clean');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Request cleaning' }));
-    expect(await screen.findByText('Approved at once (Super Admin). The cleaning is in My Tasks.')).toBeInTheDocument();
+    expect(await screen.findByText('Acknowledged at once (Super Admin). The cleaning is in My Tasks.')).toBeInTheDocument();
   });
 
   // Global SWR cache: see the AHU page test. Unmount before clearing it.
@@ -303,7 +317,7 @@ describe('FCR page — Super Admin and refresh', () => {
     await unmountAndClear();
   });
 
-  it('after a decision the requests list is read again and the decided request leaves Under review', async () => {
+  it('after an acknowledgement the requests list is read again (ACKNOWLEDGE sent, the acknowledge signature row)', async () => {
     await clearGlobalSwrCache();
     let decided = false;
     const api = setup({ extra: [
@@ -313,10 +327,11 @@ describe('FCR page — Super Admin and refresh', () => {
     renderPage(<FcrPage />, { user: { ...APPROVER }, api, globalCache: true });
     openRequests();
     const row = (await screen.findByText('after leak')).closest('tr')!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Approve' }));
-    typeRemarks('Approved for today');
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Approve' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Acknowledge' }));
+    typeRemarks('Acknowledged for today');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Acknowledge' }));
     await waitFor(() => expect(screen.queryByText('after leak')).not.toBeInTheDocument());
+    expect(api.calls('POST', '/api/fcr/requests/decide')[0].json).toMatchObject({ requestIds: ['r2'], action: 'ACKNOWLEDGE', remarks: 'Acknowledged for today' });
     expect(screen.getByText('visible dust')).toBeInTheDocument();
     await unmountAndClear();
   });
@@ -359,7 +374,7 @@ describe('FCR page — tablet Android back (overlayBackRef, as Stage Approvals)'
     const { unmount } = renderPage(<FcrPage overlayBackRef={ref} />, { user: APPROVER, api: setup() });
     openRequests();
     const row = (await screen.findByText('after leak')).closest('tr')!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Approve' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Acknowledge' }));
     await screen.findByRole('dialog');
     act(() => { expect(ref.current!()).toBe(true); });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -369,6 +384,16 @@ describe('FCR page — tablet Android back (overlayBackRef, as Stage Approvals)'
 });
 
 describe('FCR helpers', () => {
+  it('acknowledged or not, and cleaning done or not (2026-12-03): APPROVED is the stored code of acknowledged', () => {
+    expect(['PENDING', 'APPROVED', 'COMPLETED', 'REJECTED'].map(fcrAcknowledgementLabel))
+      .toEqual(['Not acknowledged', 'Acknowledged', 'Acknowledged', 'Rejected']);
+    const items = [{ id: 'a', type: 'AHU' as const, progress: { done: 4, total: 4 } }];
+    expect(fcrCleaningLabel(RQ({ status: 'COMPLETED', progress: { done: 1, total: 1 }, items }))).toBe('Done, 4 / 4 filters');
+    expect(fcrCleaningLabel(RQ({ status: 'APPROVED', progress: { done: 0, total: 1 }, items: [{ id: 'a', type: 'AHU', progress: { done: 1, total: 4 } }] }))).toBe('Not done, 1 / 4 filters');
+    expect(fcrCleaningLabel(RQ({ status: 'PENDING' }))).toBe('Not started (not acknowledged)');
+    expect(fcrCleaningLabel(RQ({ status: 'REJECTED' }))).toBe('-');
+  });
+
   it('buildFcrItems: AHUs first, then filters not covered and not already open', () => {
     const plan = buildFcrItems(['a1', 'a4', 'a5'], ['f1', 'f3', 'f5', 'f6', 'missing'], SCOPE.filters, SCOPE.ahus as any);
     expect(plan.ahusAlreadyOpen.map((a) => a.id)).toEqual(['a4']);

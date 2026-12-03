@@ -860,6 +860,12 @@ BEGIN
      OR pg_catalog.to_regclass('public.users') IS NULL THEN
     RAISE EXCEPTION 'restore-database: the backup did not create the application tables - nothing was changed';
   END IF;
+  -- A12 (2026-12-03): a restore ends every session (the backup brought its own
+  -- sessions table back, and with it tokens that had been signed out since).
+  -- Same statement as apps/api/src/modules/backup/end-sessions.ts.
+  IF pg_catalog.to_regclass('public.sessions') IS NOT NULL THEN
+    UPDATE public.sessions SET is_active = false, termination_reason = 'restore' WHERE is_active;
+  END IF;
 END
 $check$;
 '@, $utf8)

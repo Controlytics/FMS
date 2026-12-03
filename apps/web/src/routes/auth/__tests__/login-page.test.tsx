@@ -186,46 +186,26 @@ describe('Login — session conflicts', () => {
     expect(logins[1].json).toEqual({ username: 'jdoe01', password: 'Secret@123', force: true });
   });
 
-  it('different user on this system: names them, and Cancel closes without logging anyone out', async () => {
-    const api = page([
-      { method: 'POST', path: '/api/auth/login', status: 409, body: { error: 'DIFFERENT_USER_SESSION_CONFLICT', message: 'x', activeSession: { ...active, username: 'asha01', fullName: 'Asha Rao' } } },
-    ]);
-    fill('jdoe01', 'pw');
-    submit();
-    const dlg = await findDialog('Another User is Logged In');
-    expect(within(dlg).getByText('User:').parentElement).toHaveTextContent('Asha Rao (asha01)');
-    expect(within(dlg).getByText(/logout the other user's session/)).toBeInTheDocument();
-    expect(within(dlg).getByRole('button', { name: 'Continue & Logout asha01' })).toBeInTheDocument();
-
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('heading', { level: 2 })).toBeNull());
-    expect(api.calls('POST', '/api/auth/login')).toHaveLength(1);
-    expect(screen.queryByText('x')).toBeNull();
-  });
-
-  it('different user with no full name on record is shown by user id twice; Escape cancels like the button', async () => {
+  it('a refusal code the server does not send (DIFFERENT_USER_SESSION_CONFLICT, removed 2026-12-03) is just an error', async () => {
     const api = page([
       { method: 'POST', path: '/api/auth/login', status: 409, body: { error: 'DIFFERENT_USER_SESSION_CONFLICT', message: 'x', activeSession: { ...active, username: 'asha01' } } },
     ]);
     fill('jdoe01', 'pw');
     submit();
-    const dlg = await findDialog('Another User is Logged In');
-    expect(within(dlg).getByText('User:').parentElement).toHaveTextContent('asha01 (asha01)');
-    fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('heading', { level: 2 })).toBeNull());
+    expect(await screen.findByText('x')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
     expect(api.calls('POST', '/api/auth/login')).toHaveLength(1);
   });
 
-  it('different user without a username: generic button label; a failed force login closes the dialog and shows the error', async () => {
+  it('a failed force login closes the dialog and shows the error', async () => {
     const api = page([
-      { method: 'POST', path: '/api/auth/login', times: 1, status: 409, body: { error: 'DIFFERENT_USER_SESSION_CONFLICT', message: 'x', activeSession: { loginTime: active.loginTime } } },
+      { method: 'POST', path: '/api/auth/login', times: 1, status: 409, body: { error: 'SESSION_CONFLICT', message: 'x', activeSession: { loginTime: active.loginTime } } },
       { method: 'POST', path: '/api/auth/login', status: 403, body: { error: 'TABLET_ACCESS_DENIED', message: 'Your role cannot sign in here' } },
     ]);
     fill('jdoe01', 'pw');
     submit();
-    const dlg = await findDialog('Another User is Logged In');
-    expect(within(dlg).queryByText('User:')).toBeNull();
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Continue & Logout User' }));
+    const dlg = await findDialog('Active Session Detected');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Continue & Logout Old Session' }));
     expect(await screen.findByText('Your role cannot sign in here')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('heading', { level: 2 })).toBeNull());
     expect(api.calls('POST', '/api/auth/login')[1].json.force).toBe(true);
@@ -243,27 +223,62 @@ describe('Login — session conflicts', () => {
   });
 });
 
-describe('Login — another user signed in on this browser', () => {
-  it('warns on mount when another tab holds a live session for someone else, and Close dismisses it', async () => {
+describe('Login — FMS signed in in another tab of this browser', () => {
+  const liveTab = (username = 'asha01') => {
     sessionStorage.setItem('digilog_tab_id', 'my-tab');
     localStorage.setItem('digilog_active_tab_id', 'other-tab');
     localStorage.setItem('digilog_tab_heartbeat', String(Date.now()));
-    localStorage.setItem('digilog_active_user_id', JSON.stringify({ userId: 'u9', username: 'asha01' }));
+    localStorage.setItem('digilog_active_user_id', JSON.stringify({ userId: 'u9', username }));
+  };
+
+  // A5 (2026-12-03): on opening, the page cannot know who will sign in - usually
+  // the same person in a second tab - so it never says "Another User is Logged In".
+  it('warns on opening that FMS is open in another tab, naming its user; Close dismisses it', async () => {
+    liveTab();
     page();
-    const dlg = await findDialog('Another User is Logged In');
+    const dlg = await findDialog('FMS is open in another tab');
     expect(within(dlg).getByText('asha01')).toBeInTheDocument();
     expect(within(dlg).getByText('Active in another tab/window')).toBeInTheDocument();
+    expect(within(dlg).getByText(/To go on as asha01, use the other tab/)).toBeInTheDocument();
+    expect(screen.queryByText('Another User is Logged In')).toBeNull();
     fireEvent.click(within(dlg).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('heading', { level: 2 })).toBeNull());
   });
 
+  // A13 (2026-12-03): another user ID is refused BEFORE the request, so the
+  // server opens no session and records no LOGIN_SUCCESS.
+  it('signing in as ANOTHER user is refused before any request, naming the user of the other tab', async () => {
+    liveTab();
+    const api = page();
+    await findDialog('FMS is open in another tab');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { level: 2 })).toBeNull());
+    fill('jdoe01', 'pw');
+    submit();
+    const dlg = await findDialog('Another User is Logged In');
+    expect(within(dlg).getByText('asha01')).toBeInTheDocument();
+    expect(within(dlg).getByText(/ask the current user to logout first/)).toBeInTheDocument();
+    expect(api.calls('POST', '/api/auth/login')).toHaveLength(0);
+  });
+
+  it('the SAME user ID (any case) goes on to the server, which answers for its other session', async () => {
+    liveTab('JDoe01');
+    const api = page([
+      { method: 'POST', path: '/api/auth/login', status: 409, body: { error: 'SESSION_CONFLICT', message: 'x', activeSession: { loginTime: '2026-10-21T08:30:00.000Z' } } },
+    ]);
+    await findDialog('FMS is open in another tab');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { level: 2 })).toBeNull());
+    fill('jdoe01', 'pw');
+    submit();
+    await findDialog('Active Session Detected');
+    expect(api.calls('POST', '/api/auth/login')).toHaveLength(1);
+  });
+
   it('Escape also dismisses the warning', async () => {
-    sessionStorage.setItem('digilog_tab_id', 'my-tab');
-    localStorage.setItem('digilog_active_tab_id', 'other-tab');
-    localStorage.setItem('digilog_tab_heartbeat', String(Date.now()));
-    localStorage.setItem('digilog_active_user_id', JSON.stringify({ userId: 'u9', username: 'asha01' }));
+    liveTab();
     page();
-    await findDialog('Another User is Logged In');
+    await findDialog('FMS is open in another tab');
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('heading', { level: 2 })).toBeNull());
     expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
@@ -277,6 +292,22 @@ describe('Login — another user signed in on this browser', () => {
     page();
     await screen.findByRole('heading', { name: 'Sign in' });
     expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+  });
+});
+
+describe('Login — after a database restore', () => {
+  it('says why the user was signed out, once', async () => {
+    sessionStorage.setItem('digilog_login_notice', 'restore');
+    page();
+    expect(await screen.findByText('Database restored')).toBeInTheDocument();
+    expect(screen.getByText('Everyone was signed out by the restore. Sign in again.')).toBeInTheDocument();
+    expect(sessionStorage.getItem('digilog_login_notice')).toBeNull();
+  });
+
+  it('shows nothing without the note', async () => {
+    page();
+    await screen.findByRole('heading', { name: 'Sign in' });
+    expect(screen.queryByText('Database restored')).toBeNull();
   });
 });
 

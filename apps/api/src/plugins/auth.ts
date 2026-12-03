@@ -171,6 +171,17 @@ export function invalidateUserAuthCache(userId: string): void {
 
 /** Evict a session from the auth cache. Call from auth.service.ts logout +
  * force-logout + session-expiry + password-reset paths. */
+/**
+ * Forget every cached session and user (2026-12-03, A12). A database restore ends
+ * every session in the database; a cached one would still be honoured for up to
+ * AUTH_CACHE_TTL_MS, and a cached user would keep the role / status of before.
+ */
+export function clearAuthCaches(): void {
+  sessionAuthCache.clear();
+  userAuthCache.clear();
+  sessionTouchTimes.clear();
+}
+
 export function invalidateSessionAuthCache(sessionId: string): void {
   sessionAuthCache.delete(sessionId);
   sessionTouchTimes.delete(sessionId);

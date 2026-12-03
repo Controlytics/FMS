@@ -95,10 +95,36 @@ describe('General & Password Settings page', () => {
   it('out-of-range numbers are blocked by the inputs\' own min/max before anything is sent', async () => {
     const api = setup();
     await loaded();
-    fireEvent.change(field('Minimum Length'), { target: { value: '4' } });
+    fireEvent.change(field('Minimum Length'), { target: { value: '3' } }); // floor 4 since 2026-12-03 (was 8)
     await waitFor(() => expect(saveBtn()).not.toBeDisabled());
     expect(field('Minimum Length').validity.rangeUnderflow).toBe(true);
     await act(async () => { fireEvent.click(saveBtn()); });
+    expect(api.calls('PUT', PATH)).toHaveLength(0);
+  });
+
+  it('a 4-8 policy saves (operator 2026-12-03: the floors were 8 and 32)', async () => {
+    const api = setup({ extra: [{ method: 'PUT', path: PATH, body: { ok: true } }] });
+    await loaded();
+    expect(screen.getByText('4-32 characters')).toBeInTheDocument();
+    expect(screen.getByText('4-128 characters, not less than the minimum')).toBeInTheDocument();
+    fireEvent.change(field('Minimum Length'), { target: { value: '4' } });
+    fireEvent.change(field('Maximum Length'), { target: { value: '8' } });
+    expect(field('Minimum Length').validity.valid).toBe(true);
+    expect(field('Maximum Length').validity.valid).toBe(true);
+    await waitFor(() => expect(saveBtn()).not.toBeDisabled());
+    await act(async () => { fireEvent.click(saveBtn()); });
+    await waitFor(() => expect(api.calls('PUT', PATH)).toHaveLength(1));
+    expect(api.calls('PUT', PATH)[0].json).toEqual({ ...SAVED, minLength: 4, maxLength: 8 });
+  });
+
+  it('a maximum below the minimum is refused with the reason, nothing sent', async () => {
+    const api = setup();
+    await loaded();
+    fireEvent.change(field('Minimum Length'), { target: { value: '10' } });
+    fireEvent.change(field('Maximum Length'), { target: { value: '8' } });
+    await waitFor(() => expect(saveBtn()).not.toBeDisabled());
+    await act(async () => { fireEvent.click(saveBtn()); });
+    expect(await screen.findByText('Maximum length cannot be less than the minimum length (10)')).toBeInTheDocument();
     expect(api.calls('PUT', PATH)).toHaveLength(0);
   });
 

@@ -244,11 +244,12 @@ describe('POST /validate — every row rule, reported per row and column', () =>
       /* r11 */ [10, AHU, '', '', 2, FUTURE],
       /* r12 */ [11, AHU2, '10', '610x610x150', 2, FUTURE],
       /* r13 */ [12, AHU, '99', '610x610x150', 2, FUTURE],
-      /* r14 */ [13, AHU, '10', '1x2x3', 3, FUTURE],
+      // r14 / r17 on their own dates: the same AHU + micron + date as r2 would be SKIPPED (2026-12-03).
+      /* r14 */ [13, AHU, '10', '1x2x3', 3, addDays(FUTURE, 1)],
       /* r15 */ [14, AHU, '10', '610x610x150', 4, FUTURE],
       // ExcelJS cell shapes: rich text AHU, hyperlink micron, formula qty, real Date, tolerance 4.
       /* r16 */ ['x', { richText: [{ text: `cvoR${S}` }, { text: '-AHU' }] }, { text: '5', hyperlink: 'http://x' }, '300x300x50', { formula: '0+1', result: 1 }, new Date(`${FUTURE}T00:00:00Z`), 4],
-      /* r17 */ [16, AHU, '10', { error: '#N/A' }, 3, FUTURE],
+      /* r17 */ [16, AHU, '10', { error: '#N/A' }, 3, addDays(FUTURE, 2)],
     ];
     const res = await send('/validate', tok.sa, await xlsx(rows));
     expect(res.statusCode).toBe(200);
@@ -402,7 +403,8 @@ describe('POST / — create (all-or-nothing, workflow, re-auth, audit, QNN)', ()
   it('workflow ON, Super Admin uploader: entries APPROVED at once, the audit row records REPLACEMENT_REVIEW, the QNN does not say "pending review"', async () => {
     await setApproval({ workflowEnabled: true, uploadRole: [], reviewRole: '', approvalRole: '' });
     try {
-      const res = await send('', tok.sa, await xlsx([[1, AHU, '5', '300x300x50', 1, FUTURE]]), { fileName: `cvo-${S}-sa.xlsx`, pw: PW });
+      // Its own date: the workflow-ON test already scheduled AHU + micron 5 on FUTURE, and that row would be skipped.
+      const res = await send('', tok.sa, await xlsx([[1, AHU, '5', '300x300x50', 1, addDays(FUTURE, 3)]]), { fileName: `cvo-${S}-sa.xlsx`, pw: PW });
       expect(res.json()).toMatchObject({ success: true, created: 1 });
       const e = await prisma.replacementScheduleEntry.findFirst({ where: { scheduleId: res.json().scheduleId } });
       expect(e).toMatchObject({ approvalStatus: 'APPROVED', submittedBy: ids.sa, reviewedBy: null, approvedBy: null });
@@ -426,12 +428,12 @@ describe('POST / — create (all-or-nothing, workflow, re-auth, audit, QNN)', ()
       create: { configKey: 'replacement-schedule', configValue: { value: { defaultToleranceDays: 3.7 } } as any, configType: 'workflow' },
     });
     try {
-      const res = await send('', tok.sa, await xlsx([[1, AHU, '5', '300x300x50', 1, FUTURE]]), { fileName: `cvo-${S}-off.xlsx`, pw: PW });
+      const res = await send('', tok.sa, await xlsx([[1, AHU, '5', '300x300x50', 1, addDays(FUTURE, 4)]]), { fileName: `cvo-${S}-off.xlsx`, pw: PW });
       expect(res.json()).toMatchObject({ success: true, created: 1 });
       const e = await prisma.replacementScheduleEntry.findFirst({ where: { scheduleId: res.json().scheduleId } });
       expect(e).toMatchObject({ approvalStatus: 'APPROVED', toleranceDays: 0 });
-      expect(e!.windowStart.toISOString().slice(0, 10)).toBe(FUTURE);
-      expect(e!.windowEnd.toISOString().slice(0, 10)).toBe(FUTURE);
+      expect(e!.windowStart.toISOString().slice(0, 10)).toBe(addDays(FUTURE, 4));
+      expect(e!.windowEnd.toISOString().slice(0, 10)).toBe(addDays(FUTURE, 4));
       const audit = await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_UPLOADED', targetId: res.json().scheduleId } });
       expect(audit!.reason).toBe(`${UPLOAD_REASON} — Uploaded replacement schedule with 1 entry`);
       const qnn = await prisma.qualityNotification.findFirst({ where: { scheduleId: res.json().scheduleId } });
@@ -439,6 +441,44 @@ describe('POST / — create (all-or-nothing, workflow, re-auth, audit, QNN)', ()
     } finally {
       await setApproval({ workflowEnabled: true, uploadRole: [ROLE_UP], reviewRole: '', approvalRole: '' });
     }
+  });
+
+  // D4 (operator decision 2026-12-03): a row already on the schedule - same AHU,
+  // micron and date - is skipped and left unchanged, like a PM visit's date.
+  it('a row already on the schedule is skipped, not added twice; a file of only such rows writes nothing and asks no password', async () => {
+    const schedulesBefore = await prisma.replacementSchedule.count({ where: { fileName: { startsWith: `cvo-${S}` } } });
+    // The workflow-ON test scheduled AHU + micron 10 and micron 5 on FUTURE.
+    const again = await send('', tok.up, await xlsx([[1, AHU, '10', '610x610x150', 3, FUTURE], [2, AHU, '5', '300x300x50', 1, FUTURE]]), { fileName: `cvo-${S}-again.xlsx` });
+    expect(again.statusCode).toBe(200); // no REAUTH_REQUIRED: nothing would be written
+    expect(again.json()).toMatchObject({ success: true, created: 0, failed: 0, skipped: 2 });
+    expect(again.json().results.map((r: any) => [r.row, r.status])).toEqual([[2, 'skipped'], [3, 'skipped']]);
+    expect(again.json().results[0].error).toBe(`Already on the schedule for AHU "${AHU}", micron 10, ${FUTURE} - skipped`);
+    expect(await prisma.replacementSchedule.count({ where: { fileName: { startsWith: `cvo-${S}` } } })).toBe(schedulesBefore);
+  });
+
+  it('a mixed file adds only the new rows; a row repeating an earlier row of the same file is skipped too', async () => {
+    const NEW = addDays(FUTURE, 5);
+    const file = async () => xlsx([[1, AHU, '10', '610x610x150', 3, FUTURE], [2, AHU, '5', '300x300x50', 1, NEW], [3, AHU, ' 5 ', '300x300x50', 1, NEW]]);
+    const preview = await send('/validate', tok.up, await file());
+    expect(preview.json()).toMatchObject({ failed: 0, skipped: 2 });
+    expect(preview.json().results.map((r: any) => [r.row, r.status])).toEqual([[2, 'skipped'], [3, 'success'], [4, 'skipped']]);
+    expect(preview.json().results[2].error).toBe('Same AHU, micron and date as row 3 - skipped');
+
+    const res = await send('', tok.up, await file(), { fileName: `cvo-${S}-mixed.xlsx`, pw: PW });
+    expect(res.json()).toMatchObject({ success: true, created: 1, failed: 0, skipped: 2 });
+    const made = await prisma.replacementScheduleEntry.findMany({ where: { scheduleId: res.json().scheduleId } });
+    expect(made.map((e) => [e.filterMicron, e.scheduleDate.toISOString().slice(0, 10)])).toEqual([['5', NEW]]);
+    const audit = await prisma.auditTrail.findFirst({ where: { action: 'REPLACEMENT_SCHEDULE_UPLOADED', targetId: res.json().scheduleId } });
+    expect(audit!.afterValue).toMatchObject({ entries: 1, skippedAlreadyScheduled: 2 });
+  });
+
+  it('a REJECTED row on the schedule is skipped with a pointer to Resubmit', async () => {
+    const DAY = addDays(FUTURE, 6);
+    const first = await send('', tok.up, await xlsx([[1, AHU, '5', '300x300x50', 1, DAY]]), { fileName: `cvo-${S}-rej.xlsx`, pw: PW });
+    expect(first.json()).toMatchObject({ created: 1 });
+    await prisma.replacementScheduleEntry.updateMany({ where: { scheduleId: first.json().scheduleId }, data: { approvalStatus: 'REJECTED' } });
+    const again = await send('/validate', tok.up, await xlsx([[1, AHU, '5', '300x300x50', 1, DAY]]));
+    expect(again.json().results[0]).toMatchObject({ status: 'skipped', error: `Already on the schedule (rejected) for AHU "${AHU}", micron 5, ${DAY} - skipped; use Resubmit on that row` });
   });
 
 });

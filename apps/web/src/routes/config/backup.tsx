@@ -31,15 +31,16 @@ interface ValidationResult {
   valid: boolean;
   metadata: {
     version: string;
-    timestamp: string;
+    timestamp: string | null;
     generatedBy: string;
-    tableCount: number;
+    tableCount: number | null;
     checksum: string;
   };
   tableSummary: Record<string, number>;
   checksumValid: boolean;
   checksumSupported?: boolean;
-  totalRecords: number;
+  /** null = not counted (a database dump holds no row counts). */
+  totalRecords: number | null;
   auditChain?: ChainReport | null;
 }
 
@@ -112,7 +113,7 @@ export function BackupRestorePage() {
   // could trigger BACKUP_EXPORT (which IS suffix-covered by
   // BACKUP_MANAGE per packages/shared/src/types/permissions.ts) by
   // chaining their CONFIG_READ token with a manual API call.
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const perms: string[] = (user?.permissions as string[] | undefined) ?? [];
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const canExport = isSuperAdmin || perms.includes('BACKUP_MANAGE') || perms.includes('BACKUP_EXPORT');
@@ -306,6 +307,9 @@ export function BackupRestorePage() {
       }
       setChainBlock(null);
       setRestoreResult({ success: true, message: result.message });
+      // A12 (2026-12-03): this session has ended too; the next request signs out
+      // and lands on the sign-in page, which shows this notice.
+      if (result.success) sessionStorage.setItem('digilog_login_notice', 'restore');
 
       if (result.success) {
         setRestoreFile(null);
@@ -556,7 +560,7 @@ export function BackupRestorePage() {
               <div className="grid grid-cols-2 gap-3">
                 <div className="bg-white/60 rounded-xl p-3 border border-slate-200/50">
                   <p className="text-xs text-slate-500">Backup Date</p>
-                  <p className="text-sm font-semibold text-slate-800">{formatDateTime(validation.metadata.timestamp)}</p>
+                  <p className="text-sm font-semibold text-slate-800">{validation.metadata.timestamp ? formatDateTime(validation.metadata.timestamp) : 'Not recorded in the file'}</p>
                 </div>
                 <div className="bg-white/60 rounded-xl p-3 border border-slate-200/50">
                   <p className="text-xs text-slate-500">Created By</p>
@@ -564,15 +568,17 @@ export function BackupRestorePage() {
                 </div>
                 <div className="bg-white/60 rounded-xl p-3 border border-slate-200/50">
                   <p className="text-xs text-slate-500">Tables</p>
-                  <p className="text-sm font-semibold text-slate-800">{validation.metadata.tableCount}</p>
+                  <p className="text-sm font-semibold text-slate-800">{validation.metadata.tableCount ?? 'Not recorded in the file'}</p>
                 </div>
                 <div className="bg-white/60 rounded-xl p-3 border border-slate-200/50">
                   <p className="text-xs text-slate-500">Total Records</p>
-                  <p className="text-sm font-semibold text-slate-800">{validation.totalRecords.toLocaleString()}</p>
+                  {/* A database dump (.dump) holds no row counts in its table of contents: say so, never "0" (2026-12-03). */}
+                  <p className="text-sm font-semibold text-slate-800">{validation.totalRecords == null ? 'Not counted for a database dump' : validation.totalRecords.toLocaleString()}</p>
                 </div>
               </div>
 
-              {/* Table summary */}
+              {/* Table summary - not for a database dump, which stores no counts (an empty box read as an empty file). */}
+              {Object.keys(validation.tableSummary).length > 0 && (
               <div className="bg-white/60 rounded-xl border border-slate-200/50 overflow-hidden">
                 <div className="px-4 py-2 bg-slate-50/80 border-b border-slate-200/50">
                   <p className="text-xs font-semibold text-slate-600">Record Counts by Table</p>
@@ -586,6 +592,7 @@ export function BackupRestorePage() {
                   ))}
                 </div>
               </div>
+              )}
 
               {/* Audit-chain integrity (21 CFR §11). Separate from the file
                   checksum above: this walks the hash chain of the audit_trail
@@ -686,7 +693,13 @@ export function BackupRestorePage() {
                   {restoreResult.message}
                 </p>
                 {restoreResult.success && (
-                  <p className="text-xs text-emerald-600 mt-2">You may need to log in again if your session was affected.</p>
+                  /* A12 (2026-12-03): a restore ends every session, this one included. */
+                  <div className="mt-2 flex flex-wrap items-center gap-3">
+                    <p className="text-xs text-emerald-700" data-testid="restore-signed-out">
+                      Everyone has been signed out, including you. Sign in again to continue.
+                    </p>
+                    <Button size="sm" variant="outline" onClick={() => { void logout(); }}>Sign in again</Button>
+                  </div>
                 )}
               </div>
             </div>
@@ -726,9 +739,11 @@ export function BackupRestorePage() {
           {validation && (
             <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
               <p className="text-sm text-slate-600">
-                Restoring backup from <strong>{formatDateTime(validation.metadata.timestamp)}</strong> created by <strong>{validation.metadata.generatedBy}</strong>
+                Restoring backup from <strong>{validation.metadata.timestamp ? formatDateTime(validation.metadata.timestamp) : 'an unrecorded date'}</strong> created by <strong>{validation.metadata.generatedBy}</strong>
               </p>
-              <p className="text-xs text-slate-500 mt-1">{validation.totalRecords.toLocaleString()} total records across {validation.metadata.tableCount} tables</p>
+              <p className="text-xs text-slate-500 mt-1">{validation.totalRecords == null
+                ? (validation.metadata.tableCount == null ? 'A database dump: its tables and records are loaded by the database tool.' : `A database dump of ${validation.metadata.tableCount} tables (record counts are not stored in a dump).`)
+                : `${validation.totalRecords.toLocaleString()} total records across ${validation.metadata.tableCount} tables`}</p>
             </div>
           )}
 

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { passwordPolicySchema, type PasswordPolicyConfig } from '@digilog/shared';
+import { passwordPolicySchema, PASSWORD_LENGTH_FLOOR, type PasswordPolicyConfig } from '@digilog/shared';
 import useSWR, { mutate } from 'swr';
 import { apiClient } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
@@ -219,18 +219,18 @@ export function PasswordPolicyPage() {
                 <div className="space-y-2">
                   <label htmlFor="pp-minLength" className="text-sm font-medium text-slate-600">Minimum Length</label>
                   <div className="relative">
-                    <Input id="pp-minLength" {...register('minLength', { valueAsNumber: true })} type="number" min={8} max={32} className="h-11 pr-20" />
+                    <Input id="pp-minLength" {...register('minLength', { valueAsNumber: true })} type="number" min={PASSWORD_LENGTH_FLOOR} max={32} className="h-11 pr-20" />
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">characters</span>
                   </div>
-                  <p className="text-xs text-slate-400">8-32 characters</p>
+                  <p className="text-xs text-slate-400">{PASSWORD_LENGTH_FLOOR}-32 characters</p>
                 </div>
                 <div className="space-y-2">
                   <label htmlFor="pp-maxLength" className="text-sm font-medium text-slate-600">Maximum Length</label>
                   <div className="relative">
-                    <Input id="pp-maxLength" {...register('maxLength', { valueAsNumber: true })} type="number" min={32} max={128} className="h-11 pr-20" />
+                    <Input id="pp-maxLength" {...register('maxLength', { valueAsNumber: true })} type="number" min={PASSWORD_LENGTH_FLOOR} max={128} className="h-11 pr-20" />
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">characters</span>
                   </div>
-                  <p className="text-xs text-slate-400">32-128 characters</p>
+                  <p className="text-xs text-slate-400">{PASSWORD_LENGTH_FLOOR}-128 characters, not less than the minimum</p>
                 </div>
               </div>
             </div>

@@ -101,9 +101,9 @@ describe('Replacement Schedule page — data shapes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'AHU-1' }));
     expect(await screen.findByText('FLT-A')).toBeInTheDocument();
     expect(rowOf('FLT-A')).toHaveTextContent('E9');
-    // no selection column for a viewer -> the expansion row spans 11 columns
-    // 2026-12-01: was 10; the new Remarks column adds one.
-    expect(screen.getByText('FLT-A').closest('table')!.closest('td')).toHaveAttribute('colspan', '11');
+    // no selection column for a viewer -> the expansion row spans 13 columns
+    // 2026-12-01: was 10; the new Remarks column adds one. 2026-12-03 (D6): Reviewed by + Approved by add two.
+    expect(screen.getByText('FLT-A').closest('table')!.closest('td')).toHaveAttribute('colspan', '13');
   });
 
   it('ticking a row twice unticks it; select-all twice clears the selection', async () => {
@@ -139,19 +139,33 @@ describe('Replacement Schedule page — data shapes', () => {
 
   it('validate / upload responses missing optional fields still reach preview / results, with no success toast', async () => {
     const api = setup([
-      { method: 'POST', path: '/api/replacement-schedules/validate', body: {} },
+      // One row and nothing else: no `results`, no row fields beyond the AHU.
+      { method: 'POST', path: '/api/replacement-schedules/validate', body: { rows: [{ ahuName: 'AHU-1' }] } },
       { method: 'POST', path: '/api/replacement-schedules', status: 201, body: {} },
     ]);
     renderPage(<ReplacementSchedulePage />, { user: SA, api });
     await screen.findByText('610x610');
     fireEvent.click(screen.getByRole('button', { name: /Upload Schedule/ }));
     fireEvent.change(screen.getByLabelText('Schedule file (.xlsx)'), { target: { files: [new File(['x'], 'a.xlsx')] } });
-    expect(await screen.findByText('0 row(s) ready — no errors.')).toBeInTheDocument();
+    expect(await screen.findByText('1 row(s) ready — no errors.')).toBeInTheDocument();
     // 2026-12-01: the upload says why before it can be sent.
-    expect(screen.getByRole('button', { name: 'Upload 0 row(s)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Upload 1 row(s)' })).toBeDisabled();
     fireEvent.change(screen.getByTestId('replacement-upload-reason'), { target: { value: 'annual plan' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Upload 0 row(s)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Upload 1 row(s)' }));
     expect(await screen.findByText('Created')).toBeInTheDocument();
     expect(screen.queryByText('Schedule uploaded')).toBeNull();
+  });
+
+  it('a file with no rows says so (not "already on the schedule") and cannot be uploaded (2026-12-03)', async () => {
+    const api = setup([{ method: 'POST', path: '/api/replacement-schedules/validate', body: {} }]);
+    renderPage(<ReplacementSchedulePage />, { user: SA, api });
+    await screen.findByText('610x610');
+    fireEvent.click(screen.getByRole('button', { name: /Upload Schedule/ }));
+    fireEvent.change(screen.getByLabelText('Schedule file (.xlsx)'), { target: { files: [new File(['x'], 'a.xlsx')] } });
+    expect(await screen.findByText('The file has no schedule rows — nothing to upload.')).toBeInTheDocument();
+    expect(screen.queryByText(/already on the schedule/)).toBeNull();
+    fireEvent.change(screen.getByTestId('replacement-upload-reason'), { target: { value: 'annual plan' } });
+    expect(screen.getByRole('button', { name: 'Upload 0 row(s)' })).toBeDisabled();
+    expect(api.calls('POST', '/api/replacement-schedules')).toHaveLength(0);
   });
 });

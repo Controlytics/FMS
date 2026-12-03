@@ -281,7 +281,7 @@ export function MyTasksPage() {
       {/* ─── Header ─── */}
       <PageHeader
         title="My Tasks"
-        subtitle="AHUs due for cleaning per PM schedules, and approved filter cleaning requests (FCR) — pick a period and status, or leave blank for what's due now"
+        subtitle="AHUs due for cleaning per PM schedules, and acknowledged filter cleaning requests (FCR) — pick a period and status, or leave blank for what's due now"
         icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />}
       />
 
@@ -479,7 +479,7 @@ export function MyTasksPage() {
         </div>
       )}
 
-      {/* ─── FCR: approved filter cleaning requests (2026-12-01) ─── */}
+      {/* ─── FCR: acknowledged filter cleaning requests (2026-12-01; acknowledge since 12-03) ─── */}
       {showFcr && filteredFcr.length > 0 && (
         <section className="space-y-3" aria-labelledby="my-tasks-fcr-heading" data-testid="my-tasks-fcr">
           <div className="flex items-center gap-2 mt-8 flex-wrap">

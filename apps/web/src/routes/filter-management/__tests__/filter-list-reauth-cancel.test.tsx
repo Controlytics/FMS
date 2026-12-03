@@ -84,6 +84,7 @@ describe('Filters page — cancelling the password prompt is silent', () => {
     fireEvent.click(within(row('PF-001')).getByTitle('RFID Tag'));
     giveReason('tag lost', panel('RFID Tag Management'));
     fireEvent.click(within(panel('RFID Tag Management')).getByRole('button', { name: 'Unassign' }));
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' })); // asks first (A11, 2026-12-03)
     await cancelReauth();
     await expectSilentCancel(api);
     await waitFor(() => expect(within(panel('RFID Tag Management')).getByRole('button', { name: 'Unassign' })).toBeEnabled());

@@ -258,6 +258,11 @@ export const REAUTH_ACTIONS = {
   REQUEST_BLOCK_CHANGE: { label: 'Request Block Change', category: 'Filter Management' },
   RESUBMIT_FILTER: { label: 'Resubmit Rejected Filter', category: 'Filter Management' },
   UPLOAD_REPLACEMENT_SCHEDULE: { label: 'Upload Replacement Schedule', category: 'Filter Management' },
+  // 2026-12-03 (operator decision D5): resubmitting a rejected replacement row is
+  // the UPLOADER's act, but it was signed under "Review Replacement Schedule" -
+  // the reviewer's row - so it could not be switched on for the upload role alone.
+  // Migration 20261203140000 copies the review row's roles here (unchanged behaviour).
+  RESUBMIT_REPLACEMENT_ENTRY: { label: 'Resubmit Rejected Replacement Entry', category: 'Filter Management' },
   // (No row for POST /api/admin-requests: it is the PUBLIC "contact admin"
   // form on the login page — no session, so nothing to re-authenticate.)
   MANAGE_USER_GROUPS: { label: 'Create / Edit / Delete User Group', category: 'User Management' },
@@ -274,7 +279,7 @@ export const REAUTH_ACTIONS = {
   APPROVE_AHU_STATE: { label: 'Approve AHU ON / OFF Request', category: 'Filter Management' },
   REJECT_AHU_STATE: { label: 'Reject AHU ON / OFF Request', category: 'Filter Management' },
   REQUEST_FCR: { label: 'Request Filter Cleaning (FCR)', category: 'Filter Management' },
-  APPROVE_FCR: { label: 'Approve Filter Cleaning Request (FCR)', category: 'Filter Management' },
+  APPROVE_FCR: { label: 'Acknowledge Filter Cleaning Request (FCR)', category: 'Filter Management' },
   REJECT_FCR: { label: 'Reject Filter Cleaning Request (FCR)', category: 'Filter Management' },
 } as const;
 

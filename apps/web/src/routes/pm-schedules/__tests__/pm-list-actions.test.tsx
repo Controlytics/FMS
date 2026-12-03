@@ -573,6 +573,10 @@ describe('PM list — Export', () => {
     const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
     expect(heads.slice(heads.indexOf('Approved By'), heads.indexOf('Approved By') + 3)).toEqual(['Approved By', 'Review remarks', 'Approval remarks']);
     const okRow = rowWith(shown(15));
+    // 2026-12-03 (D6): who reviewed sits in its own column just before "Approved By"; "--" until someone has.
+    expect(heads[heads.indexOf('Approved By') - 1]).toBe('Reviewed By');
+    expect(within(okRow).getByTestId('pm-reviewed-by')).toHaveTextContent('mgr1');
+    expect(within(rowWith(shown(12))).getByTestId('pm-reviewed-by')).toHaveTextContent(/^--$/);
     expect(within(okRow).getByTestId('pm-review-remarks')).toHaveTextContent('dates fit');
     expect(within(okRow).getByTestId('pm-approval-remarks')).toHaveTextContent('all good');
     expect(within(rowWith(shown(12))).getByTestId('pm-approval-remarks')).toHaveTextContent(/^--$/);

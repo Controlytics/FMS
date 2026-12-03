@@ -142,7 +142,7 @@ describe('Cycle detail page (timeline.tsx)', () => {
     await waitFor(() => expect(report.save).toHaveBeenCalledTimes(1));
     expect(vi.mocked(createReport).mock.calls[0][0]).toMatchObject({
       reportKey: 'cleaning-cycle-detail', title: 'Cleaning Cycle Detail', orientation: 'portrait',
-      subtitle: 'Filter: FLT-001  |  AHU: AHU-1  |  Set A  |  Status: COMPLETED',
+      subtitle: 'Filter: FLT-001  |  AHU: AHU-1  |  Set A  |  Status: Completed',
     });
     expect(report.titles()).toEqual(['Stage Progress', 'Event Timeline']);
     expect(report.kvs()[0]['Completed by']).toBe('opr2');
@@ -159,7 +159,7 @@ describe('Cycle detail page (timeline.tsx)', () => {
     await screen.findByRole('heading', { name: 'Filter' });
     exportVia('PDF');
     await waitFor(() => expect(report.save).toHaveBeenCalled());
-    expect(vi.mocked(createReport).mock.calls[0][0].subtitle).toBe('Filter: -  |  Status: RETIRED');
+    expect(vi.mocked(createReport).mock.calls[0][0].subtitle).toBe('Filter: -  |  Status: Retired');
     vi.mocked(createReport).mockRejectedValueOnce(new Error('jsPDF font load failed'));
     exportVia('PDF');
     expect(await screen.findByText('jsPDF font load failed')).toBeInTheDocument();

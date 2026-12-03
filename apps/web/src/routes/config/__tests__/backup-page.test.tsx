@@ -227,6 +227,28 @@ describe('Backup - validate a file', () => {
     expect(screen.getByRole('button', { name: /Restore Database from This Backup/ })).toBeInTheDocument();
   });
 
+  it('a database dump (.dump) shows its own date, pg_dump version and table count; records "not counted", never 0 (2026-12-03)', async () => {
+    const DUMP = { valid: true, metadata: { version: 'pg_dump', timestamp: '2026-10-03T09:43:20.000Z', generatedBy: 'pg_dump 18.3', tableCount: 62, checksum: '', format: 'dump' },
+      tableSummary: {}, checksumValid: false, checksumSupported: false, totalRecords: null, auditChain: null };
+    const { container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: DUMP }] });
+    await pickFile(container, 'nightly.dump');
+    expect(await screen.findByText('pg_dump 18.3')).toBeInTheDocument();
+    expect(screen.getByText('62')).toBeInTheDocument();
+    expect(screen.getByText('Not counted for a database dump')).toBeInTheDocument();
+    // no empty "Record Counts by Table" box
+    expect(screen.queryByText('Record Counts by Table')).toBeNull();
+    expect(screen.getByRole('button', { name: /Restore Database from This Backup/ })).toBeInTheDocument();
+  });
+
+  it('a dump whose table of contents could not be read says so, never 0 or a blank date', async () => {
+    const DUMP = { valid: true, metadata: { version: 'pg_dump', timestamp: null, generatedBy: 'pg_dump', tableCount: null, checksum: '', format: 'dump' },
+      tableSummary: {}, checksumValid: false, checksumSupported: false, totalRecords: null, auditChain: null };
+    const { container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: DUMP }] });
+    await pickFile(container, 'old.dump');
+    expect(await screen.findAllByText('Not recorded in the file')).toHaveLength(2);
+    expect(screen.queryByText('Invalid Date')).toBeNull();
+  });
+
   it('an intact audit chain is reported as such', async () => {
     const { container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: { ...VALID, auditChain: { totalRows: 5000, preChainRows: 10, chainedRows: 4990, checksumFailures: 0, linkFailures: 0 } } }] });
     await pickFile(container);
@@ -327,7 +349,11 @@ describe('Backup - restore', () => {
     await signReauth('rs-ok');
     expect(await screen.findByText('Restore Successful')).toBeInTheDocument();
     expect(screen.getByText('Restored 12345 records')).toBeInTheDocument();
-    expect(screen.getByText(/You may need to log in again/)).toBeInTheDocument();
+    // A12 (2026-12-03): a restore ends every session, this one included.
+    expect(screen.getByTestId('restore-signed-out')).toHaveTextContent('Everyone has been signed out, including you.');
+    expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument();
+    expect(sessionStorage.getItem('digilog_login_notice')).toBe('restore');
+    sessionStorage.removeItem('digilog_login_notice');
     expect(screen.getByText('Click to select backup file')).toBeInTheDocument();
     expect(screen.queryByText('Backup file is valid')).toBeNull();
     expect(api.calls('POST', RESTORE)).toHaveLength(1);

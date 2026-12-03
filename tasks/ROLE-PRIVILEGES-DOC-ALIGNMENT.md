@@ -154,3 +154,30 @@ No live role lost a capability its toggles grant (checked against digilog_db:
 SUPERVISOR / SHIFTOFFICER both hold pm.create; SUPERVISOR holds both the
 checklist and cleaning-profile toggles; every FILTER_REPLACE holder also holds
 FILTER_OPERATE through filters.operate).
+
+## 2026-12-03 — two OQ findings: Audit Trail by address, QA analytics card
+
+Migration `20261203130000_oq_role_fixes` (data only; idempotent; on digilog_db,
+digilog_test_db, digilog_perf, digilog_day1_perf; drift guard PASS):
+
+- **SUPERVISOR / SHIFTOFFICER — no Audit Trail.** The signed DS lists "NO Audit
+  Trail" for both. Their menu was already off, but `audit.view` (added by the
+  2026-10-08 edits confirmed on 2026-10-21) stayed on, so `/audit` opened when the
+  address was typed — an OQ test step failed on it. `audit.view`, `audit.export`
+  and `audit.delete` are now off and `AUDIT_READ` / `AUDIT_EXPORT` / `AUDIT_DELETE`
+  are removed — only where the role's sidebar list exists and leaves `audit` out,
+  so a site that gave either role the menu on purpose keeps it. Nothing else read
+  `AUDIT_READ` for these roles (only the Audit Trail page reads `/api/audit`).
+- **QA — Filter Cleaning Analytics.** QA held every analytics sub-card but not the
+  block (`filter_analytics`) in the `dashboard-cards` setting, so the dashboard
+  showed none of it. Appended to QA's list where it was missing; QA holds
+  `CYCLE_READ`, which the block's data needs.
+
+`install-baseline.json` carries both (only these records were taken from the
+export: the dev DB also held unrelated, unapproved changes — Export re-auth rows
+on for every role and branding version 1.1.0 — which were NOT shipped).
+A signed-in user sees the change after signing in again.
+
+
+## 2026-12-03 — FCR for Operator and Shift Officer
+Operator decision: OPERATOR and SHIFTOFFICER may request AND acknowledge filter cleaning requests (`fcr.view`, `fcr.request`, `fcr.approve` = acknowledge; FCR menu and tablet tile; `fcr-approval` lists; FCR re-auth rows). Migration `20261203160000_fcr_operator_shiftofficer_request_acknowledge` + install baseline.

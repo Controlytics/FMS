@@ -125,7 +125,6 @@
         "ASSET_IDENTIFIER_DELETE",
         "ASSET_READ",
         "ASSET_VIEW",
-        "AUDIT_READ",
         "CHECKLIST_CREATE",
         "CHECKLIST_EDIT",
         "CP_PAGE_CREATE",
@@ -235,7 +234,6 @@
         "ASSET_IDENTIFIER_DELETE",
         "ASSET_READ",
         "ASSET_VIEW",
-        "AUDIT_READ",
         "CYCLE_READ",
         "DASHBOARD_VIEW",
         "EG_CREATE",
@@ -269,7 +267,10 @@
         "RETIREMENT_LIST_EXPORT",
         "RETIREMENT_LIST_VIEW",
         "STAGE_APPROVAL_DECIDE",
-        "STAGE_APPROVAL_VIEW"
+        "STAGE_APPROVAL_VIEW",
+        "FCR_VIEW",
+        "FCR_REQUEST",
+        "FCR_APPROVE"
       ],
       "color": "bg-gradient-to-r from-red-500 to-pink-500",
       "isSystem": false
@@ -298,7 +299,10 @@
         "REPLACEMENT_SCHEDULE_VIEW",
         "REPORT_EXPORT",
         "REPORT_GENERATE",
-        "RETIREMENT_LIST_VIEW"
+        "RETIREMENT_LIST_VIEW",
+        "FCR_VIEW",
+        "FCR_REQUEST",
+        "FCR_APPROVE"
       ],
       "color": "bg-gradient-to-r from-teal-500 to-cyan-500",
       "isSystem": false
@@ -523,7 +527,8 @@
         "filter-list",
         "pm-schedules",
         "filter-replacements",
-        "rfid-track-record"
+        "rfid-track-record",
+        "fcr"
       ],
       "homeWidgets": [],
       "permissions": {
@@ -613,7 +618,10 @@
         "replacement_schedule.view": true,
         "replacement_schedule.review": false,
         "replacement_schedule.upload": false,
-        "replacement_schedule.approve": false
+        "replacement_schedule.approve": false,
+        "fcr.view": true,
+        "fcr.request": true,
+        "fcr.approve": true
       }
     },
     {
@@ -737,7 +745,8 @@
         "quality-notifications",
         "rfid-track-record",
         "deviations",
-        "stage-approvals"
+        "stage-approvals",
+        "fcr"
       ],
       "homeWidgets": [],
       "permissions": {
@@ -747,7 +756,7 @@
         "pm.delete": false,
         "pm.review": false,
         "pm.upload": true,
-        "audit.view": true,
+        "audit.view": false,
         "debug.view": false,
         "pm.approve": false,
         "pm.execute": true,
@@ -827,7 +836,10 @@
         "replacement_schedule.view": true,
         "replacement_schedule.review": false,
         "replacement_schedule.upload": true,
-        "replacement_schedule.approve": false
+        "replacement_schedule.approve": false,
+        "fcr.view": true,
+        "fcr.request": true,
+        "fcr.approve": true
       }
     },
     {
@@ -855,7 +867,7 @@
         "pm.delete": false,
         "pm.review": false,
         "pm.upload": true,
-        "audit.view": true,
+        "audit.view": false,
         "debug.view": false,
         "pm.approve": false,
         "pm.execute": true,
@@ -1241,7 +1253,19 @@
           "ADMIN",
           "SUPERVISOR"
         ],
-        "SUBMIT_CHECKLIST_WITH_SIGNATURE": []
+        "SUBMIT_CHECKLIST_WITH_SIGNATURE": [],
+        "REQUEST_FCR": [
+          "OPERATOR",
+          "SHIFTOFFICER"
+        ],
+        "APPROVE_FCR": [
+          "OPERATOR",
+          "SHIFTOFFICER"
+        ],
+        "REJECT_FCR": [
+          "OPERATOR",
+          "SHIFTOFFICER"
+        ]
       },
       "configType": "security",
       "requiresReauth": false
@@ -1311,7 +1335,8 @@
             "daily_chart",
             "monthly_chart",
             "quick_actions",
-            "notifications"
+            "notifications",
+            "filter_analytics"
           ],
           "ADMIN": [
             "total_users",
@@ -1409,7 +1434,11 @@
           "replacement": "PDF",
           "cleaning-detail": "PDF",
           "cleaning-record": "PDF",
-          "rfid-track-record": "PDF"
+          "rfid-track-record": "PDF",
+          "retirement-list": "PDF",
+          "replacement-list": "PDF",
+          "ahu-state": "PDF",
+          "fcr": "PDF"
         },
         "ADMIN": {
           "pm": "PDF",
@@ -1421,7 +1450,11 @@
           "replacement": "PDF",
           "cleaning-detail": "PDF",
           "cleaning-record": "PDF",
-          "rfid-track-record": "PDF"
+          "rfid-track-record": "PDF",
+          "retirement-list": "PDF",
+          "replacement-list": "PDF",
+          "ahu-state": "PDF",
+          "fcr": "PDF"
         },
         "OPERATOR": {
           "pm": "PDF",
@@ -1433,7 +1466,11 @@
           "replacement": "PDF",
           "cleaning-detail": "PDF",
           "cleaning-record": "PDF",
-          "rfid-track-record": "PDF"
+          "rfid-track-record": "PDF",
+          "retirement-list": "PDF",
+          "replacement-list": "PDF",
+          "ahu-state": "PDF",
+          "fcr": "PDF"
         },
         "SUPERVISOR": {
           "pm": "PDF",
@@ -1445,7 +1482,11 @@
           "replacement": "PDF",
           "cleaning-detail": "PDF",
           "cleaning-record": "PDF",
-          "rfid-track-record": "PDF"
+          "rfid-track-record": "PDF",
+          "retirement-list": "PDF",
+          "replacement-list": "PDF",
+          "ahu-state": "PDF",
+          "fcr": "PDF"
         },
         "SHIFTOFFICER": {
           "pm": "PDF",
@@ -1457,11 +1498,46 @@
           "replacement": "PDF",
           "cleaning-detail": "PDF",
           "cleaning-record": "PDF",
-          "rfid-track-record": "PDF"
+          "rfid-track-record": "PDF",
+          "retirement-list": "PDF",
+          "replacement-list": "PDF",
+          "ahu-state": "PDF",
+          "fcr": "PDF"
+        },
+        "MANAGER": {
+          "filters": "PDF",
+          "audit": "PDF",
+          "cleaning-record": "PDF",
+          "cleaning-detail": "PDF",
+          "lifecycle": "PDF",
+          "deviations": "PDF",
+          "replacement": "PDF",
+          "rfid-track-record": "PDF",
+          "pm": "PDF",
+          "qnn": "PDF",
+          "retirement-list": "PDF",
+          "replacement-list": "PDF",
+          "ahu-state": "PDF",
+          "fcr": "PDF"
         }
       },
       "configType": "access",
       "requiresReauth": false
+    },
+    {
+      "configKey": "fcr-approval",
+      "configValue": {
+        "requestRoles": [
+          "OPERATOR",
+          "SHIFTOFFICER"
+        ],
+        "approveRoles": [
+          "OPERATOR",
+          "SHIFTOFFICER"
+        ]
+      },
+      "configType": "filter-management",
+      "requiresReauth": true
     },
     {
       "configKey": "filter-approval",
@@ -1723,7 +1799,8 @@
           "my_tasks",
           "rfid_assign",
           "logout",
-          "stage_approvals"
+          "stage_approvals",
+          "fcr"
         ],
         "SUPERVISOR": [
           "login",
@@ -1741,7 +1818,8 @@
           "my_tasks",
           "rfid_assign",
           "logout",
-          "stage_approvals"
+          "stage_approvals",
+          "fcr"
         ]
       },
       "configType": "security",

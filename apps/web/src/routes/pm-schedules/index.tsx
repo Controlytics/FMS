@@ -4,6 +4,7 @@ import useSWR, { mutate as globalMutate } from 'swr';
 import { Link } from 'react-router-dom';
 import { apiClient, apiErrorFromResponse } from '../../lib/api-client';
 import { useAuth } from '../../hooks/use-auth';
+import { useRoleColors } from '@/hooks/use-role-colors';
 import { useCan } from '../../hooks/use-can';
 import { useReauth } from '../../hooks/use-reauth';
 import { ReauthDialog } from '../../components/reauth-dialog';
@@ -107,26 +108,37 @@ export function rejectToastText(ids: string[], entries: Array<{ id: string; pend
   return plain === 0 ? kept : `${plain} entry(s) rejected. ${kept}`;
 }
 
-export function pmSubmissionText(wf: PmWorkflowConfig | undefined, isSuperAdmin = false): { title: string; phrase: string } {
+/**
+ * The configured workflow role as people read it: "Manager", "Shift Officer", never the
+ * key ("MANAGER", "SHIFTOFFICER"). `labels` = role key -> display name (`useRoleColors`);
+ * the key is kept only when the roles list could not be read.
+ */
+function workflowRoleName(key: string | undefined, labels?: Record<string, string>): string {
+  const k = key?.trim();
+  if (!k) return '';
+  return labels?.[k] || k;
+}
+
+export function pmSubmissionText(wf: PmWorkflowConfig | undefined, isSuperAdmin = false, labels?: Record<string, string>): { title: string; phrase: string } {
   // A Super Admin's own re-submission / change is not held (2026-10-24, server
   // pm-submission.ts): it is approved at once, whatever the workflow says.
   if (isSuperAdmin) return { title: 'Approved', phrase: 'approved at once (a Super Admin change needs no review)' };
   if (!wf) return { title: 'Submitted', phrase: 'submitted to the PM approval workflow' };
   if (wf.workflowEnabled) {
-    const role = wf.reviewRole?.trim();
+    const role = workflowRoleName(wf.reviewRole, labels);
     return { title: 'Sent for review', phrase: `sent for review${role ? ` by ${role}` : ''}` };
   }
   return { title: 'Sent for approval', phrase: 'sent for approval' };
 }
 
 /** OQ-08: what happens to uploaded rows - same server rules as above. */
-export function pmUploadHint(wf: PmWorkflowConfig | undefined, isSuperAdmin: boolean): string {
+export function pmUploadHint(wf: PmWorkflowConfig | undefined, isSuperAdmin: boolean, labels?: Record<string, string>): string {
   // pm-submission.ts: a SUPER_ADMIN upload is approved directly, workflow on or off (2026-10-24).
   if (isSuperAdmin) return 'entries you upload are approved directly';
   if (!wf) return 'entries go through the PM approval workflow';
   if (wf.workflowEnabled) {
-    const role = wf.reviewRole?.trim();
-    const approver = wf.approvalRole?.trim();
+    const role = workflowRoleName(wf.reviewRole, labels);
+    const approver = workflowRoleName(wf.approvalRole, labels);
     return `entries go to review${role ? ` by ${role}` : ''}, then approval${approver ? ` by ${approver}` : ''}`;
   }
   return 'entries go to Pending for approval';
@@ -137,11 +149,11 @@ export function pmUploadHint(wf: PmWorkflowConfig | undefined, isSuperAdmin: boo
  * by the same server rules as pmUploadHint. It said "Pending QA" whatever the
  * workflow, while the same dialog said entries go to review first.
  */
-export function pmImportedLabel(wf: PmWorkflowConfig | undefined, isSuperAdmin: boolean): string {
+export function pmImportedLabel(wf: PmWorkflowConfig | undefined, isSuperAdmin: boolean, labels?: Record<string, string>): string {
   if (isSuperAdmin) return 'Imported (approved)'; // approved directly, workflow on or off (2026-10-24)
   if (!wf) return 'Imported';
   if (wf.workflowEnabled) {
-    const role = wf.reviewRole?.trim();
+    const role = workflowRoleName(wf.reviewRole, labels);
     return `Imported (pending review${role ? ` by ${role}` : ''})`;
   }
   return 'Imported (pending approval)';
@@ -199,6 +211,7 @@ function findPastDates(rows: Array<Record<string, string>>): PastDateEntry[] {
 
 export function PmScheduleListPage() {
   const { user } = useAuth();
+  const { roleLabels } = useRoleColors();
   const { toast } = useToast();
   const exportLimit = useExportLimit();
   const { formatDate, formatDateTime, config: datetimeConfig } = useDatetimeFormat();
@@ -258,7 +271,7 @@ export function PmScheduleListPage() {
   const workflowOn = wfConfig?.workflowEnabled ?? false;
   const isApprover = wfKnown && (isSuperAdmin || (workflowOn ? user?.role === wfConfig?.approvalRole : perms.includes('PM_APPROVE')));
   const canReview = wfKnown && (isSuperAdmin || (workflowOn ? user?.role === wfConfig?.reviewRole : perms.includes('PM_REVIEW')));
-  const submission = pmSubmissionText(wfConfig, isSuperAdmin);
+  const submission = pmSubmissionText(wfConfig, isSuperAdmin, roleLabels);
   // Audit 2026-05-09 fix: PM schedule DELETE was an orphan endpoint
   // (BE supports it with reauth, no FE caller). Surface a delete button
   // per AHU group; backend pm-schedule-crud.ts:138 returns 409 if any
@@ -656,7 +669,7 @@ export function PmScheduleListPage() {
   const visitStatusPhrase = (status: string | undefined) => {
     if (status === 'APPROVED') return 'approved';
     if (status === 'PENDING_REVIEW') {
-      const role = wfConfig?.reviewRole?.trim();
+      const role = workflowRoleName(wfConfig?.reviewRole, roleLabels);
       return `pending review${role ? ` by ${role}` : ''}`;
     }
     return 'pending approval';
@@ -1056,6 +1069,8 @@ export function PmScheduleListPage() {
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Tolerance</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Window</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Status</th>
+                  {/* Who reviewed the visit, and when (2026-12-03, D6): only the export showed it. */}
+                  <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Reviewed By</th>
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Approved By</th>
                   {/* Separate columns (2026-12-01): the review remarks were never shown. */}
                   <th className="text-left h-10 px-4 text-xs font-semibold text-slate-600 whitespace-nowrap">Review remarks</th>
@@ -1180,13 +1195,26 @@ export function PmScheduleListPage() {
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-4 py-2.5" data-testid="pm-reviewed-by">
+                            {entry.reviewedByName ? (
+                              <div className="leading-tight">
+                                <div className="text-xs font-medium text-slate-700">{entry.reviewedByName}</div>
+                                {entry.reviewedAt && <div className="text-[11px] text-slate-400">{formatDateTime(entry.reviewedAt)}</div>}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-300">--</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5" data-testid="pm-approved-by">
                             {entry.approvedByName ? (
-                              <div className="flex items-center gap-1.5">
-                                <div className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center">
+                              <div className="flex items-start gap-1.5">
+                                <div className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center shrink-0">
                                   <svg className="w-3 h-3 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
                                 </div>
-                                <span className="text-xs font-medium text-emerald-700">{entry.approvedByName}</span>
+                                <div className="leading-tight">
+                                  <div className="text-xs font-medium text-emerald-700">{entry.approvedByName}</div>
+                                  {entry.approvedAt && <div className="text-[11px] text-slate-400">{formatDateTime(entry.approvedAt)}</div>}
+                                </div>
                               </div>
                             ) : entry.submittedByName ? (
                               <span className="text-xs text-slate-400">by {entry.submittedByName}</span>
@@ -1349,7 +1377,7 @@ export function PmScheduleListPage() {
               <div className="flex items-center justify-between mb-5">
                 <div>
                   <h3 className="text-lg font-bold text-slate-800">Upload PM Schedule</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">CSV or XLSX • max 5 MB • {pmUploadHint(wfConfig, isSuperAdmin)}</p>
+                  <p className="text-xs text-slate-400 mt-0.5">CSV or XLSX • max 5 MB • {pmUploadHint(wfConfig, isSuperAdmin, roleLabels)}</p>
                 </div>
                 <button onClick={() => { setUploadOpen(false); setResult(null); setUploadError(''); }}
                   className="w-9 h-9 rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200 flex items-center justify-center" aria-label="Close">
@@ -1387,7 +1415,7 @@ export function PmScheduleListPage() {
                 <div className="space-y-4">
                   <UploadValidationResult
                     importedCount={result.imported}
-                    importedLabel={pmImportedLabel(wfConfig, isSuperAdmin)}
+                    importedLabel={pmImportedLabel(wfConfig, isSuperAdmin, roleLabels)}
                     errors={result.details.skipped.map(s => ({ row: s.row, reason: s.reason }))}
                   />
                   <div className="flex gap-3 pt-2">

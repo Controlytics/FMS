@@ -228,11 +228,20 @@ describe('RFID Assign — writing a tag', () => {
     for (const b of removes) expect(b).toBeDisabled(); // the removal reason is mandatory
     giveReason('  tag lost  ');
     fireEvent.click(removes[0]);
+    // A11 (2026-12-03): Remove asks first; Cancel sends nothing.
+    const card = screen.getByTestId('rfid-remove-confirm');
+    expect(card).toHaveTextContent('Remove tag E200B2 from F-201?');
+    fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('rfid-remove-confirm')).toBeNull();
+    expect(api.calls('DELETE', '/api/assets/identifiers/i2')).toHaveLength(0);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' }));
     expect(await screen.findByText('Tag removed')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/assets/identifiers/i2')).toHaveLength(1);
     expect(api.calls('DELETE', '/api/assets/identifiers/i2')[0].json).toEqual({ reason: 'tag lost' });
     // the reason is kept, so the second removal needs no retyping
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[1]);
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' }));
     expect(await screen.findByText('Not allowed to remove tags')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Change' }));
     expect(await screen.findByRole('heading', { name: 'Select filter' })).toBeInTheDocument();
@@ -270,12 +279,14 @@ describe('RFID Assign — writing a tag', () => {
     expect(reasonBox()).toHaveValue('initial tagging'); // kept across filters (one remark per batch)
     giveReason('tag lost');
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' }));
     expect(await screen.findByText(/Remove RFID Tag/)).toBeInTheDocument();
     await cancelReauth(); // silent too, and Remove is usable again
     expect(await screen.findByRole('button', { name: 'Remove' })).toBeEnabled();
     expect(screen.queryByText(/Cancelled/)).toBeNull();
     expect(api.calls('DELETE', '/api/assets/identifiers/i1')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' }));
     await passReauth();
     expect(await screen.findByText('Tag removed')).toBeInTheDocument();
     expect(api.calls('DELETE', '/api/assets/identifiers/i1')[0].headers['x-reauth-password']).toBe('Secret@123');
@@ -529,7 +540,12 @@ describe('Replace Filter — bulk', () => {
 const RT_DUE = { id: 'rt1', ahuId: 'h1', ahuName: 'AHU-01', computedStatus: 'DUE', filterMicron: '0.3', filterSize: { x: 1 }, windowEnd: '2026-10-30', qty: 3, qtyRemaining: 2, total: 3, replaced: 1, replacedNewFilterIds: ['f999'] };
 const RT_MISSED = { id: 'rt2', ahuId: 'h3', ahuName: 'AHU-03', computedStatus: 'MISSED', filterMicron: null, filterSize: '[object Object]', windowEnd: null, qty: 1, qtyRemaining: 1, replaced: 0 };
 const RT_ODD = { id: 'rt3', ahuId: 'h2', ahuName: 'AHU-02', computedStatus: 'SOMETHING', qty: 1, replaced: 0, replacedNewFilterIds: ['f201'] };
-const RT_DONE = { id: 'rt4', ahuId: 'h1', ahuName: 'AHU-01', computedStatus: 'COMPLETED', windowEnd: '2026-09-30', qty: 2, qtyRemaining: 0, total: 2, replaced: 2 };
+const RT_DONE = { id: 'rt4', ahuId: 'h1', ahuName: 'AHU-01', computedStatus: 'COMPLETED', windowEnd: '2026-09-30', qty: 2, qtyRemaining: 0, total: 2, replaced: 2,
+  // Who replaced each credited filter (server listTaskEntries, 2026-12-03 A11).
+  replacements: [
+    { filterId: 'n1', performedAt: '2026-09-27T08:00:00.000Z', performedByName: 'Ravi Kumar' },
+    { filterId: 'n2', performedAt: '2026-09-28T10:15:00.000Z', performedByName: 'Asha Rao' },
+  ] };
 
 async function openTasks(o: Parameters<typeof renderWrapper>[0] = {}) {
   const tasks = o.replTasks ?? [RT_DUE, RT_MISSED, RT_ODD, RT_DONE];
@@ -558,6 +574,8 @@ describe('Replacement tasks — list', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Completed (1)' }));
     expect(taskButton('AHU-01')).toHaveTextContent('scheduled 30/09/2026');
     expect(taskButton('AHU-01')).toHaveTextContent('2/2 done');
+    // A11 (2026-12-03): who replaced, and the latest replacement's date and time.
+    expect(within(taskButton('AHU-01')).getByTestId('m-repl-completed-by')).toHaveTextContent('replaced by Ravi Kumar, Asha Rao · 28/09/2026 10:15');
     expect(taskButton('AHU-01')).toBeDisabled();
     fireEvent.click(screen.getAllByRole('button', { name: /Home/ }).find((b) => b.className.includes('text-[12px]'))!);
     expect(await screen.findByText('Scan stations')).toBeInTheDocument();
@@ -920,6 +938,7 @@ describe('AHU is ON — the one popup, no second message', () => {
       fireEvent.click(screen.getByText('F-101', { selector: 'div.font-display' }));
       giveReason('tag removed');
       fireEvent.click(screen.getByRole('button', { name: /Remove/ }));
+      fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' })); // asks first (A11, 2026-12-03)
       await expectOnePopup(['AHU-01']);
       noPrompt();
       expect(api.calls('DELETE', /\/api\/assets\/identifiers\//)).toEqual([]);
@@ -988,6 +1007,7 @@ describe('AHU is ON — the one popup, no second message', () => {
     fireEvent.click(screen.getByText('F-101', { selector: 'div.font-display' }));
     giveReason('tag removed');
     fireEvent.click(screen.getByRole('button', { name: /Remove/ }));
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' })); // asks first (A11, 2026-12-03)
     await expectOnePopup(['AHU-01']);
     expect(screen.queryByText('Failed to remove tag')).toBeNull();
     await flush();

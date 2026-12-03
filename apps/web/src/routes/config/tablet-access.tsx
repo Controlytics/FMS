@@ -21,7 +21,7 @@ const FEATURES = [
   // 2026-12-01. The screen only: the backend still requires AHU_STATE_* / FCR_*
   // and the configured request / approve roles.
   { key: 'ahu_state', label: 'AHU', description: 'Request an AHU ON or OFF, and approve requests' },
-  { key: 'fcr', label: 'FCR', description: 'Request filter cleaning, approve requests, track progress' },
+  { key: 'fcr', label: 'FCR', description: 'Request filter cleaning, acknowledge requests, track progress' },
   { key: 'logout', label: 'Logout', description: 'Allow logout from the tablet app' },
 ];
 

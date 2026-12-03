@@ -124,7 +124,9 @@ export function DeviationsPage() {
   // The configured page size until the operator picks one (Config → Pagination).
   const [pageSize, setPageSize] = usePageSize();
 
-  // Report download (period-scoped PDF).
+  // From / To filter the list AND scope the export (2026-12-03: they used to
+  // scope only the export, so the table on screen ignored them). The day is the
+  // deviation's SCHEDULED day, filtered on the server.
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [downloading, setDownloading] = useState(false);
@@ -136,6 +138,8 @@ export function DeviationsPage() {
 
   const params = new URLSearchParams({ page: String(page), limit: String(pageSize) });
   if (status !== 'ALL') params.set('status', status);
+  if (fromDate) params.set('from', fromDate);
+  if (toDate) params.set('to', toDate);
   const { data, error: loadError, isLoading, mutate: refetch } = useSWR<DeviationResponse>(`/api/pm-schedules/deviations?${params}`, { refreshInterval: 30000 });
   // A failed read is an error with Retry, never "No deviations" (2026-10-21,
   // D-OPS-6; the PM pages' M79 pattern). Only while there is nothing to show.
@@ -235,18 +239,16 @@ export function DeviationsPage() {
     do {
       const qp = new URLSearchParams({ page: String(p), limit: '200' });
       if (status !== 'ALL') qp.set('status', status);
+      if (fromDate) qp.set('from', fromDate);
+      if (toDate) qp.set('to', toDate);
       const resp = await apiClient.get<DeviationResponse>(`/api/pm-schedules/deviations?${qp}`);
       all.push(...(resp.data ?? []));
       totalPages = resp.totalPages ?? 1;
       p++;
     } while (p <= totalPages);
 
-    const fromT = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : -Infinity;
-    const toT = toDate ? new Date(`${toDate}T23:59:59`).getTime() : Infinity;
-    const filtered = all.filter(d => {
-      const t = new Date(d.scheduledDate).getTime();
-      return t >= fromT && t <= toT;
-    });
+    // The server already applied From / To (the same rule as the list on screen).
+    const filtered = all;
     if (filtered.length === 0) { setDownloadMsg('No deviations in the selected period.'); return null; }
     if (filtered.length > exportLimit.maxRecords) { setDownloadMsg(exportLimit.tooLargeMessage(filtered.length)); return null; }
 
@@ -417,8 +419,8 @@ export function DeviationsPage() {
               size="sm"
               from={fromDate}
               to={toDate}
-              onFromChange={v => { setFromDate(v); setDownloadMsg(''); }}
-              onToChange={v => { setToDate(v); setDownloadMsg(''); }}
+              onFromChange={v => { setFromDate(v); setPage(1); setDownloadMsg(''); }}
+              onToChange={v => { setToDate(v); setPage(1); setDownloadMsg(''); }}
               fromAriaLabel="Deviations from date"
               toAriaLabel="Deviations to date"
             />

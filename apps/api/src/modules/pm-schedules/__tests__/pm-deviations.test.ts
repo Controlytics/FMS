@@ -13,7 +13,7 @@ vi.mock('../../../lib/prisma.js', () => ({
     cleaningCycle: { groupBy: vi.fn(), findMany: vi.fn() },
     filterEvent: { findFirst: vi.fn() },
     user: { findUnique: vi.fn() },
-    deviation: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    deviation: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), count: vi.fn() },
   },
 }));
 // resolvePmReasonKeys is stubbed per-test via P.pmReasonKeys (see beforeEach):
@@ -29,7 +29,7 @@ vi.mock('../pm-shared.js', async (importOriginal) => ({
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn() }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: vi.fn(async () => ({})) }));
 
-import { sweepOverdueDeviations, acknowledgeDeviation, dayDiff } from '../pm-deviations.js';
+import { sweepOverdueDeviations, acknowledgeDeviation, dayDiff, listDeviations } from '../pm-deviations.js';
 import { prisma } from '../../../lib/prisma.js';
 import { createNotification } from '../../notifications/notification.service.js';
 import { resolvePmReasonKeys } from '../pm-shared.js';
@@ -355,5 +355,32 @@ describe('acknowledgeDeviation', () => {
   it('404s on a missing deviation', async () => {
     P.deviation.findUnique.mockResolvedValue(null);
     await expect(acknowledgeDeviation(ctx, 'nope', 'shutdown overran')).rejects.toThrow(/not found/i);
+  });
+});
+
+describe('listDeviations — From / To (2026-12-03)', () => {
+  let restore: () => void;
+  beforeAll(() => { restore = pinTimeZone('Asia/Kolkata'); });
+  afterAll(() => restore());
+  beforeEach(() => {
+    (prisma as any).deviation.findMany.mockReset().mockResolvedValue([]);
+    (prisma as any).deviation.count.mockReset().mockResolvedValue(0);
+  });
+
+  it('a bare From / To is the whole scheduled DAY on both ends (DATE column = UTC midnight of that day)', async () => {
+    await listDeviations({ page: 1, limit: 10, from: '2026-02-01', to: '2026-02-28' });
+    const where = (prisma as any).deviation.findMany.mock.calls[0][0].where;
+    expect(where.scheduledDate).toEqual({ gte: new Date('2026-02-01T00:00:00.000Z'), lte: new Date('2026-02-28T00:00:00.000Z') });
+    // the count uses the same filter; the open-count badge does not
+    expect((prisma as any).deviation.count.mock.calls[0][0].where.scheduledDate).toEqual(where.scheduledDate);
+    expect((prisma as any).deviation.count.mock.calls[1][0].where.scheduledDate).toBeUndefined();
+  });
+
+  it('one end only, no end, and a value that is not a date', async () => {
+    await listDeviations({ from: '2026-03-05' });
+    expect((prisma as any).deviation.findMany.mock.calls[0][0].where.scheduledDate).toEqual({ gte: new Date('2026-03-05T00:00:00.000Z') });
+    await listDeviations({});
+    expect((prisma as any).deviation.findMany.mock.calls[1][0].where.scheduledDate).toBeUndefined();
+    await expect(listDeviations({ to: 'soon' })).rejects.toMatchObject({ code: 'INVALID_DATE' });
   });
 });

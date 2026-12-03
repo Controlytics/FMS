@@ -1172,10 +1172,17 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'Filter cleaning request {targetName} raised by {actor}',
     placeholders: ['actor', 'targetName'],
   },
+  // Written until 2026-12-03 (kept for those rows); since then FCR_ACKNOWLEDGED.
   FCR_APPROVED: {
     label: 'Filter Cleaning Request Approved',
     category: 'Filter Management',
     template: 'Filter cleaning request {targetName} approved by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  FCR_ACKNOWLEDGED: {
+    label: 'Filter Cleaning Request Acknowledged',
+    category: 'Filter Management',
+    template: 'Filter cleaning request {targetName} acknowledged by {actor}',
     placeholders: ['actor', 'targetName'],
   },
   FCR_REJECTED: {

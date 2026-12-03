@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PASSWORD_LENGTH_FLOOR } from './config.js';
 
 /**
  * Department is MANDATORY (operator 2026-12-01), on creation and on every edit:
@@ -26,7 +27,7 @@ export const createUserSchema = z.object({
   email: z.union([z.literal(''), z.string().email('Invalid email address').max(100)]).optional(),
   department: departmentSchema,
   role: z.string().min(1, 'Role is required'),
-  password: z.string().min(8, 'Minimum 8 characters'),
+  password: z.string().min(PASSWORD_LENGTH_FLOOR, `Minimum ${PASSWORD_LENGTH_FLOOR} characters`), // the policy's minLength is checked by the server
   confirmPassword: z.string(),
   status: z.enum(["ENABLED", "DISABLED"]).default("ENABLED"),
 }).refine((d) => d.password === d.confirmPassword, {
@@ -47,7 +48,7 @@ export const updateUserSchema = z.object({
 });
 
 export const resetPasswordSchema = z.object({
-  newPassword: z.string().min(8, 'Minimum 8 characters'),
+  newPassword: z.string().min(PASSWORD_LENGTH_FLOOR, `Minimum ${PASSWORD_LENGTH_FLOOR} characters`),
 });
 
 export const userQuerySchema = z.object({

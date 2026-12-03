@@ -75,7 +75,7 @@ describe('tablet login — success paths', () => {
   });
 
   it('retries a failed grant once; a second failure flags offline_grant_failed but still signs in', async () => {
-    allowConsoleError(/Failed to mint offline-replay grant/);
+    allowConsoleError(/Failed to fetch offline-replay grant/); // one shared message since 2026-12-03 (mintOfflineReplayGrant)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const api = renderLogin([
       { method: 'POST', path: '/api/auth/login', body: LOGIN_OK },
@@ -168,25 +168,24 @@ describe('tablet login — refusals', () => {
     expect(currentPath()).toBe('/m/login');
   });
 
-  it('wrong password shows how many attempts remain (plural, singular, none)', async () => {
+  it('wrong password shows the server message only - never a count of attempts left (2026-12-03)', async () => {
+    // The server does not say how many tries remain (Audit API-2); even a body that
+    // carried a count must not produce a "N attempts remaining" line.
     const api = renderLogin([
       { method: 'POST', path: '/api/auth/login', status: 401, times: 1, body: { error: 'INVALID_CREDENTIALS', message: 'Invalid user ID or password', attemptsRemaining: 2 } },
-      { method: 'POST', path: '/api/auth/login', status: 401, times: 1, body: { error: 'INVALID_CREDENTIALS', message: 'Invalid user ID or password', attemptsRemaining: 1 } },
-      { method: 'POST', path: '/api/auth/login', status: 401, body: { error: 'INVALID_CREDENTIALS', message: 'Invalid user ID or password', attemptsRemaining: 0 } },
+      { method: 'POST', path: '/api/auth/login', status: 401, body: { error: 'INVALID_CREDENTIALS', message: 'Invalid user ID or password' } },
     ]);
     fill();
     signIn();
-    expect(await screen.findByText('2 attempts remaining before the account locks.')).toBeInTheDocument();
-    expect(screen.getByText('Invalid user ID or password')).toBeInTheDocument();
-    // typing clears the error and the counter
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'again' } });
+    expect(await screen.findByText('Invalid user ID or password')).toBeInTheDocument();
     expect(screen.queryByText(/attempts? remaining/)).toBeNull();
+    // typing clears the error
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'again' } });
+    expect(screen.queryByText('Invalid user ID or password')).toBeNull();
     signIn();
-    expect(await screen.findByText('1 attempt remaining before the account locks.')).toBeInTheDocument();
-    signIn();
-    await waitFor(() => expect(api.calls('POST', '/api/auth/login')).toHaveLength(3));
-    await waitFor(() => expect(screen.queryByText(/attempts? remaining/)).toBeNull());
-    expect(screen.getByText('Invalid user ID or password')).toBeInTheDocument();
+    await waitFor(() => expect(api.calls('POST', '/api/auth/login')).toHaveLength(2));
+    expect(await screen.findByText('Invalid user ID or password')).toBeInTheDocument();
+    expect(screen.queryByText(/attempts? remaining/)).toBeNull();
   });
 
   it('a network failure with no message reads "Login failed"', async () => {
@@ -218,20 +217,25 @@ describe('tablet login — refusals', () => {
   });
 });
 
-describe('tablet login — another user on this tablet', () => {
-  const conflict = { error: 'DIFFERENT_USER_SESSION_CONFLICT', message: 'Another user is logged in', activeSession: { loginTime: '2026-10-21T06:00:00.000Z', username: 'qa7', fullName: 'Quinn A' } };
+describe('tablet login — this account is signed in elsewhere', () => {
+  // The server's only conflict is SESSION_CONFLICT (this account). The "another
+  // user" card answered DIFFERENT_USER_SESSION_CONFLICT, which nothing ever sent
+  // (removed 2026-12-03, A14).
+  const conflict = { error: 'SESSION_CONFLICT', message: 'An active session already exists for this account.', activeSession: { loginTime: '2026-10-21T06:00:00.000Z' } };
 
-  it('names the other user and forces only on confirm; a refused force shows the reason and drops the card', async () => {
+  it('shows the old session and forces only on confirm; a refused force shows the reason and drops the card', async () => {
     const api = renderLogin([
       { method: 'POST', path: '/api/auth/login', status: 409, times: 1, body: conflict },
-      { method: 'POST', path: '/api/auth/login', status: 409, body: { error: 'DIFFERENT_USER_SESSION_CONFLICT', message: 'Still in use' } },
+      { method: 'POST', path: '/api/auth/login', status: 409, body: { error: 'SESSION_CONFLICT', message: 'Still in use' } },
     ]);
     fill();
     signIn();
-    const card = await screen.findByRole('alertdialog', { name: 'Another User is Logged In' });
-    expect(card).toHaveTextContent('Quinn A (qa7)');
-    expect(card).toHaveTextContent("Do you want to continue and logout the other user's session?");
-    fireEvent.click(screen.getByRole('button', { name: 'Continue & Logout qa7' }));
+    const card = await screen.findByRole('alertdialog', { name: 'Active Session Detected' });
+    expect(card).toHaveTextContent('Logged in:');
+    expect(card).toHaveTextContent('Do you want to continue and logout the other session?');
+    expect(card).not.toHaveTextContent('Another User');
+    expect(api.calls('POST', '/api/auth/login')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Continue & Logout Old Session' }));
     expect(await screen.findByText('Still in use')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(api.calls('POST', '/api/auth/login')[1].json).toMatchObject({ force: true, client: 'tablet' });

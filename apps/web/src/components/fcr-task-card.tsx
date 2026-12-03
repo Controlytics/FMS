@@ -43,6 +43,9 @@ export interface FcrTask {
   requestNumber: string;
   requestedByName: string | null;
   requestRemarks: string | null;
+  /** Who acknowledged the request, and when (2026-12-03; approvedBy* is the older name of the same). */
+  acknowledgedByName?: string | null;
+  acknowledgedAt?: string | null;
   approvedByName: string | null;
   approvedAt: string | null;
   decisionRemarks?: string | null;
@@ -99,8 +102,8 @@ export function FcrTaskCard({ task, onClean, canClean = true, defaultExpanded = 
             </div>
             <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="font-mono text-slate-600">{task.requestNumber}</span>
-              {task.approvedAt && (
-                <span>Approved{task.approvedByName ? ` by ${task.approvedByName}` : ''} on {formatDate(task.approvedAt)}</span>
+              {(task.acknowledgedAt ?? task.approvedAt) && (
+                <span>Acknowledged{(task.acknowledgedByName ?? task.approvedByName) ? ` by ${task.acknowledgedByName ?? task.approvedByName}` : ''} on {formatDate((task.acknowledgedAt ?? task.approvedAt)!)}</span>
               )}
               <span data-testid="fcr-task-progress">{task.progress.done} of {task.progress.total} filter{task.progress.total === 1 ? '' : 's'} cleaned</span>
               {done && task.completedAt && <span>Completed {formatDateTime(task.completedAt)}</span>}

@@ -54,7 +54,10 @@ function deviationsRoute(rows: any[] = ROWS, perPage?: number, openCount = 1): M
     path: '/api/pm-schedules/deviations',
     body: (req: MockRequest) => {
       const status = req.query.get('status');
-      const list = status ? rows.filter((r) => r.status === status) : rows;
+      // From / To = the scheduled DAY, as the server applies them (2026-12-03).
+      const from = req.query.get('from'); const to = req.query.get('to');
+      const day = (r: any) => String(r.scheduledDate).slice(0, 10);
+      const list = rows.filter((r) => (!status || r.status === status) && (!from || day(r) >= from) && (!to || day(r) <= to));
       const limit = perPage ?? Number(req.query.get('limit'));
       const page = Number(req.query.get('page'));
       const totalPages = Math.max(1, Math.ceil(list.length / limit));
@@ -81,6 +84,19 @@ const exportAs = async (fmt: 'PDF' | 'Excel') => {
 };
 
 describe('Deviations — the list', () => {
+  it('From / To filter the list on screen (the server is asked with them) and go back to page 1 (2026-12-03)', async () => {
+    const api = open();
+    await screen.findByText('DEV-0001');
+    fireEvent.change(screen.getByLabelText('Deviations from date'), { target: { value: '2026-07-01' } });
+    fireEvent.change(screen.getByLabelText('Deviations to date'), { target: { value: '2026-08-31' } });
+    await waitFor(() => expect(screen.queryByText('DEV-0001')).toBeNull());
+    expect(screen.getByText('DEV-0002')).toBeInTheDocument();
+    expect(screen.getByText('DEV-0003')).toBeInTheDocument();
+    expect(screen.queryByText('DEV-0004')).toBeNull();
+    const last = listReads(api).at(-1)!.query;
+    expect([last.get('from'), last.get('to'), last.get('page')]).toEqual(['2026-07-01', '2026-08-31', '1']);
+  });
+
   it('each row shows scheduled date + tolerance window, a severity-banded overdue/delay, status and people', async () => {
     const api = open();
     expect(screen.getByText('Loading deviations...')).toBeInTheDocument();
@@ -262,16 +278,20 @@ describe('Deviations — export', () => {
   });
 
   it('an empty period and an over-limit export each explain themselves; changing the period clears the note', async () => {
-    open(undefined, [], { exportLimit: { maxRecords: 2, message: 'Limit is {max}, you asked for {count}' } });
+    const api = open(undefined, [], { exportLimit: { maxRecords: 2, message: 'Limit is {max}, you asked for {count}' } });
     await screen.findByText('DEV-0001');
     await exportAs('PDF');
     expect(await screen.findByText('Limit is 2, you asked for 4')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Deviations from date'), { target: { value: '2027-01-01' } });
     expect(screen.queryByText('Limit is 2, you asked for 4')).toBeNull();
+    // the list follows the period too (2026-12-03): nothing scheduled from 2027
+    expect(await screen.findByText('No deviations')).toBeInTheDocument();
     await exportAs('Excel');
     expect(await screen.findByText('No deviations in the selected period.')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Deviations to date'), { target: { value: '2027-02-01' } });
     expect(screen.queryByText('No deviations in the selected period.')).toBeNull();
+    await waitFor(() => expect(listReads(api).at(-1)!.query.get('to')).toBe('2027-02-01'));
+    expect(await screen.findByText('No deviations')).toBeInTheDocument();
     expect(report.save).not.toHaveBeenCalled();
     expect(exportToExcel).not.toHaveBeenCalled();
   });

@@ -56,8 +56,8 @@ describe('passwordChangeSchema', () => {
 
   it('rejects short newPassword', () => {
     const result = passwordChangeSchema.safeParse({
-      newPassword: 'Abc@1',
-      confirmPassword: 'Abc@1',
+      newPassword: 'A@1', // under the 4-character floor (2026-12-03; was 8)
+      confirmPassword: 'A@1',
     });
     expect(result.success).toBe(false);
   });

@@ -154,7 +154,9 @@ export const identifierService = {
       if (existingIdent) {
         const holder = await tx.assetInstance.findUnique({ where: { id: existingIdent.assetId }, select: { name: true, status: true, isActive: true } });
         const holderGone = !holder || holder.status === 'Retired' || holder.isActive === false;
-        if (!holderGone) throw new ConflictError('Identifier value already exists on another entity', 'DUPLICATE_IDENTIFIER_VALUE');
+        // Name the filter that holds the tag (2026-12-03): "already exists on another
+        // entity" left the operator guessing which filter to go and unassign it from.
+        if (!holderGone) throw new ConflictError(`Tag ${data.identifierValue} is already assigned to "${holder.name}". Remove it from that filter first.`, 'DUPLICATE_IDENTIFIER_VALUE');
         released = { id: existingIdent.id, assetId: existingIdent.assetId, identifierType: existingIdent.identifierType, identifierValue: existingIdent.identifierValue, holderName: holder?.name ?? null };
       }
 

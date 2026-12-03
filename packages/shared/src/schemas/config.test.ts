@@ -78,12 +78,32 @@ describe('passwordPolicySchema', () => {
     }
   });
 
-  it('rejects minLength below 8', () => {
-    expect(passwordPolicySchema.safeParse({ minLength: 5 }).success).toBe(false);
+  it('rejects minLength below 4 (2026-12-03: the floor was 8)', () => {
+    expect(passwordPolicySchema.safeParse({ minLength: 3 }).success).toBe(false);
   });
 
-  it('rejects maxLength below 32', () => {
-    expect(passwordPolicySchema.safeParse({ maxLength: 20 }).success).toBe(false);
+  it('rejects maxLength below 4 (2026-12-03: the floor was 32)', () => {
+    expect(passwordPolicySchema.safeParse({ minLength: 4, maxLength: 3 }).success).toBe(false);
+  });
+
+  it('accepts a 4-8 policy (operator 2026-12-03)', () => {
+    const r = passwordPolicySchema.safeParse({ minLength: 4, maxLength: 8 });
+    expect(r.success).toBe(true);
+    if (r.success) expect([r.data.minLength, r.data.maxLength]).toEqual([4, 8]);
+  });
+
+  it('refuses a maximum below the minimum, on the maximum, naming the minimum', () => {
+    const r = passwordPolicySchema.safeParse({ minLength: 10, maxLength: 8 });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(r.error.flatten().fieldErrors.maxLength).toEqual(['Maximum length cannot be less than the minimum length (10)']);
+  });
+
+  it('refuses a maximum shorter than the characters the policy requires', () => {
+    const r = passwordPolicySchema.safeParse({ minLength: 4, maxLength: 4, minNumbers: 2 });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(r.error.flatten().fieldErrors.maxLength).toEqual(['Maximum length (4) is less than the 5 characters the policy requires']);
+    // the same counts with a class switched off fit
+    expect(passwordPolicySchema.safeParse({ minLength: 4, maxLength: 4, minNumbers: 2, requireSpecialChars: false }).success).toBe(true);
   });
 
   it('accepts custom values within range', () => {

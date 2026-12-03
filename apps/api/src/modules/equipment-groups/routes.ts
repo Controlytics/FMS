@@ -155,8 +155,11 @@ export default async function equipmentGroupRoutes(app: FastifyInstance) {
   });
 
   // Admin "Get Latest Values" — test a typed URL (SSRF-hardened) before saving.
+  // The button is in the Add AND the Edit dialog, so either gate may test a URL
+  // (2026-12-03: a create-only role got 403 from Add Equipment Group). Testing
+  // writes nothing.
   app.post('/test-url', {
-    preHandler: [app.requireAnyPermission('ASSET_UPDATE', 'EG_EDIT')],
+    preHandler: [app.requireAnyPermission('ASSET_UPDATE', 'EG_EDIT', 'EG_CREATE')],
     schema: {
       tags: ['Equipment Groups'],
       summary: 'Test-fetch a single instrument URL (admin config helper)',

@@ -1,4 +1,4 @@
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { themeButton, themeGradientBr } from '@/lib/theme-styles';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import type { FilterRef } from '../types';
@@ -35,6 +35,28 @@ export function RfidTagPanel({
   const id = useId();
   const reasonOk = isRemarkValid(reason, 'remark');
   const needReason = !reasonOk ? 'Enter a reason of at least 3 characters first' : undefined;
+  // The tag waiting for "remove it?" (2026-12-03, A11): Unassign / Remove used to
+  // act at once. Same card on the tablet (mobile-wrapper rfid-remove-confirm).
+  const [removeConfirm, setRemoveConfirm] = useState<{ id: string; value: string } | null>(null);
+  const removeCard = (tag: any) => removeConfirm && removeConfirm.id === tag.id && (
+    <div data-testid="rfid-remove-confirm" className="mt-2 rounded-xl border border-red-200 bg-red-50 p-3 space-y-3">
+      <div className="text-sm text-red-900">
+        Remove tag <span className="font-mono font-semibold">{removeConfirm.value}</span> from{' '}
+        <span className="font-semibold">{filter.name}</span>?
+      </div>
+      <div className="text-[11px] text-red-800">The filter has no tag of this kind until a new one is assigned. Recorded in the RFID Track Record.</div>
+      <div className="grid grid-cols-2 gap-2">
+        <button onClick={() => setRemoveConfirm(null)} disabled={submitting}
+          className="py-2 rounded-xl text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50">
+          Cancel
+        </button>
+        <button onClick={() => { setRemoveConfirm(null); onUnassign(tag.id); }} disabled={submitting || !reasonOk} title={needReason}
+          className="py-2 rounded-xl text-sm font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50">
+          Remove Tag
+        </button>
+      </div>
+    </div>
+  );
   // Escape closes the panel, like the backdrop click and the X (D03-03, 2026-10-22).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -87,7 +109,8 @@ export function RfidTagPanel({
                 </div>
               )}
               {rfidTags.map((tag: any) => (
-                <div key={tag.id} className="flex items-center justify-between rounded-xl px-4 py-3" style={{ backgroundColor: 'var(--theme-primary-light)', border: '1px solid var(--theme-primary)' }}>
+                <div key={tag.id}>
+                <div className="flex items-center justify-between rounded-xl px-4 py-3" style={{ backgroundColor: 'var(--theme-primary-light)', border: '1px solid var(--theme-primary)' }}>
                   <div className="flex items-center gap-3">
                     <svg className="w-5 h-5 text-theme-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0" />
@@ -97,14 +120,19 @@ export function RfidTagPanel({
                       <div className="text-[11px] text-theme-primary">RFID Tag</div>
                     </div>
                   </div>
-                  <button onClick={() => onUnassign(tag.id)} disabled={submitting || !reasonOk} title={needReason}
+                  {removeConfirm?.id !== tag.id && (
+                  <button onClick={() => setRemoveConfirm({ id: tag.id, value: tag.identifierValue })} disabled={submitting || !reasonOk} title={needReason}
                     className="px-3 py-1.5 bg-white border border-red-200 text-red-600 text-[11px] font-semibold rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors">
                     Unassign
                   </button>
+                  )}
+                </div>
+                {removeCard(tag)}
                 </div>
               ))}
               {otherTags.map((tag: any) => (
-                <div key={tag.id} className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
+                <div key={tag.id}>
+                <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
                   <div className="flex items-center gap-3">
                     <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
@@ -114,10 +142,14 @@ export function RfidTagPanel({
                       <div className="text-[11px] text-slate-400">{tag.identifierType}{tag.label ? ` — ${tag.label}` : ''}</div>
                     </div>
                   </div>
-                  <button onClick={() => onUnassign(tag.id)} disabled={submitting || !reasonOk} title={needReason}
+                  {removeConfirm?.id !== tag.id && (
+                  <button onClick={() => setRemoveConfirm({ id: tag.id, value: tag.identifierValue })} disabled={submitting || !reasonOk} title={needReason}
                     className="px-3 py-1.5 bg-white border border-red-200 text-red-600 text-[11px] font-semibold rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors">
                     Remove
                   </button>
+                  )}
+                </div>
+                {removeCard(tag)}
                 </div>
               ))}
             </div>

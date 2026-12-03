@@ -106,4 +106,34 @@ describe('install baseline (fresh-install starting setup)', () => {
     // Its sort order is not shared with another reason.
     expect(reasons.filter((r) => r.sortOrder === fcr[0].sortOrder)).toHaveLength(1);
   });
+
+  it('FCR: Operator and Shift Officer request and acknowledge, as migration 20261203160000 (2026-12-03)', () => {
+    for (const role of ['OPERATOR', 'SHIFTOFFICER']) {
+      const r = baseline.roles.find((x) => x.name === role)!;
+      expect(r.permissions, role).toEqual(expect.arrayContaining(['FCR_VIEW', 'FCR_REQUEST', 'FCR_APPROVE']));
+      const rc = (baseline as any).roleConfigs.find((x: any) => x.role === role);
+      expect(rc.permissions, role).toMatchObject({ 'fcr.view': true, 'fcr.request': true, 'fcr.approve': true });
+      expect(rc.sidebarItems, role).toContain('fcr');
+      expect(setting('tablet-access')[role], role).toContain('fcr');
+      expect(setting('fcr-approval').requestRoles, role).toContain(role);
+      expect(setting('fcr-approval').approveRoles, role).toContain(role);
+      for (const a of ['REQUEST_FCR', 'APPROVE_FCR', 'REJECT_FCR']) expect(setting('action-reauth')[a], `${role} ${a}`).toContain(role);
+    }
+  });
+
+  it('Export Options name every role but SUPER_ADMIN and every export surface (2026-12-03, A16)', () => {
+    // An unset cell means BOTH formats (formatToFlags fails open), so a missing role or
+    // surface silently offered Excel on a PDF-only install: MANAGER and the four later
+    // pages (Retirement / Replacement List, AHU ON/OFF, FCR) were missing.
+    const surfaces = [...readFileSync(join(__dirname, '..', '..', '..', 'web', 'src', 'lib', 'export-surfaces.ts'), 'utf8')
+      .matchAll(/\{ key: '([a-z-]+)', label:/g)].map((m) => m[1]);
+    expect(surfaces.length).toBeGreaterThanOrEqual(14);
+    const eo: Record<string, Record<string, string>> = setting('export-options');
+    const roles = baseline.roles.map((r) => r.name).filter((r) => r !== 'SUPER_ADMIN');
+    expect(Object.keys(eo).sort()).toEqual([...roles].sort());
+    for (const role of roles) {
+      expect(Object.keys(eo[role]).sort(), role).toEqual([...surfaces].sort());
+      expect(new Set(Object.values(eo[role])), role).toEqual(new Set(['PDF']));
+    }
+  });
 });

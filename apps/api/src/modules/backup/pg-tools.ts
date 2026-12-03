@@ -312,6 +312,35 @@ export async function runPgDump(outPath: string, opts: { serverMajor: number }):
  * stderr; `--exit-on-error` makes it stop at the first one instead of pressing
  * on and leaving a half-restored database that looks like a success.
  */
+/**
+ * What a custom-format archive says about itself, read with `pg_restore --list`
+ * (no database is touched). 2026-12-03: the restore preview of a .dump showed
+ * "Created By pg_dump, Tables 0, Total Records 0" and today's date as the backup
+ * date - a tester reads that as an empty or broken file. Row counts are NOT in an
+ * archive's table of contents, so they stay unknown (null), never 0.
+ */
+export interface PgArchiveSummary { createdAt: string | null; pgDumpVersion: string | null; tableCount: number | null }
+
+export function parsePgRestoreList(listing: string): PgArchiveSummary {
+  const created = /^;\s*Archive created at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})/m.exec(listing);
+  // The archive stamps the dump machine's LOCAL time with no zone; read it as this server's local time.
+  const createdAt = created ? new Date(`${created[1]}T${created[2]}`) : null;
+  const version = /^;\s*Dumped by pg_dump version: (\S+)/m.exec(listing);
+  const tables = listing.split(/\r?\n/).filter((l) => /^\d+; \d+ \d+ TABLE DATA /.test(l)).length;
+  const hasToc = /^;\s*TOC Entries:/m.test(listing);
+  return {
+    createdAt: createdAt && !Number.isNaN(createdAt.getTime()) ? createdAt.toISOString() : null,
+    pgDumpVersion: version ? version[1] : null,
+    tableCount: hasToc ? tables : null,
+  };
+}
+
+export async function listPgArchive(filePath: string): Promise<PgArchiveSummary> {
+  const bin = await resolvePgBinary('pg_restore');
+  const { stdout } = await runTool(bin, ['--list', filePath], { timeoutMs: 60_000 });
+  return parsePgRestoreList(stdout);
+}
+
 export async function runPgRestore(filePath: string): Promise<{ stderr: string }> {
   const bin = await resolvePgBinary('pg_restore');
   const conn = splitPassword(databaseUrl());

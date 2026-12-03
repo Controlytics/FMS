@@ -53,11 +53,15 @@ describe('home + header', () => {
     await flush();
   });
 
-  it('a user with only a user ID is greeted by it, once; an underscored role reads as words', async () => {
-    renderWrapper({ user: { ...SA, fullName: undefined, username: 'superadmin' } });
+  it('a user with only a user ID is greeted by it, once; the role reads as its display name (2026-12-03)', async () => {
+    renderWrapper({
+      user: { ...SA, fullName: undefined, username: 'superadmin' },
+      routes: [{ path: '/api/roles/active', body: [{ name: 'SUPER_ADMIN', displayName: 'Super Admin', color: 'bg-red-600' }] }],
+    });
     expect(await screen.findByRole('heading', { name: 'superadmin' })).toBeInTheDocument();
     expect(screen.queryByText(/· superadmin/)).toBeNull();
-    expect(screen.getByText('SUPER ADMIN')).toBeInTheDocument();
+    // the roles table's display name, as the web header shows it - not "SUPER ADMIN" / "SHIFTOFFICER"
+    expect(await screen.findByText('Super Admin')).toBeInTheDocument();
     await flush();
   });
 
@@ -141,8 +145,11 @@ describe('sync chips', () => {
     const before = syncAll.calls;
     await act(async () => { emitSync({ type: 'complete', synced: 0 }); });
     expect(syncAll.calls).toBe(before);
+    expect(screen.queryByText(/Synced \d+ operation/)).toBeNull(); // nothing sent, nothing said
     await act(async () => { emitSync({ type: 'complete', synced: 2 }); });
     await waitFor(() => expect(syncAll.calls).toBe(before + 1));
+    // A11 (2026-12-03): the automatic drain (reconnect) reports too, not only the Sync button.
+    expect(await screen.findByText('✓ Synced 2 operation(s)')).toBeInTheDocument();
     await flush();
   });
 

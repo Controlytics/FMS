@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import AdmZip from 'adm-zip';
-import { runPgDump, runPgRestore, PgToolError } from './pg-tools.js';
+import { runPgDump, runPgRestore, listPgArchive, PgToolError } from './pg-tools.js';
 
 /**
  * Decompression ceiling for uploaded backups (2 GB).
@@ -55,6 +55,8 @@ import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { bumpAllCacheVersions, clearReferenceListCache } from '../../lib/reference-list-cache.js';
+import { endAllSessionsAfterRestore } from './end-sessions.js';
+import { clearAuthCaches } from '../../plugins/auth.js';
 
 const backupLog = getModuleLogger('backup');
 
@@ -944,6 +946,15 @@ export async function restoreDump(
     // migration) and pg_restore ran with triggers disabled. Move the counters on (a no-op without the
     // table); the in-process copies are dropped in `finally` below, on every exit. The restore is complete
     // either way: a failure to move them is logged, and the copies are rebuilt from the restored data.
+    // A12 (2026-12-03): end every session (the archive brought its own sessions
+    // table back), first thing after the load. pg_restore ran in its own
+    // transaction, so this is a separate statement; a failure is logged loudly and
+    // recorded on the audit row, never thrown over a restore that has already happened.
+    const allSessionsEnded = await endAllSessionsAfterRestore().then(() => true, (err: unknown) => {
+      backupLog.error({ err }, 'Restored, but could not end the open sessions; end them by hand (UPDATE sessions SET is_active = false)');
+      return false;
+    });
+    clearAuthCaches();
     await bumpAllCacheVersions().catch((err: unknown) =>
       backupLog.error({ err }, 'Restored, but could not move the reference-list cache counters; the cache was cleared'));
 
@@ -955,7 +966,7 @@ export async function restoreDump(
       targetType: 'system',
       targetId: 'database_restore',
       afterValue: {
-        format: 'dump', timestamp, bytes: fileBuffer.length, auditRowsPreserved,
+        format: 'dump', timestamp, bytes: fileBuffer.length, auditRowsPreserved, allSessionsEnded,
         ...(earlierParks.length > 0 ? { auditRowsFromEarlierFailedRestore, auditRowsSkippedAsDeleted } : {}),
       },
       reason,
@@ -1285,6 +1296,8 @@ export async function restore(
   // P-1 (2026-12-03): restoreFromBackup moved the cache counters inside its transaction; the in-process
   // copies of the reference lists are dropped too, so no poll is answered from pre-restore data.
   clearReferenceListCache();
+  // A12 (2026-12-03): restoreFromBackup ended every session in its transaction; drop the cached ones.
+  clearAuthCaches();
 
   // Audit log the restore
   await auditLog({
@@ -1301,6 +1314,8 @@ export async function restore(
       forced: opts.force === true,
       // F5 (2026-09-25): live audit rows the backup lacked, kept through the restore.
       auditRowsPreserved,
+      // A12 (2026-12-03): every session ended in the restore's transaction.
+      allSessionsEnded: true,
     },
     reason,
     signatureMeaning: opts.force
@@ -1327,11 +1342,13 @@ export async function validate(
   fileBuffer: Buffer,
 ): Promise<{
   valid: boolean;
-  metadata: BackupData['metadata'];
+  /** For a pg_dump archive `timestamp` / `tableCount` are null when the archive does not say (2026-12-03). */
+  metadata: Omit<BackupData['metadata'], 'timestamp' | 'tableCount'> & { timestamp: string | null; tableCount: number | null };
   tableSummary: Record<string, number>;
   checksumValid: boolean;
   checksumSupported: boolean;
-  totalRecords: number;
+  /** null = not counted: a pg_dump archive stores no row counts. */
+  totalRecords: number | null;
   auditChain: BackupChainReport | null;
 }> {
   // pg_dump custom archives are binary and start with "PGDMP". They cannot be
@@ -1340,13 +1357,29 @@ export async function validate(
   // restore. Without this branch a .dump upload failed with INVALID_JSON and
   // the new format would have been unusable from the page.
   if (fileBuffer.subarray(0, 5).toString('latin1') === 'PGDMP') {
+    // The archive's own table of contents (pg_restore --list): when it was made,
+    // by which pg_dump, how many tables carry data. Row counts are not in it, so
+    // totalRecords stays null ("not counted"), never a misleading 0 (2026-12-03).
+    // If pg_restore cannot be run here, the fields stay unknown; the restore
+    // itself still needs pg_restore and reports that clearly.
+    let summary: { createdAt: string | null; pgDumpVersion: string | null; tableCount: number | null } = { createdAt: null, pgDumpVersion: null, tableCount: null };
+    const dir = await mkdtemp(join(tmpdir(), 'digilog-dump-check-'));
+    try {
+      const file = join(dir, 'archive.dump');
+      await writeFile(file, fileBuffer);
+      summary = await listPgArchive(file);
+    } catch (err) {
+      backupLog.warn({ err }, 'Could not list the pg_dump archive for its preview');
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
     return {
       valid: true,
       metadata: {
         version: 'pg_dump',
-        timestamp: new Date().toISOString(),
-        generatedBy: 'pg_dump',
-        tableCount: 0,
+        timestamp: summary.createdAt,
+        generatedBy: summary.pgDumpVersion ? `pg_dump ${summary.pgDumpVersion}` : 'pg_dump',
+        tableCount: summary.tableCount,
         checksum: '',
         format: 'dump',
       },
@@ -1356,7 +1389,7 @@ export async function validate(
       // green "VALID" that means nothing (same reasoning as SQL/CSV below).
       checksumValid: false,
       checksumSupported: false,
-      totalRecords: 0,
+      totalRecords: null,
       auditChain: null,
     };
   }

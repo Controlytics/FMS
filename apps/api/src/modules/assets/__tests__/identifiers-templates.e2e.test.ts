@@ -95,7 +95,8 @@ describe('identifiers — assign', () => {
     await prisma.assetIdentifier.create({ data: { assetId: F.B, identifierType: 'RFID', identifierValue: tag('LEGACY').toLowerCase() } });
     const res = await assign(sa, { assetId: F.C, identifierType: 'RFID', identifierValue: tag('LEGACY') });
     expect(res.status).toBe(409);
-    expect(res.body).toMatchObject({ error: 'DUPLICATE_IDENTIFIER_VALUE', message: 'Identifier value already exists on another entity' });
+    // the message names the filter holding the tag (2026-12-03)
+    expect(res.body).toMatchObject({ error: 'DUPLICATE_IDENTIFIER_VALUE', message: `Tag ${tag('LEGACY')} is already assigned to "${own.n('B')}". Remove it from that filter first.` });
   });
 
   it('a tag held by a retired or deactivated filter is released to the new filter, with a REMOVE row', async () => {

@@ -24,6 +24,7 @@ let sa: { id: string; call: Caller };
 let eg: { id: string; call: Caller };
 let reader: { call: Caller };
 let none: { call: Caller };
+let creator: { call: Caller };
 let block1: string;
 let block2: string;
 let block3: string;
@@ -77,6 +78,7 @@ beforeAll(async () => {
   eg = await own.user(app, 'eg', egRole);
   reader = await own.user(app, 'rd', await own.role('RD', ['ASSET_READ']));
   none = await own.user(app, 'none', await own.role('NONE', ['FP_READ']));
+  creator = await own.user(app, 'cr', await own.role('CR', ['EG_VIEW', 'EG_CREATE']));
   await own.reauth(['CREATE_EQUIPMENT_GROUP', 'UPDATE_EQUIPMENT_GROUP', 'DELETE_EQUIPMENT_GROUP'], egRole);
 
   const blockTpl = await own.template('BLOCK');
@@ -306,6 +308,15 @@ describe('equipment-groups — delete (soft) guards', () => {
     expect(again.status).toBe(200);
     const missing = await sa.call('DELETE', `/api/equipment-groups/${randomUUID()}`, { body: { reason: 'Equipment group test reason' } });
     expect(missing.status).toBe(404);
+  });
+});
+
+describe('equipment-groups — Get Latest Values gate (2026-12-03)', () => {
+  it('a create-only role may test a URL (the button is in Add too); a role without create/edit may not', async () => {
+    const created = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url: 'http://127.0.0.1:1/x' } });
+    expect(created.status).not.toBe(403);
+    const denied = await reader.call('POST', '/api/equipment-groups/test-url', { body: { url: 'http://127.0.0.1:1/x' } });
+    expect(denied.status).toBe(403);
   });
 });
 

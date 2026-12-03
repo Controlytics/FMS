@@ -157,6 +157,19 @@ export function effectiveCycleStatus(cycle: any): string {
 }
 
 /**
+ * A cycle status as the screen shows it ("Completed", "In Progress"), for report
+ * subtitles. 2026-12-03: the Cleaning Record and Cycle Detail PDFs printed the
+ * stored key ("Status: COMPLETED") while the page they came from said "Completed".
+ */
+const CYCLE_STATUS_LABELS: Record<string, string> = {
+  IN_PROGRESS: 'In Progress', COMPLETED: 'Completed', TERMINATED: 'Terminated', RETIRED: 'Retired', REPLACED: 'Replaced',
+};
+export function cycleStatusLabel(key: string | null | undefined): string {
+  if (!key) return '-';
+  return CYCLE_STATUS_LABELS[key] ?? key.toLowerCase().split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+/**
  * The typed text on one cleaning cycle (2026-12-01, operator: every remark and
  * reason must appear in the reports): why it was started (the justification a
  * cleaning reason can require), why it was ended, and the operator's remark on

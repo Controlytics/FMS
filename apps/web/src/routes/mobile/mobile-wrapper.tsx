@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import useSWR, { mutate } from 'swr';
 import { apiClient, api } from '../../lib/api-client';
 import { useAuth } from '../../hooks/use-auth';
+import { useRoleColors } from '@/hooks/use-role-colors';
 import { useBranding } from '@/hooks/use-branding';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { useDateColumnFormat } from '@/lib/date-column';
@@ -45,6 +46,8 @@ import { closeOpenDatePopover } from '@/components/ui/date-input';
 // replace and replacement-task screens stay silent on it instead of adding a
 // second message, and a batch names its held filters "AHU is ON".
 import { AhuRunningDialog, closeAhuRunningDialog } from '@/components/ahu-running-dialog';
+import { SessionTimeoutDialog, sessionConfigFromPolicy } from '@/components/session-timeout-dialog';
+import { useSession } from '@/hooks/use-session';
 import { isAhuRunningError, announceAhuRunning, type RunningAhu } from '@/lib/ahu-running-events';
 import { refreshAhuRunningCache, getCachedAhuRunningMap, runningAhusForFilters, distinctAhus } from '@/lib/ahu-running-cache';
 import { useAhuRunningCacheRefresh } from '@/lib/use-ahu-running-refresh';
@@ -140,6 +143,7 @@ export function MobileWrapperPage() {
 
 function MobileShell() {
   const { user, isLoading: authLoading, logout: authLogout } = useAuth();
+  const { roleLabels } = useRoleColors();
   const { branding } = useBranding();
   const { formatTime, formatDate, formatDateTime, formatDayMonth, formatIfDate, config: datetimeConfig } = useDatetimeFormat();
   // A PM visit's planned date / window and a replacement row's window are DATE
@@ -224,6 +228,17 @@ function MobileShell() {
     await authLogout();
     mobileNav('/m/login', { replace: true });
   };
+
+  // Idle logout on the tablet (2026-12-03, D2): the Password Policy's Auto
+  // Logout, like the web app (app-layout), but ONLINE only. The tablet had none,
+  // and its polling kept the server session alive, so an unattended tablet stayed
+  // signed in. Offline the hook is switched off (config null): an operator
+  // working offline is never signed out, and the clock restarts on reconnect.
+  const { data: idlePolicy } = useSWR(user && online ? '/api/config/password-policy/current' : null, { dedupingInterval: 5000 });
+  const idleSession = useSession(
+    online ? sessionConfigFromPolicy(idlePolicy) : null,
+    () => { void authLogout('idle_timeout').then(() => mobileNav('/m/login', { replace: true })); },
+  );
 
   const [view, setView] = useState<View>('home');
   const [selectedStageKey, setSelectedStageKey] = useState<string | null>(null);
@@ -339,6 +354,9 @@ function MobileShell() {
       // the saved map, and a tablet that then loses its link would refuse
       // nothing. One small GET; shared with the full sync's own read if both run.
       if (event.type === 'complete' && online && !tabletDenied) void refreshAhuRunningCache();
+      // A11 (2026-12-03): every drain that sent work says so - reconnecting sends the
+      // queue by itself, and the operator saw nothing (only the Sync button reported).
+      if (event.type === 'complete' && event.synced && event.synced > 0) setSuccess(`Synced ${event.synced} operation(s)`);
       if (event.type === 'complete' && event.synced && event.synced > 0 && online && !tabletDenied) {
         // Full re-sync after successful operation sync
         syncAllDataForOffline((progress) => {
@@ -503,6 +521,8 @@ function MobileShell() {
   // second tag (409 ENTITY_HAS_IDENTIFIER) unless the request carries
   // `replaceExisting`, which this screen sends only after that confirm.
   const [rfidReplaceConfirm, setRfidReplaceConfirm] = useState<string | null>(null);
+  // The tag waiting for "remove it?" (2026-12-03, A11): Remove used to act at once.
+  const [rfidRemoveConfirm, setRfidRemoveConfirm] = useState<string | null>(null);
   // Why a tag is assigned / replaced / removed (2026-12-01, D2): one mandatory
   // box (≥ 3), same rule as the web RFID panel. Unlike the web panel it is KEPT
   // across tags and filters (operator: one remark per batch — tagging 50 filters
@@ -1566,7 +1586,8 @@ function MobileShell() {
                     {`${new Date().toLocaleDateString('en-US', { weekday: 'short', timeZone: datetimeConfig.timezone })}, ${formatDayMonth(new Date())}`.toUpperCase()}</div>
                   <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-slate-900 text-white text-[10px] font-medium tracking-wide">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    {user?.role?.replace('_', ' ') ?? 'OPERATOR'}
+                    {/* Display name, as the web header shows it; the key only while offline before the roles ever loaded. */}
+                    {(user?.role && roleLabels[user.role]) || user?.role || ''}
                   </div>
                 </div>
               </div>
@@ -3083,7 +3104,7 @@ function MobileShell() {
                       <span className={`text-[10px] px-2.5 py-1 rounded-full border font-medium whitespace-nowrap ${rfidSelStage ? `${rfidSelStage.bg} ${rfidSelStage.text} ${rfidSelStage.border}` : 'bg-slate-50 text-slate-400 border-slate-200'}`}>
                         {rfidSelFilter?.currentLifecycleState?.replace(/_/g, ' ') ?? 'To Be Cleaned'}
                       </span>
-                      <button onClick={() => { setRfidSelectedFilter(null); rfidScan.setValue(''); setRfidError(''); setRfidSuccess(''); setRfidReplaceConfirm(null); }}
+                      <button onClick={() => { setRfidSelectedFilter(null); rfidScan.setValue(''); setRfidError(''); setRfidSuccess(''); setRfidReplaceConfirm(null); setRfidRemoveConfirm(null); }}
                         className="text-xs font-semibold text-violet-600">Change</button>
                     </div>
                   </div>
@@ -3128,15 +3149,38 @@ function MobileShell() {
                   ) : (
                     <div className="space-y-2">
                       {currentRfidTags.map((tag: any) => (
-                        <div key={tag.id} className="bg-white rounded-xl border border-slate-200 p-3 flex items-center justify-between">
-                          <div>
-                            <div className="text-xs text-slate-400">RFID</div>
-                            <div className="text-sm font-mono font-semibold text-slate-800 break-all">{tag.identifierValue}</div>
+                        <div key={tag.id} className="bg-white rounded-xl border border-slate-200 p-3">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <div className="text-xs text-slate-400">RFID</div>
+                              <div className="text-sm font-mono font-semibold text-slate-800 break-all">{tag.identifierValue}</div>
+                            </div>
+                            {rfidRemoveConfirm !== tag.id && (
+                              <button onClick={() => { setRfidRemoveConfirm(tag.id); setRfidError(''); setRfidSuccess(''); }} disabled={rfidSubmitting || !isRemarkValid(rfidReason)}
+                                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-red-600 border border-red-200 bg-red-50 active:bg-red-100 disabled:opacity-50">
+                                Remove
+                              </button>
+                            )}
                           </div>
-                          <button onClick={() => unassignRfid(tag.id)} disabled={rfidSubmitting || !isRemarkValid(rfidReason)}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-red-600 border border-red-200 bg-red-50 active:bg-red-100 disabled:opacity-50">
-                            Remove
-                          </button>
+                          {rfidRemoveConfirm === tag.id && (
+                            <div data-testid="rfid-remove-confirm" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 space-y-3">
+                              <div className="text-sm text-red-900">
+                                Remove tag <span className="font-mono font-semibold">{tag.identifierValue}</span> from{' '}
+                                <span className="font-semibold">{rfidSelectedFilter?.name}</span>?
+                              </div>
+                              <div className="text-[11px] text-red-800">The filter has no RFID tag until a new one is assigned. Recorded in the RFID Track Record.</div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <button onClick={() => setRfidRemoveConfirm(null)} disabled={rfidSubmitting}
+                                  className="py-2 rounded-xl text-sm font-semibold text-slate-700 bg-white border border-slate-300 active:bg-slate-100 disabled:opacity-50">
+                                  Cancel
+                                </button>
+                                <button onClick={() => { setRfidRemoveConfirm(null); void unassignRfid(tag.id); }} disabled={rfidSubmitting || !isRemarkValid(rfidReason)}
+                                  className="py-2 rounded-xl text-sm font-semibold text-white bg-red-600 active:bg-red-700 disabled:opacity-50">
+                                  Remove Tag
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -3819,6 +3863,19 @@ function MobileShell() {
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5">micron {naText(t.filterMicron)} · dimensions {naText(t.filterSize)}</div>
                               <div className="text-[10.5px] text-slate-400 mt-0.5">{isCompleted ? 'scheduled' : 'due by'} {t.windowEnd ? formatDateColumn(t.windowEnd) : '—'}</div>
+                              {isCompleted && (() => {
+                                // Who replaced, and when (2026-12-03, A11): the server's `replacements`
+                                // (creditedFiltersByEntry), the same record the web list shows.
+                                const reps: Array<{ performedAt?: string; performedByName?: string | null }> = t.replacements ?? [];
+                                if (reps.length === 0) return null;
+                                const names = [...new Set(reps.map((r) => r.performedByName).filter(Boolean))].join(', ') || '—';
+                                const latest = reps.map((r) => r.performedAt).filter(Boolean).sort().pop();
+                                return (
+                                  <div data-testid="m-repl-completed-by" className="text-[10.5px] text-slate-500 mt-0.5">
+                                    replaced by {names}{latest ? ` · ${formatDateTime(latest)}` : ''}
+                                  </div>
+                                );
+                              })()}
                             </div>
                             <span className={`text-[11px] font-bold rounded-full px-2.5 py-1 shrink-0 border ${isCompleted ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-rose-600 bg-rose-50 border-rose-200'}`}>
                               {isCompleted ? `${t.replaced}/${t.total} done` : `${t.qtyRemaining} of ${t.qty} left`}
@@ -4022,6 +4079,8 @@ function MobileShell() {
       {/* "AHU is ON" — opened by the api-client on a 409 AHU_RUNNING, or by the
           operations page's offline refusal (2026-12-01). */}
       <AhuRunningDialog />
+      <SessionTimeoutDialog showWarning={idleSession.showWarning} countdown={idleSession.countdown}
+        continueSession={idleSession.continueSession} onLogoutNow={() => { void logout(); }} />
       {/* W4: read-only blocker overlay when hard-cutoff window elapsed */}
       <HardCutoffBlocker />
     </div>

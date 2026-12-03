@@ -110,9 +110,11 @@ describe('Filters page — RFID tag panel', () => {
     expect(within(panel('RFID Tag Management')).getByRole('button', { name: 'Unassign' })).toBeDisabled();
     giveReason('  tag lost  ', panel('RFID Tag Management'));
     fireEvent.click(within(panel('RFID Tag Management')).getByRole('button', { name: 'Unassign' }));
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' })); // asks first (A11, 2026-12-03)
     expect(await screen.findByText('DB unavailable')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
     fireEvent.click(within(panel('RFID Tag Management')).getByRole('button', { name: 'Unassign' }));
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' })); // asks first (A11, 2026-12-03)
     await passReauth();
     expect(await screen.findByText('Tag unassigned from filter')).toBeInTheDocument();
     const dels = api.calls('DELETE', '/api/assets/identifiers/id1');

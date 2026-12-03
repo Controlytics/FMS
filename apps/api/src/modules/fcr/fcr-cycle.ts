@@ -223,7 +223,7 @@ export async function findOpenFcrItemForFilter(
 
 /** The refusal message of a start with the FCR reason and no open item. */
 export const FCR_TASK_REQUIRED_MESSAGE =
-  'This filter has no approved filter cleaning request (FCR) waiting for it. The FCR reason can be used only for a filter on an approved FCR; raise one on the FCR page, or choose another cleaning reason.';
+  'This filter has no acknowledged filter cleaning request (FCR) waiting for it. The FCR reason can be used only for a filter on an acknowledged FCR; raise one on the FCR page and have it acknowledged, or choose another cleaning reason.';
 
 /**
  * The throwing form of findOpenFcrItemForFilter: not the FCR reason → null;

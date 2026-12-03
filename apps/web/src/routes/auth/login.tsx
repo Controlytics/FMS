@@ -4,7 +4,7 @@ import { Navigate } from 'react-router-dom';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { loginSchema, type LoginInput } from '@digilog/shared';
 import { useAuth } from '@/hooks/use-auth';
-import { AuthShell, AuthError } from '@/components/auth-shell';
+import { AuthShell, AuthError, AuthSuccess } from '@/components/auth-shell';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,27 +19,45 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Check if another user is logged in on this system
+  // Another tab of THIS browser holds a live session (use-single-tab). Two cases
+  // (2026-12-03, A5 / A13):
+  //  - 'open': found when the page opens. The page cannot know who is about to
+  //    sign in, and it is usually the same person in a second tab, so it says
+  //    FMS is open in another tab - never "Another User is Logged In".
+  //  - 'other_user': found on Sign in, for a DIFFERENT user ID. Refused here,
+  //    before any request: the server would record LOGIN_SUCCESS and open a
+  //    session that this browser then blocks (app-layout's duplicate-tab screen).
   const [systemSession, setSystemSession] = useState<ActiveSessionInfo | null>(null);
+  const [systemSessionMode, setSystemSessionMode] = useState<'open' | 'other_user'>('open');
   const [showSystemSessionDialog, setShowSystemSessionDialog] = useState(false);
 
-  // Session conflict state (server-side active session detected)
+  // Session conflict state: the server found an active session for THIS account
+  // (409 SESSION_CONFLICT, auth.service login). The server has no "different
+  // user" conflict - DIFFERENT_USER_SESSION_CONFLICT was never sent and its
+  // branches were removed 2026-12-03 (A14); another user in this browser is
+  // caught above, before the request.
   const [sessionConflict, setSessionConflict] = useState<{
-    type: 'same_user' | 'different_user';
     loginTime: string;
     lastActiveAt?: string;
-    username?: string;
-    fullName?: string;
   } | null>(null);
   const [showSessionConflictDialog, setShowSessionConflictDialog] = useState(false);
   const [pendingCredentials, setPendingCredentials] = useState<{ username: string; password: string } | null>(null);
   const [forceLoginLoading, setForceLoginLoading] = useState(false);
+
+  // A12 (2026-12-03): a database restore ends every session; the backup page
+  // leaves this note so the sign-in page says why (read once, then removed).
+  const [restoreNotice] = useState(() => {
+    const n = sessionStorage.getItem('digilog_login_notice') === 'restore';
+    sessionStorage.removeItem('digilog_login_notice');
+    return n;
+  });
 
   // Check for existing system session on mount
   useEffect(() => {
     const existingSystemSession = checkExistingUserSession();
     if (existingSystemSession) {
       setSystemSession(existingSystemSession);
+      setSystemSessionMode('open');
       setShowSystemSessionDialog(true);
     }
   }, []);
@@ -58,18 +76,24 @@ export function LoginPage() {
   const onSubmit = async (data: LoginInput) => {
     setError('');
 
+    // A13 (2026-12-03): another user is signed in in a live tab of this browser.
+    // Refuse BEFORE the request, so no session is opened and no LOGIN_SUCCESS is
+    // recorded for a sign-in this browser would block. The same user ID goes on
+    // to the server, which answers SESSION_CONFLICT for its other session.
+    const other = checkExistingUserSession();
+    if (other && other.username.trim().toLowerCase() !== data.username.trim().toLowerCase()) {
+      setSystemSession(other);
+      setSystemSessionMode('other_user');
+      setShowSystemSessionDialog(true);
+      return;
+    }
+
     try {
       await login(data.username, data.password);
     } catch (err: any) {
       if (err.code === 'SESSION_CONFLICT' && err.activeSession) {
         setPendingCredentials({ username: data.username, password: data.password });
-        setSessionConflict({ type: 'same_user', ...err.activeSession });
-        setShowSessionConflictDialog(true);
-        return;
-      }
-      if (err.code === 'DIFFERENT_USER_SESSION_CONFLICT' && err.activeSession) {
-        setPendingCredentials({ username: data.username, password: data.password });
-        setSessionConflict({ type: 'different_user', ...err.activeSession });
+        setSessionConflict({ ...err.activeSession });
         setShowSessionConflictDialog(true);
         return;
       }
@@ -106,6 +130,9 @@ export function LoginPage() {
     <>
       <AuthShell title="Sign in" description="Use your user ID and password.">
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            {restoreNotice && !error && (
+              <AuthSuccess title="Database restored">Everyone was signed out by the restore. Sign in again.</AuthSuccess>
+            )}
             {error && <AuthError>{error}</AuthError>}
 
             <div>
@@ -185,13 +212,15 @@ export function LoginPage() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
             </div>
-            Another User is Logged In
+            {systemSessionMode === 'other_user' ? 'Another User is Logged In' : 'FMS is open in another tab'}
           </DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
-            Another user is currently logged in on this browser/system. For security reasons, only one user can be logged in at a time.
+            {systemSessionMode === 'other_user'
+              ? 'Another user is currently logged in on this browser/system. For security reasons, only one user can be logged in at a time.'
+              : 'FMS is already signed in in another tab or window of this browser. Only one user can be signed in at a time in this browser.'}
           </p>
 
           {systemSession && (
@@ -212,7 +241,9 @@ export function LoginPage() {
           )}
 
           <p className="text-sm text-slate-500">
-            Please ask the current user to logout first, or close all browser tabs and try again.
+            {systemSessionMode === 'other_user'
+              ? 'Please ask the current user to logout first, or close all browser tabs and try again.'
+              : `To go on as ${systemSession?.username ?? 'that user'}, use the other tab. To sign in as someone else, sign out in that tab first.`}
           </p>
         </div>
 
@@ -227,44 +258,28 @@ export function LoginPage() {
         </DialogFooter>
       </Dialog>
 
-      {/* Session Conflict Dialog - Same user or different user conflict (server-side) */}
+      {/* Session Conflict Dialog - this account has an active session elsewhere (server-side) */}
       <Dialog open={showSessionConflictDialog} onClose={handleCancelConflict} className="max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-full flex items-center justify-center ${
-              sessionConflict?.type === 'different_user' ? 'bg-red-100' : 'bg-amber-100'
-            }`}>
-              <svg className={`w-5 h-5 ${
-                sessionConflict?.type === 'different_user' ? 'text-red-600' : 'text-amber-600'
-              }`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <div className="w-10 h-10 rounded-full flex items-center justify-center bg-amber-100">
+              <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
             </div>
-            {sessionConflict?.type === 'different_user' ? 'Another User is Logged In' : 'Active Session Detected'}
+            Active Session Detected
           </DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
-            {sessionConflict?.type === 'different_user'
-              ? 'Another user is currently logged in from this system. For security reasons, only one user can be active per system. Continuing will terminate their session.'
-              : 'Your account is currently logged in from another location. Continuing will terminate the existing session.'}
+            Your account is currently logged in from another location. Continuing will terminate the existing session.
           </p>
 
           {sessionConflict && (
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <p className="text-xs text-slate-500 font-semibold">Existing Session</p>
               <div className="space-y-2">
-                {sessionConflict.type === 'different_user' && sessionConflict.username && (
-                  <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-slate-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                    </svg>
-                    <span className="text-sm text-slate-700">
-                      <span className="font-medium">User:</span> {sessionConflict.fullName || sessionConflict.username} ({sessionConflict.username})
-                    </span>
-                  </div>
-                )}
                 <div className="flex items-center gap-2">
                   <svg className="w-4 h-4 text-slate-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -278,9 +293,7 @@ export function LoginPage() {
           )}
 
           <p className="text-sm text-slate-500">
-            {sessionConflict?.type === 'different_user'
-              ? 'Do you want to continue and logout the other user\'s session?'
-              : 'Do you want to continue and logout the other session?'}
+            Do you want to continue and logout the other session?
           </p>
         </div>
 
@@ -295,7 +308,7 @@ export function LoginPage() {
           <Button
             onClick={handleForceLogin}
             disabled={forceLoginLoading}
-            variant={sessionConflict?.type === 'different_user' ? 'destructive' : 'default'}
+            variant="default"
           >
             {forceLoginLoading ? (
               <span className="flex items-center gap-2">
@@ -305,9 +318,7 @@ export function LoginPage() {
                 </svg>
                 Continuing...
               </span>
-            ) : sessionConflict?.type === 'different_user'
-              ? `Continue & Logout ${sessionConflict?.username ?? 'User'}`
-              : 'Continue & Logout Old Session'}
+            ) : 'Continue & Logout Old Session'}
           </Button>
         </DialogFooter>
       </Dialog>

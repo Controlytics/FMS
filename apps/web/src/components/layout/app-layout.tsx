@@ -12,6 +12,7 @@ import { SuperAdminLockdownScreen } from '@/components/super-admin-api-access';
 import { useSuperAdminLock } from '@/hooks/use-super-admin-lock';
 import { FailedOpsPanel } from '@/components/failed-ops-panel';
 import { AhuRunningDialog } from '@/components/ahu-running-dialog';
+import { SessionTimeoutDialog, sessionConfigFromPolicy } from '@/components/session-timeout-dialog';
 import { Sidebar } from './sidebar';
 import { Header } from './header';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
@@ -35,11 +36,7 @@ export function AppLayout() {
   const { branding } = useBranding();
   const { data: passwordPolicy } = useSWR(isAuthenticated ? '/api/config/password-policy/current' : null, { revalidateOnMount: true, dedupingInterval: 5000 });
   // Extract session settings from consolidated password policy config
-  const sessionConfig = passwordPolicy ? {
-    autoLogoutEnabled: passwordPolicy.autoLogoutEnabled ?? true,
-    idleTimeoutMinutes: passwordPolicy.idleTimeoutMinutes ?? 15,
-    warningMinutes: passwordPolicy.warningMinutes ?? 2,
-  } : null;
+  const sessionConfig = sessionConfigFromPolicy(passwordPolicy);
   const { showWarning, countdown, continueSession } = useSession(
     sessionConfig,
     // Idle auto-logout → tag it distinctly in the audit trail.
@@ -210,44 +207,8 @@ export function AppLayout() {
           page (api-client 409 AHU_RUNNING). Renders nothing until then. */}
       <AhuRunningDialog />
 
-      {/* Session Timeout Warning Dialog */}
-      <Dialog open={showWarning} onClose={continueSession}>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-amber-100 text-amber-600">
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            Session Timeout Warning
-          </DialogTitle>
-        </DialogHeader>
-        <div className="py-4">
-          <p className="text-sm text-slate-600">
-            Your session will expire due to inactivity in
-          </p>
-          <div className="mt-3 flex items-center justify-center">
-            <div className="px-6 py-3 rounded-2xl bg-red-50 border border-red-100">
-              <span className="text-4xl font-bold text-red-600">{countdown}</span>
-              <span className="text-sm text-red-500 ml-2">seconds</span>
-            </div>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => logout()}>
-            <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-            </svg>
-            Logout Now
-          </Button>
-          <Button onClick={continueSession}>
-            <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            Continue Session
-          </Button>
-        </DialogFooter>
-      </Dialog>
+      {/* Session Timeout Warning Dialog (shared with the tablet shell, 2026-12-03) */}
+      <SessionTimeoutDialog showWarning={showWarning} countdown={countdown} continueSession={continueSession} onLogoutNow={() => logout()} />
     </div>
   );
 }

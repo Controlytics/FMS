@@ -229,7 +229,11 @@ describe('exports (read-only: they only SELECT, and write a BACKUP_CREATED row)'
       expect((await readdir(tmpdir())).filter(n => n.startsWith('digilog-backup-') && !before.has(n))).toEqual([]);
     }, { timeout: 5_000 });
     const v = await validate(sa, res.rawPayload, 'x.dump');
-    expect(v.json()).toMatchObject({ valid: true, checksumSupported: false, metadata: { format: 'dump' } });
+    expect(v.json()).toMatchObject({ valid: true, checksumSupported: false, totalRecords: null, metadata: { format: 'dump' } });
+    // 2026-12-03: the preview reads the archive's own table of contents - its date, pg_dump version and table count - never "0 tables".
+    expect(v.json().metadata.tableCount).toBeGreaterThan(10);
+    expect(v.json().metadata.generatedBy).toMatch(/^pg_dump \d/);
+    expect(Number.isNaN(Date.parse(v.json().metadata.timestamp))).toBe(false);
   }, 120_000);
 });
 

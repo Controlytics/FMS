@@ -26,6 +26,8 @@ function page(opts: { user?: Record<string, unknown>; policy?: Record<string, un
     ...commonConfigRoutes(), brandingRoute(),
     { path: '/api/config/password-policy/current', body: opts.policy ?? {} },
     ...(opts.routes ?? []),
+    // A11 (2026-12-03): a successful change mints the offline-replay grant.
+    { method: 'POST', path: '/api/auth/offline-grant', body: { token: 'grant-new', expiresAt: '2026-12-04T00:00:00.000Z' } },
   ]);
   const view = renderPage(
     <><Routes><Route path="/change-password" element={<ChangePasswordPage />} /><Route path="*" element={null} /></Routes><LocationProbe /></>,
@@ -82,11 +84,11 @@ describe('Change password — policy checklist', () => {
     page();
     await screen.findByText('jdoe01');
     expect(submitBtn()).toBeDisabled();
-    expect(rule(/At least 8 characters/)).toHaveTextContent('○');
+    expect(rule(/8 to 128 characters/)).toHaveTextContent('○');
     expect(screen.getByText('Note: Password cannot match any of your last 12 passwords.')).toBeInTheDocument();
 
     type('newPassword', 'abcdefgh');
-    await waitFor(() => expect(rule(/At least 8 characters/)).toHaveTextContent('✓'));
+    await waitFor(() => expect(rule(/8 to 128 characters/)).toHaveTextContent('✓'));
     expect(rule(/At least 1 lowercase letter$/)).toHaveTextContent('✓');
     expect(rule(/At least 1 uppercase letter$/)).toHaveTextContent('○');
     expect(submitBtn()).toBeDisabled();
@@ -109,7 +111,7 @@ describe('Change password — policy checklist', () => {
 
   it('follows the SERVER policy: plural counts, longer minimum, rules switched off are not listed, no reuse note at 0', async () => {
     page({ policy: { minLength: 12, minUppercase: 2, minNumbers: 3, requireLowercase: false, requireSpecialChars: false, preventReuseCount: 0, cannotContainUserId: false } });
-    expect(await screen.findByText(/At least 12 characters/)).toBeInTheDocument();
+    expect(await screen.findByText(/12 to 128 characters/)).toBeInTheDocument();
     expect(screen.getByText(/At least 2 uppercase letters/)).toBeInTheDocument();
     expect(screen.getByText(/At least 3 numbers/)).toBeInTheDocument();
     expect(screen.queryByText(/lowercase letter/)).toBeNull();
@@ -120,6 +122,17 @@ describe('Change password — policy checklist', () => {
     // satisfies this policy with no lowercase/special at all, even containing the user id
     type('newPassword', 'AB123JDOE01X');
     await waitFor(() => expect(submitBtn()).toBeEnabled());
+  });
+
+  it('names the maximum length too, and a password over it is flagged and keeps Submit disabled (2026-12-03)', async () => {
+    page({ policy: { maxLength: 40 } });
+    expect(await screen.findByText(/8 to 40 characters/)).toBeInTheDocument();
+    type('newPassword', 'Abcdefg1!' + 'x'.repeat(32)); // 41 characters, every other rule met
+    await waitFor(() => expect(rule(/8 to 40 characters/)).toHaveTextContent('✗'));
+    expect(submitBtn()).toBeDisabled();
+    type('newPassword', 'Abcdefg1!' + 'x'.repeat(31)); // 40: allowed
+    await waitFor(() => expect(rule(/8 to 40 characters/)).toHaveTextContent('✓'));
+    expect(submitBtn()).toBeEnabled();
   });
 
   it('plural lowercase / special-character wording', async () => {
@@ -144,6 +157,10 @@ describe('Change password — submit', () => {
 
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/$/));
     expect(api.calls('POST', '/api/auth/change-password')[0].json).toEqual({ currentPassword: 'Old#pass1', newPassword: GOOD, confirmPassword: GOOD });
+    // A11 (2026-12-03): the sign-in skipped the grant (forced change); it is minted now,
+    // with the NEW password, after the change and before the page moves on.
+    expect(api.calls('POST', '/api/auth/offline-grant').map((c) => c.json)).toEqual([{ _currentPassword: GOOD }]);
+    expect(localStorage.getItem('offline_replay_token_backup')).toBe('grant-new');
     expect(api.calls('GET', '/api/auth/me').length).toBeGreaterThan(meBefore);
     expect(await screen.findByText('Password changed successfully')).toBeInTheDocument();
     expect(api.unmatched).toEqual([]);
@@ -204,6 +221,7 @@ describe('Change password — submit', () => {
     expect(screen.getAllByText('Password was used recently').length).toBe(2); // inline + toast
     expect(screen.getByTestId('location')).toHaveTextContent('/change-password');
     expect(api.calls('POST', '/api/auth/change-password')).toHaveLength(1);
+    expect(api.calls('POST', '/api/auth/offline-grant')).toHaveLength(0); // a refused change mints nothing
   });
 
   it('a refusal with no message falls back to "Failed to change password"', async () => {

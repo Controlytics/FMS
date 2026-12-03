@@ -38,7 +38,7 @@ import { createNotification } from '../notifications/notification.service.js';
 // scheduledDate / plannedDate are DATE columns: their own calendar day in every zone (2026-12-02).
 import { formatConfiguredDateColumn } from '../../lib/format-date-column.js';
 import { checkPmEnabled, requirePmReason, resolvePmReasonKeys, readPmSettings, settlePmVisits, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, type CountedAhu, type PmVisitProgress } from './pm-shared.js';
-import { toDateColumnDay, dateColumnDayStart } from '../../lib/date-range-guard.js';
+import { toDateColumnDay, dateColumnDayStart, rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 
 const DAY = 86400000;
 // Don't auto-open deviations for entries whose window closed more than this many
@@ -631,6 +631,16 @@ export async function listDeviations(query: any) {
   const where: any = {};
   if (query.status && query.status !== 'ALL') where.status = query.status;
   if (query.ahuId) where.ahuId = query.ahuId;
+  // From / To = the SCHEDULED day (a DATE column), whole local days at both ends
+  // (2026-12-03: the page's From / To used to scope only the export, so the list
+  // on screen ignored them). toDateColumnDay: Prisma compares a DATE column with
+  // the UTC date of the value.
+  if (query.from || query.to) {
+    where.scheduledDate = {
+      ...(query.from ? { gte: toDateColumnDay(rangeStartOrThrow(String(query.from), 'from')) } : {}),
+      ...(query.to ? { lte: toDateColumnDay(rangeEndOrThrow(String(query.to), 'to')) } : {}),
+    };
+  }
   const [data, total, openCount] = await Promise.all([
     prisma.deviation.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
     prisma.deviation.count({ where }),

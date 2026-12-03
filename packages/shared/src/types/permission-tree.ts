@@ -909,7 +909,7 @@ export const PERMISSION_TREE: SidebarGroup[] = [
         icon: 'refresh', category: 'Filter Management', permissions: ['FCR_REQUEST', 'FCR_VIEW'],
         reauthAction: 'REQUEST_FCR', enforce: 'a',
         gate: ['FCR_REQUEST'], configurable: true },
-      { id: 'fcr.approve', label: 'Approve / Reject Filter Cleaning Requests', sidebarId: 'fcr', page: 'FCR', action: 'Approve',
+      { id: 'fcr.approve', label: 'Acknowledge / Reject Filter Cleaning Requests', sidebarId: 'fcr', page: 'FCR', action: 'Acknowledge',
         icon: 'check-circle', category: 'Filter Management', permissions: ['FCR_APPROVE', 'FCR_VIEW'],
         reauthAction: 'APPROVE_FCR', enforce: 'a',
         gate: ['FCR_APPROVE'], configurable: true },

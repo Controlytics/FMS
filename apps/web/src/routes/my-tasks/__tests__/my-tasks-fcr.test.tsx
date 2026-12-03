@@ -87,7 +87,7 @@ describe('My Tasks — FCR tasks', () => {
     expect(ahu).toHaveTextContent('AHU task');
     expect(within(ahu).getByTestId('fcr-task-status')).toHaveTextContent('Open');
     expect(ahu).toHaveTextContent('FCR-000011');
-    expect(ahu).toHaveTextContent('Approved by qa1 on 2026-10-01');
+    expect(ahu).toHaveTextContent('Acknowledged by qa1 on 2026-10-01');
     expect(within(ahu).getByTestId('fcr-task-progress')).toHaveTextContent('1 of 2 filters cleaned');
     expect(ahu).toHaveTextContent('Reason: dust after shutdown · requested by req1');
     expect(within(ahu).queryAllByTestId('fcr-task-filter')).toHaveLength(0);

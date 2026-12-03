@@ -65,7 +65,6 @@
     ],
     "on": [
       "assets.view",
-      "audit.view",
       "checklists.create",
       "checklists.edit",
       "cleaning_profiles.create",
@@ -109,7 +108,8 @@
       "pm.resubmit kept: a QA rejection would otherwise strand the entry with nobody able to resubmit it. The document has no resubmit row.",
       "Audit Trail, Approvals (block change), and every filter create/edit/hierarchy privilege dropped: not in the document.",
       "Enforced-only ids removed from this list because no toggle grants them (they are not among the 83 configurable privileges): deviations.export, deviations.view, notifications.mark, replacement.view, retirement.view, rfid_track.export, rfid_track.view. Each corresponding page stays reachable through its sidebar item's primary permission.",
-      "2026-10-21: added from the live roles (10-08 edits confirmed by the operator; view toggles from the 10-01 migration): audit.view, checklists.create, checklists.edit, cleaning_profiles.create, cleaning_profiles.edit, cleaning_profiles.view, filter_profiles.create, filter_profiles.edit, filter_profiles.view, filters.create, filters.events, filters.export, filters.hierarchy_create, filters.status_update, pm.create, replacement.view, retirement.view"
+      "2026-10-21: added from the live roles (10-08 edits confirmed by the operator; view toggles from the 10-01 migration): audit.view, checklists.create, checklists.edit, cleaning_profiles.create, cleaning_profiles.edit, cleaning_profiles.view, filter_profiles.create, filter_profiles.edit, filter_profiles.view, filters.create, filters.events, filters.export, filters.hierarchy_create, filters.status_update, pm.create, replacement.view, retirement.view",
+      "2026-12-03 (OQ finding, migration 20261203130000_oq_role_fixes): audit.view removed. The signed DS says NO Audit Trail and the menu was already off, but the toggle let the page open by typing its address. audit.export / audit.delete are off too (both grant AUDIT_READ)."
     ]
   },
   "MANAGER": {
@@ -216,17 +216,20 @@
       "quality-notifications",
       "rfid-track-record",
       "deviations",
-      "stage-approvals"
+      "stage-approvals",
+      "fcr"
     ],
     "on": [
       "assets.view",
-      "audit.view",
       "cleaning_record.export",
       "cycles.view",
       "dashboard.view",
       "equipment_groups.create",
       "equipment_groups.edit",
       "equipment_groups.view",
+      "fcr.approve",
+      "fcr.request",
+      "fcr.view",
       "filters.bulk_upload",
       "filters.bypass",
       "filters.create",
@@ -261,7 +264,9 @@
       "stage-approvals kept by operator decision (added 2026-09-02; also live in tablet-access for this role).",
       "KNOWN GAP: pm.upload / replacement_schedule.upload are granted, but assertPmRole still 403s this role because uploadRole is the single string 'SUPERVISOR'. Widening it is a separate change.",
       "Enforced-only ids removed from this list because no toggle grants them (they are not among the 83 configurable privileges): deviations.export, deviations.view, notifications.mark, replacement.view, retirement.view, rfid_track.export, rfid_track.view. Each corresponding page stays reachable through its sidebar item's primary permission.",
-      "2026-10-21: added from the live roles (10-08 edits confirmed by the operator; view toggles from the 10-01 migration): audit.view, filters.create, filters.edit, filters.export, filters.hierarchy_create, filters.hierarchy_edit, filters.replace, pm.create, pm.edit, replacement.view, replacement_list.export, retirement.view, retirement_list.export"
+      "2026-10-21: added from the live roles (10-08 edits confirmed by the operator; view toggles from the 10-01 migration): audit.view, filters.create, filters.edit, filters.export, filters.hierarchy_create, filters.hierarchy_edit, filters.replace, pm.create, pm.edit, replacement.view, replacement_list.export, retirement.view, retirement_list.export",
+      "2026-12-03 (OQ finding, migration 20261203130000_oq_role_fixes): audit.view removed. The signed DS says NO Audit Trail and the menu was already off, but the toggle let the page open by typing its address. audit.export / audit.delete are off too (both grant AUDIT_READ).",
+      "2026-12-03 (operator decision, migration 20261203160000): FCR menu + fcr.view, fcr.request, fcr.approve (= acknowledge): Operator and Shift Officer request AND acknowledge filter cleaning requests."
     ]
   },
   "OPERATOR": {
@@ -273,13 +278,17 @@
       "filter-list",
       "pm-schedules",
       "filter-replacements",
-      "rfid-track-record"
+      "rfid-track-record",
+      "fcr"
     ],
     "on": [
       "assets.view",
       "cleaning_record.export",
       "cycles.view",
       "dashboard.view",
+      "fcr.approve",
+      "fcr.request",
+      "fcr.view",
       "filters.bypass",
       "filters.events",
       "filters.operate",
@@ -299,7 +308,8 @@
       "filters.operate / filters.bypass / filters.rfid_manage kept by operator decision (tablet).",
       "Audit Trail, Equipment Groups, Deviations, Retirement, QNN, Lifecycle, block_change.request dropped: not in the document.",
       "Enforced-only ids removed from this list because no toggle grants them (they are not among the 83 configurable privileges): notifications.mark, replacement.view, rfid_track.export, rfid_track.view. Each corresponding page stays reachable through its sidebar item's primary permission.",
-      "2026-10-21: added from the live roles (10-08 edits confirmed by the operator; view toggles from the 10-01 migration): cleaning_record.export, filters.events, lifecycle.export, replacement.view, retirement.view"
+      "2026-10-21: added from the live roles (10-08 edits confirmed by the operator; view toggles from the 10-01 migration): cleaning_record.export, filters.events, lifecycle.export, replacement.view, retirement.view",
+      "2026-12-03 (operator decision, migration 20261203160000): FCR menu + fcr.view, fcr.request, fcr.approve (= acknowledge): Operator and Shift Officer request AND acknowledge filter cleaning requests."
     ]
   }
 }

@@ -42,10 +42,18 @@ export const brandingConfigSchema = z.object({
   colorTheme: z.string().default('ocean'),
 });
 
-export const passwordPolicySchema = z.object({
+/**
+ * The shortest password any setting may ask for (operator 2026-12-03: "minimum and
+ * maximum length should be settable down to 4-8"; was 8, and the maximum started at 32).
+ * Every hard floor in the API route schemas and the shared form schemas is this
+ * number; the stored policy's own minLength is the real rule above it.
+ */
+export const PASSWORD_LENGTH_FLOOR = 4;
+
+const passwordPolicyFields = z.object({
   // Password Settings
-  minLength: z.number().min(8).max(32).default(8),
-  maxLength: z.number().min(32).max(128).default(128),
+  minLength: z.number().min(PASSWORD_LENGTH_FLOOR).max(32).default(8),
+  maxLength: z.number().min(PASSWORD_LENGTH_FLOOR).max(128).default(128),
   requireUppercase: z.boolean().default(true),
   requireLowercase: z.boolean().default(true),
   requireNumbers: z.boolean().default(true),
@@ -73,6 +81,23 @@ export const passwordPolicySchema = z.object({
   autoLogoutEnabled: z.boolean().default(true),
   idleTimeoutMinutes: z.number().min(5).max(60).default(15),
   warningMinutes: z.number().min(1).max(5).default(2),
+});
+
+// The two ranges used to be 8-32 and 32-128, so the maximum could never be below the
+// minimum. Since both start at PASSWORD_LENGTH_FLOOR they can cross, and a policy whose
+// maximum is under its minimum, or under the characters it requires, accepts no password.
+export const passwordPolicySchema = passwordPolicyFields.superRefine((p, ctx) => {
+  if (p.maxLength < p.minLength) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['maxLength'],
+      message: `Maximum length cannot be less than the minimum length (${p.minLength})` });
+    return;
+  }
+  const required = (p.requireUppercase ? p.minUppercase : 0) + (p.requireLowercase ? p.minLowercase : 0)
+    + (p.requireNumbers ? p.minNumbers : 0) + (p.requireSpecialChars ? p.minSpecialChars : 0);
+  if (required > p.maxLength) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['maxLength'],
+      message: `Maximum length (${p.maxLength}) is less than the ${required} characters the policy requires` });
+  }
 });
 
 // loginSecuritySchema (lockoutType TEMPORARY|PERMANENT + lockoutDurationMinutes)

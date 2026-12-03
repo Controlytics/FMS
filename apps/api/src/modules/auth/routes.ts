@@ -1,5 +1,5 @@
 import { type FastifyInstance } from 'fastify';
-import { loginSchema, passwordChangeSchema } from '@digilog/shared';
+import { loginSchema, passwordChangeSchema, PASSWORD_LENGTH_FLOOR } from '@digilog/shared';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { AppError } from '../../lib/errors.js';
 import { authService } from './auth.service.js';
@@ -92,7 +92,8 @@ export default async function authRoutes(app: FastifyInstance) {
     } catch (err) {
       const code = err instanceof AppError ? err.code : 'UNKNOWN';
       // Special handling for session conflicts — include activeSession details
-      if (err instanceof AppError && (err.code === 'SESSION_CONFLICT' || err.code === 'DIFFERENT_USER_SESSION_CONFLICT')) {
+      // (DIFFERENT_USER_SESSION_CONFLICT was listed here too, but nothing ever threw it; removed 2026-12-03, A14.)
+      if (err instanceof AppError && err.code === 'SESSION_CONFLICT') {
         // Not a failed credential check — the password was right, an existing
         // session is in the way. Logged at info so it does not read as an attack.
         securityLog.info(
@@ -318,7 +319,7 @@ export default async function authRoutes(app: FastifyInstance) {
         required: ['newPassword', 'confirmPassword'],
         properties: {
           currentPassword: { type: 'string', description: 'Required unless temporary password' },
-          newPassword: { type: 'string', minLength: 8 },
+          newPassword: { type: 'string', minLength: PASSWORD_LENGTH_FLOOR }, // the policy's minLength is the real rule
           confirmPassword: { type: 'string' },
         },
       },

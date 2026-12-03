@@ -52,6 +52,8 @@ function routes(opts: { cards?: Record<string, string[]>; stats?: unknown; brand
     { path: '/api/system-health/certificate', body: { certificate: { subject: 'CN=x', validTo: '2036-01-01T00:00:00.000Z', daysLeft: 3000 }, warnDays: 14, warning: false } },
     { path: '/api/hierarchy/filters', body: { data: FILTERS, total: FILTERS.length } },
     { path: '/api/hierarchy/ahus', body: { data: AHUS, total: AHUS.length } },
+    // Role display names for the welcome banner (A2, 2026-12-03).
+    { path: '/api/roles/active', body: [{ name: 'SUPER_ADMIN', displayName: 'Super Admin', color: 'bg-red-600' }, { name: 'SHIFTOFFICER', displayName: 'Shift Officer', color: 'bg-teal-600' }] },
   ];
 }
 
@@ -67,7 +69,9 @@ describe('Dashboard — welcome, overview and quick actions', () => {
     const api = mockApi(routes());
     renderPage(<DashboardPage />, { user: SA, api });
     expect(await screen.findByRole('heading', { name: 'Asha Rao' })).toBeInTheDocument();
-    expect(screen.getByText('SUPER ADMIN')).toBeInTheDocument();
+    // The role's display name, not its key (A2, 2026-12-03).
+    expect(await screen.findByText('Super Admin')).toBeInTheDocument();
+    expect(screen.queryByText('SUPER_ADMIN')).toBeNull();
     expect(await screen.findByText('FMS Test — Clean rooms')).toBeInTheDocument();
     expect(screen.getByText('Test Pharma Ltd')).toBeInTheDocument();
 

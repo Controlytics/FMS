@@ -73,15 +73,16 @@ export default async function fcrRoutes(app: FastifyInstance) {
   app.post('/requests/decide', {
     preHandler: [app.requirePermission('FCR_APPROVE')],
     schema: {
-      tags: ['FCR'], summary: 'Approve or reject requests (single or bulk)',
-      description: 'Needs a configured approve role (403 FORBIDDEN_ROLE). Nobody decides their own request (403 SELF_APPROVAL_FORBIDDEN). '
+      tags: ['FCR'], summary: 'Acknowledge or reject requests (single or bulk)',
+      description: 'Needs a configured acknowledge role (403 FORBIDDEN_ROLE). The requester may acknowledge or reject their own request. '
         + 'Only PENDING requests (409 INVALID_STATUS). Remarks required (400 REMARKS_REQUIRED). All refused before the re-auth gate '
-        + '(APPROVE_FCR / REJECT_FCR). Approve freezes what each AHU item covers: the AHU\'s approved active filters now. Reject adds nothing.',
+        + '(APPROVE_FCR = acknowledge / REJECT_FCR). Acknowledge freezes what each AHU item covers: the AHU\'s approved active filters now; '
+        + 'the stored status is APPROVED (= acknowledged). APPROVE is accepted as ACKNOWLEDGE (tablets built before 2026-12-03). Reject adds nothing.',
       body: {
         type: 'object', required: ['requestIds', 'action'],
         properties: {
           requestIds: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'string', format: 'uuid' } },
-          action: { type: 'string', enum: ['APPROVE', 'REJECT'] },
+          action: { type: 'string', enum: ['ACKNOWLEDGE', 'APPROVE', 'REJECT'] },
           remarks: REMARKS_PROP,
         },
       },
@@ -91,7 +92,7 @@ export default async function fcrRoutes(app: FastifyInstance) {
     const ctx = buildContext(req);
     const body = req.body as FcrDecideInput;
     await assertCanDecide(ctx, body);
-    const { ok } = await enforceReauth(body.action === 'APPROVE' ? 'APPROVE_FCR' : 'REJECT_FCR', req, reply); if (!ok) return;
+    const { ok } = await enforceReauth(body.action === 'REJECT' ? 'REJECT_FCR' : 'APPROVE_FCR', req, reply); if (!ok) return;
     return decideRequests(ctx, body);
   });
 
@@ -100,7 +101,7 @@ export default async function fcrRoutes(app: FastifyInstance) {
     preHandler: [app.requirePermission('FILTER_OPERATE')],
     schema: {
       tags: ['FCR'], summary: 'FCR cleaning tasks for My Tasks',
-      description: 'No range: every open task plus tasks done in the last 7 days. With from / to: tasks approved in that period, open or done.',
+      description: 'No range: every open task plus tasks done in the last 7 days. With from / to: tasks acknowledged in that period, open or done.',
       querystring: { type: 'object', properties: { from: DATE_PARAM, to: DATE_PARAM } },
       response: { 200: OPEN_OBJECT, ...errorResponses },
     },

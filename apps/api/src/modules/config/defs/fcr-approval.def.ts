@@ -6,7 +6,9 @@ import type { ModuleConfigDefinition } from '../../../lib/config-registry.js';
  *
  * Same two layers as ahu-state-approval: the FCR_REQUEST / FCR_APPROVE
  * permission opens the page and the route; THIS config names WHICH roles may
- * request and which may approve. An empty list means Super Admin only.
+ * request and which may ACKNOWLEDGE (operator 2026-12-03: acknowledge, not
+ * approve; the requester may acknowledge their own request). The key stays
+ * `approveRoles`. An empty list means Super Admin only.
  *
  * Edited on Config → Role Assignments; read by every signed-in user through
  * GET /api/config/fcr-approval/current and by API services with
@@ -15,7 +17,7 @@ import type { ModuleConfigDefinition } from '../../../lib/config-registry.js';
 export const fcrApprovalDef: ModuleConfigDefinition = {
   moduleKey: 'fcr-approval',
   moduleName: 'Filter Cleaning Requests (FCR)',
-  description: 'Which roles may request cleaning of filters or AHUs (an FCR) and which may approve those requests. Super Admin can always request and approve.',
+  description: 'Which roles may request cleaning of filters or AHUs (an FCR) and which may acknowledge those requests. Super Admin can always request and acknowledge.',
   icon: 'clipboard-check',
   category: 'filter-management',
   sortOrder: 65,
@@ -38,8 +40,8 @@ export const fcrApprovalDef: ModuleConfigDefinition = {
     {
       key: 'approveRoles',
       type: 'multiselect',
-      label: 'Approve Roles',
-      description: 'Roles allowed to approve or reject filter cleaning requests (they also need the "Approve / Reject Filter Cleaning Requests" permission). Nobody decides their own request. Empty = Super Admin only.',
+      label: 'Acknowledge Roles',
+      description: 'Roles allowed to acknowledge or reject filter cleaning requests (they also need the "Acknowledge / Reject Filter Cleaning Requests" permission). A requester whose role is listed may acknowledge their own request. Empty = Super Admin only.',
       group: 'Workflow',
       default: [],
       dynamicOptionsSource: '/api/roles/active',

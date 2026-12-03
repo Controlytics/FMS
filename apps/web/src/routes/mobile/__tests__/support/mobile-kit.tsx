@@ -82,6 +82,8 @@ export function mobileRoutes(o: MobileRouteOpts = {}): MockRoute[] {
     { path: '/api/pm-schedules/pending-tasks-map', body: {} },
     { path: '/api/filters/cycles', body: { data: [] } },
     { path: '/api/health', body: { status: 'ok' } },
+    // Idle logout (2026-12-03, D2) off unless a suite turns it on (wrapper-idle-logout.test.tsx).
+    { path: '/api/config/password-policy/current', body: { autoLogoutEnabled: false } },
     { method: 'POST', path: '/api/auth/refresh', body: {} },
     { method: 'POST', path: '/api/auth/logout', body: {} },
   ];

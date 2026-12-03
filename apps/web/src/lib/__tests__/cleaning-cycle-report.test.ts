@@ -310,3 +310,13 @@ describe('getStageInfo — the attempt that counts after a rejection (D03-08)', 
     expect(getStageInfo([rewind('WASH_OUT', 'WASH_IN', '21:00')], 'WASH_IN')).toBeNull();
   });
 });
+
+describe('cycleStatusLabel — report subtitles say what the screen says (2026-12-03)', () => {
+  it('maps every cycle status key to its label; an unknown key is made readable; nothing is "-"', async () => {
+    const { cycleStatusLabel } = await import('../cleaning-cycle-report');
+    expect(['IN_PROGRESS', 'COMPLETED', 'TERMINATED', 'RETIRED', 'REPLACED'].map(cycleStatusLabel))
+      .toEqual(['In Progress', 'Completed', 'Terminated', 'Retired', 'Replaced']);
+    expect(cycleStatusLabel('ON_HOLD')).toBe('On Hold');
+    expect(cycleStatusLabel(null)).toBe('-');
+  });
+});

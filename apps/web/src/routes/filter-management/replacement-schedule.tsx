@@ -175,6 +175,17 @@ const APPROVAL_CHIP: Record<string, { label: string; cls: string }> = {
   PENDING: { label: 'Pending', cls: 'bg-slate-100 text-slate-500 border-slate-200' },
 };
 
+/** A reviewer / approver cell: the name, the time under it; "--" when nobody has signed yet (2026-12-03, D6). */
+function SignedBy({ name, at, formatDateTime }: { name?: string | null; at?: string | null; formatDateTime: (v: string) => string }) {
+  if (!name) return <span className="text-xs text-slate-300">--</span>;
+  return (
+    <div className="leading-tight">
+      <div className="text-xs font-medium text-slate-700">{name}</div>
+      {at && <div className="text-[11px] text-slate-400">{formatDateTime(at)}</div>}
+    </div>
+  );
+}
+
 export function ReplacementSchedulePage() {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -310,8 +321,8 @@ export function ReplacementSchedulePage() {
     const body = { scheduleDate: rsDate, toleranceDays: Number(rsTolerance), qty: Number(rsQty), reason: rsReason.trim() };
     setBusy(true);
     let status: string | undefined;
-    // The route signs this with REVIEW_REPLACEMENT_SCHEDULE (replacement-schedule/routes.ts).
-    reauth.execute('REVIEW_REPLACEMENT_SCHEDULE', async (pw?: string) => {
+    // The route signs this with RESUBMIT_REPLACEMENT_ENTRY (replacement-schedule/routes.ts; own row since 2026-12-03).
+    reauth.execute('RESUBMIT_REPLACEMENT_ENTRY', async (pw?: string) => {
       const res: any = pw ? await apiClient.postWithReauth(url, body, pw) : await apiClient.post(url, body);
       status = res?.approvalStatus;
     }, {
@@ -464,6 +475,10 @@ export function ReplacementSchedulePage() {
   };
 
   const errorRows = results.filter((r: any) => r.status === 'error');
+  // Already on the schedule (same AHU, micron and date): left out, not an error (2026-12-03).
+  const skippedRows = results.filter((r: any) => r.status === 'skipped');
+  // The rows the file would add: every row but the skipped ones (a file with row errors adds nothing at all).
+  const newRowCount = Math.max(0, rows.length - skippedRows.length);
   // Upload preview, grouped/merged the same way as the saved schedule table.
   // Its Schedule Date is the cell AS TYPED: a yyyy-mm-dd is shown as that day in
   // the configured format (2026-12-02); anything else is shown as typed, since the
@@ -482,11 +497,14 @@ export function ReplacementSchedulePage() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 shadow-sm transition-all disabled:opacity-50" />
           <SendForReviewButton buildSnapshot={buildReplacementSnapshot}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 shadow-sm transition-all" />
-          <button onClick={downloadTemplate}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 shadow-sm transition-all">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3" /></svg>
-            Download Template
-          </button>
+          {/* The template is for uploading: only a role that can upload is offered it (2026-12-03). */}
+          {canUpload && (
+            <button onClick={downloadTemplate}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 shadow-sm transition-all">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3" /></svg>
+              Download Template
+            </button>
+          )}
           {canUpload && (
             <button onClick={openDialog}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-white bg-brand-600 hover:bg-brand-700 rounded-lg text-xs font-semibold shadow-xs transition-colors">
@@ -554,6 +572,9 @@ export function ReplacementSchedulePage() {
                   <th className="text-center">Tolerance Days</th>
                   <th>Status</th>
                   <th>Approval</th>
+                  {/* Who reviewed / approved the row, and when (2026-12-03, D6): only the export showed it. */}
+                  <th>Reviewed by</th>
+                  <th>Approved by</th>
                   {/* Review / approval / rejection and execution remarks (2026-12-01). */}
                   <th>Remarks</th>
                   <th className="text-right">Actions</th>
@@ -598,6 +619,8 @@ export function ReplacementSchedulePage() {
                     <td className="text-center text-slate-600">{e.toleranceDays}</td>
                     <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${STATUS_CHIP[e.computedStatus] ?? STATUS_CHIP.PENDING}`}>{(e.computedStatus ?? 'PENDING').replace(/_/g, ' ')}</span></td>
                     <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).cls}`}>{(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).label}</span></td>
+                    <td data-testid="replacement-reviewed-by"><SignedBy name={e.reviewedByName} at={e.reviewedAt} formatDateTime={formatDateTime} /></td>
+                    <td data-testid="replacement-approved-by"><SignedBy name={e.approvedByName} at={e.approvedAt} formatDateTime={formatDateTime} /></td>
                     {(() => {
                       const r = replacementRemarkCells(e, formatDate);
                       const empty = !r.review && !r.approval && !r.rejection && r.executions.length === 0;
@@ -613,13 +636,26 @@ export function ReplacementSchedulePage() {
                     })()}
                     <td className="text-right">
                       <div className="inline-flex items-center gap-1.5 justify-end">
-                        {canReview && e.approvalStatus === 'PENDING_REVIEW' && (
+                        {/* The row offers a step only to someone the server lets take it (2026-12-03):
+                            not the uploader at review, not the uploader or reviewer at approval
+                            (SELF_APPROVAL_FORBIDDEN) - the same rule as the bulk selection and PM. */}
+                        {canReview && e.approvalStatus === 'PENDING_REVIEW' && !isReviewable(e) && (
+                          <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 text-right">
+                            You submitted this — another reviewer must review it
+                          </span>
+                        )}
+                        {isReviewable(e) && (
                           <>
                             <button onClick={() => setDecideFor({ ids: [e.id], step: 'review' })} disabled={busy} className="px-2.5 py-1 bg-sky-500 text-white text-[11px] font-semibold rounded-md hover:bg-sky-600 disabled:opacity-50">Review ✓</button>
                             <button onClick={() => { setRejectFor({ ids: [e.id], stage: 'review' }); setRejectRemarks(''); }} disabled={busy} className="px-2.5 py-1 bg-red-500 text-white text-[11px] font-semibold rounded-md hover:bg-red-600 disabled:opacity-50">Reject</button>
                           </>
                         )}
-                        {canApprove && (e.approvalStatus === 'PENDING_APPROVAL' || e.approvalStatus === 'PENDING') && (
+                        {canApprove && (e.approvalStatus === 'PENDING_APPROVAL' || e.approvalStatus === 'PENDING') && !isApprovable(e) && (
+                          <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 text-right">
+                            You submitted or reviewed this — another approver must approve it
+                          </span>
+                        )}
+                        {isApprovable(e) && (
                           <>
                             <button onClick={() => setDecideFor({ ids: [e.id], step: 'approve' })} disabled={busy} className="px-2.5 py-1 bg-emerald-500 text-white text-[11px] font-semibold rounded-md hover:bg-emerald-600 disabled:opacity-50">Approve</button>
                             <button onClick={() => { setRejectFor({ ids: [e.id], stage: 'approval' }); setRejectRemarks(''); }} disabled={busy} className="px-2.5 py-1 bg-red-500 text-white text-[11px] font-semibold rounded-md hover:bg-red-600 disabled:opacity-50">Reject</button>
@@ -634,7 +670,7 @@ export function ReplacementSchedulePage() {
                   </tr>
                   {filtersEnabled && lastOfAhu && expanded.has(e.ahuId) && e.ahuId && (
                     <tr>
-                      <td colSpan={showSelectColumn ? 12 : 11} className="p-0">
+                      <td colSpan={showSelectColumn ? 14 : 13} className="p-0">
                         <AhuFiltersRow ahuId={e.ahuId} identMap={identMap} entries={allEntries.filter((x: any) => x.ahuId === e.ahuId)} />
                       </td>
                     </tr>
@@ -676,9 +712,13 @@ export function ReplacementSchedulePage() {
               {step === 'preview' && (
                 <div className="space-y-3">
                   <div className="text-sm text-slate-600">
-                    {errorRows.length === 0
-                      ? <span className="text-green-700 font-medium">{rows.length} row(s) ready — no errors.</span>
-                      : <span className="text-rose-700 font-medium">{errorRows.length} error(s) found — fix and re-upload (nothing is saved until all rows are valid).</span>}
+                    {errorRows.length > 0
+                      ? <span className="text-rose-700 font-medium">{errorRows.length} error(s) found — fix and re-upload (nothing is saved until all rows are valid).</span>
+                      : rows.length === 0
+                        ? <span className="text-amber-700 font-medium">The file has no schedule rows — nothing to upload.</span>
+                        : newRowCount === 0
+                          ? <span className="text-amber-700 font-medium">Every row is already on the schedule — nothing to upload.</span>
+                          : <span className="text-green-700 font-medium">{newRowCount} row(s) ready — no errors.</span>}
                   </div>
                   <div className="border border-slate-200 rounded-lg overflow-auto max-h-[40vh]">
                     <table className="w-full text-[12px] border-collapse">
@@ -697,6 +737,12 @@ export function ReplacementSchedulePage() {
                       </tbody>
                     </table>
                   </div>
+                  {skippedRows.length > 0 && (
+                    <div data-testid="replacement-upload-skipped" className="border border-amber-200 rounded-lg bg-amber-50/60 p-2 max-h-[20vh] overflow-auto text-[12px] text-amber-800 space-y-0.5">
+                      <div className="font-semibold">{skippedRows.length} row(s) already scheduled — they will be skipped and left unchanged:</div>
+                      {skippedRows.map((sr: any, i: number) => <div key={i}>Row {sr.row}: {sr.error}</div>)}
+                    </div>
+                  )}
                   {errorRows.length > 0 && (
                     <div className="border border-rose-200 rounded-lg bg-rose-50/50 p-2 max-h-[20vh] overflow-auto text-[12px] text-rose-700 space-y-0.5">
                       {errorRows.map((er: any, i: number) => <div key={i}>Row {er.row}{er.column ? ` · ${er.column}` : ''}: {er.error}</div>)}
@@ -716,15 +762,16 @@ export function ReplacementSchedulePage() {
                   importedCount={created}
                   importedLabel="Created"
                   errors={(results ?? []).filter((r: any) => r.status === 'error').map((r: any) => ({ row: r.row, reason: r.error ?? 'Failed', column: r.column, value: r.value }))}
+                  skipped={(results ?? []).filter((r: any) => r.status === 'skipped').map((r: any) => ({ row: r.row, reason: r.error ?? 'Already scheduled' }))}
                 />
               )}
             </div>
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3">
               <button onClick={closeDialog} className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100">{step === 'results' ? 'Close' : 'Cancel'}</button>
               {step === 'preview' && (
-                <button onClick={submit} disabled={errorRows.length > 0 || !isRemarkValid(uploadReason)}
+                <button onClick={submit} disabled={errorRows.length > 0 || newRowCount === 0 || !isRemarkValid(uploadReason)}
                   className="flex-1 px-4 py-2 rounded-lg text-sm font-medium text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed">
-                  Upload {rows.length} row(s)
+                  Upload {newRowCount} row(s)
                 </button>
               )}
             </div>

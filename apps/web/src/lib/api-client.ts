@@ -44,7 +44,7 @@ export function apiErrorFromResponse(
   e.connectionInfo = body?.details ?? body?.connectionInfo;
   e.activeSession = body?.activeSession;
   // Lockout-progress field — backend sends this on INVALID_PASSWORD so the
-  // login UI can show "X attempts remaining before lockout".
+  // login UI could show "X attempts remaining" (the server stopped sending it, Audit API-2; kept for any caller).
   if (body?.attemptsRemaining !== undefined) e.attemptsRemaining = body.attemptsRemaining;
   // Phase 8.3 STALE_TAPE: lift currentTapeVersion from `details` to a
   // top-level field so callers (sync-engine, mobile-operations) don't have

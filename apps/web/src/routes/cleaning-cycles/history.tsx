@@ -29,7 +29,7 @@ import type { CleaningCycle, FilterInstance, PaginatedResponse } from '../../typ
 // dryer-duration submission time; 'Dry By' + cycle-duration dropped).
 import { CC_COL_KEYS as CC_COLS, getStageInfo, getReading, fmtMinutes, getDryerStart, effectiveCycleStatus,
   maxReachedStageIndex, resolveStageCell, stageCellText, performerLabel,
-  CC_REMARK_KEYS, cycleRemarkCells, MSU_COL_KEYS, manualStatusUpdateRows } from '@/lib/cleaning-cycle-report';
+  CC_REMARK_KEYS, cycleRemarkCells, MSU_COL_KEYS, manualStatusUpdateRows, cycleStatusLabel } from '@/lib/cleaning-cycle-report';
 import { DateRangeFilter } from '@/components/ui/date-range-filter';
 import { downloadName } from '@/lib/download-name';
 import { readCleaningRecordExport, type CleaningRecordExport } from '@/lib/cleaning-record-export';
@@ -280,7 +280,7 @@ export function CleaningCycleHistoryPage() {
       // Count the cycles actually in the table below. The on-screen `total`
       // also counts manual status updates, which this export excludes — quoting
       // it here made the header overstate the document's own contents.
-      subtitle: ccL.subtitle || `Filter: ${selectedFilterName}  |  Status: ${status || 'All'}  |  Period: ${period}  |  Total: ${rows.length} cycle(s)${incomplete}`,
+      subtitle: ccL.subtitle || `Filter: ${selectedFilterName}  |  Status: ${status ? cycleStatusLabel(status) : 'All'}  |  Period: ${period}  |  Total: ${rows.length} cycle(s)${incomplete}`,
       orientation: 'landscape',
       formatDateTime,
       legend: [

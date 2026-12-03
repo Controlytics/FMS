@@ -244,6 +244,34 @@ describe('Config endpoints', () => {
       }, ADMIN_PASSWORD);
     });
 
+    it('a 4-8 length policy saves and is the rule passwords meet; a maximum below the minimum is refused (2026-12-03)', async () => {
+      const original = JSON.parse((await authGet(app, '/api/config/password-policy', adminToken)).body);
+      const { validatePasswordPolicy } = await import('../lib/password-validator.js');
+      try {
+        const ok = await authPut(app, '/api/config/password-policy', adminToken,
+          { ...original, minLength: 4, maxLength: 8, _currentPassword: ADMIN_PASSWORD }, ADMIN_PASSWORD);
+        expect(ok.statusCode).toBe(200);
+        expect(JSON.parse(ok.body).data).toMatchObject({ minLength: 4, maxLength: 8 });
+        // the validator user create / reset / change use reads the stored policy
+        await expect(validatePasswordPolicy('Ab1!')).resolves.toBeUndefined();
+        await expect(validatePasswordPolicy('Ab1!Ab1!x')).rejects.toThrow('Password must be at most 8 characters');
+
+        const crossed = await authPut(app, '/api/config/password-policy', adminToken,
+          { ...original, minLength: 10, maxLength: 8, _currentPassword: ADMIN_PASSWORD }, ADMIN_PASSWORD);
+        expect(crossed.statusCode).toBe(400);
+        expect(crossed.body).toContain('Maximum length cannot be less than the minimum length (10)');
+        const below = await authPut(app, '/api/config/password-policy', adminToken,
+          { ...original, minLength: 3, _currentPassword: ADMIN_PASSWORD }, ADMIN_PASSWORD);
+        expect(below.statusCode).toBe(400);
+        // the refused saves changed nothing
+        expect(JSON.parse((await authGet(app, '/api/config/password-policy', adminToken)).body)).toMatchObject({ minLength: 4, maxLength: 8 });
+      } finally {
+        await authPut(app, '/api/config/password-policy', adminToken, { ...original, _currentPassword: ADMIN_PASSWORD }, ADMIN_PASSWORD);
+      }
+      expect(JSON.parse((await authGet(app, '/api/config/password-policy', adminToken)).body)).toMatchObject({
+        minLength: original.minLength, maxLength: original.maxLength });
+    });
+
     it('rejects update without _currentPassword when reauth is required', async () => {
       const getRes = await authGet(app, '/api/config/password-policy', adminToken);
       const original = JSON.parse(getRes.body);

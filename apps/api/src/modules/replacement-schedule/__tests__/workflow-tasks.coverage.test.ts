@@ -104,6 +104,7 @@ beforeAll(async () => {
   added = await addReauth([
     ['REPLACE_FILTER', ROLE_RPL], ['REVIEW_REPLACEMENT_SCHEDULE', ROLE_REV],
     ['APPROVE_REPLACEMENT_SCHEDULE', ROLE_REV], ['REJECT_REPLACEMENT_SCHEDULE', ROLE_REV],
+    ['RESUBMIT_REPLACEMENT_ENTRY', ROLE_REV],
   ]);
   await setApproval(WF_ON);
   hier = await createHierarchy(`cvoW${S}`);
@@ -214,7 +215,8 @@ describe('review step', () => {
     const calls: Array<[string, () => Promise<any>]> = [
       ['APPROVE_REPLACEMENT_SCHEDULE', () => authPost(app, `${R}/entries/approve`, tok.badrev, { entryIds: [pa], comment: 'released' })],
       ['REJECT_REPLACEMENT_SCHEDULE', () => authPost(app, `${R}/entries/reject`, tok.badrev, { entryIds: [pa], remarks: 'not now' })],
-      ['REVIEW_REPLACEMENT_SCHEDULE', () => authPost(app, `${R}/entries/${rj}/resubmit`, tok.badrev, { scheduleDate: iso(day(5)), reason: 'date corrected' })],
+      // Resubmit has its own row since 2026-12-03 (D5); it was REVIEW_REPLACEMENT_SCHEDULE.
+      ['RESUBMIT_REPLACEMENT_ENTRY', () => authPost(app, `${R}/entries/${rj}/resubmit`, tok.badrev, { scheduleDate: iso(day(5)), reason: 'date corrected' })],
     ];
     for (const [action, call] of calls) {
       const res = await call();
@@ -380,7 +382,7 @@ describe('resubmit + reviewer edit', () => {
     const sigs = (since: Date) => prisma.auditTrail.count({ where: { userId: U.badrev, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
     const rej = await entry(hier!.ahuId, { approvalStatus: 'REJECTED' });
     const pend = await entry(hier!.ahuId);
-    // badrev's role carries the REVIEW_REPLACEMENT_SCHEDULE signature; make it the review role here.
+    // badrev's role carries the REVIEW_REPLACEMENT_SCHEDULE + RESUBMIT_REPLACEMENT_ENTRY signatures; make it the review role here.
     await setApproval({ ...WF_ON, reviewRole: ROLE_REV });
     try {
       for (const reason of [undefined, '', '     ', ' ab ']) {
@@ -420,7 +422,7 @@ describe('resubmit + reviewer edit', () => {
       expect(await sigs(since)).toBe(0);
       expect((await get(rej))!.approvalStatus).toBe('REJECTED');
 
-      // The configured upload role passes, signed (badrev's role carries REVIEW_REPLACEMENT_SCHEDULE).
+      // The configured upload role passes, signed (badrev's role carries RESUBMIT_REPLACEMENT_ENTRY).
       await setApproval({ ...WF_ON, uploadRole: [ROLE_REV] });
       since = new Date();
       const ok = await authPost(app, `${R}/entries/${rej}/resubmit`, tok.badrev, { scheduleDate: iso(day(6)), reason: 'date corrected' }, PW);
@@ -531,6 +533,12 @@ describe('task reads', () => {
     expect(mine.has(E.review)).toBe(false);
     expect(mine.get(E.done)).toMatchObject({ total: 2, remaining: 0, replaced: 2, computedStatus: 'COMPLETED', qty: 2, qtyRemaining: 0 });
     expect(mine.get(E.inprog)).toMatchObject({ total: 2, remaining: 1, replaced: 1, computedStatus: 'IN_PROGRESS', replacedNewFilterIds: [fA] });
+    // A11 (2026-12-03): who replaced each credited filter, and when - the tablet's
+    // Completed tab shows it. Same records as the web list's `replacements`.
+    expect(mine.get(E.inprog).replacements).toEqual([expect.objectContaining({ filterId: fA, performedAt: expect.any(String) })]);
+    expect('performedByName' in mine.get(E.inprog).replacements[0]).toBe(true);
+    expect(mine.get(E.done).replacements.map((r: any) => r.filterId).sort()).toEqual([fA, fB].sort());
+    expect(mine.get(E.due).replacements).toEqual([]);
     expect(mine.get(E.due)).toMatchObject({ remaining: 2, computedStatus: 'DUE' });
     expect(mine.get(E.future)).toMatchObject({ computedStatus: 'PENDING' });
     expect(mine.get(E.missed)).toMatchObject({ computedStatus: 'MISSED' });

@@ -23,9 +23,12 @@ import { getDatetimeConfig, formatDateTimeWith } from '../../lib/format-datetime
 
 export interface RowError { row: number; column?: string; value?: string; error: string; }
 export interface UploadOutcome {
-  results: Array<{ row: number; status: 'success' | 'error'; column?: string; value?: string; error?: string; ahuName?: string }>;
+  /** 'skipped' (2026-12-03): the row is already on the schedule (same AHU, micron and date); `error` says where. */
+  results: Array<{ row: number; status: 'success' | 'error' | 'skipped'; column?: string; value?: string; error?: string; ahuName?: string }>;
   created: number;
   failed: number;
+  /** Rows left out because they are already scheduled (or repeat an earlier row of the same file). */
+  skipped?: number;
   rows?: Array<Record<string, string>>;
   scheduleId?: string;
 }
@@ -190,6 +193,24 @@ export async function processUpload(
   const ahuFilters = await countedFiltersByAhu();
   const today = todayLocalDateOnly();
 
+  // A row already on the schedule is the SAME task: skipped and left unchanged
+  // (2026-12-03, operator decision; the PM upload does the same with a visit's
+  // date). One row = AHU + Filter Micron + Schedule Date. Uploading a corrected
+  // file again used to add every row a second time, so one AHU held two
+  // identical replacement tasks. Only dates from today on can be uploaded, so
+  // only those are read. A rejected row counts too: it is corrected with
+  // Resubmit on that row, not by adding another one.
+  const rowKey = (ahuId: string, micron: string, date: string) => `${ahuId}|${normMicron(micron)}|${date}`;
+  const existing = new Map<string, string>();
+  for (const e of await prisma.replacementScheduleEntry.findMany({
+    where: { schedule: { status: 'ACTIVE' }, scheduleDate: { gte: new Date(`${today}T00:00:00Z`) } },
+    select: { ahuId: true, filterMicron: true, scheduleDate: true, approvalStatus: true },
+  })) {
+    existing.set(rowKey(e.ahuId, e.filterMicron ?? '', e.scheduleDate.toISOString().slice(0, 10)), e.approvalStatus);
+  }
+  const firstRowOfKey = new Map<string, number>();
+  let skipped = 0;
+
   const results: UploadOutcome['results'] = [];
   const toCreate: Array<{
     rowNumber: number; slNo: number | null; ahuId: string; ahuName: string;
@@ -262,6 +283,23 @@ export async function processUpload(
 
     if (rowErrs.length > 0) { for (const e of rowErrs) results.push({ status: 'error', ...e }); continue; }
 
+    const key = rowKey(ahuId, micron, scheduleDate);
+    const onSchedule = existing.get(key);
+    const earlierRow = firstRowOfKey.get(key);
+    if (onSchedule || earlierRow != null) {
+      skipped++;
+      results.push({
+        row: r.rowNumber, status: 'skipped', ahuName: ahuNameRaw,
+        error: earlierRow != null
+          ? `Same AHU, micron and date as row ${earlierRow} - skipped`
+          : onSchedule === 'REJECTED'
+            ? `Already on the schedule (rejected) for AHU "${ahuNameRaw}", micron ${micron}, ${scheduleDate} - skipped; use Resubmit on that row`
+            : `Already on the schedule for AHU "${ahuNameRaw}", micron ${micron}, ${scheduleDate} - skipped`,
+      });
+      continue;
+    }
+    firstRowOfKey.set(key, r.rowNumber);
+
     const slNoN = Number(r.slNo);
     toCreate.push({
       rowNumber: r.rowNumber,
@@ -277,7 +315,7 @@ export async function processUpload(
     for (const c of toCreate) results.push({ row: c.rowNumber, status: 'success', ahuName: c.ahuName });
     results.sort((a, b) => a.row - b.row);
     return {
-      results, created: 0, failed: results.filter((x) => x.status === 'error').length,
+      results, created: 0, failed: results.filter((x) => x.status === 'error').length, skipped,
       rows: rows.map((r) => ({ slNo: r.slNo, ahuName: r.ahuName, filterMicron: r.filterMicron, filterSize: r.filterSize, qty: r.qty, scheduleDate: r.scheduleDate, toleranceDays: r.toleranceDays })),
     };
   }
@@ -285,7 +323,13 @@ export async function processUpload(
   // All-or-nothing create: if any row failed validation, do not create a partial schedule.
   if (results.some((x) => x.status === 'error')) {
     results.sort((a, b) => a.row - b.row);
-    return { results, created: 0, failed: results.filter((x) => x.status === 'error').length };
+    return { results, created: 0, failed: results.filter((x) => x.status === 'error').length, skipped };
+  }
+  // Every row is already scheduled: nothing to add, so no empty schedule, no
+  // audit row and no notification (the page says so and offers no Upload).
+  if (toCreate.length === 0) {
+    results.sort((a, b) => a.row - b.row);
+    return { results, created: 0, failed: 0, skipped };
   }
   // The upload says why (2026-12-01, D2): the route checked it before the
   // signature; checked again for any other caller. Goes to the audit `reason`.
@@ -335,6 +379,7 @@ export async function processUpload(
       // Detail drill-down: which AHUs/filters were in this upload batch (titled
       // values so each token is self-explanatory, matching the workflow rows).
       ahus: toCreate.map((c) => `AHU: ${c.ahuName}${c.filterSize ? ` · Size: ${c.filterSize}` : ''}${c.filterMicron ? ` · Micron: ${c.filterMicron}µ` : ''} · Qty: ${c.qty}`),
+      ...(skipped > 0 ? { skippedAlreadyScheduled: skipped } : {}),
       ...superAdminExemptionFields(reviewSkipped ? ['REPLACEMENT_REVIEW'] : []),
     },
     // The typed reason first, verbatim; the system sentence kept after it (remarks plan rule 2).
@@ -353,7 +398,7 @@ export async function processUpload(
 
   for (const c of toCreate) results.push({ row: c.rowNumber, status: 'success', ahuName: c.ahuName });
   results.sort((a, b) => a.row - b.row);
-  return { results, created: toCreate.length, failed: 0, scheduleId: schedule.id };
+  return { results, created: toCreate.length, failed: 0, skipped, scheduleId: schedule.id };
 }
 
 /** The execution fields the list page and the export show: who replaced which filter, when, and why. */
@@ -764,6 +809,9 @@ export async function listTaskEntries() {
       toReplaceFilterIds: p.toReplaceFilterIds,
       memberFilterIds: p.memberFilterIds,
       computedStatus: p.computedStatus,
+      // Who replaced each credited filter, and when (2026-12-03, A11): the tablet's
+      // Completed tab showed only "5/5 done". Same shape as the web list's `replacements`.
+      replacements: p.replacedFilterIds.map((filterId) => ({ filterId, ...p.credits.get(filterId)! })),
       // FE-compat aliases (mobile-wrapper reads qty / qtyRemaining).
       qty: total,
       qtyRemaining: remaining,

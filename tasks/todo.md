@@ -1,3 +1,33 @@
+# FIX EVERYTHING 2 (operator 2026-12-03 "fix everything" = go on the 12-02 OQ app-fix list, recommendations 1-6) - f6
+
+Decisions taken (operator did not answer 1-6; "fix everything" read as "use your recommendations"):
+D1 QA gets Filter Cleaning Analytics; D2 tablet idle logout, online only; D3 offline Wash/Dry Out approval LEFT AS IS
+(SOP states it); D4 replacement upload skips duplicates; D5 own re-auth row for replacement resubmit; D6 Reviewed /
+Approved By columns on PM + Replacement Schedule. STILL OPEN (operator): 12.11 backup folder/days, SOP version, menu
+screenshots, DS replace row, Admin Lock section. Offline-surface items (A11 sync/grant, D2) last, one at a time.
+Not touching f2's files: lib/capped-count.ts, audit/routes.ts, debug-traces/routes.ts, filter-operations.service.ts.
+
+- [x] A1 Audit Trail by URL for Supervisor / Shift Officer: drop the read permission (data migration + baseline + seed)
+- [x] A2 role codes on screen (dashboard banner, tablet home, "review by MANAGER" texts)
+- [x] A3 Deviations: From/To filter the list; PDF gets Completed By
+- [x] A4 Cleaning Record PDF subtitle: status label, not key
+- [x] A5 second tab, same user: not "Another User is Logged In"
+- [x] A6 change password page shows the max length
+- [x] A7 tablet "attempts remaining" dead line
+- [x] A8 RFID tag in use: name the filter
+- [x] A9 Replacement Schedule: hide Approve/Reject from submitter/reviewer; Download Template only for uploaders
+- [x] A10 Equipment groups: Min/Max message labels; Get Latest Values gate for create-only role
+- [x] A11 tablet: completed replacement task performer; Remove RFID confirm; auto-sync "Synced"; offline grant after
+      forced password change
+- [x] A12 restore ends all sessions
+- [x] A13 login over another user's browser session: check before LOGIN_SUCCESS
+- [x] A14 dead session-conflict code
+- [x] A15 dump file check "Tables 0"
+- [x] A16 export formats: Manager PDF only; Retirement / Replacement List get export options
+- [x] D2 (tablet idle logout, online only) - D1 / D4 / D5 (own re-auth row RESUBMIT_REPLACEMENT_ENTRY, migration 20261203140000) / D6 (Reviewed by / Approved by columns) DONE
+- [ ] Docs: OQ steps changed by these fixes; TS-01 12.11; Admin Lock section (TS-01 + SOP); SOP offline-approval note
+- [ ] PDFs + page checks (render_all.ps1, after Word closes) (CHANGELOG + CLAUDE.md counts DONE 12-03)
+
 # FIX EVERYTHING (operator 2026-12-02, "go") - plan: tasks/FIX-EVERYTHING-2026-12-02-PLAN.md
 
 B1 = A + E (refuse one answer > 5,000 rows on cycles/events + statement_timeout); B2 = items 1-3; B5 in.
@@ -705,3 +735,10 @@ disabled user rows restored under their original ids, re-auth policy
 de-phantomed). Two migrations, both additive; drift guard PASS. Tests updated
 where they asserted the old behaviour (audit insert shape, AHU gate return
 value, replay payload fields, bulk tapeVersion, delete-tx mock).
+
+## FCR acknowledge rework (2026-12-03)
+- [x] Acknowledge instead of approve; requester may acknowledge own request (API, web, tablet, audit `FCR_ACKNOWLEDGED`)
+- [x] Requests list opens on All; Acknowledged + Cleaning columns
+- [x] Operator + Shift Officer request and acknowledge (migration 20261203160000 + install baseline)
+- [ ] OQ / SOP wording (see scratchpad doc_changes.md) once Word is closed
+- [ ] Full web suite re-run (the 12-03 run was stopped for low memory)

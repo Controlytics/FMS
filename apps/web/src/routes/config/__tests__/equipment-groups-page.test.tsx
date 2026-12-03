@@ -301,7 +301,7 @@ describe('Equipment Groups page - create', () => {
     set(f.lc, '0.1');
     set(f.iMax, '0');
     await save();
-    expect(errorText()).toBe('Min Range must be less than Max Range for Compressed Air Pressure');
+    expect(errorText()).toBe('Instrument Min must be less than Instrument Max for Compressed Air Pressure');
     set(f.iMax, '10');
     set(f.iMin, '1');
     set(f.oMin, '-1');

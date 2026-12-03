@@ -90,6 +90,15 @@ describe('OQ-08 / OQ-09 — messages follow the configured flow, never "QA appro
     expect(pmSubmissionText(WF_ON)).toEqual({ title: 'Sent for review', phrase: 'sent for review by MANAGER' });
     expect(pmUploadHint(WF_ON, false)).toBe('entries go to review by MANAGER, then approval by QA');
   });
+  it('names the roles as people read them ("Manager", "Shift Officer"), the key only without the roles list (2026-12-03)', () => {
+    const labels = { MANAGER: 'Manager', QA: 'QA', SHIFTOFFICER: 'Shift Officer' };
+    expect(pmSubmissionText(WF_ON, false, labels).phrase).toBe('sent for review by Manager');
+    expect(pmUploadHint(WF_ON, false, labels)).toBe('entries go to review by Manager, then approval by QA');
+    expect(pmUploadHint({ workflowEnabled: true, reviewRole: 'SHIFTOFFICER', approvalRole: 'QA' } as any, false, labels))
+      .toBe('entries go to review by Shift Officer, then approval by QA');
+    // a role the list does not hold (removed since) keeps its key rather than vanishing
+    expect(pmSubmissionText({ workflowEnabled: true, reviewRole: 'GONE', approvalRole: 'QA' } as any, false, labels).phrase).toBe('sent for review by GONE');
+  });
   it('workflow off: "sent for approval"; a Super Admin upload is approved directly', () => {
     expect(pmSubmissionText(WF_OFF)).toEqual({ title: 'Sent for approval', phrase: 'sent for approval' });
     expect(pmUploadHint(WF_OFF, false)).toBe('entries go to Pending for approval');

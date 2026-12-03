@@ -38,6 +38,52 @@ interface LoginResponse {
 }
 
 /**
+ * Mint the offline-replay grant with the password the user just typed: ONE
+ * function for the web login, the tablet login and the password change page
+ * (2026-12-03, A11; the two login copies were identical).
+ *
+ * Retries once (transient network), then sets sessionStorage
+ * `offline_grant_failed` so the connectivity ribbon says offline mode is off
+ * and the sync engine's needs-reauth pre-flight holds the queue. The grant is
+ * kept in localStorage too: it outlives the session (Capacitor can clear
+ * sessionStorage on backgrounding while the IndexedDB queue persists).
+ *
+ * Never call it while a password change is forced: the server refuses
+ * /offline-grant then (403 FORCE_PASSWORD_CHANGE), and api-client turns that
+ * into a hard redirect. The change-password page calls it AFTER the change,
+ * with the NEW password: a forced change used to leave the session with no
+ * grant until the next sign-in, so offline work queued meanwhile could not be
+ * replayed.
+ */
+export async function mintOfflineReplayGrant(password: string, logTag = 'auth'): Promise<void> {
+  const mint = async (): Promise<void> => {
+    const grant = await apiClient.post<{ token: string; expiresAt: string }>(
+      '/api/auth/offline-grant',
+      { _currentPassword: password },
+    );
+    sessionStorage.setItem('offline_replay_token', grant.token);
+    sessionStorage.setItem('offline_replay_expires', grant.expiresAt);
+    localStorage.setItem('offline_replay_token_backup', grant.token);
+    localStorage.setItem('offline_replay_expires_backup', grant.expiresAt);
+    sessionStorage.removeItem('offline_grant_failed');
+  };
+  try {
+    await mint();
+  } catch (e) {
+    // eslint-disable-next-line no-console -- intentional structured log
+    console.warn(`[${logTag}] Offline-replay grant first attempt failed; retrying once:`, e);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await mint();
+    } catch (e2) {
+      // eslint-disable-next-line no-console -- intentional structured log
+      console.error(`[${logTag}] Failed to fetch offline-replay grant after retry — offline mode will fail until next login:`, e2);
+      sessionStorage.setItem('offline_grant_failed', '1');
+    }
+  }
+}
+
+/**
  * Check if an error is a network failure (not a real API error like 401 or a 500).
  * The rule is shared with the SWR onError policy (lib/network-error.ts); a TypeError
  * counts only when it is a fetch failure, never any TypeError.
@@ -136,37 +182,7 @@ export function useAuth() {
     // pre-flight is the safety net if all three login attempts to mint a
     // grant silently fail.
     if (!res.user.forcePasswordChange) {
-      const mintGrant = async (): Promise<void> => {
-        const grant = await apiClient.post<{ token: string; expiresAt: string }>(
-          '/api/auth/offline-grant',
-          { _currentPassword: password },
-        );
-        sessionStorage.setItem('offline_replay_token', grant.token);
-        sessionStorage.setItem('offline_replay_expires', grant.expiresAt);
-        // offline_replay_token_backup intentionally kept in localStorage:
-        // the grant outlives the session (Capacitor can clear sessionStorage
-        // on backgrounding while the IndexedDB queue persists).
-        localStorage.setItem('offline_replay_token_backup', grant.token);
-        localStorage.setItem('offline_replay_expires_backup', grant.expiresAt);
-        sessionStorage.removeItem('offline_grant_failed');
-      };
-      try {
-        await mintGrant();
-      } catch (e) {
-        // One retry on transient network error before giving up.
-        // eslint-disable-next-line no-console -- intentional structured log
-        console.warn('[auth] Offline-replay grant first attempt failed; retrying once:', e);
-        try {
-          await new Promise((resolve) => setTimeout(resolve, 500));
-          await mintGrant();
-        } catch (e2) {
-          // Surface persistently — the connectivity ribbon polls this on
-          // mount; user sees a banner instead of a silent broken offline mode.
-          // eslint-disable-next-line no-console -- intentional structured log
-          console.error('[auth] Failed to fetch offline-replay grant after retry — offline mode will fail until next login:', e2);
-          sessionStorage.setItem('offline_grant_failed', '1');
-        }
-      }
+      await mintOfflineReplayGrant(password, 'auth');
     }
 
     if (res.user.forcePasswordChange) {

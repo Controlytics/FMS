@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PASSWORD_LENGTH_FLOOR } from './config.js';
 
 export const loginSchema = z.object({
   username: z.string().min(1, 'User ID is required'),
@@ -11,7 +12,7 @@ export const loginSchema = z.object({
 
 export const passwordChangeSchema = z.object({
   currentPassword: z.string().optional(), // Optional for temporary password users
-  newPassword: z.string().min(8, 'Minimum 8 characters'),
+  newPassword: z.string().min(PASSWORD_LENGTH_FLOOR, `Minimum ${PASSWORD_LENGTH_FLOOR} characters`), // the policy's minLength is checked by the server
   confirmPassword: z.string().min(1, 'Please confirm your password'),
 }).refine((d) => d.newPassword === d.confirmPassword, {
   message: 'Passwords must match',

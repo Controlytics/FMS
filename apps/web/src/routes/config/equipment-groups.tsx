@@ -273,7 +273,7 @@ export function EquipmentGroupsConfigPage() {
       if (!inst.instrumentId?.trim()) { setError(`Instrument ID is required for ${inst.description}`); return; }
       if (!inst.uom?.trim()) { setError(`UOM is required for ${inst.description}`); return; }
       if (inst.leastCount <= 0) { setError(`Least Count must be > 0 for ${inst.description}`); return; }
-      if (inst.instrumentMin >= inst.instrumentMax) { setError(`Min Range must be less than Max Range for ${inst.description}`); return; }
+      if (inst.instrumentMin >= inst.instrumentMax) { setError(`Instrument Min must be less than Instrument Max for ${inst.description}`); return; }
       if (inst.operatingMin < inst.instrumentMin || inst.operatingMin > inst.instrumentMax) { setError(`Operating Min must be within instrument range for ${inst.description}`); return; }
       if (inst.operatingMax < inst.instrumentMin || inst.operatingMax > inst.instrumentMax) { setError(`Operating Max must be within instrument range for ${inst.description}`); return; }
       if (inst.operatingMin >= inst.operatingMax) { setError(`Operating Min must be less than Operating Max for ${inst.description}`); return; }

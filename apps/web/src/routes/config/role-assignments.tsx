@@ -225,20 +225,27 @@ const RoleChips = ({ cfg, roles, toggleArr, k, field }: {
   );
 };
 
-/** "Request" / "Approve" role chips for the AHU ON/OFF and FCR cards. Empty = Super Admin only. */
+/** "Request" / "Approve" role chips for the AHU ON/OFF card. Empty = Super Admin only. */
 const REQUEST_APPROVE_FIELDS = [
   { field: 'requestRoles', title: 'Request', hint: (noun: string) => `Roles that may raise ${noun}.` },
   { field: 'approveRoles', title: 'Approve', hint: (noun: string) => `Roles that may approve or reject ${noun}. Nobody decides their own request.` },
 ] as const;
 
-const RequestApproveRoles = ({ cfg, roles, toggleArr, k, noun }: {
+/** The FCR card (2026-12-03): requests are ACKNOWLEDGED, and the requester may acknowledge their own. Key stays approveRoles. */
+const REQUEST_ACKNOWLEDGE_FIELDS = [
+  { field: 'requestRoles', title: 'Request', hint: (noun: string) => `Roles that may raise ${noun}.` },
+  { field: 'approveRoles', title: 'Acknowledge', hint: (noun: string) => `Roles that may acknowledge or reject ${noun}. A requester in one of these roles may acknowledge their own request.` },
+] as const;
+
+const RequestApproveRoles = ({ cfg, roles, toggleArr, k, noun, fields = REQUEST_APPROVE_FIELDS }: {
   cfg: Record<CfgKey, Record<string, any>>;
   roles: { name: string; label: string }[];
   toggleArr: (key: CfgKey, field: string, role: string) => void;
   k: CfgKey; noun: string;
+  fields?: typeof REQUEST_APPROVE_FIELDS | typeof REQUEST_ACKNOWLEDGE_FIELDS;
 }) => (
   <div className="space-y-4">
-    {REQUEST_APPROVE_FIELDS.map(({ field, title, hint }) => {
+    {fields.map(({ field, title, hint }) => {
       const n = Array.isArray(cfg[k]?.[field]) ? cfg[k][field].length : 0;
       return (
         <div key={field} role="group" aria-label={`${title} roles`}>
@@ -450,10 +457,10 @@ export function RoleAssignmentsPage() {
         </Card>
 
         {/* FCR + AHU ON/OFF (2026-12-01). The role chips decide WHO may request /
-            approve; the user also needs the matching permission on Roles & Access. */}
+            acknowledge (FCR) or approve (AHU); the user also needs the matching permission on Roles & Access. */}
         <Card icon={Icons.fcr} tint="cyan" title="Filter Cleaning Requests (FCR)" loadError={loadErrors['fcr-approval']}
-          desc="Who may request cleaning of filters or AHUs, and who approves those requests.">
-          <RequestApproveRoles cfg={cfg} roles={roles} toggleArr={toggleArr} k="fcr-approval" noun="filter cleaning requests" />
+          desc="Who may request cleaning of filters or AHUs, and who acknowledges those requests.">
+          <RequestApproveRoles cfg={cfg} roles={roles} toggleArr={toggleArr} k="fcr-approval" noun="filter cleaning requests" fields={REQUEST_ACKNOWLEDGE_FIELDS} />
         </Card>
 
         <Card icon={Icons.ahuState} tint="cyan" wide title="AHU ON/OFF Requests" loadError={loadErrors['ahu-state-approval']}

@@ -5,9 +5,11 @@
  *  - who may request / decide: the permission opens the route, the `fcr-approval`
  *    config names the roles (empty = Super Admin only); every refusal runs before
  *    the signature, so it writes no REAUTH_* row;
- *  - nobody decides their own request; a Super Admin's own request is approved at
- *    once and recorded (superAdminExemptGates ['FCR_APPROVAL']);
- *  - approve freezes what an AHU item covers (its counted filters at approval);
+ *  - acknowledge, not approve (2026-12-03): the requester may acknowledge or reject
+ *    their own request; a Super Admin's own request is acknowledged at once and
+ *    recorded (superAdminExemptGates ['FCR_ACKNOWLEDGEMENT']); the stored status
+ *    of an acknowledged request is APPROVED;
+ *  - acknowledge freezes what an AHU item covers (its counted filters then);
  *    reject adds no task;
  *  - the FCR reason needs an open item (400 FCR_TASK_REQUIRED; offline replay exempt);
  *  - a FILTER item, then an AHU item, completes by FCR cleanings after the
@@ -56,7 +58,7 @@ const request = async (k: string, items: unknown[], remarks = REMARKS) => {
   if (res.statusCode === 201) requestIds.push(res.json().id);
   return res;
 };
-const decide = (k: string, requestIds: string[], action: 'APPROVE' | 'REJECT', remarks = 'checked on the floor') =>
+const decide = (k: string, requestIds: string[], action: 'ACKNOWLEDGE' | 'APPROVE' | 'REJECT', remarks = 'checked on the floor') =>
   call('POST', '/requests/decide', k, { requestIds, action, remarks });
 const reqRow = (id: string) => prisma.fcrRequest.findUniqueOrThrow({ where: { id }, include: { items: true } });
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
@@ -129,7 +131,7 @@ describe('raising a request', () => {
     expect(audit).toMatchObject({ userId: u.req.username, reason: REMARKS });
     expect(audit?.afterValue).toMatchObject({ name: body.requestNumber }); // {targetName} of the audit template
     const note = await prisma.notification.findFirst({ where: { type: 'FCR_REQUESTED', forRole: APR } });
-    expect(note?.title).toBe(`${body.requestNumber}: filter cleaning request needs approval`);
+    expect(note?.title).toBe(`${body.requestNumber}: filter cleaning request needs acknowledgement`);
     expect(note?.message).toContain(`${u.req.username} requested cleaning of`);
 
     const again = await request('req', [{ type: 'AHU', ahuId: ahu3 }]);
@@ -141,16 +143,42 @@ describe('raising a request', () => {
 });
 
 describe('deciding', () => {
-  it('nobody decides their own request; only the configured approve role; only PENDING; reject adds no task', async () => {
-    // A user whose role may both request and approve still cannot decide its own request.
+  it('the requester may acknowledge their own request (2026-12-03), signed, with no message to themselves', async () => {
+    cfg.set('fcr-approval', { requestRoles: [REQ, BOTH], approveRoles: [APR, BOTH] });
+    cfg.set('action-reauth', { APPROVE_FCR: [BOTH] });
+    try {
+      const blk = await fx.instance('BLOCK', 'OWNBLK');
+      const f41 = await fx.filter('OWNF1', await fx.instance('AHU', 'OWNA1', { parentId: blk }));
+      const res = await request('both', [{ type: 'FILTER', filterId: f41 }]);
+      expect(res.statusCode, res.body).toBe(201);
+      const id = res.json().id;
+      const unsigned = await decide('both', [id], 'ACKNOWLEDGE');
+      expect([unsigned.statusCode, unsigned.json().error]).toEqual([401, 'REAUTH_REQUIRED']);
+      const own = await call('POST', '/requests/decide', 'both', { requestIds: [id], action: 'ACKNOWLEDGE', remarks: 'my own, acknowledged' }, fx.password);
+      expect(own.statusCode, own.body).toBe(200);
+      expect(own.json()).toMatchObject({ processed: 1, results: [{ id, status: 'APPROVED' }] });
+      expect(await reqRow(id)).toMatchObject({ status: 'APPROVED', decidedByName: u.both.username, decisionRemarks: 'my own, acknowledged' });
+      const audit = await prisma.auditTrail.findFirst({ where: { action: 'FCR_ACKNOWLEDGED', targetId: id } });
+      expect(audit?.reason).toBe('my own, acknowledged');
+      expect(audit?.afterValue).toMatchObject({ status: 'APPROVED', ownRequest: true });
+      expect(await prisma.auditTrail.count({ where: { action: 'FCR_APPROVED', targetId: id } })).toBe(0);
+      expect(await prisma.notification.count({ where: { type: 'FCR_APPROVED', forUserId: u.both.username, createdAt: { gte: minutesAgo(5) } } })).toBe(0);
+      expect((await call('GET', '/tasks', 'op')).json().tasks.some((t: any) => t.requestId === id)).toBe(true);
+    } finally {
+      cfg.set('fcr-approval', { requestRoles: [REQ], approveRoles: [APR] });
+      cfg.set('action-reauth', {});
+    }
+  });
+
+  it('only the configured acknowledge role; only PENDING; reject adds no task; an unknown action is refused', async () => {
     cfg.set('fcr-approval', { requestRoles: [REQ, BOTH], approveRoles: [APR, BOTH] });
     const res = await request('both', [{ type: 'FILTER', filterId: f12 }]);
     expect(res.statusCode, res.body).toBe(201);
     const id = res.json().id;
-    const own = await decide('both', [id], 'APPROVE');
-    expect([own.statusCode, own.json().error]).toEqual([403, 'SELF_APPROVAL_FORBIDDEN']);
     cfg.set('fcr-approval', { requestRoles: [REQ], approveRoles: [APR] });
-    const notConfigured = await decide('oth', [id], 'APPROVE');
+    const bad = await call('POST', '/requests/decide', 'apr', { requestIds: [id], action: 'MAYBE', remarks: 'checked on the floor' });
+    expect(bad.statusCode).toBe(400);
+    const notConfigured = await decide('oth', [id], 'ACKNOWLEDGE');
     expect([notConfigured.statusCode, notConfigured.json().error]).toEqual([403, 'FORBIDDEN_ROLE']);
     const noRemarks = await decide('apr', [id], 'REJECT', ' x ');
     expect([noRemarks.statusCode, noRemarks.json().error]).toEqual([400, 'REMARKS_REQUIRED']);
@@ -164,14 +192,16 @@ describe('deciding', () => {
     expect(note?.message).toContain('Nothing was added to My Tasks');
     // Nothing in My Tasks for it.
     expect((await call('GET', '/tasks', 'op')).json().tasks.some((t: any) => t.requestId === id)).toBe(false);
-    const twice = await decide('apr', [id], 'APPROVE');
+    const twice = await decide('apr', [id], 'ACKNOWLEDGE');
     expect([twice.statusCode, twice.json().error]).toEqual([409, 'INVALID_STATUS']);
+    expect(twice.json().message).toContain('(rejected)');
   });
 
-  it('approve freezes what each item covers, audits, notifies the requester, and the task appears in My Tasks', async () => {
+  it('acknowledge freezes what each item covers, audits, notifies the requester, and the task appears in My Tasks', async () => {
     const res = await request('req', [{ type: 'AHU', ahuId: ahu1 }]);
     const id = res.json().id;
     cfg.set('action-reauth', { APPROVE_FCR: [APR] });
+    // APPROVE: what a tablet built before 2026-12-03 sends; the same decision, the same signature row.
     const unsigned = await decide('apr', [id], 'APPROVE');
     expect([unsigned.statusCode, unsigned.json().error]).toEqual([401, 'REAUTH_REQUIRED']);
     const ok = await call('POST', '/requests/decide', 'apr', { requestIds: [id], action: 'APPROVE', remarks: 'clean both' }, fx.password);
@@ -179,27 +209,29 @@ describe('deciding', () => {
     const row = await reqRow(id);
     expect(row).toMatchObject({ status: 'APPROVED', decidedByName: u.apr.username, decisionRemarks: 'clean both' });
     expect([...(row.items[0].coveredFilterIds as string[])].sort()).toEqual([f11, f12].sort());
-    expect((await prisma.auditTrail.findFirst({ where: { action: 'FCR_APPROVED', targetId: id } }))?.reason).toBe('clean both');
+    expect((await prisma.auditTrail.findFirst({ where: { action: 'FCR_ACKNOWLEDGED', targetId: id } }))?.reason).toBe('clean both');
     const note = await prisma.notification.findFirst({ where: { type: 'FCR_APPROVED', forUserId: u.req.username } });
+    expect(note?.title).toContain('filter cleaning request acknowledged');
+    expect(note?.message).toContain(`${u.apr.username} acknowledged your filter cleaning request`);
     expect(note?.message).toContain('The cleaning tasks are in My Tasks');
 
     const tasks = (await call('GET', '/tasks', 'op')).json().tasks.filter((t: any) => t.requestId === id);
     expect(tasks).toHaveLength(1);
-    expect(tasks[0]).toMatchObject({ itemType: 'AHU', ahuId: ahu1, ahuName: `${fx.tag}-A1`, status: 'open', progress: { done: 0, total: 2 }, approvedByName: u.apr.username });
+    expect(tasks[0]).toMatchObject({ itemType: 'AHU', ahuId: ahu1, ahuName: `${fx.tag}-A1`, status: 'open', progress: { done: 0, total: 2 }, acknowledgedByName: u.apr.username, approvedByName: u.apr.username });
     // A filter added after the approval is not part of the task.
     const late = await fx.filter('F13', ahu1);
     expect((await reqRow(id)).items[0].coveredFilterIds).not.toContain(late);
   });
 
-  it("a Super Admin's own request is approved at once and recorded; no approver is asked", async () => {
+  it("a Super Admin's own request is acknowledged at once and recorded; no one is asked", async () => {
     const before = await prisma.notification.count({ where: { type: 'FCR_REQUESTED' } });
     const res = await request('sa', [{ type: 'FILTER', filterId: f31 }]);
     expect(res.statusCode, res.body).toBe(201);
-    expect(res.json()).toMatchObject({ status: 'APPROVED', approvedAtOnce: true, superAdminExempt: true, decidedByName: u.sa.username });
+    expect(res.json()).toMatchObject({ status: 'APPROVED', acknowledgedAtOnce: true, approvedAtOnce: true, superAdminExempt: true, decidedByName: u.sa.username });
     expect(res.json().items[0].coveredFilterIds).toEqual([f31]);
     const requested = await prisma.auditTrail.findFirst({ where: { action: 'FCR_REQUESTED', targetId: res.json().id } });
-    expect(requested?.afterValue).toMatchObject({ superAdminExemptGates: ['FCR_APPROVAL'] });
-    expect(await prisma.auditTrail.count({ where: { action: 'FCR_APPROVED', targetId: res.json().id } })).toBe(1);
+    expect(requested?.afterValue).toMatchObject({ superAdminExemptGates: ['FCR_ACKNOWLEDGEMENT'] });
+    expect(await prisma.auditTrail.count({ where: { action: 'FCR_ACKNOWLEDGED', targetId: res.json().id } })).toBe(1);
     expect(await prisma.notification.count({ where: { type: 'FCR_REQUESTED' } })).toBe(before);
   });
 });

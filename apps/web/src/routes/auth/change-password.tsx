@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { passwordChangeSchema, type PasswordChangeInput, type PasswordPolicyConfig } from '@digilog/shared';
-import { useAuth } from '@/hooks/use-auth';
+import { useAuth, mintOfflineReplayGrant } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { apiClient } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
@@ -64,7 +64,11 @@ export function ChangePasswordPage() {
   const numberCount = (newPassword.match(/[0-9]/g) || []).length;
   const specialCount = (newPassword.match(/[^A-Za-z0-9]/g) || []).length;
 
-  const hasLength = newPassword.length >= policy.minLength;
+  // The server also refuses a password longer than the policy's maximum (auth.service:
+  // "Password must be at most N characters"); the page said nothing about it (2026-12-03).
+  const maxLength = policy.maxLength ?? 128;
+  const tooLong = newPassword.length > maxLength;
+  const hasLength = newPassword.length >= policy.minLength && !tooLong;
   const hasUpper = !policy.requireUppercase || upperCount >= policy.minUppercase;
   const hasLower = !policy.requireLowercase || lowerCount >= policy.minLowercase;
   const hasNumber = !policy.requireNumbers || numberCount >= policy.minNumbers;
@@ -77,6 +81,11 @@ export function ChangePasswordPage() {
     setError('');
     try {
       await apiClient.post('/api/auth/change-password', data);
+      // A11 (2026-12-03): the sign-in skipped the offline-replay grant because the
+      // change was forced (the server refuses /offline-grant until it is done), and
+      // nothing minted it afterwards - offline work queued in this session could
+      // not be replayed. Mint it now with the new password, as a sign-in does.
+      await mintOfflineReplayGrant(data.newPassword, 'change-password');
       await mutate();
       // 2026-05-20: tablet users routed here by mobile-login.tsx (temp/forced
       // change password flow) need to land back on /m, not the desktop
@@ -179,8 +188,8 @@ export function ChangePasswordPage() {
               <div className="mt-3 p-3 bg-slate-50 rounded-lg border border-slate-200">
                 <p className="text-xs font-semibold text-slate-700 mb-2">Password requirements</p>
                 <div className="space-y-1 text-xs">
-                  <p className={hasLength ? 'text-emerald-700' : 'text-slate-500'}>
-                    {hasLength ? '✓' : '○'} At least {policy.minLength} characters
+                  <p className={hasLength ? 'text-emerald-700' : tooLong ? 'text-red-500' : 'text-slate-500'}>
+                    {hasLength ? '✓' : tooLong ? '✗' : '○'} {policy.minLength} to {maxLength} characters
                   </p>
                   {policy.requireUppercase && (
                     <p className={hasUpper ? 'text-emerald-700' : 'text-slate-500'}>

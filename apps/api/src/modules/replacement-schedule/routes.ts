@@ -76,6 +76,8 @@ export default async function replacementScheduleRoutes(app: FastifyInstance) {
       success: { type: 'boolean' },
       created: { type: 'integer' },
       failed: { type: 'integer' },
+      // Rows already on the schedule (same AHU, micron and date), left out (2026-12-03).
+      skipped: { type: 'integer' },
       scheduleId: { type: 'string' },
       results: { type: 'array', items: { type: 'object', additionalProperties: true } },
       rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
@@ -114,6 +116,11 @@ export default async function replacementScheduleRoutes(app: FastifyInstance) {
       // Same answer the write path gives for a refused file (all-or-nothing):
       // only the rows in error (the dry run also lists the good ones).
       return { success: false, results: check.results.filter((r: { status: string }) => r.status === 'error'), created: 0, failed: check.failed };
+    }
+    // Every row is already scheduled (2026-12-03): nothing would be written, so no
+    // reason and no password are asked for it.
+    if (!check.results.some((r: { status: string }) => r.status === 'success')) {
+      return { success: true, results: check.results, created: 0, failed: 0, skipped: check.skipped ?? 0 };
     }
     // The upload's reason (2026-12-01, D2): after the file's own checks, before the signature.
     requireRemark(reason, { label: 'A reason' });
@@ -190,7 +197,8 @@ export default async function replacementScheduleRoutes(app: FastifyInstance) {
     // D03-09 (2026-12-01): the refusals (entry, status, date, reason) run before
     // the signature; this route used to sign first.
     await wf.assertCanResubmit(buildContext(req), id, body);
-    const { ok } = await enforceReauth('REVIEW_REPLACEMENT_SCHEDULE', req, reply); if (!ok) return;
+    // Its own Action Re-auth row since 2026-12-03 (D5); it was the review row.
+    const { ok } = await enforceReauth('RESUBMIT_REPLACEMENT_ENTRY', req, reply); if (!ok) return;
     return wf.resubmitEntry(buildContext(req), id, body);
   });
 

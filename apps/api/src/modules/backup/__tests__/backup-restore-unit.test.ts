@@ -41,6 +41,7 @@ import { restoreDump } from '../backup.service.js';
 import { PgToolError } from '../pg-tools.js';
 import { LIFT_QUERY_TIMEOUTS_SQL } from '../../../lib/query-timeouts.js';
 import { BUMP_ALL_CACHE_VERSIONS_SQL } from '../../../lib/reference-list-cache.js';
+import { END_ALL_SESSIONS_SQL } from '../end-sessions.js';
 
 /**
  * Prisma's $transaction: an ARRAY is a batch - since 2026-12-02 the long restore
@@ -202,6 +203,9 @@ describe('restoreFromBackup — inside the transaction', () => {
     // then locked only for the commit).
     expect(w.log[w.log.length - 1].sql).toBe(BUMP_ALL_CACHE_VERSIONS_SQL);
     expect(w.all(s => s === BUMP_ALL_CACHE_VERSIONS_SQL)).toHaveLength(1);
+    // 8) A12 (2026-12-03): every session ends inside the same transaction, just before the bump.
+    expect(w.log[w.log.length - 2].sql).toBe(END_ALL_SESSIONS_SQL);
+    expect(w.all(s => s === END_ALL_SESSIONS_SQL)).toHaveLength(1);
   });
 
   it('passes only well-formed uuids from the backup into the audit parking filter', async () => {
@@ -405,6 +409,8 @@ describe('restoreDump (pg_dump archive restore)', () => {
       'pg_restore upload',
       'preserve audit rows',
       `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
+      // A12 (2026-12-03): every session ends right after the load.
+      END_ALL_SESSIONS_SQL,
       // P-1 (2026-12-03): pg_restore ran with triggers disabled, so the cache counters are moved after the
       // load (and the in-process copies cleared), before the BACKUP_RESTORED row.
       BUMP,
@@ -473,6 +479,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       `DROP SCHEMA IF EXISTS "${first}" CASCADE`,
       'DROP SCHEMA IF EXISTS "digilog_keep" CASCADE',
       'DROP SCHEMA IF EXISTS "digilog_keep_0123456789abcdef" CASCADE',
+      END_ALL_SESSIONS_SQL, // A12: every session ends after a successful load
       BUMP, // P-1: the cache counters move after a successful load
     ].sort());
     expect(schemas.size).toBe(0);

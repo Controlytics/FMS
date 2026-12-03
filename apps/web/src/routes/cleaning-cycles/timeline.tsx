@@ -9,7 +9,7 @@ import { appendCycleDetailToReport } from './cycle-detail-pdf';
 import { exportToExcel } from '@/lib/excel-export';
 import { ExportMenu } from '@/components/ExportMenu';
 import { SendForReviewButton } from '@/components/SendForReviewButton';
-import { effectiveCycleStatus, performerLabel, transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText } from '../../lib/cleaning-cycle-report';
+import { effectiveCycleStatus, cycleStatusLabel, performerLabel, transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText } from '../../lib/cleaning-cycle-report';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
 import { useToast } from '@/hooks/use-toast';
 import { useReauth } from '@/hooks/use-reauth';
@@ -82,7 +82,7 @@ export function CleaningCycleTimelinePage() {
       `Filter: ${cycle.filterName ?? '-'}`,
       cycle.ahuName ? `AHU: ${cycle.ahuName}` : '',
       cycle.filterSet ? `Set ${cycle.filterSet.replace('SET_', '')}` : '',
-      `Status: ${effectiveCycleStatus(cycle)}`,
+      `Status: ${cycleStatusLabel(effectiveCycleStatus(cycle))}`,
     ].filter(Boolean).join('  |  ');
     const report = await createReport({ reportKey: 'cleaning-cycle-detail',
       title: 'Cleaning Cycle Detail',

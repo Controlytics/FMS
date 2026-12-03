@@ -30,8 +30,10 @@ describe('stage-interlock wording — fallbacks', () => {
   });
 });
 
-describe('tablet login — another user, name not sent', () => {
-  it('the card still offers to log the other session out, naming it generically', async () => {
+describe('tablet login — a refusal code the server does not send', () => {
+  // DIFFERENT_USER_SESSION_CONFLICT was never sent by the server; its card was
+  // removed 2026-12-03 (A14). Should one ever arrive it is an ordinary refusal.
+  it('DIFFERENT_USER_SESSION_CONFLICT shows its message and no conflict card', async () => {
     const api = mockApi([
       { method: 'POST', path: '/api/auth/login', status: 409, body: { error: 'DIFFERENT_USER_SESSION_CONFLICT', message: 'busy', activeSession: {} } },
       ...mobileRoutes(),
@@ -40,9 +42,8 @@ describe('tablet login — another user, name not sent', () => {
     fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'op1' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw' } });
     fireEvent.click(screen.getByRole('button', { name: /^sign in$/i }));
-    const card = await screen.findByRole('alertdialog', { name: 'Another User is Logged In' });
-    expect(card).not.toHaveTextContent('User:');
-    expect(screen.getByRole('button', { name: 'Continue & Logout User' })).toBeInTheDocument();
+    expect(await screen.findByText('busy')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     await flush();
   });
 });

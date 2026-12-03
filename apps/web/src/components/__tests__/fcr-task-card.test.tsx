@@ -28,7 +28,7 @@ const TASK: FcrTask = {
 // Waits for the configured date format to arrive (the card formats with it), so no update lands after the test.
 async function render(el: ReactElement) {
   const r = renderPage(el, { user: SA, api: mockApi([DT_UTC, ...baseRoutes()]) });
-  expect(await screen.findByText('Approved by qa on 2026-10-01')).toBeInTheDocument();
+  expect(await screen.findByText('Acknowledged by qa on 2026-10-01')).toBeInTheDocument();
   return r;
 }
 

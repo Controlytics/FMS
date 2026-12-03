@@ -142,8 +142,9 @@ describe('identifierService', () => {
       // The current holder is a LIVE filter — still a conflict.
       mockPrisma.assetInstance.findUnique.mockResolvedValue({ name: 'Other', status: 'Active', isActive: true });
 
+      // A8 (2026-12-03): the refusal names the filter that holds the tag.
       await expect(identifierService.create({ assetId: 'a1', identifierType: 'QR', identifierValue: 'DUP' }, ctx))
-        .rejects.toThrow('already exists');
+        .rejects.toMatchObject({ code: 'DUPLICATE_IDENTIFIER_VALUE', message: 'Tag DUP is already assigned to "Other". Remove it from that filter first.' });
       expect(mockPrisma.assetIdentifier.delete).not.toHaveBeenCalled();
     });
 

@@ -4,6 +4,7 @@ import { apiClient } from '../../lib/api-client';
 import { AuthShell, AuthError } from '../../components/auth-shell';
 import { getApiBase } from '../../lib/api-base';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
+import { mintOfflineReplayGrant } from '../../hooks/use-auth';
 
 // 2026-05-21: raw fetch() calls below must hit the API host directly, not the
 // Capacitor SPA origin. On the tablet the WebView serves from
@@ -34,13 +35,13 @@ export function MobileLoginPage() {
   // silently ending the user's other session. It now shows the other
   // session's login time (the server's `activeSession`, no IP) and forces
   // only when the operator confirms. Wording matches routes/auth/login.tsx.
-  const [conflict, setConflict] = useState<{ type: 'same_user' | 'different_user'; loginTime?: string; lastActiveAt?: string; username?: string; fullName?: string } | null>(null);
+  // The server's only conflict: THIS account has an active session (409 SESSION_CONFLICT).
+  // The "different user" variant was never sent; removed 2026-12-03 (A14).
+  const [conflict, setConflict] = useState<{ loginTime?: string; lastActiveAt?: string } | null>(null);
   const { formatDateTime } = useDatetimeFormat();
-  // Lockout surface state — fed by backend's `attemptsRemaining` on each failed
-  // login + ACCOUNT_LOCKED error code. Backend already enforces the count from
-  // the password-policy config (passwordPolicy.maxFailedAttempts) — frontend
-  // just shows the operator how many tries remain before lockout.
-  const [attemptsRemaining, setAttemptsRemaining] = useState<number | null>(null);
+  // Lockout surface state — set by the ACCOUNT_LOCKED error code. No "N attempts
+  // remaining" line: the server never says how many tries are left (Audit API-2,
+  // auth.service), so that line could never show and was removed 2026-12-03.
   const [accountLocked, setAccountLocked] = useState(false);
 
   const checkTabletAccess = async (token: string): Promise<{ allowed: boolean; role?: string }> => {
@@ -86,40 +87,12 @@ export function MobileLoginPage() {
   // sessionStorage['offline_grant_failed']=1 so the sync-engine's
   // needs-reauth pre-flight (added 2026-05-20) catches the missing grant
   // before draining the queue.
-  const mintOfflineGrant = async (password: string): Promise<void> => {
-    const post = async () => {
-      const grant = await apiClient.post<{ token: string; expiresAt: string }>(
-        '/api/auth/offline-grant',
-        { _currentPassword: password },
-      );
-      sessionStorage.setItem('offline_replay_token', grant.token);
-      sessionStorage.setItem('offline_replay_expires', grant.expiresAt);
-      // offline_replay_token_backup intentionally kept in localStorage:
-      // the grant outlives the session (Capacitor can clear sessionStorage
-      // on backgrounding while the IndexedDB queue persists).
-      localStorage.setItem('offline_replay_token_backup', grant.token);
-      localStorage.setItem('offline_replay_expires_backup', grant.expiresAt);
-      sessionStorage.removeItem('offline_grant_failed');
-    };
-    try {
-      await post();
-    } catch (e) {
-      // eslint-disable-next-line no-console -- intentional structured log
-      console.warn('[mobile-login] Offline-replay grant first attempt failed; retrying once:', e);
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        await post();
-      } catch (e2) {
-        // eslint-disable-next-line no-console -- intentional structured log
-        console.error('[mobile-login] Failed to mint offline-replay grant after retry — offline mode will fail until next login:', e2);
-        sessionStorage.setItem('offline_grant_failed', '1');
-      }
-    }
-  };
+  // 2026-12-03 (A11): the shared function in hooks/use-auth.ts (was a copy here).
+  const mintOfflineGrant = (password: string): Promise<void> => mintOfflineReplayGrant(password, 'mobile-login');
 
   const handleLogin = async (force?: boolean) => {
     if (!username.trim() || !password.trim()) return;
-    setLoading(true); setError(''); setAttemptsRemaining(null); setAccountLocked(false);
+    setLoading(true); setError(''); setAccountLocked(false);
     if (!force) setConflict(null);
     try {
       const res = await apiClient.post<any>('/api/auth/login', {
@@ -165,10 +138,10 @@ export function MobileLoginPage() {
     } catch (e: any) {
       const code = e?.code ?? e?.error;
       if (force) setConflict(null); // answered — the card goes, whatever the outcome
-      if (code === 'SESSION_CONFLICT' || code === 'DIFFERENT_USER_SESSION_CONFLICT') {
+      if (code === 'SESSION_CONFLICT') {
         if (!force) {
           // Ask first — never end the other session without the operator's yes.
-          setConflict({ type: code === 'DIFFERENT_USER_SESSION_CONFLICT' ? 'different_user' : 'same_user', ...(e?.activeSession ?? {}) });
+          setConflict({ ...(e?.activeSession ?? {}) });
         } else {
           setConflict(null);
           setError(e?.message ?? 'Force login failed');
@@ -184,8 +157,6 @@ export function MobileLoginPage() {
       } else if (e?.code === 'PASSWORD_EXPIRED' || e?.error === 'PASSWORD_EXPIRED') {
         setError('Your password has expired. Contact administrator or use Forgot Password.');
       } else {
-        // INVALID_PASSWORD / USER_NOT_FOUND — surface attemptsRemaining if backend sent it
-        if (typeof e?.attemptsRemaining === 'number') setAttemptsRemaining(e.attemptsRemaining);
         setError(e?.message ?? 'Login failed');
       }
     }
@@ -218,7 +189,7 @@ export function MobileLoginPage() {
               id="m-login-password"
               type={showPassword ? 'text' : 'password'}
               value={password}
-              onChange={e => { setPassword(e.target.value); setError(''); setConflict(null); setAttemptsRemaining(null); }}
+              onChange={e => { setPassword(e.target.value); setError(''); setConflict(null); }}
               onKeyDown={e => { if (e.key === 'Enter') handleLogin(); }}
               placeholder="Enter your password"
               className={`${field} pr-14`}
@@ -264,11 +235,6 @@ export function MobileLoginPage() {
         ) : error ? (
           <div className="space-y-1.5">
             <AuthError>{error}</AuthError>
-            {attemptsRemaining !== null && attemptsRemaining > 0 && (
-              <p className="text-sm font-medium text-red-700">
-                {attemptsRemaining} attempt{attemptsRemaining === 1 ? '' : 's'} remaining before the account locks.
-              </p>
-            )}
           </div>
         ) : null}
 
@@ -282,27 +248,16 @@ export function MobileLoginPage() {
           </button>
 
           {conflict && (
-            <div role="alertdialog" aria-label={conflict.type === 'different_user' ? 'Another User is Logged In' : 'Active Session Detected'}
+            <div role="alertdialog" aria-label="Active Session Detected"
               className="rounded-lg border border-amber-300 bg-amber-50 p-4 space-y-3">
-              <p className="text-sm font-semibold text-amber-900">
-                {conflict.type === 'different_user' ? 'Another User is Logged In' : 'Active Session Detected'}
-              </p>
+              <p className="text-sm font-semibold text-amber-900">Active Session Detected</p>
               <p className="text-sm text-amber-900">
-                {conflict.type === 'different_user'
-                  ? 'Another user is currently logged in from this system. For security reasons, only one user can be active per system. Continuing will terminate their session.'
-                  : 'Your account is currently logged in from another location. Continuing will terminate the existing session.'}
+                Your account is currently logged in from another location. Continuing will terminate the existing session.
               </p>
-              {conflict.type === 'different_user' && conflict.username && (
-                <p className="text-sm text-amber-900"><span className="font-medium">User:</span> {conflict.fullName || conflict.username} ({conflict.username})</p>
-              )}
               {conflict.loginTime && (
                 <p className="text-sm text-amber-900"><span className="font-medium">Logged in:</span> {formatDateTime(conflict.loginTime)}</p>
               )}
-              <p className="text-sm text-amber-800">
-                {conflict.type === 'different_user'
-                  ? "Do you want to continue and logout the other user's session?"
-                  : 'Do you want to continue and logout the other session?'}
-              </p>
+              <p className="text-sm text-amber-800">Do you want to continue and logout the other session?</p>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setConflict(null)} disabled={loading}
                   className="h-12 flex-1 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 active:bg-slate-50">
@@ -310,7 +265,7 @@ export function MobileLoginPage() {
                 </button>
                 <button type="button" onClick={() => handleLogin(true)} disabled={loading}
                   className="h-12 flex-1 rounded-lg bg-amber-600 text-sm font-semibold text-white active:bg-amber-700 disabled:opacity-40">
-                  {loading ? 'Continuing…' : conflict.type === 'different_user' ? `Continue & Logout ${conflict.username ?? 'User'}` : 'Continue & Logout Old Session'}
+                  {loading ? 'Continuing…' : 'Continue & Logout Old Session'}
                 </button>
               </div>
             </div>

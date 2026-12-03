@@ -1,5 +1,5 @@
 import { type FastifyInstance } from 'fastify';
-import { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchema, bulkDeleteUsersSchema } from '@digilog/shared';
+import { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchema, bulkDeleteUsersSchema, PASSWORD_LENGTH_FLOOR } from '@digilog/shared';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
@@ -40,7 +40,7 @@ export default async function userRoutes(app: FastifyInstance) {
           email: { type: 'string' },
           department: { type: 'string', description: 'Required (operator 2026-12-01): non-blank after trimming, max 50.' },
           role: { type: 'string', description: 'Role name (dynamic, from roles management)' },
-          password: { type: 'string', minLength: 8 },
+          password: { type: 'string', minLength: PASSWORD_LENGTH_FLOOR }, // the policy's minLength is the real rule
           confirmPassword: { type: 'string' },
           status: { type: 'string', enum: ['ENABLED', 'DISABLED'] },
         },
@@ -443,7 +443,7 @@ export default async function userRoutes(app: FastifyInstance) {
       tags: ['Users'], summary: 'Unlock user',
       description: 'Unlock a locked user account with a temporary password. User must change password on next login. A company-directory (LDAP) account is unlocked WITHOUT one — its password belongs to the directory — and `newPassword` is then ignored (2026-12-02).',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
-      body: { type: 'object', properties: { newPassword: { type: 'string', minLength: 8, description: 'Temporary password. Required unless the account is a company-directory account.' }, ...REASON_PROP } },
+      body: { type: 'object', properties: { newPassword: { type: 'string', minLength: PASSWORD_LENGTH_FLOOR, description: 'Temporary password. Required unless the account is a company-directory account.' }, ...REASON_PROP } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' }, directoryManaged: { type: 'boolean' } } }, ...errorResponses },
     },
   }, async (req, reply) => {
@@ -466,7 +466,7 @@ export default async function userRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Users'], summary: 'Reset password', description: 'Admin-initiated password reset. Sets temporary password. A LOCKED account is refused (409 ACCOUNT_LOCKED_USE_UNLOCK, before the signature): Unlock is the only way out of a lock.',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
-      body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: 8 }, ...REASON_PROP } },
+      body: { type: 'object', required: ['newPassword'], properties: { newPassword: { type: 'string', minLength: PASSWORD_LENGTH_FLOOR }, ...REASON_PROP } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' } } }, ...errorResponses },
     },
   }, async (req, reply) => {

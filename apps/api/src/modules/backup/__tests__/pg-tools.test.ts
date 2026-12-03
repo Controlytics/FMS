@@ -71,3 +71,26 @@ describe('parseMajorVersion', () => {
     expect(parseMajorVersion('not a version string')).toBeNull();
   });
 });
+
+describe('parsePgRestoreList — the .dump preview (2026-12-03)', () => {
+  const LISTING = [
+    ';', '; Archive created at 2026-10-03 15:13:20', ';     dbname: digilog_db', ';     TOC Entries: 454',
+    ';     Compression: gzip', ';     Dumped from database version: 18.3', ';     Dumped by pg_dump version: 18.3', ';',
+    '3; 3079 151109 EXTENSION - ltree ',
+    '6000; 0 152000 TABLE DATA public users digilog', '6001; 0 152001 TABLE DATA public roles digilog',
+    '6002; 0 0 SEQUENCE SET public audit_trail_chain_position_seq digilog',
+  ].join('\r\n');
+
+  it('reads the date (local time of the archive), the pg_dump version and the tables with data', async () => {
+    const { parsePgRestoreList } = await import('../pg-tools.js');
+    const s = parsePgRestoreList(LISTING);
+    expect(s.pgDumpVersion).toBe('18.3');
+    expect(s.tableCount).toBe(2);
+    expect(s.createdAt).toBe(new Date('2026-10-03T15:13:20').toISOString());
+  });
+
+  it('a listing that is not a table of contents gives unknowns, never 0', async () => {
+    const { parsePgRestoreList } = await import('../pg-tools.js');
+    expect(parsePgRestoreList('garbage')).toEqual({ createdAt: null, pgDumpVersion: null, tableCount: null });
+  });
+});

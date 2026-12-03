@@ -50,10 +50,24 @@ describe('RfidTagPanel', () => {
     expect(screen.getByText('RFID Tag')).toBeInTheDocument();
     expect(screen.getByText('BARCODE — Frame sticker')).toBeInTheDocument();
     expect(screen.getByText('QR')).toBeInTheDocument();
+    // A11 (2026-12-03): Unassign / Remove ask first; Cancel removes nothing.
     fireEvent.click(screen.getByRole('button', { name: 'Unassign' }));
-    const removes = screen.getAllByRole('button', { name: 'Remove' });
-    fireEvent.click(removes[0]);
-    fireEvent.click(removes[1]);
+    expect(onUnassign).not.toHaveBeenCalled();
+    let card = screen.getByTestId('rfid-remove-confirm');
+    expect(card).toHaveTextContent('Remove tag E2000017221101441890 from FLT-001?');
+    expect(screen.queryByRole('button', { name: 'Unassign' })).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: 'Remove Tag' }));
+    expect(screen.queryByTestId('rfid-remove-confirm')).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    card = screen.getByTestId('rfid-remove-confirm');
+    expect(card).toHaveTextContent('Remove tag BC-0001 from FLT-001?');
+    fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('rfid-remove-confirm')).toBeNull();
+    expect(onUnassign.mock.calls).toEqual([['i1']]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[1]);
+    fireEvent.click(within(screen.getByTestId('rfid-remove-confirm')).getByRole('button', { name: 'Remove Tag' }));
     expect(onUnassign.mock.calls).toEqual([['i1'], ['i2'], ['i3']]);
     // the assign button now reads Replace Tag (the filter already holds one)
     fireEvent.change(screen.getByPlaceholderText('Scan RFID tag or type tag ID...'), { target: { value: 'E200NEW' } });
@@ -120,6 +134,13 @@ describe('RfidTagPanel — the reason gates every action', () => {
     fireEvent.change(reason, { target: { value: 'tag lost' } });
     for (const b of gated()) expect(b).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: 'Unassign' }));
+    // The confirmation's Remove Tag is gated by the same reason (A11, 2026-12-03).
+    const removeCard = screen.getByTestId('rfid-remove-confirm');
+    fireEvent.change(reason, { target: { value: ' ok ' } });
+    expect(within(removeCard).getByRole('button', { name: 'Remove Tag' })).toBeDisabled();
+    expect(within(removeCard).getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    fireEvent.change(reason, { target: { value: 'tag lost' } });
+    fireEvent.click(within(removeCard).getByRole('button', { name: 'Remove Tag' }));
     fireEvent.click(within(card).getByRole('button', { name: 'Replace Tag' }));
     expect(onUnassign).toHaveBeenCalledWith('i1');
     expect(onConfirmReplace).toHaveBeenCalledTimes(1);

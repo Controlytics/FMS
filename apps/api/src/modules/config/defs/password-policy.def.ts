@@ -1,3 +1,4 @@
+import { PASSWORD_LENGTH_FLOOR } from '@digilog/shared';
 import type { ModuleConfigDefinition } from '../../../lib/config-registry.js';
 
 export const passwordPolicyDef: ModuleConfigDefinition = {
@@ -14,8 +15,8 @@ export const passwordPolicyDef: ModuleConfigDefinition = {
   hasCustomPage: true,
   customPagePath: '/config/password-policy',
   settings: [
-    { key: 'minLength', type: 'number', label: 'Minimum Length', min: 8, max: 32, default: 8, group: 'Length' },
-    { key: 'maxLength', type: 'number', label: 'Maximum Length', min: 32, max: 128, default: 128, group: 'Length' },
+    { key: 'minLength', type: 'number', label: 'Minimum Length', min: PASSWORD_LENGTH_FLOOR, max: 32, default: 8, group: 'Length' },
+    { key: 'maxLength', type: 'number', label: 'Maximum Length', min: PASSWORD_LENGTH_FLOOR, max: 128, default: 128, group: 'Length' },
     { key: 'requireUppercase', type: 'boolean', label: 'Require Uppercase', default: true, group: 'Characters' },
     { key: 'requireLowercase', type: 'boolean', label: 'Require Lowercase', default: true, group: 'Characters' },
     { key: 'requireNumbers', type: 'boolean', label: 'Require Numbers', default: true, group: 'Characters' },

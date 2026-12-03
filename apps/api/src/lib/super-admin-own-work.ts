@@ -35,7 +35,8 @@ export type SuperAdminExemptGate =
   | 'PM_REVIEW'            // a PM visit / change was approved at once
   | 'REPLACEMENT_REVIEW'   // a replacement schedule upload was approved at once
   | 'AHU_STATE_APPROVAL'   // an AHU ON/OFF request was applied at once (2026-12-01)
-  | 'FCR_APPROVAL';        // a filter cleaning request was approved at once (2026-12-01)
+  | 'FCR_APPROVAL'         // a filter cleaning request was approved at once (2026-12-01; rows before 2026-12-03)
+  | 'FCR_ACKNOWLEDGEMENT'; // a filter cleaning request was acknowledged at once (2026-12-03)
 
 export function isSuperAdminOwnWork(ctx: Pick<RequestContext, 'userRole' | 'isOfflineReplay'>): boolean {
   return ctx.userRole === 'SUPER_ADMIN' && ctx.isOfflineReplay !== true;

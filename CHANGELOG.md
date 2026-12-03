@@ -6,6 +6,103 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - FCR: acknowledge instead of approve; Operator and Shift Officer request and acknowledge
+
+Operator decisions (same day): "FCR is not request / approve: the operator requests, and it is acknowledged by
+himself or another role person"; "approve logic should not be needed"; Acknowledge or Reject (reason mandatory); the
+cleaning waits for the acknowledgement; the requester acknowledges as a separate, signed step; "give request and
+acknowledge to both operator and shift officer"; the FCR page shows whether each request is acknowledged and whether
+its cleaning is done, and old requests are shown.
+
+- **API (`modules/fcr`).** No separation of duties: the `SELF_APPROVAL_FORBIDDEN` refusal is gone, so the requester may
+  acknowledge or reject their own request (the audit row carries `ownRequest: true`; no notification to yourself).
+  The decide body takes `ACKNOWLEDGE` (or `APPROVE`, what an APK built before today sends) / `REJECT`; anything else is
+  400. New audit action `FCR_ACKNOWLEDGED` (template "Filter cleaning request {targetName} acknowledged by {actor}");
+  `FCR_APPROVED` stays for the rows written before (21 CFR §11). The stored status of an acknowledged request stays
+  `APPROVED` (backups since 12-01 hold it; no schema change), as do the keys `approveRoles`, `FCR_APPROVE`,
+  `APPROVE_FCR` and the `FCR_APPROVED` notification type: only their labels changed. A Super Admin's own request is
+  acknowledged at once (`superAdminExemptGates: ['FCR_ACKNOWLEDGEMENT']`). Messages, notifications and the FCR-reason
+  refusal say "acknowledged". `/tasks` also returns `acknowledgedByName` / `acknowledgedAt`.
+- **Web + tablet (same component).** FCR page: Acknowledge / Reject (single and bulk), own requests included ("Your
+  request"). The Requests list opens on **All** (old requests shown); columns "Acknowledged" (Not acknowledged /
+  Acknowledged / Rejected) and "Cleaning" (Not started / Not done with filters cleaned and a progress bar / Done with
+  the time); filter: All, Not acknowledged, Acknowledged-cleaning not done, Cleaning done, Rejected. Export columns
+  follow (default labels Cleaning / Acknowledged / Acknowledged-Rejected By / On / Acknowledgement Remarks; a site's
+  own report labels are kept). My Tasks card: "Acknowledged by". Role Assignments FCR card: Request / Acknowledge
+  (the AHU ON/OFF card keeps Approve). Labels: "Acknowledge / Reject Filter Cleaning Requests" (permission),
+  "Acknowledge Filter Cleaning Request (FCR)" (re-auth).
+- **Operator and Shift Officer (data migration `20261203160000_fcr_operator_shiftofficer_request_acknowledge`, and the
+  install baseline).** Add-only: `FCR_VIEW` / `FCR_REQUEST` / `FCR_APPROVE`, the three FCR toggles, the FCR menu, the
+  tablet FCR tile, both roles in `fcr-approval` request AND acknowledge lists, and both roles on the `REQUEST_FCR`,
+  `APPROVE_FCR`, `REJECT_FCR` re-auth rows (they had no row, so nobody was asked for a password). Nothing is removed
+  from any role; other roles are untouched. A signed-in user gets it at the next sign-in. Applied to digilog_db,
+  digilog_test_db and both perf DBs; drift guard PASS (290 objects).
+- Tests: `e2e/fcr-requests.test.ts` (own acknowledgement signed and audited, `APPROVE` alias, unknown action 400),
+  `install-baseline.test.ts`, `fcr-page.test.tsx` (opens on All, the two status columns, own request), task-card and
+  My Tasks labels, the frozen privilege snapshot.
+
+### 2026-12-03 - OQ app-fix list (12-02) fixed: sign-in, restore, tablet, export formats, schedule screens
+
+The operator's "fix everything" on the 12-02 OQ fix list, with recommendations D1-D6 taken as decided.
+Plan + ticks: `tasks/todo.md` ("FIX EVERYTHING 2").
+
+- **Roles / screens.** A1: Supervisor and Shift Officer no longer reach the Audit Trail by typing its address
+  (read permission dropped by a data migration, baseline and seed). A2: role codes on screen (`SHIFTOFFICER`,
+  "review by MANAGER", the dashboard welcome banner) show the role's name. D1: QA gets Filter Cleaning Analytics.
+- **Lists and reports.** A3: Deviations From/To filter the list itself; the PDF names who completed. A4: the
+  Cleaning Record PDF subtitle shows the status label, not its key.
+- **Passwords / sign-in.**
+  - A6: the change-password page states the maximum length.
+  - A7: the tablet's dead "attempts remaining" line removed.
+  - A5: the sign-in page no longer says "Another User is Logged In" when it opens with FMS signed in in
+    another tab: it says "FMS is open in another tab", naming that user.
+  - A13: signing in as ANOTHER user while a live tab of the same browser holds a session is refused on the
+    page, before any request: the server opens no session and records no `LOGIN_SUCCESS` for a sign-in the
+    browser would then block. The same user ID (any case) goes to the server as before.
+  - A14: `DIFFERENT_USER_SESSION_CONFLICT` removed from the API route, the web and the tablet sign-in: nothing
+    ever sent it. The only server conflict is `SESSION_CONFLICT` (this account, elsewhere).
+- **Restore ends every session (A12).** The backup carries the `sessions` table, so a restore brought back
+  sessions open when the backup was taken, including ones signed out since, and their tokens worked again.
+  Every restore path now ends every session (`termination_reason = 'restore'`): JSON/BAK inside the restore's
+  transaction (just before the cache-counter bump, which stays its last statement), pg_dump right after `pg_restore` (a failure is logged and recorded as `allSessionsEnded: false`
+  on the `BACKUP_RESTORED` row, never thrown over a finished restore), `scripts/restore-database.ps1` in its
+  postlude. The auth cache is cleared (`clearAuthCaches`, `plugins/auth.ts`). The page says everyone, the
+  restorer included, has been signed out; the sign-in page says why.
+- **Replacement Schedule.** A9: Approve/Reject hidden from the submitter and the reviewer; Download Template
+  only for uploaders. D4: an upload skips duplicate rows (a file with no rows at all says so, not
+  "already on the schedule"). D5: resubmitting a rejected entry has its own Action
+  Re-auth row `RESUBMIT_REPLACEMENT_ENTRY` (was the review row; data migration
+  `20261203140000_replacement_resubmit_reauth_row` copies the review row's roles; re-auth actions 135 -> 136).
+  D6: Reviewed by / Approved by columns (name + time) on PM Schedules and Replacement Schedule.
+- **Equipment groups (A10).** Min/Max messages name the field; Get Latest Values offered to a create-only role.
+- **RFID (A8).** A tag in use names the filter that holds it ("Tag X is already assigned to "F-101". Remove it
+  from that filter first.").
+- **Backup (A15).** A dump file check no longer reports "Tables 0" when the archive does not say.
+- **Export Options (A16).** An unset cell means both formats, so on a PDF-only site MANAGER and the four later
+  surfaces (Retirement List, Replacement List, AHU ON/OFF, FCR) offered Excel. Data migration
+  `20261203150000_export_options_pdf_only` fills them with PDF ONLY where every existing cell is PDF (a site
+  that chose Excel anywhere is untouched); install baseline the same, guarded by `install-baseline.test.ts`.
+- **Tablet (A11).**
+  - Completed replacement tasks show "replaced by <names> · <date time>" (`/api/replacement-schedules/tasks`
+    now carries `replacements`, the web list's records).
+  - Remove (tablet) and Unassign / Remove (web RFID panel) ask "Remove tag X from F?" first.
+  - An automatic queue drain (reconnecting) says "Synced N operation(s)", not only the Sync button.
+  - A forced password change mints the offline-replay grant with the new password (`mintOfflineReplayGrant`,
+    `hooks/use-auth.ts`, one function for web login, tablet login and change password). Before, the session
+    had no grant until the next sign-in, so offline work queued meanwhile could not be replayed.
+- **Tablet idle logout (D2).** The Password Policy's Auto Logout now applies on the tablet, ONLINE only: the
+  same warning dialog (`components/session-timeout-dialog.tsx`, shared with the web layout), then sign-out as
+  `idle_timeout`. Offline the tablet never signs out, and the idle clock restarts when the link returns.
+- **Password length can be set down to 4 (operator 2026-12-03: "should be 4-8").** Minimum Length was 8-32 and
+  Maximum Length 32-128, so a 4-8 policy could not be saved (the browser refused the field). Both now start at
+  `PASSWORD_LENGTH_FLOOR` = 4 (`@digilog/shared`): the setting, its page, the shared form schemas and the four
+  route schemas that had their own hard 8 (change password, create user, reset password x2). Because the ranges
+  can now cross, the policy refuses a maximum below the minimum or below the characters it requires (400, shown
+  on the page). Defaults unchanged (8 / 128); no stored setting changed. Guards: `schemas/config.test.ts`,
+  `password-policy-page.test.tsx`, `e2e/config.test.ts`.
+- **Left as is (D3):** an offline Wash Out / Dry Out scan at an interlock stage is recorded without the QA
+  approval (replay is exempt, recorded `INTERLOCK_*`); the SOP states it.
+
 ### 2026-12-03 - Performance P-4: the slow first view of Audit Trail / Filter Events found and fixed (capped counts walked the uuid primary key)
 
 Perf audit 2026-12-03, step 2 (capture, then fix). The FIRST view of a 30–90-day Audit Trail / Filter Events
