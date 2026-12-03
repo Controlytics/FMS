@@ -25,8 +25,10 @@ Not touching f2's files: lib/capped-count.ts, audit/routes.ts, debug-traces/rout
 - [x] A15 dump file check "Tables 0"
 - [x] A16 export formats: Manager PDF only; Retirement / Replacement List get export options
 - [x] D2 (tablet idle logout, online only) - D1 / D4 / D5 (own re-auth row RESUBMIT_REPLACEMENT_ENTRY, migration 20261203140000) / D6 (Reviewed by / Approved by columns) DONE
-- [ ] Docs: OQ steps changed by these fixes; TS-01 12.11; Admin Lock section (TS-01 + SOP); SOP offline-approval note
-- [ ] PDFs + page checks (render_all.ps1, after Word closes) (CHANGELOG + CLAUDE.md counts DONE 12-03)
+- [x] Docs: OQ steps changed by these fixes; TS-01 12.11; Admin Lock section (TS-01 + SOP); SOP offline-approval note
+      (12-03 evening: TS-01..TS-09 + SOP updated in oq_updated/Updated_02-12-2026; TS-10 untouched, operator: ignore the DS)
+- [x] PDFs + page checks (render_all.ps1, after Word closes) (CHANGELOG + CLAUDE.md counts DONE 12-03)
+      (12-03: all clean after trHeight fix on TS-06 6.1 / TS-08 7.2; SOP 134 pages, login figures recaptured, copied to repo root)
 
 # FIX EVERYTHING (operator 2026-12-02, "go") - plan: tasks/FIX-EVERYTHING-2026-12-02-PLAN.md
 
@@ -61,13 +63,13 @@ digilog_test_db_a..e (drop at the end), heavy jobs serialised by scratchpad/fix-
 - [ ] Follow-up (NOT this round): ~196 auditLog call sites (config saves etc.) still audit after commit - classify + fix
 - [x] Serial suites: API 402/5244 (cov 95.96) -> web 399/5776 -> shared 26/436; tsc clean
 - [x] D7 flood retest PASS (health max 43 ms; searches end at 5-30 s)
-- [ ] 100-user run NOT passed (current model aborted ~210 s, 10-17 model ~60 s; per-request cost unchanged vs 11-17;
+- [x] (rerun PASSED 12-03, see 3f056da) 100-user run NOT passed (current model aborted ~210 s, 10-17 model ~60 s; per-request cost unchanged vs 11-17;
       batch-states 11.4 MB = F-15). Rerun with OneDrive paused + Chrome closed; F-15 project for the operator
 - [x] Browser checks (throwaway API :3911): A2, A3, config forms, B5 map saved, lockout, local Unlock
 - [x] APK 59748ed (c8a52eed) + build-site-apk.ps1 end-to-end (FMS-DevPC cc07f0a2)
 - [x] Docs: CHANGELOG, CLAUDE.md, DECISIONS #44-46, API_REFERENCE, OFFLINE_SYNC_ARCHITECTURE, package CLAUDE.mds
 - [x] Commits 13fc5a8 + 8c20bc5 + 59748ed (no push); clones a..e + fms_fix_check dropped
-- [ ] Operator's admin "Lock" option (worker lockout, decided 12-02) -> own commit; then drop digilog_test_db_f; tell f6 texts
+- [x] (done 1c8c32e) Operator's admin "Lock" option (worker lockout, decided 12-02) -> own commit; then drop digilog_test_db_f; tell f6 texts
 
 # PERFORMANCE / RELIABILITY AUDIT - delta against HEAD (operator 2026-11-17, "Standard" runtime scope)
 
@@ -740,5 +742,5 @@ value, replay payload fields, bulk tapeVersion, delete-tx mock).
 - [x] Acknowledge instead of approve; requester may acknowledge own request (API, web, tablet, audit `FCR_ACKNOWLEDGED`)
 - [x] Requests list opens on All; Acknowledged + Cleaning columns
 - [x] Operator + Shift Officer request and acknowledge (migration 20261203160000 + install baseline)
-- [ ] OQ / SOP wording (see scratchpad doc_changes.md) once Word is closed
-- [ ] Full web suite re-run (the 12-03 run was stopped for low memory)
+- [x] OQ / SOP wording (see scratchpad doc_changes.md): TS-06 / TS-08 acknowledge sections, SOP 5.15 + privilege rows
+- [x] Full web suite re-run: 400 / 400 files, 5803 tests (before commit 95b5247); APK eb7c0c8
