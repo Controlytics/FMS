@@ -6,6 +6,24 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Indexing review I-4: cleaning-cycle search by code uses a trigram index
+
+- **Cause:** `GET /api/filters/cycles?search=` (the Cleaning Cycles lists, and the Filter Data Management Cleaning
+  Cycles tab) matches `cycle_code ILIKE '%term%'` OR the filter ids whose name matches. A b-tree cannot serve a
+  leading wildcard, so the code half scanned every cycle in the range.
+- **Fix:** migration `20261203190000_cycle_code_trigram_index` adds a GIN `gin_trgm_ops` index on `cycle_code`
+  (23 MB at 569 k cycles). It is also declared in `schema.prisma`.
+- **MEASURED on the one-year copy** (study index first, then the real one):
+  - one year, rare code, page: 1,316 → 4.7 ms;
+  - count with no match: 371 → 0.2 ms;
+  - code OR filter id (BitmapOr with the existing `filter_id` index): 8.3 ms;
+  - a common term was already fast (0.8 ms) and is unchanged.
+- **Checks:**
+  - drift guard PASS (299 objects);
+  - guard test `src/__tests__/cycle-code-trigram-index.test.ts`;
+  - `cycles-events-search` e2e 7/7.
+- **Deployed on:** `digilog_db`, `digilog_test_db`, `digilog_perf` and `digilog_day1_perf`.
+
 ### 2026-12-03 - Indexing review I-3: the Super Admin data lists stop counting at 10,000
 
 - **What was slow:** `GET /api/super-admin/data/*` lists counted the WHOLE table on every call:

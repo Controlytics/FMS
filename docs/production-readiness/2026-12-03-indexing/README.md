@@ -190,7 +190,8 @@ Other checks (`evidence/db-inventory.txt` §C/§D):
 | I-2 Audit sort indexes | **DONE** 2026-12-03 | Role, one year: 7,263 → **0.5 ms**. Role descending: 1.2 ms. Action, one month: 690 → **0.17 ms**. User, one year: 0.28 ms. User filter still uses `(user_id, timestamp DESC)`: 1.3 ms. Retirement-list action filter: 0.3 ms. New indexes 287 + 331 + 287 MB; 143 MB dropped. | `evidence/sort-after.txt`; migration `20261203180000`; drift guard PASS (298); `audit-sort-column-indexes.test.ts`; audit tests 120/120 |
 | I-1 Stage Approvals paging | waiting for the audit-in-transaction sweep (same file) | — | — |
 | I-3 Super Admin data lists capped | **DONE** 2026-12-03 | Whole-table count: audit trail 3,789 → **7.7 ms**, filter events 3,318 → **9.7 ms**, cleaning cycles **65 ms** (psql, the statement the list now runs). Console Notifications / PM Entries tabs show "10,000+" past the cap. | `super-admin/routes.ts` `paginatedList`; e2e 10,001-row test; web capped-total test; console e2e 37/37; web config tests; api + web tsc 0 errors |
-| I-4/5/6 measure + fix | to do | — | — |
+| I-4 cycle code search | **DONE** 2026-12-03 | One year, rare code, page: 1,316 → **4.7 ms**. No-match count: 371 → **0.2 ms**. Code OR filter id: 8.3 ms (BitmapOr; the filter-id half uses `cleaning_cycles_filter_id_status_idx`, one of the I-7 "redundant" indexes the operator kept). 23 MB. | `evidence/cycle-search-study.txt`, `cycle-search-after.txt`; migration `20261203190000`; drift guard PASS (299); `cycle-code-trigram-index.test.ts`; search e2e 7/7 |
+| I-5 tablet missed-PM map / I-6 PM export | to do | — | — |
 | I-7 drop redundant indexes | **declined** by the operator | — | — |
 
 I-2 rows are identical before and after, as an argument, not a measurement: the sort is total (column,

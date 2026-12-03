@@ -1,0 +1,217 @@
+[heavy] lock taken by lead-i4 after 0 s (free RAM 4.3 GB): "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U digilog -h localhost -d digilog_perf -X -f "C:\Users\hello\AppData\Local\Temp\claude\91dafd097d089cfa\6733854d-fbc6-4584-abff-09ffae7eba5a\scratchpad\idx\cycle-search-study.sql"
+Pager usage is off.
+Timing is on.
+SET
+Time: 0.242 ms
+=== BEFORE ===
+-- count, 1 year, rare code term (one cycle)
+                                                                                                                      QUERY PLAN                                                                                                                      
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual time=361.720..382.521 rows=1.00 loops=1)
+   Buffers: shared hit=394 read=19284
+   ->  Limit (actual time=361.692..382.496 rows=4.00 loops=1)
+         Buffers: shared hit=394 read=19284
+         ->  Gather Merge (actual time=361.691..382.493 rows=4.00 loops=1)
+               Workers Planned: 2
+               Workers Launched: 2
+               Buffers: shared hit=394 read=19284
+               ->  Sort (actual time=317.244..317.245 rows=1.33 loops=3)
+                     Sort Key: cleaning_cycles.started_at DESC
+                     Sort Method: quicksort  Memory: 25kB
+                     Buffers: shared hit=394 read=19284
+                     Worker 0:  Sort Method: quicksort  Memory: 25kB
+                     Worker 1:  Sort Method: quicksort  Memory: 25kB
+                     ->  Parallel Seq Scan on cleaning_cycles (actual time=315.454..317.140 rows=1.33 loops=3)
+                           Filter: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone) AND ((cycle_code)::text ~~* '%AHU-29/12-00-189-2026%'::text))
+                           Rows Removed by Filter: 189679
+                           Buffers: shared hit=316 read=19284
+ Planning:
+   Buffers: shared hit=393 read=1
+ Planning Time: 12.370 ms
+ Execution Time: 382.641 ms
+(22 rows)
+
+Time: 401.860 ms
+-- page, 1 year, rare code term
+                                                                                   QUERY PLAN                                                                                    
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=1283.675..1316.411 rows=4.00 loops=1)
+   Buffers: shared hit=538943 read=21013
+   ->  Gather Merge (actual time=1283.673..1316.408 rows=4.00 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=538943 read=21013
+         ->  Parallel Index Scan Backward using cleaning_cycles_started_at_idx on cleaning_cycles (actual time=377.916..782.647 rows=1.33 loops=3)
+               Index Cond: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Filter: ((cycle_code)::text ~~* '%AHU-29/12-00-189-2026%'::text)
+               Rows Removed by Filter: 189679
+               Index Searches: 1
+               Buffers: shared hit=538943 read=21013
+ Planning:
+   Buffers: shared hit=11 read=1
+ Planning Time: 0.558 ms
+ Execution Time: 1316.441 ms
+(16 rows)
+
+Time: 1320.448 ms (00:01.320)
+-- count, 1 year, no match (WASH)
+                                                                                                             QUERY PLAN                                                                                                              
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual time=351.981..370.486 rows=1.00 loops=1)
+   Buffers: shared hit=15846 read=3832
+   ->  Limit (actual time=351.979..370.483 rows=0.00 loops=1)
+         Buffers: shared hit=15846 read=3832
+         ->  Gather Merge (actual time=351.977..370.480 rows=0.00 loops=1)
+               Workers Planned: 2
+               Workers Launched: 2
+               Buffers: shared hit=15846 read=3832
+               ->  Sort (actual time=297.272..297.273 rows=0.00 loops=3)
+                     Sort Key: cleaning_cycles.started_at DESC
+                     Sort Method: quicksort  Memory: 25kB
+                     Buffers: shared hit=15846 read=3832
+                     Worker 0:  Sort Method: quicksort  Memory: 25kB
+                     Worker 1:  Sort Method: quicksort  Memory: 25kB
+                     ->  Parallel Seq Scan on cleaning_cycles (actual time=296.418..296.418 rows=0.00 loops=3)
+                           Filter: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone) AND ((cycle_code)::text ~~* '%WASH%'::text))
+                           Rows Removed by Filter: 189680
+                           Buffers: shared hit=15774 read=3826
+ Planning:
+   Buffers: shared hit=4 read=5
+ Planning Time: 0.629 ms
+ Execution Time: 370.520 ms
+(22 rows)
+
+Time: 371.539 ms
+-- page, 1 year, common term (AHU-29)
+                                                                                QUERY PLAN                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=0.024..0.827 rows=25.00 loops=1)
+   Buffers: shared hit=564 read=2
+   ->  Index Scan Backward using cleaning_cycles_started_at_idx on cleaning_cycles (actual time=0.023..0.824 rows=25.00 loops=1)
+         Index Cond: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+         Filter: ((cycle_code)::text ~~* '%AHU-29%'::text)
+         Rows Removed by Filter: 773
+         Index Searches: 1
+         Buffers: shared hit=564 read=2
+ Planning:
+   Buffers: shared hit=9
+ Planning Time: 0.280 ms
+ Execution Time: 0.842 ms
+(12 rows)
+
+Time: 1.383 ms
+=== build study index ===
+CREATE INDEX
+Time: 11906.914 ms (00:11.907)
+ pg_size_pretty 
+----------------
+ 23 MB
+(1 row)
+
+Time: 6.953 ms
+=== AFTER ===
+-- count, 1 year, rare code term (one cycle)
+                                                                                    QUERY PLAN                                                                                     
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual time=3.466..3.467 rows=1.00 loops=1)
+   Buffers: shared hit=139
+   ->  Limit (actual time=3.461..3.462 rows=4.00 loops=1)
+         Buffers: shared hit=139
+         ->  Sort (actual time=3.460..3.461 rows=4.00 loops=1)
+               Sort Key: cleaning_cycles.started_at DESC
+               Sort Method: quicksort  Memory: 25kB
+               Buffers: shared hit=139
+               ->  Bitmap Heap Scan on cleaning_cycles (actual time=3.443..3.452 rows=4.00 loops=1)
+                     Recheck Cond: ((cycle_code)::text ~~* '%AHU-29/12-00-189-2026%'::text)
+                     Filter: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+                     Heap Blocks: exact=4
+                     Buffers: shared hit=139
+                     ->  Bitmap Index Scan on study_cycles_code_trgm (actual time=3.412..3.412 rows=4.00 loops=1)
+                           Index Cond: ((cycle_code)::text ~~* '%AHU-29/12-00-189-2026%'::text)
+                           Index Searches: 1
+                           Buffers: shared hit=135
+ Planning:
+   Buffers: shared hit=20 read=6
+ Planning Time: 2.472 ms
+ Execution Time: 3.523 ms
+(21 rows)
+
+Time: 6.627 ms
+-- page, 1 year, rare code term
+                                                                                 QUERY PLAN                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=3.303..3.304 rows=4.00 loops=1)
+   Buffers: shared hit=139
+   ->  Sort (actual time=3.302..3.303 rows=4.00 loops=1)
+         Sort Key: started_at DESC
+         Sort Method: quicksort  Memory: 25kB
+         Buffers: shared hit=139
+         ->  Bitmap Heap Scan on cleaning_cycles (actual time=3.290..3.297 rows=4.00 loops=1)
+               Recheck Cond: ((cycle_code)::text ~~* '%AHU-29/12-00-189-2026%'::text)
+               Filter: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+               Heap Blocks: exact=4
+               Buffers: shared hit=139
+               ->  Bitmap Index Scan on study_cycles_code_trgm (actual time=3.266..3.266 rows=4.00 loops=1)
+                     Index Cond: ((cycle_code)::text ~~* '%AHU-29/12-00-189-2026%'::text)
+                     Index Searches: 1
+                     Buffers: shared hit=135
+ Planning:
+   Buffers: shared hit=10
+ Planning Time: 0.376 ms
+ Execution Time: 3.339 ms
+(19 rows)
+
+Time: 4.072 ms
+-- count, 1 year, no match (WASH)
+                                                                                    QUERY PLAN                                                                                     
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual time=0.024..0.024 rows=1.00 loops=1)
+   Buffers: shared hit=5
+   ->  Limit (actual time=0.023..0.023 rows=0.00 loops=1)
+         Buffers: shared hit=5
+         ->  Sort (actual time=0.022..0.023 rows=0.00 loops=1)
+               Sort Key: cleaning_cycles.started_at DESC
+               Sort Method: quicksort  Memory: 25kB
+               Buffers: shared hit=5
+               ->  Bitmap Heap Scan on cleaning_cycles (actual time=0.020..0.020 rows=0.00 loops=1)
+                     Recheck Cond: ((cycle_code)::text ~~* '%WASH%'::text)
+                     Filter: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+                     Buffers: shared hit=5
+                     ->  Bitmap Index Scan on study_cycles_code_trgm (actual time=0.012..0.012 rows=0.00 loops=1)
+                           Index Cond: ((cycle_code)::text ~~* '%WASH%'::text)
+                           Index Searches: 1
+                           Buffers: shared hit=5
+ Planning:
+   Buffers: shared hit=10
+ Planning Time: 0.311 ms
+ Execution Time: 0.046 ms
+(20 rows)
+
+Time: 0.625 ms
+-- page, 1 year, common term (AHU-29)
+                                                                                QUERY PLAN                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=0.025..0.845 rows=25.00 loops=1)
+   Buffers: shared hit=564 read=2
+   ->  Index Scan Backward using cleaning_cycles_started_at_idx on cleaning_cycles (actual time=0.024..0.843 rows=25.00 loops=1)
+         Index Cond: ((started_at >= '2025-10-17 00:00:00+05:30'::timestamp with time zone) AND (started_at <= '2026-10-17 23:59:59.999+05:30'::timestamp with time zone))
+         Filter: ((cycle_code)::text ~~* '%AHU-29%'::text)
+         Rows Removed by Filter: 773
+         Index Searches: 1
+         Buffers: shared hit=564 read=2
+ Planning:
+   Buffers: shared hit=10
+ Planning Time: 0.264 ms
+ Execution Time: 0.860 ms
+(12 rows)
+
+Time: 1.343 ms
+=== drop study index ===
+DROP INDEX
+Time: 14.812 ms
+ study_indexes_left 
+--------------------
+                  0
+(1 row)
+
+Time: 16.627 ms

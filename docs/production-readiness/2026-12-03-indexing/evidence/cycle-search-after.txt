@@ -1,0 +1,13 @@
+-- page, 1 year, rare code term
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+               ->  Bitmap Index Scan on cleaning_cycles_cycle_code_trgm_idx (actual time=4.063..4.063 rows=4.00 loops=1)
+ Execution Time: 4.652 ms
+-- count, 1 year, no match
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                     ->  Bitmap Index Scan on cleaning_cycles_cycle_code_trgm_idx (actual time=0.018..0.018 rows=0.00 loops=1)
+ Execution Time: 0.168 ms
+-- page, 1 year, rare code OR filter ids (BitmapOr)
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                     ->  Bitmap Index Scan on cleaning_cycles_cycle_code_trgm_idx (actual time=3.923..3.923 rows=4.00 loops=1)
+                     ->  Bitmap Index Scan on cleaning_cycles_filter_id_status_idx (actual time=0.592..0.592 rows=195.00 loops=1)
+ Execution Time: 8.315 ms

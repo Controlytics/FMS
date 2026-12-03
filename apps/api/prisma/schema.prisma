@@ -1800,6 +1800,10 @@ model CleaningCycle {
   @@index([filterId, status, completedAt])
   // ... and the latest cycle per filter (pm-due-tasks.ts, F-19).
   @@index([filterId, startedAt(sort: Desc)])
+  // Cycles search `cycle_code ILIKE '%term%'` (filter-operations.service.ts list(); indexing review I-4, 2026-12-03,
+  // migration 20261203190000): a b-tree cannot serve a leading wildcard. One year, rare code: 1,316 ms -> 3.3 ms;
+  // no match: 371 ms -> 0.05 ms; 23 MB at 569 k cycles.
+  @@index([cycleCode(ops: raw("gin_trgm_ops"))], type: Gin, map: "cleaning_cycles_cycle_code_trgm_idx")
   @@map("cleaning_cycles")
 }
 
