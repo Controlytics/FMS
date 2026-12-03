@@ -301,6 +301,46 @@ describe('readFirstPmCompletions', () => {
     expect(await readFirstPmCompletions([{ filterId: np, opensAt: at(-45) }], null)).toEqual([{ filterId: np, completedAt: at(-40) }]);
     expect(await readFirstPmCompletions([], pm)).toEqual([]);
   });
+
+  // I-5 (2026-12-03): with PM reasons it reads each filter's completions once (partial index
+  // cleaning_cycles_pm_completion_idx) and picks per probe in code. The answer must be the per-probe LATERAL's,
+  // probe for probe: every fixture filter x openings before, at, between and after its cleanings, duplicates and
+  // several filters in one call, with one reason, two reasons and a reason nobody used.
+  it('the one-read-per-filter path answers exactly like the per-probe LATERAL it replaced', async () => {
+    const lateral = async (probes: Array<{ filterId: string; opensAt: Date }>, keys: string[]) => {
+      if (probes.length === 0) return [];
+      const rows = await prisma.$queryRaw<Array<{ filter_id: string; completed_at: Date }>>`
+        SELECT p.filter_id::text AS filter_id, c.completed_at
+        FROM unnest(${probes.map((p) => p.filterId)}::uuid[], ${probes.map((p) => p.opensAt.toISOString())}::timestamptz[]) AS p(filter_id, opens_at)
+        CROSS JOIN LATERAL (
+          SELECT cc.completed_at FROM cleaning_cycles cc
+          WHERE cc.filter_id = p.filter_id AND cc.status = 'COMPLETED' AND cc.completed_at >= p.opens_at
+            AND cc.cleaning_reason_key = ANY(${keys}::text[])
+          ORDER BY cc.completed_at ASC LIMIT 1
+        ) c`;
+      return rows.map((r) => ({ filterId: r.filter_id, completedAt: r.completed_at }));
+    };
+    const filterIds = Object.values(C).flatMap((c: any) => c.filters ?? []) as string[];
+    expect(filterIds.length).toBeGreaterThan(5);
+    const cycles = await prisma.cleaningCycle.findMany({ where: { filterId: { in: filterIds } }, select: { filterId: true, completedAt: true } });
+    const offsets = [-1, 0, 1]; // ms around each cleaning: before, exactly at, just after
+    const probes: Array<{ filterId: string; opensAt: Date }> = [];
+    for (const id of filterIds) {
+      for (const day of [-1200, -800, -500, -400, -395, -394, -200, -45, -40, -10, 0, 30]) probes.push({ filterId: id, opensAt: at(day) });
+    }
+    for (const c of cycles) {
+      if (!c.completedAt) continue;
+      for (const o of offsets) probes.push({ filterId: c.filterId, opensAt: new Date(c.completedAt.getTime() + o) });
+    }
+    probes.push(...probes.slice(0, 20)); // duplicates
+    const key = (r: { filterId: string; completedAt: Date }) => `${r.filterId}|${r.completedAt.toISOString()}`;
+    for (const keys of [['PM'], ['PM', 'FILTER'], ['NOBODY_USES_THIS']]) {
+      const got = await readFirstPmCompletions(probes, new Set(keys));
+      const want = await lateral(probes, keys);
+      expect(got.map(key).sort()).toEqual(want.map(key).sort()); // the same row for every probe (duplicates included)
+    }
+    expect((await readFirstPmCompletions(probes, new Set(['PM']))).length).toBeGreaterThan(0); // the fixture proves something
+  });
 });
 
 describe('My Tasks\' latest cycle per filter (F-19)', () => {

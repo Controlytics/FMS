@@ -1804,6 +1804,9 @@ model CleaningCycle {
   // migration 20261203190000): a b-tree cannot serve a leading wildcard. One year, rare code: 1,316 ms -> 3.3 ms;
   // no match: 371 ms -> 0.05 ms; 23 MB at 569 k cycles.
   @@index([cycleCode(ops: raw("gin_trgm_ops"))], type: Gin, map: "cleaning_cycles_cycle_code_trgm_idx")
+  // Also migration-only (a WHERE predicate is not expressible here): cleaning_cycles_pm_completion_idx,
+  // (filter_id, cleaning_reason_key, completed_at) WHERE status = 'COMPLETED' (I-5, migration 20261203200000;
+  // pm-shared.ts readFirstPmCompletions; listed in scripts/verify-migrations.required.sql).
   @@map("cleaning_cycles")
 }
 

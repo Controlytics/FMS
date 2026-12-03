@@ -6,6 +6,48 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-03 - Indexing review I-5: the tablet's missed-PM map reads each filter's PM cleanings once
+
+- **Cause (MEASURED, one-year copy):** `GET /api/pm-schedules/pending-tasks-map` (the tablet's offline missed-PM
+  cache) spent 650–820 ms in one statement. `readFirstPmCompletions` probed once per (filter, visit opening):
+  39,221 probes at ~18 µs each. A narrower index on the same probes changed nothing, because the cost was the
+  probe count.
+- **Fix:**
+  - With PM reasons configured, each filter's PM completions since its earliest probed opening are read ONCE, and
+    each visit takes the first one at/after its opening (binary search). The same row per probe as before.
+  - The read is served index-only by a new partial index (migration `20261203200000_pm_completion_index`,
+    `cleaning_cycles (filter_id, cleaning_reason_key, completed_at) WHERE status = 'COMPLETED'`, ~27 MB).
+    Every filter of a year reads 36 k rows in 24 ms; without the index the same read takes 5.5 s.
+  - The index is migration-only (a predicate), so it is listed in `scripts/verify-migrations.required.sql`.
+  - With NO PM reason (any cleaning counts) the per-probe read stays.
+- **MEASURED:**
+  - database time per map call: 712–988 → 158–240 ms;
+  - whole call, repeat: 1,350 → 701 ms (the rest is processing in code).
+
+  My Tasks (`/due`), the PM check at cycle start and the deviation sweep use the same function.
+- **Checks:**
+  - a new equivalence test compares the new read with the old per-probe SQL, probe for probe, for every fixture
+    filter × openings before / at / after each cleaning × one, two and no-match reasons;
+  - `pm-read-equivalence` 13/13; the PM module and e2e tests 346; the cycle-start PM-gate tests 104/104;
+  - drift guard PASS (300); api `tsc` 0 errors.
+- `pm-deviations.test.ts`'s mock now serves both read shapes; it checks the reason filter in the SQL text, no longer
+  as a nested fragment.
+
+### 2026-12-03 - Indexing review I-6: server-side date formatting reuses its formatters (PM export 1.9 s -> 0.5 s)
+
+- **Cause (MEASURED):** `lib/format-datetime.ts` called `toLocaleDateString(..., { timeZone })` /
+  `new Intl.DateTimeFormat(...)` for every value, which builds a formatter each time: 0.13–0.44 ms per date (Node
+  24). The PM schedule export (2,163 rows) spent 1.8 s formatting and 9 ms in the database. Every server-generated
+  export (PM schedule, replacement schedule) and the PM upload result lists use these formatters.
+- **Fix:** one cached `Intl.DateTimeFormat` per (locale, options). A failed (invalid-zone) formatter is never cached,
+  so the UTC fallback is unchanged.
+- **MEASURED:**
+  - 17,000 dates: 3.9–7.5 s → 0.17–0.22 s;
+  - PM schedule export: 1.8–1.9 s → 0.49–0.64 s.
+- **Same text:** `lib/__tests__/format-datetime-cache.test.ts` compares with a verbatim copy of the old code: 7 zones
+  (incl. +5:45, +12:45, DST) × 6 date formats × 2 time formats × 409 dates, the DATE-column path, the invalid-zone
+  fallback and empty values. Format tests 42/42.
+
 ### 2026-12-03 - Indexing review I-4: cleaning-cycle search by code uses a trigram index
 
 - **Cause:** `GET /api/filters/cycles?search=` (the Cleaning Cycles lists, and the Filter Data Management Cleaning

@@ -69,38 +69,39 @@ function wireEntries(rows: any[]) {
   });
 }
 
-// PM cleanings, as both readers ask for them: the visit rule (settlePmVisits,
-// since 2026-12-02 one $queryRaw probe per filter and visit opening —
-// readFirstPmCompletions: the earliest completion at/after the opening) and the
-// fallback for a deviation whose visit is gone (latestCleanMap,
-// cleaningCycle.groupBy). Any other $queryRaw (the replacement-lineage walk in
-// loadFilterSlots) finds nothing.
+// PM cleanings, as both readers ask for them: the visit rule (settlePmVisits ->
+// readFirstPmCompletions: the earliest completion at/after each visit opening) and
+// the fallback for a deviation whose visit is gone (latestCleanMap,
+// cleaningCycle.groupBy). readFirstPmCompletions has two shapes (2026-12-03, I-5):
+// with PM reasons, ONE read per filter of every completion since its earliest
+// opening (the code picks per visit); with none, a LATERAL probe per (filter,
+// opening). Any other $queryRaw (the replacement-lineage walk in loadFilterSlots)
+// finds nothing.
 function wireCleanings(rows: { filterId: string; _max: { completedAt: Date } }[]) {
   P.cleaningCycle.groupBy.mockResolvedValue(rows);
   P.$queryRaw.mockImplementation(async (strings: TemplateStringsArray, ...values: any[]) => {
-    if (!strings.join('?').includes('cleaning_cycles')) return [];
+    const sql = strings.join('?');
+    if (!sql.includes('cleaning_cycles')) return [];
     const [ids, opens] = values as [string[], string[]];
+    const perProbe = sql.includes('LATERAL');
     const out: Array<{ filter_id: string; completed_at: Date }> = [];
     ids.forEach((id, i) => {
       const opensAt = new Date(opens[i]);
-      const first = rows
+      const after = rows
         .filter((r) => r.filterId === id && r._max.completedAt >= opensAt)
         .map((r) => r._max.completedAt)
-        .sort((a, b) => a.getTime() - b.getTime())[0];
-      if (first) out.push({ filter_id: id, completed_at: first });
+        .sort((a, b) => a.getTime() - b.getTime());
+      for (const at of perProbe ? after.slice(0, 1) : after) out.push({ filter_id: id, completed_at: at });
     });
     return out;
   });
 }
 
-/** The reason fragment of settlePmVisits' completion probe (readFirstPmCompletions). */
-function probeReasonFragment(): Prisma.Sql {
+/** The SQL text + bound values of settlePmVisits' completion read (readFirstPmCompletions). */
+function completionRead(): { sql: string; values: unknown[] } {
   const call = P.$queryRaw.mock.calls.find((c: any[]) => c[0].join('?').includes('cleaning_cycles'));
   expect(call).toBeDefined();
-  // A nested Prisma.sql / Prisma.empty fragment: { strings, values, sql }.
-  const frag = call.slice(1).find((v: any) => v && typeof v === 'object' && !Array.isArray(v) && 'values' in v && 'strings' in v);
-  expect(frag).toBeDefined();
-  return frag;
+  return { sql: call[0].join('?'), values: call.slice(1) };
 }
 
 beforeEach(() => {
@@ -203,9 +204,9 @@ describe('sweepOverdueDeviations — OPEN', () => {
     await sweepOverdueDeviations();
     // The DB query itself must carry the reason filter — a non-PM clean can then
     // never land in latestCleanMap and can never suppress the deviation.
-    const frag = probeReasonFragment();
-    expect(frag.sql).toContain('cleaning_reason_key = ANY');
-    expect(frag.values).toEqual([['PM']]);
+    const read = completionRead();
+    expect(read.sql).toContain('cleaning_reason_key = ANY');
+    expect(read.values).toContainEqual(['PM']);
   });
 
   it('applies NO reason filter when no PM reason is configured (legacy fallback)', async () => {
@@ -216,9 +217,9 @@ describe('sweepOverdueDeviations — OPEN', () => {
     P.deviation.create.mockResolvedValue({ id: 'dev-1', deviationNumber: 'DEV-1', scheduledDate: entry.plannedDate, pmScheduleEntryId: 'entry-1' });
 
     await sweepOverdueDeviations();
-    const frag = probeReasonFragment();
-    expect(frag.sql).toBe('');
-    expect(frag.values).toEqual([]);
+    const read = completionRead();
+    expect(read.sql).not.toContain('cleaning_reason_key');
+    expect(read.values).toHaveLength(2); // the filter ids and the openings, no reason list
   });
 });
 

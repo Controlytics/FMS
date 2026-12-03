@@ -1,0 +1,2 @@
+=== map first: 1308 ms total, 20 statements, 193 ms in the database (sum), AHUs in map: 153
+=== map repeat: 701 ms total, 20 statements, 158 ms in the database (sum), AHUs in map: 153

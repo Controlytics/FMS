@@ -27,28 +27,51 @@ const DEFAULT_CONFIG: DatetimeConfig = {
 // disagree (2026-10-21). Kept identical to apps/web use-datetime-format.
 const MONTHS_3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/**
+ * One Intl.DateTimeFormat per (locale, options), reused (indexing review I-6, 2026-12-03).
+ *
+ * `toLocaleDateString(locale, { timeZone })` and `new Intl.DateTimeFormat(...)` build a formatter on EVERY call:
+ * 0.13-0.44 ms each (MEASURED, Node 24), so the PM schedule export (2,163 rows, ~8 dates a row) spent 1.8 s
+ * formatting and 9 ms in the database. A cached formatter gives the same text (`toLocale*String` is specified as
+ * `new Intl.DateTimeFormat(locale, options).format(date)` with the same defaults; locked against the old calls by
+ * lib/__tests__/format-datetime-cache.test.ts). An invalid zone throws from the constructor and is never cached,
+ * so the callers' UTC fallback is unchanged. The key set is tiny: a few formats x the configured zone (+ UTC).
+ */
+const formatterCache = new Map<string, Intl.DateTimeFormat>();
+function formatter(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale}|${JSON.stringify(options)}`;
+  let f = formatterCache.get(key);
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale, options);
+    formatterCache.set(key, f);
+  }
+  return f;
+}
+
 /** Day / month / year as numbers, in the configured zone. */
 function zonedParts(date: Date, timezone: string): { day: number; month: number; year: number } {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, day: 'numeric', month: 'numeric', year: 'numeric' }).formatToParts(date);
+  const parts = formatter('en-US', { timeZone: timezone, day: 'numeric', month: 'numeric', year: 'numeric' }).formatToParts(date);
   const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
   return { day: get('day'), month: get('month'), year: get('year') };
 }
 
 function formatDateValue(date: Date, dateFormat: string, timezone: string): string {
-  const opts: Intl.DateTimeFormatOptions = { timeZone: timezone };
   const pad = (n: number) => String(n).padStart(2, '0');
+  // = date.toLocaleDateString('en-GB', { timeZone }): with no date field given, both default to numeric
+  // year / month / day.
+  const enGbDate = () => formatter('en-GB', { timeZone: timezone, year: 'numeric', month: 'numeric', day: 'numeric' }).format(date);
   switch (dateFormat) {
     case 'DD/MM/YYYY':
-      return date.toLocaleDateString('en-GB', { ...opts });
+      return enGbDate();
     case 'MM/DD/YYYY': {
       // Zero-padded like every other numeric format (en-US alone prints 6/15/2026).
       const { day, month, year } = zonedParts(date, timezone);
       return `${pad(month)}/${pad(day)}/${year}`;
     }
     case 'YYYY-MM-DD': {
-      const y = date.toLocaleString('en-US', { year: 'numeric', timeZone: timezone });
-      const m = date.toLocaleString('en-US', { month: '2-digit', timeZone: timezone });
-      const d = date.toLocaleString('en-US', { day: '2-digit', timeZone: timezone });
+      const y = formatter('en-US', { year: 'numeric', timeZone: timezone }).format(date);
+      const m = formatter('en-US', { month: '2-digit', timeZone: timezone }).format(date);
+      const d = formatter('en-US', { day: '2-digit', timeZone: timezone }).format(date);
       return `${y}-${m}-${d}`;
     }
     case 'DD-MMM-YYYY': {
@@ -61,15 +84,15 @@ function formatDateValue(date: Date, dateFormat: string, timezone: string): stri
       return `${MONTHS_3[month - 1]} ${pad(day)}, ${year}`;
     }
     default:
-      return date.toLocaleDateString('en-GB', { ...opts });
+      return enGbDate();
   }
 }
 
 function formatTimeValue(date: Date, timeFormat: string, timezone: string): string {
   if (timeFormat === '12-hour') {
-    return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: timezone });
+    return formatter('en-US', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: timezone }).format(date);
   }
-  return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: timezone });
+  return formatter('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: timezone }).format(date);
 }
 
 /** Read the stored datetime config (flat shape), falling back to defaults. */

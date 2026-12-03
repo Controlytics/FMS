@@ -15,6 +15,9 @@
 --                                    (case-insensitive); retired names reusable.
 --   idx_cleaning_cycles_one_in_progress_per_filter
 --                                    one IN_PROGRESS cleaning cycle per filter.
+--   cleaning_cycles_pm_completion_idx
+--                                    PM completions per filter in one index range
+--                                    (2026-12-03, I-5; pm-shared readFirstPmCompletions).
 --   asset_identifiers_one_per_asset  one identifier (RFID tag) per asset (2026-10-22;
 --                                    not @unique in schema.prisma on purpose).
 --   audit_trail_no_delete +          21 CFR §11: audit rows cannot be deleted
@@ -39,6 +42,8 @@
 SET search_path = public, pg_catalog;
 
 WITH expected(kind, name, def) AS (VALUES
+  ('index', 'cleaning_cycles_pm_completion_idx',
+   'CREATE INDEX cleaning_cycles_pm_completion_idx ON public.cleaning_cycles USING btree (filter_id, cleaning_reason_key, completed_at) WHERE (status = ''COMPLETED''::cleaning_cycle_status)'),
   ('index', 'asset_instances_active_name_key',
    'CREATE UNIQUE INDEX asset_instances_active_name_key ON public.asset_instances USING btree (lower((name)::text)) WHERE is_active'),
   ('index', 'idx_cleaning_cycles_one_in_progress_per_filter',

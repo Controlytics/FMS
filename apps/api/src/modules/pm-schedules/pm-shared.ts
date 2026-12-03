@@ -1,7 +1,6 @@
 /**
  * PM Schedules — shared helpers used across the split service modules.
  */
-import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { AppError } from '../../lib/errors.js';
@@ -350,21 +349,78 @@ export async function settlePmVisits(
  * `pmReasonKeys` is null (any reason counts). A probe with none returns no row.
  * settlePmVisits' bounded read (2026-12-02, F-11).
  *
- * One statement for any number of probes: a LATERAL `ORDER BY completed_at
- * LIMIT 1` per probe, served by cleaning_cycles (filter_id, status,
- * completed_at) (migration 20261202090000_pm_and_audit_read_indexes), so each
- * probe is one index descent however many cleanings the filter has had.
+ * With PM reason(s) configured (indexing review I-5, 2026-12-03): ONE index range
+ * per FILTER, not one descent per probe. The pending map probes every visit of the
+ * year for every filter (39,221 probes on the one-year copy, 650-820 ms, ~18 µs
+ * each). Instead each filter's PM completions since its EARLIEST probed opening are
+ * read once from the partial index cleaning_cycles_pm_completion_idx
+ * (filter_id, cleaning_reason_key, completed_at) WHERE status = 'COMPLETED'
+ * (migration 20261203200000; 36 k rows / 24 ms for every filter of a year,
+ * index-only), and each probe takes the first one at/after its opening (binary
+ * search). Same row per probe as the LATERAL below: the same predicate, the earliest
+ * match. Locked by e2e/pm-read-equivalence.test.ts.
+ *
+ * With NO PM reason (any completed cleaning counts, the legacy fallback) a batch
+ * read would return every cleaning (~186 a filter a year), so that case keeps the
+ * per-probe LATERAL `ORDER BY completed_at LIMIT 1`, served by cleaning_cycles
+ * (filter_id, status, completed_at) (migration 20261202090000).
  */
 export async function readFirstPmCompletions(
   probes: ReadonlyArray<{ filterId: string; opensAt: Date }>,
   pmReasonKeys: Set<string> | null,
 ): Promise<Array<{ filterId: string; completedAt: Date }>> {
   if (probes.length === 0) return [];
+  if (pmReasonKeys) return readFirstPmCompletionsByFilter(probes, pmReasonKeys);
+  return readFirstCompletionsPerProbe(probes);
+}
+
+/** First completion at/after each probe's opening, from one read per filter (PM reasons configured). */
+async function readFirstPmCompletionsByFilter(
+  probes: ReadonlyArray<{ filterId: string; opensAt: Date }>,
+  pmReasonKeys: Set<string>,
+): Promise<Array<{ filterId: string; completedAt: Date }>> {
+  if (pmReasonKeys.size === 0) return []; // no reason can match (as `= ANY('{}')` matched nothing)
+  const earliest = new Map<string, Date>();
+  for (const p of probes) {
+    const seen = earliest.get(p.filterId);
+    if (!seen || p.opensAt < seen) earliest.set(p.filterId, p.opensAt);
+  }
+  const ids = [...earliest.keys()];
+  const opens = ids.map((id) => earliest.get(id)!.toISOString());
+  const rows = await prisma.$queryRaw<Array<{ filter_id: string; completed_at: Date }>>`
+    SELECT cc.filter_id::text AS filter_id, cc.completed_at
+    FROM unnest(${ids}::uuid[], ${opens}::timestamptz[]) AS p(filter_id, opens_at)
+    JOIN cleaning_cycles cc
+      ON cc.filter_id = p.filter_id
+     AND cc.status = 'COMPLETED'
+     AND cc.cleaning_reason_key = ANY(${[...pmReasonKeys]}::text[])
+     AND cc.completed_at >= p.opens_at`;
+  const byFilter = new Map<string, number[]>();
+  for (const r of rows) {
+    const list = byFilter.get(r.filter_id) ?? [];
+    list.push(r.completed_at.getTime());
+    byFilter.set(r.filter_id, list);
+  }
+  for (const list of byFilter.values()) list.sort((a, b) => a - b);
+  const out: Array<{ filterId: string; completedAt: Date }> = [];
+  for (const p of probes) {
+    const list = byFilter.get(p.filterId);
+    if (!list) continue;
+    const t = p.opensAt.getTime();
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] < t) lo = mid + 1; else hi = mid; }
+    if (lo < list.length) out.push({ filterId: p.filterId, completedAt: new Date(list[lo]) });
+  }
+  return out;
+}
+
+/** First completion (any reason) at/after each probe's opening, one LATERAL descent per probe. */
+async function readFirstCompletionsPerProbe(
+  probes: ReadonlyArray<{ filterId: string; opensAt: Date }>,
+): Promise<Array<{ filterId: string; completedAt: Date }>> {
   const ids = probes.map((p) => p.filterId);
   const opens = probes.map((p) => p.opensAt.toISOString());
-  const reason = pmReasonKeys
-    ? Prisma.sql`AND cc.cleaning_reason_key = ANY(${[...pmReasonKeys]}::text[])`
-    : Prisma.empty;
   const rows = await prisma.$queryRaw<Array<{ filter_id: string; completed_at: Date }>>`
     SELECT p.filter_id::text AS filter_id, c.completed_at
     FROM unnest(${ids}::uuid[], ${opens}::timestamptz[]) AS p(filter_id, opens_at)
@@ -374,7 +430,6 @@ export async function readFirstPmCompletions(
       WHERE cc.filter_id = p.filter_id
         AND cc.status = 'COMPLETED'
         AND cc.completed_at >= p.opens_at
-        ${reason}
       ORDER BY cc.completed_at ASC
       LIMIT 1
     ) c`;
