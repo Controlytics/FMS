@@ -335,6 +335,12 @@ $ctArgs = @{ InstallDir = $InstallDir; DataRoot = $DataRoot }
 if ($DryRun) { $ctArgs['DryRun'] = $true }
 & (Join-Path $scriptsDir 'register-cert-check-task.ps1') @ctArgs
 
+# 4d. Restart tasks for the Services page (2026-12-04): on demand, SYSTEM; they
+#     restart the API / database from outside the API process. Non-fatal.
+$rtArgs = @{ InstallDir = $InstallDir; DataRoot = $DataRoot }
+if ($DryRun) { $rtArgs['DryRun'] = $true }
+& (Join-Path $scriptsDir 'register-restart-tasks.ps1') @rtArgs
+
 # 5. Firewall rule (optional - lets the Android tablet reach the API over LAN).
 if ($DryRun) { Write-Host "[dry-run] netsh advfirewall add rule DigiLog-API TCP $ApiPort" -ForegroundColor Yellow }
 else {

@@ -172,6 +172,10 @@ if ($DryRun) { $btArgs['DryRun'] = $true }
 $ctArgs = @{ InstallDir = $InstallDir; DataRoot = $DataRoot }
 if ($DryRun) { $ctArgs['DryRun'] = $true }
 & (Join-Path $PSScriptRoot 'register-cert-check-task.ps1') @ctArgs
+# 5b3. Restart tasks for the Services page (2026-12-04; see install.ps1 4d).
+$rtArgs = @{ InstallDir = $InstallDir; DataRoot = $DataRoot }
+if ($DryRun) { $rtArgs['DryRun'] = $true }
+& (Join-Path $PSScriptRoot 'register-restart-tasks.ps1') @rtArgs
 
 # 5c. Server addresses (2026-10-10, tasks/AUTO-IP-RECOVERY-PLAN.md Part 3):
 #     creates config\digilog-addresses.ini from this PC's IP + the current port if

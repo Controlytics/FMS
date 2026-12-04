@@ -222,6 +222,13 @@ export const AUDIT_ACTIONS = {
   FCR_ACKNOWLEDGED: 'FCR_ACKNOWLEDGED', // 2026-12-03: an FCR is acknowledged, not approved
   FCR_REJECTED: 'FCR_REJECTED',
   FCR_TASK_COMPLETED: 'FCR_TASK_COMPLETED',
+
+  // Services page (2026-12-04). targetType service / background-job /
+  // scheduled-task; afterValue.name = what the page calls it; reason = typed text.
+  SERVICE_RESTART_REQUESTED: 'SERVICE_RESTART_REQUESTED',
+  SCHEDULED_JOB_STOPPED: 'SCHEDULED_JOB_STOPPED',
+  SCHEDULED_JOB_STARTED: 'SCHEDULED_JOB_STARTED',
+  SCHEDULED_JOB_RUN_REQUESTED: 'SCHEDULED_JOB_RUN_REQUESTED',
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];

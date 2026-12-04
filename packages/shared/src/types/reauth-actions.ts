@@ -281,6 +281,12 @@ export const REAUTH_ACTIONS = {
   REQUEST_FCR: { label: 'Request Filter Cleaning (FCR)', category: 'Filter Management' },
   APPROVE_FCR: { label: 'Acknowledge Filter Cleaning Request (FCR)', category: 'Filter Management' },
   REJECT_FCR: { label: 'Reject Filter Cleaning Request (FCR)', category: 'Filter Management' },
+  // Services page (2026-12-04, Super Admin only). Always signed: each changes what
+  // runs on the server (operator: "every button asks for a reason and your password").
+  RESTART_SERVICE: { label: 'Restart FMS API / Database', category: 'Super Admin' },
+  STOP_SCHEDULED_JOB: { label: 'Stop a Background Job / Scheduled Task', category: 'Super Admin' },
+  START_SCHEDULED_JOB: { label: 'Start a Background Job / Scheduled Task', category: 'Super Admin' },
+  RUN_SCHEDULED_JOB: { label: 'Run a Background Job / Scheduled Task Now', category: 'Super Admin' },
 } as const;
 
 export type ReauthAction = keyof typeof REAUTH_ACTIONS;
@@ -342,6 +348,11 @@ export const ALWAYS_REAUTH_ACTIONS: ReadonlySet<ReauthAction> = new Set<ReauthAc
   'UPDATE_USER', // an edit can change the user's role
   'UPDATE_LDAP_CONFIG', // the LDAP group -> role mapping
   'UPDATE_REAUTH_CONFIG',
+  // Services page (2026-12-04): changes what runs on the server.
+  'RESTART_SERVICE',
+  'STOP_SCHEDULED_JOB',
+  'START_SCHEDULED_JOB',
+  'RUN_SCHEDULED_JOB',
   // NOT here: APPROVE_ADMIN_REQUEST. Only an approval that changes a ROLE is
   // signed always (gated on [APPROVE_ADMIN_REQUEST, UPDATE_USER]); every other
   // admin-request decision follows the policy, so its row stays switchable.

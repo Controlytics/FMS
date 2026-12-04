@@ -15,7 +15,7 @@ import { Sidebar } from '../sidebar';
 import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
 
 const ALL_TOP_LEVEL = ['Home', 'Dashboard', 'Users', 'Admin Requests', 'Configuration', 'Notifications', 'Audit Trail',
-  'Report Reviews', 'Stage Approvals', 'System Health', 'Debug Traces', 'Filters', 'Retirement List', 'Replacement List',
+  'Report Reviews', 'Stage Approvals', 'System Health', 'Services', 'Debug Traces', 'Filters', 'Retirement List', 'Replacement List',
   // 'AHU' + 'FCR' (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md) follow Filter Operations.
   'Reports', 'Filter Operations', 'AHU', 'FCR', 'Checklists', 'Cleaning Profiles', 'Equipment Groups', 'PM Schedules', 'My Tasks',
   'Approvals', 'Version History'];
@@ -82,6 +82,14 @@ describe('Sidebar — who sees what', () => {
     await settled(api);
     expect(within(nav()).queryAllByRole('link')).toHaveLength(0);
     expect(within(nav()).queryByRole('button')).toBeNull();
+  });
+
+  it('Services is offered to SUPER_ADMIN only, even to an ADMIN holding every permission or pinning it (2026-12-04)', async () => {
+    const { PERMISSIONS } = await import('@digilog/shared');
+    const { api } = renderSidebar({ user: { role: 'ADMIN', permissions: Object.values(PERMISSIONS) as string[] }, config: { sidebarItems: ['services', 'users'] } });
+    await settled(api);
+    await waitFor(() => expect(within(nav()).getByRole('link', { name: 'Users' })).toBeInTheDocument());
+    expect(within(nav()).queryByRole('link', { name: 'Services' })).toBeNull();
   });
 
   it('System Health is offered to ADMIN only (OQ-17)', async () => {

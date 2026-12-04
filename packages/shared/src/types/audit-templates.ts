@@ -1220,6 +1220,31 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'Filter cleaning task of {targetName} completed',
     placeholders: ['targetName'],
   },
+  // Services page (2026-12-04, Super Admin only).
+  SERVICE_RESTART_REQUESTED: {
+    label: 'Service Restart Requested',
+    category: 'Configuration',
+    template: 'Restart of "{targetName}" requested by {actor} with reason "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
+  },
+  SCHEDULED_JOB_STOPPED: {
+    label: 'Background Job / Task Stopped',
+    category: 'Configuration',
+    template: '"{targetName}" stopped by {actor} with reason "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
+  },
+  SCHEDULED_JOB_STARTED: {
+    label: 'Background Job / Task Started',
+    category: 'Configuration',
+    template: '"{targetName}" started by {actor} with reason "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
+  },
+  SCHEDULED_JOB_RUN_REQUESTED: {
+    label: 'Background Job / Task Run Now',
+    category: 'Configuration',
+    template: '"{targetName}" run now by {actor} with reason "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
+  },
 };
 
 /** Extract just the template strings as defaults for the config schema */

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { FMS_TASKS, FMS_RESTART_TASKS } from '../../modules/services/windows-control.js';
 
 /**
  * Rules for the Windows scripts the installer ships (scripts/*.ps1|cmd|mjs),
@@ -28,6 +29,18 @@ function paramBlock(src: string): string | null {
     else if (src[i] === ')' && --depth === 0) return src.slice(at, i + 1);
   }
   return null;
+}
+
+const REGISTRARS = ['register-backup-task.ps1', 'register-cert-check-task.ps1', 'register-restart-tasks.ps1'];
+
+/** Task names a register-*-task(s).ps1 creates: $taskName = '...' or $taskNames = @('...', '...'). */
+function registeredTaskNames(file: string): string[] {
+  const src = read(`scripts/${file}`);
+  const one = src.match(/\$taskName\s*=\s*'([^']+)'/)?.[1];
+  const many = [...(src.match(/\$taskNames\s*=\s*@\(([^)]*)\)/)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const names = one ? [one] : many;
+  if (names.length === 0) throw new Error(`${file}: no $taskName / $taskNames - update this test`);
+  return names;
 }
 
 const scriptDirs = ['scripts', 'installer/test'];
@@ -84,14 +97,35 @@ describe('Windows scripts', () => {
     const install = withoutComments(read('scripts/install.ps1'));
     const upgrade = withoutComments(read('scripts/upgrade.ps1'));
     const uninstall = withoutComments(read('scripts/uninstall.ps1'));
-    const registrars = readdirSync(join(REPO, 'scripts')).filter((f) => /^register-.*-task\.ps1$/.test(f));
-    expect(registrars.sort()).toEqual(['register-backup-task.ps1', 'register-cert-check-task.ps1']);
+    const registrars = readdirSync(join(REPO, 'scripts')).filter((f) => /^register-.*-tasks?\.ps1$/.test(f));
+    expect(registrars.sort()).toEqual(REGISTRARS);
     for (const r of registrars) {
-      const name = read(`scripts/${r}`).match(/\$taskName\s*=\s*'([^']+)'/)?.[1];
-      expect(name, r).toBeTruthy();
+      for (const name of registeredTaskNames(r)) {
+        expect(uninstall, `uninstall.ps1 must remove '${name}'`).toMatch(new RegExp(`Unregister-ScheduledTask -TaskName '${name}'`));
+      }
       expect(install, `install.ps1 must call ${r}`).toContain(`'${r}'`);
       expect(upgrade, `upgrade.ps1 must call ${r} (Setup's upgrade path never runs install.ps1)`).toContain(`'${r}'`);
-      expect(uninstall, `uninstall.ps1 must remove '${name}'`).toMatch(new RegExp(`Unregister-ScheduledTask -TaskName '${name}'`));
+    }
+  });
+
+  // 2026-12-04: the Services page reads and controls these tasks BY NAME. A
+  // renamed task would read "not installed" on every server, silently.
+  it('the Services page names exactly the tasks the scripts register', () => {
+    const registered = REGISTRARS.flatMap(registeredTaskNames).sort();
+    const onPage = [...Object.values(FMS_TASKS).map((t) => t.name), ...Object.values(FMS_RESTART_TASKS)].sort();
+    expect(onPage).toEqual(registered);
+    // and the restart script restarts the two services the page shows
+    const restart = read('scripts/restart-fms-service.ps1');
+    expect(restart).toMatch(/\$ApiService\s*=\s*'DigiLogAPI'/);
+    expect(restart).toMatch(/\$DbService\s*=\s*'DigiLogDB'/);
+  });
+
+  // Laptop servers: Windows' default skips a task on battery and kills a running
+  // one when the charger is pulled (the nightly backup never ran on battery).
+  it('every FMS scheduled task runs on battery too', () => {
+    for (const r of REGISTRARS) {
+      const src = withoutComments(read(`scripts/${r}`));
+      expect(src, r).toMatch(/New-ScheduledTaskSettingsSet[^\n]*-AllowStartIfOnBatteries[^\n]*-DontStopIfGoingOnBatteries/);
     }
   });
 

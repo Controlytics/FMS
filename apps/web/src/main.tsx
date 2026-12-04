@@ -60,6 +60,7 @@ const HelpArticlesPage = lazy(() => import('./routes/config/help').then(m => ({ 
 const LdapConfigPage = lazy(() => import("./routes/config/ldap"));
 const RoleAssignmentsPage = lazy(() => import("./routes/config/role-assignments").then(m => ({ default: m.RoleAssignmentsPage })));
 const SystemHealthPage = lazy(() => import('./routes/system-health/index').then(m => ({ default: m.SystemHealthPage })));
+const ServicesPage = lazy(() => import('./routes/services/index').then(m => ({ default: m.ServicesPage })));
 const DebugTracesPage = lazy(() => import('./routes/debug/index').then(m => ({ default: m.DebugTracesPage })));
 const EmailSettingsPage = lazy(() => import('./routes/config/notification-settings/email-settings').then(m => ({ default: m.EmailSettingsPage })));
 const SmsSettingsPage = lazy(() => import('./routes/config/notification-settings/sms-settings').then(m => ({ default: m.SmsSettingsPage })));
@@ -232,6 +233,8 @@ createRoot(document.getElementById('root')!).render(
 
             {/* System Health — Admin only (lazy-loaded) */}
             <Route path="/system-health" element={<RequireRole roles={['SUPER_ADMIN', 'ADMIN']}><Suspense fallback={<LazyFallback />}><SystemHealthPage /></Suspense></RequireRole>} />
+            {/* Services (2026-12-04) — SUPER_ADMIN only: roles={[]} denies every other role. */}
+            <Route path="/services" element={<RequireRole roles={[]}><Suspense fallback={<LazyFallback />}><ServicesPage /></Suspense></RequireRole>} />
 
             {/* Pipeline Debug Traces — Admin only (lazy-loaded) */}
             <Route path="/debug/traces" element={<RequireRole permissions={[PERMISSIONS.READ_DEBUG_TRACE]}><Suspense fallback={<LazyFallback />}><DebugTracesPage /></Suspense></RequireRole>} />

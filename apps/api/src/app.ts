@@ -38,6 +38,7 @@ import backupRoutes from './modules/backup/routes.js';
 import assetRoutes from './modules/assets/index.js';
 import helpRoutes from './modules/help/routes.js';
 import systemHealthRoutes, { trackRequest } from './modules/system-health/routes.js';
+import servicesRoutes from './modules/services/routes.js';
 
 // operation-tracer removed — wrote to ts_pipeline_traces which is being dropped.
 // To be repurposed against filter_events / pm_executions / admin_requests in a
@@ -62,7 +63,7 @@ import notificationRulesRoutes from './modules/notification-rules/routes.js';
 // device events) all belonged to the data-ingestion layer torn out in Phase 7.
 // node-cron below is the ONLY in-app scheduler. The one scheduler outside the
 // app is the Windows Scheduled Task the installer registers for DB backups.
-import cron, { type ScheduledTask } from 'node-cron';
+import { registerJob, runJob, scheduleBackgroundJobs, stopBackgroundJobSchedules } from './lib/background-jobs.js';
 import { sweepOverdueDeviations } from './modules/pm-schedules/pm-deviations.js';
 import { sweepExpiredSessions } from './modules/auth/session-sweep.js';
 import { sweepPasswordExpiryNotifications } from './modules/auth/password-expiry-sweep.js';
@@ -354,8 +355,7 @@ registerRequestLogging(app);
 // stopped with nothing to notice it — the session sweep writes the LOGOUT audit
 // rows, so its silent death is a §11 gap.
 let jobRunnerStatus: 'starting' | 'running' | 'failed' = 'starting';
-// In-process node-cron scheduled tasks; stopped on graceful shutdown.
-const cronTasks: ScheduledTask[] = [];
+// The in-process node-cron jobs live in lib/background-jobs.ts (stopped on graceful shutdown).
 
 app.get('/api/health', {
   schema: {
@@ -428,6 +428,8 @@ await app.register(assetRoutes, { prefix: '/api/assets' });
 
 await app.register(helpRoutes, { prefix: '/api/help' });
 await app.register(systemHealthRoutes, { prefix: '/api/system-health' });
+// Services page (2026-12-04): background jobs + FMS Windows services / tasks. SUPER_ADMIN only.
+await app.register(servicesRoutes, { prefix: '/api/services' });
 
 await app.register(notificationDeliveryRoutes, { prefix: '/api/notification-settings' });
 await app.register(userGroupRoutes, { prefix: '/api/user-groups' });
@@ -583,28 +585,12 @@ try {
   try {
     // Log type 6 — background work goes to its own file, so "did the nightly
     // job run?" is one short file rather than a search through request traffic.
+    // Log type 6 — background work goes to its own file, so "did the nightly
+    // job run?" is one short file rather than a search through request traffic.
+    // Since 2026-12-04 the jobs live in lib/background-jobs.ts (one registry: the
+    // in-flight guard, last run / result / next run, and the STOPPED switch the
+    // Services page sets). Same jobs, same times, same order as before.
     const servicesLog = getLogger('cron', 'services');
-    const inFlight = new Set<string>();
-    const runSweep = async (name: string, fn: () => Promise<unknown>) => {
-      if (inFlight.has(name)) { servicesLog.warn({ job: name }, `${name} still running — skipping this tick`); return; }
-      inFlight.add(name);
-      const startedAt = Date.now();
-      servicesLog.info({ job: name }, `${name} started`);
-      try {
-        const r = await fn();
-        servicesLog.info(
-          { job: name, durationMs: Date.now() - startedAt, result: r },
-          `${name} completed`,
-        );
-      } catch (e) {
-        servicesLog.error(
-          { job: name, durationMs: Date.now() - startedAt, err: e },
-          `${name} FAILED`,
-        );
-      } finally {
-        inFlight.delete(name);
-      }
-    };
 
     // ─── Retention: keep the newest N days per channel ────────────────────────
     //
@@ -628,24 +614,6 @@ try {
         keptDays: retentionDays(),
       };
     };
-    if (fileLogging.enabled) {
-      await runSweep('log_retention', pruneLogs);
-      cronTasks.push(cron.schedule('5 0 * * *', () => runSweep('log_retention', pruneLogs)));
-    }
-    // C-11 (QA 2026-10-19): once at boot — close notification retries a dead
-    // process left RETRYING (their timers died with it). Not a recurring job.
-    await runSweep('notification_retry_recovery', failStrandedRetries);
-    // 2026-12-02: stage approvals whose cycle ended before the cycle-ending
-    // writes closed them themselves (stage-approvals/supersede.ts). The queue GET
-    // writes nothing now. Once at boot; per row, idempotent.
-    await runSweep('stage_approval_orphans', supersedeExistingOrphans);
-    // 2026-12-03: the removed "Guest filter cleaning request" feature's audit records are deleted ONCE, with a
-    // chained AUDIT_RECORDS_BULK_DELETED record, when migration 20261203120000 left its marker (operator
-    // decision; modules/audit/purge-removed-guest-records.ts). No marker = nothing to do.
-    await runSweep('removed_guest_audit_purge', purgeRemovedGuestAuditRecords);
-
-    // Session reaper — every 5 min (terminates idle/expired sessions + LOGOUT audit)
-    cronTasks.push(cron.schedule('*/5 * * * *', () => runSweep('session_sweep', sweepExpiredSessions)));
     // PM scheduling switched off is not a failed sweep (2026-12-02): checkPmEnabled
     // throws PM_DISABLED, which logged "pm_overdue_check FAILED" into logs/app/error
     // every night on a site without PM - and now at every boot too.
@@ -657,26 +625,47 @@ try {
         throw e;
       }
     };
-    // Password-expiry notifications — daily 00:00
-    cronTasks.push(cron.schedule('0 0 * * *', () => runSweep('password_expiry_check', sweepPasswordExpiryNotifications)));
-    // PM overdue deviation sweep — daily 03:00
-    cronTasks.push(cron.schedule('0 3 * * *', () => runSweep('pm_overdue_check', pmOverdueSweep)));
-    // F-25 (2026-12-02): both also run once at BOOT, like log_retention - on a PC
-    // that is off at 00:00 / 03:00 they otherwise never run (deviations never
-    // opened, expiry warnings never sent). Safe to repeat: a deviation is unique per
-    // PM visit (pm-deviations.ts, P2002) and its notice goes out only when it is
-    // opened; an expiry warning is one per user per calendar day and the expired
-    // notice one per password change (password-expiry-sweep.ts checks for an
-    // existing notification first; createNotification only writes the in-app row),
-    // so five restarts in a day send one warning. Same names as the cron jobs, so
-    // runSweep's in-flight guard keeps a boot run and a cron tick from overlapping.
-    // NOT awaited: a slow sweep must not hold up serving after a restart.
-    for (const [name, fn] of [['password_expiry_check', sweepPasswordExpiryNotifications], ['pm_overdue_check', pmOverdueSweep]] as const) {
-      runSweep(name, fn).catch((e) => servicesLog.error({ job: name, err: e }, `${name} boot run FAILED`));
-    }
+    registerJob('log_retention', pruneLogs, fileLogging.enabled ? undefined : 'File logging is off on this server');
+    registerJob('session_sweep', sweepExpiredSessions);
+    registerJob('password_expiry_check', sweepPasswordExpiryNotifications);
+    registerJob('pm_overdue_check', pmOverdueSweep);
     // M55 (QA 2026-10-19): remove profile-photo files nothing references (replaced
     // or never-saved uploads). Only generator-named files older than 24 h.
-    cronTasks.push(cron.schedule('10 0 * * *', () => runSweep('photo_orphan_sweep', () => sweepOrphanPhotos())));
+    registerJob('photo_orphan_sweep', () => sweepOrphanPhotos());
+    registerJob('notification_retry_recovery', failStrandedRetries);
+    registerJob('stage_approval_orphans', supersedeExistingOrphans);
+    registerJob('removed_guest_audit_purge', purgeRemovedGuestAuditRecords);
+
+    // Log retention runs at BOOT and daily at 00:05 (see pruneLogs above).
+    if (fileLogging.enabled) await runJob('log_retention', 'start-up');
+    // C-11 (QA 2026-10-19): once at boot — close notification retries a dead
+    // process left RETRYING (their timers died with it). Not a recurring job.
+    await runJob('notification_retry_recovery', 'start-up');
+    // 2026-12-02: stage approvals whose cycle ended before the cycle-ending
+    // writes closed them themselves (stage-approvals/supersede.ts). The queue GET
+    // writes nothing now. Once at boot; per row, idempotent.
+    await runJob('stage_approval_orphans', 'start-up');
+    // 2026-12-03: the removed "Guest filter cleaning request" feature's audit records are deleted ONCE, with a
+    // chained AUDIT_RECORDS_BULK_DELETED record, when migration 20261203120000 left its marker (operator
+    // decision; modules/audit/purge-removed-guest-records.ts). No marker = nothing to do.
+    await runJob('removed_guest_audit_purge', 'start-up');
+
+    // session_sweep */5 min, password_expiry_check 00:00, pm_overdue_check 03:00,
+    // log_retention 00:05, photo_orphan_sweep 00:10 (BACKGROUND_JOB_DEFS).
+    scheduleBackgroundJobs();
+    // F-25 (2026-12-02): password_expiry_check and pm_overdue_check also run once at
+    // BOOT, like log_retention - on a PC that is off at 00:00 / 03:00 they otherwise
+    // never run (deviations never opened, expiry warnings never sent). Safe to
+    // repeat: a deviation is unique per PM visit (pm-deviations.ts, P2002) and its
+    // notice goes out only when it is opened; an expiry warning is one per user per
+    // calendar day and the expired notice one per password change
+    // (password-expiry-sweep.ts checks for an existing notification first), so five
+    // restarts in a day send one warning. runJob's in-flight guard keeps a boot run
+    // and a cron tick from overlapping. NOT awaited: a slow sweep must not hold up
+    // serving after a restart. A STOPPED job is skipped here too.
+    for (const id of ['password_expiry_check', 'pm_overdue_check'] as const) {
+      runJob(id, 'start-up').catch((e) => servicesLog.error({ job: id, err: e }, `${id} boot run FAILED`));
+    }
 
     jobRunnerStatus = 'running';
     servicesLog.info(
@@ -743,10 +732,8 @@ const shutdown = async (signal: string) => {
   shutdownTimeout.unref();
 
   try {
-    // Stop the in-process node-cron schedules.
-    for (const t of cronTasks) {
-      try { await t.stop(); } catch (cErr) { app.log.error({ err: cErr }, 'Shutdown: stopping a cron task failed'); }
-    }
+    // Stop the in-process node-cron schedules (lib/background-jobs.ts).
+    await stopBackgroundJobSchedules((cErr) => app.log.error({ err: cErr }, 'Shutdown: stopping a cron task failed'));
 
     await app.close();
     // Close the DB pool explicitly and record it. Without this line the database

@@ -49,12 +49,19 @@ if ($DryRun) {
   exit 0
 }
 
+# A task stopped on the Services page (Disabled) stays stopped: -Force below
+# replaces the definition, and a new definition is enabled (2026-12-04).
+$wasStopped = (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue).State -eq 'Disabled'
+
 $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
 $trigger   = New-ScheduledTaskTrigger -Daily -At $AtTime
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 # StartWhenAvailable: a machine that was off at $AtTime still backs up on next
 # boot instead of silently skipping the night.
-$settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+# AllowStartIfOnBatteries / DontStopIfGoingOnBatteries (2026-12-04): Windows'
+# defaults are the opposite, so on a LAPTOP server running on battery at $AtTime
+# the backup never started, and one running was killed when the charger was pulled.
+$settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
   -Principal $principal -Settings $settings -Force -ErrorAction SilentlyContinue | Out-Null
@@ -64,6 +71,10 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
 # backup job is meant to eliminate.
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
   Write-Host "==> Registered '$taskName' (daily $AtTime -> $DataRoot\backups, keep $RetainDays days)" -ForegroundColor Cyan
+  if ($wasStopped) {
+    Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+    Write-Host "WARN: '$taskName' was stopped on the Services page and is kept STOPPED: no automatic backups until it is started there." -ForegroundColor Yellow
+  }
   exit 0
 }
 Write-Host "WARN: could not register '$taskName'. DigiLog will run, but there are NO" -ForegroundColor Yellow

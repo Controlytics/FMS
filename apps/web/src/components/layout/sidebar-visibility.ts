@@ -17,7 +17,17 @@ import { PERMISSION_TREE, resolveNodePermissions } from '@digilog/shared';
  * privilege. SUPER_ADMIN bypass, the `config.sidebarItems` override, and the qnn server
  * flag are handled by the caller (sidebar.tsx), not here.
  */
+/**
+ * Items no role but SUPER_ADMIN may see, whatever it holds (2026-12-04). They are
+ * not in SIDEBAR_ITEMS, so no role can be given them on Roles & Access, and their
+ * page + API are SUPER_ADMIN-only. Every caller lets SUPER_ADMIN through BEFORE
+ * calling this, so false here means "never for anyone else" — sidebar and Home
+ * (Module Guide) alike.
+ */
+export const SUPER_ADMIN_ONLY_SIDEBAR_ITEMS: ReadonlySet<string> = new Set(['services']);
+
 export function isSidebarItemVisible(itemId: string, userPerms: string[]): boolean {
+  if (SUPER_ADMIN_ONLY_SIDEBAR_ITEMS.has(itemId)) return false;
   if (userPerms.length === 0) return false;
   const group = PERMISSION_TREE.find(g => g.sidebarId === itemId);
   if (!group || group.visibilityPrivilegeIds.length === 0) return true;

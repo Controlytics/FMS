@@ -1,3 +1,35 @@
+# SETUP 1.1.1 + SERVICES PAGE (operator 2026-12-04) - clean install on a new laptop
+
+Operator answers (2026-12-04): Setup asks the DB admin (superuser) name + password AND the app account password;
+a refused company certificate = install continues on the built-in one and says why; API + Database = Restart only;
+all 5 background jobs may be stopped (reason + password, audited, red warning while stopped).
+Assumptions (stated to the operator): DB created as DFMS = `dfms` (PostgreSQL lower-cases names, as since 1.2.1);
+version 1.1.1 (after the 1.1.0 handed out); superadmin page, bundled Node / PostgreSQL / OpenSSL / VC++ unchanged.
+
+Touch points
+- installer/DigiLog.iss (pages, checks, finish text), installer/run-setup-script.iss (several secrets, never logged)
+- scripts/install.ps1, provision-db.ps1 (superuser name, typed passwords, URL-encoding, SQL quoting),
+  set-certificate.ps1 (non-interactive from Setup, .p7b, chain file), backup-db.ps1 + upgrade.ps1 (decode the URL
+  password - a typed password with @ # % broke both), register-restart-tasks.ps1 + restart-fms-service.ps1 (new),
+  upgrade.ps1 + uninstall.ps1 (register / remove the restart tasks), build-installer.ps1 staging list,
+  lib/__tests__/windows-scripts.test.ts
+- API: lib/background-jobs.ts (registry: last run / result / next run / pause, persisted in system_config
+  `background-jobs`), app.ts scheduler, modules/services (list, restart, stop/start/run), Windows adapter (fixed
+  allow-list, execFile, no user text in arguments)
+- shared: reauth actions + ALWAYS_REAUTH_ACTIONS, audit actions + templates
+- web: routes/services page, sidebar item (SUPER_ADMIN only, not a role-configurable item), main.tsx route,
+  audit-helpers colours, Home module guide
+- docs: CLAUDE.md counts, CHANGELOG, DECISIONS, API_REFERENCE, DEPLOY-WINDOWS, install guide (new edition)
+
+- [x] 1 background-job registry + app.ts + tests
+- [x] 2 services module (API) + Windows adapter + restart task scripts + tests
+- [x] 3 shared registries (re-auth rows always-on, audit actions/templates) + count tests
+- [x] 4 web Services page + sidebar + route + tests (UI checked in a browser, console clean)
+- [ ] 5 Setup: DB page (superuser name/password, app password), provision/install/backup/upgrade decode
+- [ ] 6 Setup: certificate pages (built-in / PFX-P12 / CRT-CER-PEM + KEY / P7B, chain, root CA) + apply after health
+- [ ] 7 rehearsal on the staged payload (typed passwords with symbols; certificate formats); ISCC build 1.1.1
+- [ ] 8 full suites (API single-fork, web, shared), docs + counts, install guide, commit (no push)
+
 # FIX EVERYTHING 2 (operator 2026-12-03 "fix everything" = go on the 12-02 OQ app-fix list, recommendations 1-6) - f6
 
 Decisions taken (operator did not answer 1-6; "fix everything" read as "use your recommendations"):

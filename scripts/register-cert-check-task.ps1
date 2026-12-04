@@ -37,6 +37,9 @@ if ($DryRun) {
   exit 0
 }
 
+# A task stopped on the Services page (Disabled) stays stopped: -Force below
+# replaces the definition, and a new definition is enabled (2026-12-04).
+$wasStopped = (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue).State -eq 'Disabled'
 try {
   $action  = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
   $boot    = New-ScheduledTaskTrigger -AtStartup
@@ -49,7 +52,8 @@ try {
     '<Select Path="Microsoft-Windows-NetworkProfile/Operational">*[System[Provider[@Name=''Microsoft-Windows-NetworkProfile''] and EventID=10000]]</Select>' +
     '</Query></QueryList>'
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+  # On battery too (2026-12-04): Windows' default would skip it on a laptop server.
+  $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($boot, $network) `
     -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
 } catch {
@@ -60,6 +64,10 @@ try {
 $t = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($t -and @($t.Triggers).Count -eq 2) {
   Write-Host "==> Registered '$taskName' (at startup + when a network connects)" -ForegroundColor Cyan
+  if ($wasStopped) {
+    Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+    Write-Host "WARN: '$taskName' was stopped on the Services page and is kept STOPPED." -ForegroundColor Yellow
+  }
   exit 0
 }
 Write-Host "WARN: '$taskName' is not registered. FMS runs, but after a move to another" -ForegroundColor Yellow

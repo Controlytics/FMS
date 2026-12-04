@@ -46,6 +46,12 @@ export const ACTION_COLORS: Record<string, string> = {
   BACKUP_CREATED: 'bg-teal-100 text-teal-700 border-teal-200',
   BACKUP_RESTORED: 'bg-teal-100 text-teal-700 border-teal-200',
 
+  // Services page (2026-12-04): a change to what runs on the server.
+  SERVICE_RESTART_REQUESTED: 'bg-red-100 text-red-700 border-red-200',
+  SCHEDULED_JOB_STOPPED: 'bg-red-100 text-red-700 border-red-200',
+  SCHEDULED_JOB_STARTED: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+  SCHEDULED_JOB_RUN_REQUESTED: 'bg-amber-100 text-amber-700 border-amber-200',
+
   // Data & Approvals
   DATA_VIEWED: 'bg-slate-100 text-slate-700 border-slate-200',
   DATA_EXPORTED: 'bg-slate-100 text-slate-700 border-slate-200',
@@ -184,6 +190,8 @@ const JUSTIFICATION_ACTIONS = new Set([
   'USER_CREATED', 'USER_UPDATED', 'USER_DELETED', 'BULK_USER_DELETED', 'USER_ENABLED', 'USER_DISABLED',
   'ACCOUNT_LOCKED_BY_ADMIN', 'ACCOUNT_UNLOCKED', 'ROLE_ASSIGNED', 'ROLE_CREATED', 'ROLE_UPDATED', 'ROLE_DELETED',
   'FILTER_LIFECYCLE_STATE_CHANGED',
+  // Services page (2026-12-04): the typed reason is in the reason column.
+  'SERVICE_RESTART_REQUESTED', 'SCHEDULED_JOB_STOPPED', 'SCHEDULED_JOB_STARTED', 'SCHEDULED_JOB_RUN_REQUESTED',
 ]);
 
 /**

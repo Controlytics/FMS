@@ -99,3 +99,23 @@ describe('AHU / FCR visibility', () => {
     });
   }
 });
+
+// Services page (2026-12-04): SUPER_ADMIN only. The callers (sidebar, Home) let
+// SUPER_ADMIN through first, so this helper must say "no" for every other role,
+// whatever it holds — and the item must stay out of the role-configurable list.
+describe('SUPER_ADMIN-only items', () => {
+  it('"services" is never visible through permissions', async () => {
+    const { PERMISSIONS, SIDEBAR_ITEMS } = await import('@digilog/shared');
+    const { SUPER_ADMIN_ONLY_SIDEBAR_ITEMS } = await import('./sidebar-visibility');
+    expect([...SUPER_ADMIN_ONLY_SIDEBAR_ITEMS]).toEqual(['services']);
+    expect(isSidebarItemVisible('services', Object.values(PERMISSIONS) as string[])).toBe(false);
+    expect((SIDEBAR_ITEMS as readonly { id: string }[]).map((i) => i.id)).not.toContain('services');
+  });
+  it('the Home page shows it to a Super Admin only, sidebar override or not', async () => {
+    const { viewerCanSeeModule, canRoleSeeModule } = await import('../../routes/home/viewer-access');
+    const admin = { role: 'ADMIN', permissions: ['CONFIG_READ', 'CONFIG_UPDATE'], sidebarItems: ['services'], qnnVisible: false };
+    expect(viewerCanSeeModule('services', admin)).toBe(false);
+    expect(viewerCanSeeModule('services', { ...admin, role: 'SUPER_ADMIN' })).toBe(true);
+    expect(canRoleSeeModule('services', { name: 'ADMIN', displayName: 'Admin', hierarchyLevel: 2, color: '', permissions: ['CONFIG_READ'], sidebarItems: [] })).toBe(false);
+  });
+});

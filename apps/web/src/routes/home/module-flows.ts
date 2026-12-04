@@ -392,6 +392,22 @@ export const MODULE_FLOWS: ModuleFlow[] = [
     ],
   },
   {
+    id: 'services',
+    title: 'Services',
+    category: 'System',
+    summary: 'What runs on the FMS server: the API and database Windows services, the five background jobs inside the API, the FMS Windows scheduled tasks (nightly backup, certificate check) and the start-up checks. Super Admin only; every action takes a reason and is audited.',
+    steps: [
+      { label: 'View services and their status', kind: 'system', gate: [], gateRoles: ['SUPER_ADMIN'],
+        description: 'GET /api/services and GET /api/services/windows use requireRole(\'SUPER_ADMIN\'). The menu item is not in the Roles & Access sidebar list, so no other role can be given it.' },
+      { label: 'Restart FMS API / FMS Database', kind: 'action', gate: [], gateRoles: ['SUPER_ADMIN'],
+        description: 'Runs the on-demand Windows task that restarts the service from outside the API. Restart only: no Stop, which would switch off this page. Reason required; reauth always enforced (RESTART_SERVICE).' },
+      { label: 'Stop / Start a background job or scheduled task', kind: 'action', gate: [], gateRoles: ['SUPER_ADMIN'],
+        description: 'A stopped job stays stopped after a restart, and a red warning shows on the page until it is started again. Reason required; reauth always enforced (STOP_SCHEDULED_JOB / START_SCHEDULED_JOB).' },
+      { label: 'Run a job or task now', kind: 'action', gate: [], gateRoles: ['SUPER_ADMIN'],
+        description: 'Runs it once, even when stopped (a job) — a stopped Windows task must be started first. Reason required; reauth always enforced (RUN_SCHEDULED_JOB).' },
+    ],
+  },
+  {
     id: 'debug-traces',
     title: 'Debug Traces',
     category: 'System',
