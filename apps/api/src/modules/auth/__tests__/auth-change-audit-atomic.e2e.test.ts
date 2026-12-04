@@ -157,6 +157,47 @@ describe('sign-in and account changes commit with their audit rows', () => {
     expect(await auditCount('LOGIN_SUCCESS', { targetId: u.id })).toBe(1);
   });
 
+  // 2026-12-04: the three status changes the SYSTEM makes at sign-in used to be
+  // written with no audit row at all.
+  it('a Super Admin lock lifted at sign-in: ENABLED and ACCOUNT_AUTO_UNLOCKED commit together', async () => {
+    const u = await newUser('saLock');
+    await prisma.user.update({ where: { id: u.id }, data: { role: 'SUPER_ADMIN', status: 'LOCKED', lockedAt: new Date(), failedLoginAttempts: 7 } });
+    await expectNothingChanges(u, 'ACCOUNT_AUTO_UNLOCKED', () => authService.login(u.username, PW, IP, UA));
+
+    const res = await authService.login(u.username, PW, IP, UA);
+    expect(res.success).toBe(true);
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).toMatchObject({ status: 'ENABLED', lockedAt: null, failedLoginAttempts: 0 });
+    const row = await prisma.auditTrail.findFirstOrThrow({ where: { action: 'ACCOUNT_AUTO_UNLOCKED', targetId: u.id } });
+    expect(row).toMatchObject({ userId: u.username, userRole: 'SUPER_ADMIN' });
+    expect(row.beforeValue).toMatchObject({ status: 'LOCKED', failedLoginAttempts: 7 });
+    expect(row.afterValue).toMatchObject({ status: 'ENABLED', failedLoginAttempts: 0 });
+    expect(await auditCount('ACCOUNT_AUTO_UNLOCKED', { targetId: u.id })).toBe(1);
+  });
+
+  it('a Super Admin expired status cleared at sign-in: ENABLED and ACCOUNT_EXPIRY_AUTO_CLEARED commit together', async () => {
+    const u = await newUser('saExp');
+    await prisma.user.update({ where: { id: u.id }, data: { role: 'SUPER_ADMIN', status: 'EXPIRED', forcePasswordChange: true } });
+    await expectNothingChanges(u, 'ACCOUNT_EXPIRY_AUTO_CLEARED', () => authService.login(u.username, PW, IP, UA));
+
+    const res = await authService.login(u.username, PW, IP, UA);
+    // The answer agrees with the row: no forced change (it used to say true while the row said false).
+    expect(res.user.forcePasswordChange).toBe(false);
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).toMatchObject({ status: 'ENABLED', forcePasswordChange: false });
+    expect(await auditCount('ACCOUNT_EXPIRY_AUTO_CLEARED', { targetId: u.id })).toBe(1);
+  });
+
+  it('an EXPIRED account signing in with its temporary password: ENABLED and ACCOUNT_ENABLED_AT_LOGIN commit together', async () => {
+    const u = await newUser('tmpExp', { status: 'EXPIRED', isTemporaryPassword: true, forcePasswordChange: true });
+    await expectNothingChanges(u, 'ACCOUNT_ENABLED_AT_LOGIN', () => authService.login(u.username, PW, IP, UA));
+
+    const res = await authService.login(u.username, PW, IP, UA);
+    expect(res.user.forcePasswordChange).toBe(true);
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).toMatchObject({ status: 'ENABLED', forcePasswordChange: true, isTemporaryPassword: true });
+    const row = await prisma.auditTrail.findFirstOrThrow({ where: { action: 'ACCOUNT_ENABLED_AT_LOGIN', targetId: u.id } });
+    expect(row).toMatchObject({ userId: u.username, userRole: 'OPERATOR' });
+    expect(await auditCount('ACCOUNT_ENABLED_AT_LOGIN', { targetId: u.id })).toBe(1);
+  });
+
   it('login: the new session, the counter reset / last login and LOGIN_SUCCESS commit together', async () => {
     const u = await newUser('in', { failedLoginAttempts: 2 });
     await expectNothingChanges(u, 'LOGIN_SUCCESS', () => authService.login(u.username, PW, IP, UA));

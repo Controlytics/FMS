@@ -39,7 +39,7 @@ import { loadLocalContext } from '../filter-operations/local-context.js';
 import { readFilterSetChoice } from '../filter-operations/cycle-write/stage-entry.js';
 import { assertAhuInterlockSatisfied } from '../filter-operations/ahu-completion-gate.js';
 import { prettyStage, roleDisplayName } from '../filter-operations/stage-interlock.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { getLogger } from '../../lib/logger.js';
 import { collectStageDetails, type StageDetails } from './stage-details.js';
 import { assertAhusNotRunning, assertAhuNotRunningTx, findRunningAhus } from '../ahu-state/ahu-running-gate.js';
@@ -729,7 +729,7 @@ async function notifyOperator(
   ctx: RequestContext,
 ): Promise<void> {
   try {
-    await createNotification({
+    await notifyAfterCommit({
       type,
       title,
       // notifications.message is varchar(1000): a rejection quotes the remarks

@@ -30,6 +30,18 @@ const { sendMail, verify, createTransport, lookup } = vi.hoisted(() => {
   return { sendMail, verify, createTransport: vi.fn(() => ({ sendMail, verify })), lookup: vi.fn() };
 });
 vi.mock('nodemailer', () => ({ default: { createTransport } }));
+// 2026-12-04: the OAuth2 authorize / callback saves are atomic with their audit
+// row. The wrapper fails the audit write for an action listed in `failOn` and
+// passes every other call to the real auditLog.
+const { failOn } = vi.hoisted(() => ({ failOn: new Set<string>() }));
+vi.mock('../lib/audit.js', async (orig) => {
+  const real = await orig<typeof import('../lib/audit.js')>();
+  return {
+    ...real,
+    auditLog: (entry: Parameters<typeof real.auditLog>[0], tx?: Parameters<typeof real.auditLog>[1]) =>
+      failOn.has(entry.action) ? Promise.reject(new Error(`simulated: the ${entry.action} audit write failed`)) : real.auditLog(entry, tx),
+  };
+});
 vi.mock('node:dns/promises', () => ({ lookup, default: { lookup } }));
 
 const MASK = '••••••••';
@@ -60,6 +72,10 @@ const storedEmail = async () => (await prisma.systemConfig.findUnique({ where: {
 const storedSms = async () => (await prisma.systemConfig.findUnique({ where: { configKey: 'notification-sms' } }))?.configValue as Record<string, any>;
 const latestAudit = (action: string, targetId: string) =>
   prisma.auditTrail.findFirst({ where: { action, targetId }, orderBy: { chainPosition: 'desc' } });
+
+// 2026-12-04: a pending OAuth2 connection records who started it; the callback is
+// refused without one and its audit row is attributed to that user.
+const BY = { oauth2PendingBy: { userId: CFG, userRole: ROLE_CFG, sessionId: null, ipAddress: '10.0.0.9', userAgent: 'cov' } };
 
 const EMAIL_BASE = {
   // TEST-NET-1 (RFC 5737, never routed): a concurrent real send reaches no server.
@@ -96,6 +112,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterEach(() => {
+  failOn.clear();
   vi.clearAllTimers();
   vi.useRealTimers();
   fetchMock.mockReset();
@@ -118,13 +135,13 @@ describe('email configuration', () => {
   it('GET masks secrets and never returns OAuth2 tokens or the pending CSRF state', async () => {
     await setConfig('notification-email', {
       ...EMAIL_BASE, password: 'p', clientSecret: 'cs', refreshToken: 'rt',
-      accessToken: 'at', tokenExpiresAt: 123, oauth2PendingState: 'st', oauth2PendingStateAt: 1,
+      accessToken: 'at', tokenExpiresAt: 123, oauth2PendingState: 'st', oauth2PendingStateAt: 1, oauth2PendingBy: { userId: 'x', userRole: 'y' },
     });
     const res = await get('/api/notification-settings/email', ro);
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body).toMatchObject({ host: '192.0.2.1', password: MASK, clientSecret: MASK, refreshToken: MASK });
-    for (const k of ['accessToken', 'tokenExpiresAt', 'oauth2PendingState', 'oauth2PendingStateAt']) expect(body).not.toHaveProperty(k);
+    for (const k of ['accessToken', 'tokenExpiresAt', 'oauth2PendingState', 'oauth2PendingStateAt', 'oauth2PendingBy']) expect(body).not.toHaveProperty(k);
   });
 
   it('GET answers {} when nothing is configured, and is refused without CONFIG_READ', async () => {
@@ -261,6 +278,24 @@ describe('OAuth2 authorization-code flow', () => {
     const stored = await storedEmail();
     expect(url.searchParams.get('state')).toBe(stored.oauth2PendingState);
     expect(Date.now() - stored.oauth2PendingStateAt).toBeLessThan(60_000);
+    // 2026-12-04: who started it is stored with the state, and recorded.
+    expect(stored.oauth2PendingBy).toMatchObject({ userId: CFG, userRole: ROLE_CFG });
+    const row = await latestAudit('UPDATE_EMAIL_CONFIG', 'notification-email');
+    expect(row).toMatchObject({ userId: CFG, userRole: ROLE_CFG });
+    expect(row!.afterValue).toEqual({ oauth2: 'AUTHORIZATION_STARTED', oauth2Provider: 'microsoft', clientId: 'ms-cid', providerTenantId: 'tid-9' });
+    expect(JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toContain(stored.oauth2PendingState);
+  });
+
+  it('authorize: the pending state and its audit row commit together (2026-12-04)', async () => {
+    await setConfig('notification-email', { ...EMAIL_BASE, authType: 'oauth2', oauth2Provider: 'microsoft', clientId: 'ms-cid' });
+    const before = await prisma.auditTrail.count({ where: { action: 'UPDATE_EMAIL_CONFIG', targetId: 'notification-email' } });
+    failOn.add('UPDATE_EMAIL_CONFIG');
+    expect((await get('/api/notification-settings/email/oauth2/authorize', cfg)).statusCode).toBe(500);
+    failOn.clear();
+    const stored = await storedEmail();
+    expect(stored.oauth2PendingState).toBeUndefined();
+    expect(stored.oauth2PendingBy).toBeUndefined();
+    expect(await prisma.auditTrail.count({ where: { action: 'UPDATE_EMAIL_CONFIG', targetId: 'notification-email' } })).toBe(before);
   });
 
   it('authorize (Google) builds the offline-access URL; an unknown provider gets none', async () => {
@@ -298,15 +333,37 @@ describe('OAuth2 authorization-code flow', () => {
     ['no state', (_s: string) => ''],
     ['a forged state', (_s: string) => '&state=attacker-state'],
   ])('the callback with %s is refused before any token exchange (CSRF)', async (_l, q) => {
-    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', clientSecret: 's', oauth2PendingState: 'good-state', oauth2PendingStateAt: Date.now() });
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', clientSecret: 's', oauth2PendingState: 'good-state', oauth2PendingStateAt: Date.now(), ...BY });
     const res = await app.inject({ method: 'GET', url: `/api/notification-settings/email/oauth2/code?code=abc${q('good-state')}` });
     expect(res.body).toContain('Invalid or expired authorization state');
     expect(fetchMock).not.toHaveBeenCalled();
     expect((await storedEmail()).accessToken).toBeUndefined();
   });
 
+  it('a pending state with no recorded initiator is refused before any token exchange (2026-12-04)', async () => {
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'no-by', oauth2PendingStateAt: Date.now() });
+    const res = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=abc&state=no-by' });
+    expect(res.body).toContain('Invalid or expired authorization state');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('the callback: the tokens and their audit row commit together (2026-12-04)', async () => {
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', clientSecret: 's', oauth2PendingState: 'at-st', oauth2PendingStateAt: Date.now(), ...BY });
+    const before = await prisma.auditTrail.count({ where: { action: 'UPDATE_EMAIL_CONFIG', targetId: 'notification-email' } });
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'AT-X', refresh_token: 'RT-X', expires_in: 60 }), { status: 200 }));
+    failOn.add('UPDATE_EMAIL_CONFIG');
+    const res = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=c&state=at-st' });
+    failOn.clear();
+    expect(res.body).toContain('The authorization could not be completed');
+    const stored = await storedEmail();
+    // Nothing saved, the state not consumed: the admin can simply retry.
+    expect(stored.accessToken).toBeUndefined();
+    expect(stored.oauth2PendingState).toBe('at-st');
+    expect(await prisma.auditTrail.count({ where: { action: 'UPDATE_EMAIL_CONFIG', targetId: 'notification-email' } })).toBe(before);
+  });
+
   it('an expired state (> 10 min) is refused', async () => {
-    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'old', oauth2PendingStateAt: Date.now() - 11 * 60_000 });
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'old', oauth2PendingStateAt: Date.now() - 11 * 60_000, ...BY });
     const res = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=abc&state=old' });
     expect(res.body).toContain('Invalid or expired authorization state');
     expect(fetchMock).not.toHaveBeenCalled();
@@ -315,7 +372,7 @@ describe('OAuth2 authorization-code flow', () => {
   it('a valid Microsoft callback exchanges the code, saves the tokens and consumes the state', async () => {
     await setConfig('notification-email', {
       ...EMAIL_BASE, authType: 'oauth2', oauth2Provider: 'office365', clientId: 'ms-cid', clientSecret: 'ms~secret',
-      providerTenantId: 'tid-9', oauth2PendingState: 'st-ok', oauth2PendingStateAt: Date.now(),
+      providerTenantId: 'tid-9', oauth2PendingState: 'st-ok', oauth2PendingStateAt: Date.now(), ...BY,
     });
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'AT-1', refresh_token: 'RT-1', expires_in: 1800 }), { status: 200 }));
     const res = await app.inject({
@@ -334,6 +391,15 @@ describe('OAuth2 authorization-code flow', () => {
     const stored = await storedEmail();
     expect(stored).toMatchObject({ accessToken: 'AT-1', refreshToken: 'RT-1', oauth2Configured: true, oauth2PendingState: null, oauth2PendingStateAt: null });
     expect(stored.tokenExpiresAt - Date.now()).toBeGreaterThan(1_700_000);
+    expect(stored.oauth2PendingBy).toBeNull();
+
+    // 2026-12-04: the save is recorded against the user who started the connection,
+    // and no token or secret value reaches the (immutable) audit row.
+    const row = await latestAudit('UPDATE_EMAIL_CONFIG', 'notification-email');
+    expect(row).toMatchObject({ userId: CFG, userRole: ROLE_CFG });
+    expect(row!.afterValue).toMatchObject({ oauth2: 'CONNECTED', oauth2Configured: true, clientId: 'ms-cid', accessToken: '[redacted]', refreshToken: '[redacted]' });
+    const text = JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? String(v) : v));
+    for (const secret of ['AT-1', 'RT-1', 'ms~secret', 'st-ok', '10.0.0.9']) expect(text).not.toContain(secret);
 
     // replaying the same code+state fails: the state was consumed
     const replay = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=the-code&state=st-ok' });
@@ -346,7 +412,7 @@ describe('OAuth2 authorization-code flow', () => {
   it('a Google callback keeps the stored refresh token when none is returned and defaults the lifetime to 1 h', async () => {
     await setConfig('notification-email', {
       ...EMAIL_BASE, oauth2Provider: 'google', clientId: 'g', clientSecret: 'gs', refreshToken: 'KEEP-RT',
-      oauth2PendingState: 'g-st', oauth2PendingStateAt: Date.now(),
+      oauth2PendingState: 'g-st', oauth2PendingStateAt: Date.now(), ...BY,
     });
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'G-AT' }), { status: 200 }));
     const res = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=c&state=g-st' });
@@ -359,7 +425,7 @@ describe('OAuth2 authorization-code flow', () => {
   });
 
   it('a token-endpoint refusal is shown escaped and nothing is saved', async () => {
-    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'e-st', oauth2PendingStateAt: Date.now() });
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'e-st', oauth2PendingStateAt: Date.now(), ...BY });
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'invalid_grant', error_description: '<b>code expired</b>' }), { status: 400 }));
     const res = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=c&state=e-st' });
     expect(res.body).toContain('<h2>Token Error</h2><p>&lt;b&gt;code expired&lt;/b&gt;</p>');
@@ -372,7 +438,7 @@ describe('OAuth2 authorization-code flow', () => {
   });
 
   it('a transport failure during the exchange is reported escaped', async () => {
-    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'x-st', oauth2PendingStateAt: Date.now() });
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'x-st', oauth2PendingStateAt: Date.now(), ...BY });
     fetchMock.mockRejectedValueOnce(new Error('connect ETIMEDOUT <idp>'));
     const res = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=c&state=x-st' });
     expect(res.body).toContain('<h2>Error</h2><p>connect ETIMEDOUT &lt;idp&gt;</p>');
@@ -384,7 +450,7 @@ describe('OAuth2 authorization-code flow', () => {
     // A REAL Prisma error: the config row disappears while the token exchange is
     // in flight, so the handler's final update fails with P2025. (Spying on a
     // Prisma model delegate is unsafe: it is a proxy the spy cannot pass through.)
-    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'db-st', oauth2PendingStateAt: Date.now() });
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'db-st', oauth2PendingStateAt: Date.now(), ...BY });
     fetchMock.mockImplementationOnce(async () => {
       await prisma.systemConfig.deleteMany({ where: { configKey: 'notification-email' } });
       return new Response(JSON.stringify({ access_token: 'AT', expires_in: 60 }), { status: 200 });

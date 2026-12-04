@@ -76,6 +76,12 @@ export function UserIdConfigPage() {
 
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  // Clears itself; the timer is cancelled when the message changes or the page closes (2026-12-04).
+  useEffect(() => {
+    if (!saveMessage) return;
+    const t = setTimeout(() => setSaveMessage(null), saveMessage.type === 'error' ? 5000 : 4000);
+    return () => clearTimeout(t);
+  }, [saveMessage]);
   const [testUserId, setTestUserId] = useState('');
   const [validationResult, setValidationResult] = useState<{ valid: boolean; errors?: string[] } | null>(null);
 
@@ -98,12 +104,10 @@ export function UserIdConfigPage() {
         : apiClient.put('/api/config/user-id', saveData));
       mutate();
       setSaveMessage({ type: 'success', text: 'Configuration saved successfully!' });
-      setTimeout(() => setSaveMessage(null), 4000);
     } catch (err: any) {
       if (isReauthCancelled(err)) return;
       console.error('Failed to save:', err);
       setSaveMessage({ type: 'error', text: err?.message || 'Failed to save configuration' });
-      setTimeout(() => setSaveMessage(null), 5000);
     } finally {
       setSaving(false);
     }

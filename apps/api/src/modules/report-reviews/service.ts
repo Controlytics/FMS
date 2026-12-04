@@ -10,7 +10,7 @@ import { auditLog, type AuditTx } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import { REMARK_MIN } from '@digilog/shared';
 import { requireRemark } from '../../lib/remarks.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { getLogger } from '../../lib/logger.js';
 
 const reportReviewLog = getLogger('report-reviews', 'application');
@@ -49,16 +49,16 @@ async function notifyAssignee(row: { id: string; reportType: string; assigneeUse
     const base = { type, title: title.slice(0, 200), message: message.length > 1000 ? `${message.slice(0, 999)}…` : message, metadata: { reportReviewId: row.id, reportType: row.reportType }, createdBy };
     if (row.assigneeUserId) {
       const u = await prisma.user.findUnique({ where: { id: row.assigneeUserId }, select: { username: true } });
-      if (u) await createNotification({ ...base, forUserId: u.username });
+      if (u) await notifyAfterCommit({ ...base, forUserId: u.username });
     } else if (row.assigneeRole) {
-      await createNotification({ ...base, forRole: row.assigneeRole });
+      await notifyAfterCommit({ ...base, forRole: row.assigneeRole });
     }
   } catch (e) { reportReviewLog.error({ err: e }, 'Report review: notifying the assignee failed'); }
 }
 
 async function notifySubmitter(row: { id: string; reportType: string; generatedByName: string }, type: NotifyType, title: string, message: string, createdBy: string) {
   try {
-    await createNotification({ type, title, message, forUserId: row.generatedByName, metadata: { reportReviewId: row.id, reportType: row.reportType }, createdBy });
+    await notifyAfterCommit({ type, title, message, forUserId: row.generatedByName, metadata: { reportReviewId: row.id, reportType: row.reportType }, createdBy });
   } catch (e) { reportReviewLog.error({ err: e }, 'Report review: notifying the submitter failed'); }
 }
 

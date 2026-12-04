@@ -52,6 +52,8 @@ export default function DashboardCardsConfig() {
   const [baseline, setBaseline] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // Clears itself; the timer is cancelled when the message changes or the page closes (2026-12-04).
+  useEffect(() => { if (toast !== 'Saved') return; const t = setTimeout(() => setToast(null), 2000); return () => clearTimeout(t); }, [toast]);
   const reauth = useReauth();
 
   const roles: any[] = rolesData?.roles ?? rolesData ?? [];
@@ -110,7 +112,6 @@ export default function DashboardCardsConfig() {
         onSuccess: () => {
           mutate('/api/config/dashboard-cards/current');
           setToast('Saved');
-          setTimeout(() => setToast(null), 2000);
           setSaving(false);
         },
         onError: (e: any) => {

@@ -49,6 +49,12 @@ export const AUDIT_ACTIONS = {
   // the lock from failed attempts — the sign-in answer is the same for both.
   ACCOUNT_LOCKED_BY_ADMIN: 'ACCOUNT_LOCKED_BY_ADMIN',
   ACCOUNT_UNLOCKED: 'ACCOUNT_UNLOCKED',
+  // 2026-12-04: status changes the SYSTEM makes at sign-in (they used to leave no
+  // record): a Super Admin's lock / expired status lifted (exempt from both), and
+  // an EXPIRED account re-enabled by signing in with its temporary password.
+  ACCOUNT_AUTO_UNLOCKED: 'ACCOUNT_AUTO_UNLOCKED',
+  ACCOUNT_EXPIRY_AUTO_CLEARED: 'ACCOUNT_EXPIRY_AUTO_CLEARED',
+  ACCOUNT_ENABLED_AT_LOGIN: 'ACCOUNT_ENABLED_AT_LOGIN',
   PASSWORD_EXPIRED: 'PASSWORD_EXPIRED',
   CONFIG_CHANGED: 'CONFIG_CHANGED',
   APPROVAL_REQUESTED: 'APPROVAL_REQUESTED',

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient, api } from '../../lib/api-client';
@@ -49,6 +49,8 @@ export function AhuFilterSetConfigPage() {
   const [savingAhuId, setSavingAhuId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  // Clears itself; the timer is cancelled when the message changes or the page closes (2026-12-04).
+  useEffect(() => { if (!success) return; const t = setTimeout(() => setSuccess(''), 2000); return () => clearTimeout(t); }, [success]);
   const reauth = useReauth();
 
   // Audit 2026-05-04 fix #5 (web-routes review H — lower-blast config
@@ -73,7 +75,6 @@ export function AhuFilterSetConfigPage() {
           // Invalidate My Tasks so the change takes effect immediately on any open /my-tasks tab
           globalMutate('/api/pm-schedules/due');
           setSuccess('Saved');
-          setTimeout(() => setSuccess(''), 2000);
           setSavingAhuId(null);
         },
         onError: (e: any) => {

@@ -15,7 +15,7 @@
  * Column limits: notifications.title varchar(200), message varchar(1000). A
  * 2000-character remark would otherwise fail the insert and lose the notice.
  */
-import { createNotification } from '../modules/notifications/notification.service.js';
+import { notifyAfterCommit } from './notify-after-commit.js';
 import { getLogger } from './logger.js';
 
 const log = getLogger('request-notify', 'services');
@@ -45,7 +45,7 @@ export async function notifyRequestRaised(o: {
   const message = clip(o.message, MESSAGE_MAX);
   for (const role of approverRolesToNotify(o.approverRoles)) {
     try {
-      await createNotification({
+      await notifyAfterCommit({
         type: o.module === 'FCR' ? 'FCR_REQUESTED' : 'AHU_STATE_REQUESTED',
         title, message, forRole: role, metadata: { ...o.metadata, module: o.module }, createdBy: o.createdBy,
       });
@@ -67,7 +67,7 @@ export async function notifyRequestDecided(o: {
 }): Promise<void> {
   if (!o.requesterUsername) return;
   try {
-    await createNotification({
+    await notifyAfterCommit({
       type: o.module === 'FCR'
         ? (o.decision === 'APPROVED' ? 'FCR_APPROVED' : 'FCR_REJECTED')
         : (o.decision === 'APPROVED' ? 'AHU_STATE_APPROVED' : 'AHU_STATE_REJECTED'),

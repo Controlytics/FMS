@@ -10,7 +10,7 @@ import { AppError, NotFoundError, ValidationError, ConflictError } from '../../l
 import { GENERATED_PHOTO_NAME } from '../../lib/photo-orphan-sweep.js';
 import { assertDepartmentForEdit } from '../../lib/department.js';
 import { authRepository } from './auth.repository.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { dispatchNotification } from '../notification-delivery/notification-dispatcher.js';
 import { invalidateSessionAuthCache, invalidateUserAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
@@ -96,12 +96,12 @@ export async function applyFailedPasswordAttempt(
     }, tx);
   });
   invalidateUserAuthCache(user.id);
-  await createNotification({
+  await notifyAfterCommit({
     type: 'ACCOUNT_LOCKED', title: 'Account Locked',
     message: `User ${user.fullName} (${user.username}) has been locked due to multiple failed login attempts.`,
     targetUserId: user.username, forRole: 'ADMIN',
   });
-  await createNotification({
+  await notifyAfterCommit({
     type: 'ACCOUNT_LOCKED', title: 'Your Account Has Been Locked',
     message: `Your account has been locked due to multiple failed login attempts. Please contact an administrator.`,
     targetUserId: user.username, forUserId: user.username,
@@ -117,6 +117,41 @@ export async function applyFailedPasswordAttempt(
   }).catch(err => authLog.warn({ err }, 'Account-locked notification dispatch failed'));
 
   return { locked: true };
+}
+
+/**
+ * An account status the SYSTEM changes at sign-in, after the password has been
+ * proven (2026-12-04): a Super Admin's lock or expired status is lifted (they are
+ * exempt from both), and an EXPIRED account signing in with its temporary
+ * password is re-enabled (the forced change follows). The change and its audit
+ * row commit together, in their own transaction — like PASSWORD_EXPIRED, it
+ * stands even when the sign-in is then refused. The actor is the user signing in;
+ * the signature meaning says the system made the change.
+ */
+async function recordLoginStatusChange(
+  user: { id: string; username: string; fullName: string | null; role: string },
+  ip: string,
+  userAgent: string | undefined,
+  change: {
+    data: Record<string, unknown>;
+    action: 'ACCOUNT_AUTO_UNLOCKED' | 'ACCOUNT_EXPIRY_AUTO_CLEARED' | 'ACCOUNT_ENABLED_AT_LOGIN';
+    before: Record<string, unknown>;
+    after: Record<string, unknown>;
+    signatureMeaning: string;
+  },
+): Promise<void> {
+  await authRepository.transaction(async (tx) => {
+    await authRepository.updateUser(user.id, change.data, tx);
+    await auditLog({
+      userId: user.username, userRole: user.role, action: change.action,
+      targetType: 'user', targetId: user.id,
+      beforeValue: { username: user.username, fullName: user.fullName, ...change.before },
+      afterValue: { username: user.username, fullName: user.fullName, ...change.after },
+      signatureMeaning: change.signatureMeaning,
+      ipAddress: ip, userAgent,
+    }, tx);
+  });
+  invalidateUserAuthCache(user.id);
 }
 
 export const authService = {
@@ -222,10 +257,22 @@ export const authService = {
     // administrator unlocks it (2026-12-02, see applyFailedPasswordAttempt):
     // the old "lockoutUntil has passed → re-ENABLE" branch is gone, so a lock
     // stamped with a lockoutUntil before this change does not lift either.
+    // 2026-12-04: each automatic status change below is written with its own audit
+    // row in ONE transaction (they used to change the account with no record).
+    // Like PASSWORD_EXPIRED below, the change stands even when this sign-in is
+    // then refused (tablet access, session conflict), so it is not part of the
+    // session's transaction.
     if (user.status === 'LOCKED') {
       if (user.role === 'SUPER_ADMIN') {
         // Auto-unlock SUPER_ADMIN accounts
-        await authRepository.updateUser(user.id, { status: 'ENABLED', failedLoginAttempts: 0, lockoutUntil: null, lockedAt: null });
+        await recordLoginStatusChange(user, ip, userAgent, {
+          data: { status: 'ENABLED', failedLoginAttempts: 0, lockoutUntil: null, lockedAt: null },
+          action: 'ACCOUNT_AUTO_UNLOCKED',
+          before: { status: 'LOCKED', failedLoginAttempts: user.failedLoginAttempts, lockedAt: user.lockedAt, lockoutUntil: user.lockoutUntil },
+          after: { status: 'ENABLED', failedLoginAttempts: 0, lockedAt: null, lockoutUntil: null },
+          signatureMeaning: 'System unlocked the Super Admin account at sign-in (Super Admin accounts are exempt from lockout)',
+        });
+        user.status = 'ENABLED';
       } else {
         throw new AppError(403, 'ACCOUNT_LOCKED', ACCOUNT_LOCKED_MESSAGE);
       }
@@ -238,9 +285,24 @@ export const authService = {
     if (user.status === 'EXPIRED') {
       if (user.role === 'SUPER_ADMIN') {
         // Auto-recover SUPER_ADMIN from EXPIRED status
-        await authRepository.updateUser(user.id, { status: 'ENABLED', forcePasswordChange: false });
+        await recordLoginStatusChange(user, ip, userAgent, {
+          data: { status: 'ENABLED', forcePasswordChange: false },
+          action: 'ACCOUNT_EXPIRY_AUTO_CLEARED',
+          before: { status: 'EXPIRED', forcePasswordChange: user.forcePasswordChange },
+          after: { status: 'ENABLED', forcePasswordChange: false },
+          signatureMeaning: 'System cleared the expired status of the Super Admin account at sign-in (Super Admin accounts are exempt from password expiry)',
+        });
+        user.status = 'ENABLED';
+        user.forcePasswordChange = false;
       } else if (user.isTemporaryPassword && user.forcePasswordChange) {
-        await authRepository.updateUser(user.id, { status: 'ENABLED' });
+        await recordLoginStatusChange(user, ip, userAgent, {
+          data: { status: 'ENABLED' },
+          action: 'ACCOUNT_ENABLED_AT_LOGIN',
+          before: { status: 'EXPIRED', isTemporaryPassword: true, forcePasswordChange: true },
+          after: { status: 'ENABLED', isTemporaryPassword: true, forcePasswordChange: true },
+          signatureMeaning: 'System enabled the account at sign-in with its temporary password; the user must change it before continuing',
+        });
+        user.status = 'ENABLED';
       } else {
         throw new AppError(403, "PASSWORD_EXPIRED", "Your password has expired. Contact an administrator to reset your password.");
       }
@@ -674,7 +736,7 @@ export const authService = {
       }, tx);
     });
 
-    await createNotification({
+    await notifyAfterCommit({
       type: 'PASSWORD_RESET_REQUEST', title: 'Password Reset Request',
       message: `User ${user.fullName} (${user.username}) has requested a password reset.`,
       targetUserId: user.username, forRole: 'ADMIN',

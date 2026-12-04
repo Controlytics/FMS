@@ -8,7 +8,7 @@
  * a hand-written union and the repository / dispatcher cast it `as any`.
  *
  * This walks the SYNTAX TREE of every non-test file under apps/api/src, finds
- * each notification insert call — createNotification(...),
+ * each notification insert call — createNotification(...), notifyAfterCommit(...),
  * notificationRepository.create(...), <client>.notification.create / createMany
  * — and resolves its `type`:
  *   - a string literal, or BOTH arms of a (nested) ternary;
@@ -54,7 +54,8 @@ interface Site {
   cast: boolean;
 }
 
-const INSERT_CALLEE = /^(createNotification|(?:[\w$.]+\.)?notificationRepository\.create|(?:[\w$.]+\.)?notification\.(?:create|createMany))$/;
+// notifyAfterCommit (lib/notify-after-commit.ts, 2026-12-04) is how every post-commit notice is written now.
+const INSERT_CALLEE = /^(createNotification|notifyAfterCommit|(?:[\w$.]+\.)?notificationRepository\.create|(?:[\w$.]+\.)?notification\.(?:create|createMany))$/;
 
 export function scanSource(file: string, text: string): Site[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);

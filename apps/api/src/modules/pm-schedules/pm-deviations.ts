@@ -34,7 +34,7 @@ import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 // scheduledDate / plannedDate are DATE columns: their own calendar day in every zone (2026-12-02).
 import { formatConfiguredDateColumn } from '../../lib/format-date-column.js';
 import { checkPmEnabled, requirePmReason, resolvePmReasonKeys, readPmSettings, settlePmVisits, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, type CountedAhu, type PmVisitProgress } from './pm-shared.js';
@@ -110,7 +110,8 @@ async function latestCompleter(filterIds: string[], since: Date, pmReasonKeys: S
   return u ? { id: u.id, name: u.username } : { id: ev.performedBy, name: ev.performedBy };
 }
 
-async function notifyOverdue(dev: any, ahu: CountedAhu, roles: string[], now: Date) {
+/** Returns whether every notice was written (2026-12-04): `notifiedAt` is stamped only then. */
+async function notifyOverdue(dev: any, ahu: CountedAhu, roles: string[], now: Date): Promise<boolean> {
   const overdueDays = dayDiff(now, dev.scheduledDate);
   const title = `AHU ${ahu.ahuName} cleaning overdue`;
   const message =
@@ -121,12 +122,15 @@ async function notifyOverdue(dev: any, ahu: CountedAhu, roles: string[], now: Da
     ahuId: ahu.ahuId, ahuName: ahu.ahuName, pmScheduleEntryId: dev.pmScheduleEntryId,
     overdueDays, filterCount: ahu.filters.length,
   };
+  let all = true;
   for (const role of roles) {
-    await createNotification({ type: 'PM_OVERDUE', title, message, forRole: role, metadata });
+    if (!(await notifyAfterCommit({ type: 'PM_OVERDUE', title, message, forRole: role, metadata }))) all = false;
   }
+  return all;
 }
 
-async function notifyCompletion(dev: any, byName: string | null, delayDays: number, roles: string[]) {
+/** Returns whether every notice was written: `completionNotifiedAt` is stamped only then. */
+async function notifyCompletion(dev: any, byName: string | null, delayDays: number, roles: string[]): Promise<boolean> {
   const who = byName ?? 'An operator';
   const title = `Overdue cleaning completed — ${dev.ahuName}`;
   const message =
@@ -137,9 +141,11 @@ async function notifyCompletion(dev: any, byName: string | null, delayDays: numb
     ahuId: dev.ahuId, ahuName: dev.ahuName, completedByName: byName, delayDays,
     previousOverdueDays: dev.overdueDaysAtOpen,
   };
+  let all = true;
   for (const role of roles) {
-    await createNotification({ type: 'PM_OVERDUE_COMPLETED', title, message, forRole: role, metadata });
+    if (!(await notifyAfterCommit({ type: 'PM_OVERDUE_COMPLETED', title, message, forRole: role, metadata }))) all = false;
   }
+  return all;
 }
 
 /**
@@ -192,7 +198,7 @@ async function recordBlockedDeviation(
     existingDeviationNumber: existing.deviationNumber, overdueDays, filterCount: ahu.filters.length,
   };
   for (const role of roles) {
-    await createNotification({ type: 'PM_OVERDUE', title, message, forRole: role, metadata });
+    await notifyAfterCommit({ type: 'PM_OVERDUE', title, message, forRole: role, metadata });
   }
   await auditLog({
     userId: ctx?.userId, userRole: ctx?.userRole ?? 'SYSTEM', // username, not uuid (compliance F3)
@@ -336,8 +342,9 @@ async function sweepOnce(ctx?: RequestContext): Promise<{ opened: number; closed
         return created;
       });
       opened++;
-      await notifyOverdue(dev, ahu, roles, now);
-      await prisma.deviation.update({ where: { id: dev.id }, data: { notifiedAt: new Date() } });
+      if (await notifyOverdue(dev, ahu, roles, now)) {
+        await prisma.deviation.update({ where: { id: dev.id }, data: { notifiedAt: new Date() } });
+      }
     } catch (e: any) {
       if (e?.code === 'P2002') {
         // Created since the read above (another writer): the same branches, on a fresh read.
@@ -463,8 +470,9 @@ async function sweepOnce(ctx?: RequestContext): Promise<{ opened: number; closed
     });
     closed++;
     if (!dev.completionNotifiedAt) {
-      await notifyCompletion(dev, completedByName, delayDays, roles);
-      await prisma.deviation.update({ where: { id: dev.id }, data: { completionNotifiedAt: new Date() } });
+      if (await notifyCompletion(dev, completedByName, delayDays, roles)) {
+        await prisma.deviation.update({ where: { id: dev.id }, data: { completionNotifiedAt: new Date() } });
+      }
     }
   }
 
@@ -564,12 +572,12 @@ export async function syncDeviationWithVisit(
     if (wasRescheduled) {
       const filterIds = Array.isArray(dev.filterIds) ? (dev.filterIds as string[]) : [];
       const roles = opts.roles ?? await readNotifyRoles();
-      await notifyOverdue(
+      const notified = await notifyOverdue(
         { ...dev, scheduledDate: entry.plannedDate },
         { ahuId: dev.ahuId, ahuName: dev.ahuName, filters: filterIds.map((id) => ({ id })) } as unknown as CountedAhu,
         roles, now,
       );
-      await prisma.deviation.update({ where: { id: dev.id }, data: { notifiedAt: new Date() } });
+      if (notified) await prisma.deviation.update({ where: { id: dev.id }, data: { notifiedAt: new Date() } });
     }
     return wasRescheduled ? 'reopened' : 'updated';
   }

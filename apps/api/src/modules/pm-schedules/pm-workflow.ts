@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { formatConfiguredDateTime } from '../../lib/format-datetime.js';
 
 export interface PmWorkflowConfig {
@@ -233,7 +233,7 @@ export async function generateQnn(
     `On: ${when}`,
   ].filter(Boolean).join('\n');
   try {
-    await createNotification({
+    await notifyAfterCommit({
       type: 'PM_SCHEDULE_QNN',
       title: `${qnn} · ${subject} ${ACTION_LABEL[action] ?? action} · by ${who}`,
       message: detail.slice(0, 1000),

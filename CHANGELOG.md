@@ -6,6 +6,78 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-04 (later) - The four items the audit sweep left open, closed (compliance)
+
+Operator: "fix everything". The four "still open" items of the entry below.
+
+- **Admin-request approval in ONE transaction (no schema change).** The claim (`updateMany … WHERE status =
+  'PENDING'`), the account change with its own audit row (USER_CREATED / USER_UPDATED / USER_ENABLED / USER_DISABLED /
+  ACCOUNT_UNLOCKED / PASSWORD_RESET) and `ADMIN_REQUEST_APPROVED` now commit together or not at all.
+  - Two simultaneous approvals: the claim holds the request row until the commit, so the second waits, then matches
+    nothing ("Request has already been processed") before any side effect. No intermediate status was needed.
+  - A refused action or a failed audit write rolls everything back: the request is PENDING and nothing changed. Before,
+    a failed action was handed back by a second write, and a failed decision row left the account changed and the
+    request APPROVED with no record of who approved it.
+  - How: `userService.create / update / enable / disable / unlock / resetPassword` take an optional `InCallerTx`;
+    the repository helpers take an `outer` transaction (they then leave the auth-cache eviction to the caller).
+    Ending sessions, evicting the auth cache and the notices are queued and run after the commit. A failure there is
+    logged at error level and named in the answer, which still carries the temporary password.
+  - `resolveRequesterRole` reads through the transaction (a new-account request's requester may be the account it
+    creates) and no longer swallows a database error.
+- **Password-reset request decisions claim their row first** (same race, found on the way). Two administrators
+  approving one request at once both set a password; the one read out first then failed at sign-in. Now the second
+  gets "Reset request has already been processed". Approving one now also ends the account's sessions, as Reset
+  Password always did.
+- **Sign-in status changes are audited.** Three new audit actions and templates (108 → 111, 173 → 176), each written
+  in one transaction with its change:
+  - `ACCOUNT_AUTO_UNLOCKED` — a locked Super Admin signs in (lockout-exempt);
+  - `ACCOUNT_EXPIRY_AUTO_CLEARED` — an EXPIRED Super Admin signs in (expiry-exempt). The sign-in answer now says
+    `forcePasswordChange: false`, as the row does; it used to say `true`;
+  - `ACCOUNT_ENABLED_AT_LOGIN` — an EXPIRED account signs in with its temporary password (change still forced).
+  - Old installs render them too: defaults merge with stored templates.
+- **E-mail OAuth2 is audited.** "Connect" (authorize) stores the pending state and writes `UPDATE_EMAIL_CONFIG`
+  (`oauth2: AUTHORIZATION_STARTED`) in one transaction, and records who started it (`oauth2PendingBy`: user, role,
+  session, IP). The public callback refuses a pending state without that record. It saves the tokens and an
+  `UPDATE_EMAIL_CONFIG` row (`oauth2: CONNECTED`, secrets masked) in one transaction, attributed to that
+  administrator. A failed save shows the generic page and keeps the state for a retry. `GET /email` never returns
+  `oauth2PendingBy`. Connections started before this change must be started again (one click).
+- **A notification after a commit never fails the change.** New `lib/notify-after-commit.ts`
+  (`notifyAfterCommit`): clips title / message to their columns, retries twice (100 / 400 ms), logs at error level
+  on the final failure, returns whether it was written, never throws. It replaces every in-app notice written after
+  a commit (users, auth, admin requests, password-expiry sweep, PM deviations, PM QNNs, report reviews, stage
+  approvals and interlock, block change, AHU / FCR requests).
+  - Before, a bare `await createNotification(…)` turned a committed change into a 500 (the client then retried an
+    action that had happened), stopped the overdue-PM sweep before its CLOSE half, and stopped the password-expiry
+    sweep for every later user.
+  - Behaviour: a PM deviation's `notifiedAt` / `completionNotifiedAt` is stamped only when its notices were
+    written. A failed notice no longer skips the next recipient (a block-change request's Super Admin notice). A QNN
+    title over 200 characters is clipped and delivered instead of lost.
+  - **Limit:** not durable across a crash between the commit and the insert. That needs an outbox table, a schema
+    change, not built. The 10-19 rule stands: e-mail / SMS left RETRYING by a crash are closed FAILED, never re-sent.
+
+**Tests:** new cases in `admin-request-audit-atomic` (approval rollback on either audit row; two simultaneous
+approvals → one reset, one decision row, the winner's password signs in; no session ends for a rolled-back approval;
+the requester role read in the transaction), `user-change-audit-atomic` (reset-request race),
+`auth-change-audit-atomic` (the three sign-in rows), `notification-settings-routes` (OAuth2 rows, attribution, no
+secret in the row) and `lib/__tests__/notify-after-commit`. Updated: tests that asserted one notice attempt or a
+lost over-long QNN notice; the user-service unit mock (the audit callback is no longer always the last argument), plus
+one unit test that an approval's after-commit steps wait for its commit; the A-15 notification-type scanner now also
+reads `notifyAfterCommit(…)` calls (without it, it silently stopped checking every switched site).
+Found by the full suite, not caused by this change: `phase5-decision-tape-backup` round-trips the exact JSON export
+bytes gzipped (.bak). The shared test DB only grows, and its JSON export passed the 100 MB upload cap (audit trail
+≈ 79 MB as JSON), so every run failed with 413 FILE_TOO_LARGE. The cap itself is tested in `backup-routes.test.ts`.
+Two `authService.verify` calls in `auth.service.test.ts` passed 2 of its 4 arguments (type error only).
+Full API suite 431 files: 3 failed before these test fixes, all three green after (re-run per file).
+
+**Also found by the full web suite (400 files, 5806 passed, but "1 error"):** five config pages (User ID, LDAP,
+Dashboard Cards, Equipment Groups, AHU filter set) cleared their "saved" message with a bare `setTimeout`. It fired
+after the page closed (a state update on a closed page; in the suite, "window is not defined" after teardown), and an
+EARLIER save's timer cleared a NEWER message early: a success's 4 s timer wiped an error shown 3 s later after 1 s.
+Now one effect per message, its timer cancelled when the message changes or the page closes (the pattern the cleaning
+profile editor and Filter Operations already used). Which messages clear themselves is unchanged (LDAP / Dashboard
+Cards: success only). New test: `user-id-page` "a refusal shown after a success keeps its full 5 s" (fails on the old
+code, passes now).
+
 ### 2026-12-04 - A change never commits without its audit row: the remaining saves swept (compliance)
 
 Follow-up 1 of `tasks/FOLLOWUPS-2026-12-03-PLAN.md` (operator: "fix the open things"). The 12-02 rule ("write the
@@ -55,7 +127,7 @@ report generated, backup exports, deviation-open-blocked, and the pg_dump restor
   account or role change could exist with no record. The login's own LOGIN_SUCCESS row was already required, so
   nothing that worked before now fails.
 
-**Still open (operator decisions):**
+**Still open (operator decisions) — all four closed later the same day, see the entry above:**
 - `ADMIN_REQUEST_APPROVED` is written after the approved action runs. Its claim must commit first or two approvals
   could both run; making it atomic needs a schema change.
 - The e-mail OAuth2 authorize / callback routes save settings with NO audit row; the callback has no signed-in user.

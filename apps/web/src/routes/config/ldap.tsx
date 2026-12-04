@@ -74,6 +74,8 @@ export default function LdapConfigPage() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saveMsg, setSaveMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  // Clears itself; the timer is cancelled when the message changes or the page closes (2026-12-04).
+  useEffect(() => { if (saveMsg?.type !== 'success') return; const t = setTimeout(() => setSaveMsg(null), 5000); return () => clearTimeout(t); }, [saveMsg]);
 
   useEffect(() => {
     if (savedConfig) setConfig({ ...DEFAULTS, ...savedConfig });
@@ -108,7 +110,6 @@ export default function LdapConfigPage() {
         onSuccess: () => {
           mutate();
           setSaveMsg({ type: 'success', text: 'LDAP configuration saved successfully' });
-          setTimeout(() => setSaveMsg(null), 5000);
           setSaving(false);
         },
         onError: (e: any) => {

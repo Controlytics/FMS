@@ -27,6 +27,7 @@ vi.mock('../../../lib/audit.js', async (orig) => {
 
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../lib/prisma.js';
+import { verifyPassword } from '../../../lib/password.js';
 import { ldapService } from '../../ldap/ldap.service.js';
 import { userService } from '../user.service.js';
 import { runSuffix, createUser, deleteUsers, cleanupAll } from '../../../e2e/support/owned-fixtures.js';
@@ -141,5 +142,34 @@ describe('account changes and their audit rows commit together', () => {
     await userService.processResetRequest(approve.id, 'approve', 'UcaTemp#2031kQ', NOTES, ctx);
     expect((await prisma.passwordResetRequest.findUniqueOrThrow({ where: { id: approve.id } })).status).toBe('APPROVED');
     expect(await prisma.auditTrail.count({ where: { action: 'PASSWORD_RESET_REQUEST_APPROVED', targetId: id } })).toBe(1);
+  });
+});
+
+describe('password reset request: two decisions at the same moment (2026-12-04)', () => {
+  it('two approvals of one request set ONE password and write ONE approval row', async () => {
+    const id = await newUser('race');
+    const req = await prisma.passwordResetRequest.create({ data: { userId: id, status: 'PENDING' } });
+    const historyBefore = await prisma.passwordHistory.count({ where: { userId: id } });
+    const passwords = ['UcaTemp#2031kA', 'UcaTemp#2031kB'];
+    const results = await Promise.allSettled(passwords.map((pw) => userService.processResetRequest(req.id, 'approve', pw, NOTES, ctx)));
+
+    const wonAt = results.findIndex((r) => r.status === 'fulfilled');
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const lost = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect((lost?.reason as Error).message).toBe('Reset request has already been processed');
+    expect(await prisma.auditTrail.count({ where: { action: 'PASSWORD_RESET_REQUEST_APPROVED', targetId: id } })).toBe(1);
+    expect(await prisma.passwordHistory.count({ where: { userId: id } })).toBe(historyBefore + 1);
+    const { passwordHash } = await prisma.user.findUniqueOrThrow({ where: { id } });
+    expect(await verifyPassword(passwords[wonAt], passwordHash)).toBe(true);
+    // An administrator-set password ends the account's sessions, as Reset Password does.
+    expect(await prisma.session.count({ where: { userId: id, isActive: true } })).toBe(0);
+  });
+
+  it('a decision on a request already decided is refused, and writes nothing', async () => {
+    const id = await newUser('decided');
+    const req = await prisma.passwordResetRequest.create({ data: { userId: id, status: 'PENDING' } });
+    await userService.processResetRequest(req.id, 'reject', undefined, NOTES, ctx);
+    await expect(userService.processResetRequest(req.id, 'approve', 'UcaTemp#2031kC', NOTES, ctx)).rejects.toThrow('Reset request has already been processed');
+    expect(await prisma.auditTrail.count({ where: { action: 'PASSWORD_RESET_REQUEST_APPROVED', targetId: id } })).toBe(0);
   });
 });

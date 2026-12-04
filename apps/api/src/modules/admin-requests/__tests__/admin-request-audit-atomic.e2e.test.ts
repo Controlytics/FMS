@@ -10,9 +10,12 @@
  * Each now writes the row through the change's own transaction; the admins'
  * notification is still written after the commit.
  *
- * NOT covered (not changed): process(…, 'approve'). Its claim must commit before
- * executeApproval runs, and each action is a userService write with its own
- * audited transaction, so the decision row is still written after the action.
+ * 2026-12-04: process(…, 'approve') too. The claim, the account change with its
+ * own audit row and ADMIN_REQUEST_APPROVED are ONE transaction; ending sessions,
+ * the auth cache and notices follow the commit. Before, the claim committed
+ * first, a failed action was handed back by a second write, and a failed
+ * decision row left the account changed and the request APPROVED with no record
+ * of who approved it.
  *
  * Against the real database: the audit write is made to fail (every other call
  * goes to the real auditLog, chain lock included) and nothing may change; with the
@@ -30,8 +33,11 @@ vi.mock('../../../lib/audit.js', async (orig) => {
   };
 });
 
+import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../lib/prisma.js';
+import { verifyPassword } from '../../../lib/password.js';
 import { runSuffix, createUser, deleteUsers, cleanupAll } from '../../../e2e/support/owned-fixtures.js';
+import { validUserId } from '../../users/__tests__/support/cva-fixtures.js';
 import { adminRequestService } from '../admin-request.service.js';
 
 const SUF = runSuffix();
@@ -101,5 +107,99 @@ describe('admin-request writes and their audit rows commit together', () => {
     await adminRequestService.process(r.id, 'reject', 'First decision', ctx);
     await expect(adminRequestService.process(r.id, 'reject', 'Second decision', ctx)).rejects.toThrow('Request has already been processed');
     expect(await prisma.auditTrail.count({ where: { action: 'ADMIN_REQUEST_REJECTED', targetId: r.id } })).toBe(1);
+  });
+});
+
+describe('approve: the claim, the account change and both audit rows are ONE transaction (2026-12-04)', () => {
+  const approve = (id: string) => adminRequestService.process(id, 'approve', 'Approved after checking', ctx);
+  const request = async (requestType: string, requestData: Record<string, unknown>, requesterEmployeeId?: string) => {
+    const r = await adminRequestService.create({
+      requestType, requesterName: `Arat ${requestType} ${SUF}`, requesterEmployeeId, requestData, remarks: 'Please process this',
+    });
+    requestIds.push(r.id);
+    return r.id;
+  };
+  const rows = (action: string, targetId: string) => prisma.auditTrail.count({ where: { action, targetId } });
+  const newOperator = async (tag: string) => {
+    const username = `arat_${tag}_${SUF}`.toLowerCase();
+    const id = await createUser(username, 'OPERATOR', 'AratUser@2026x');
+    userIds.push(id);
+    return { id, username };
+  };
+
+  it('ENABLE_ACCOUNT: a failed decision row, or a failed account row, leaves the request PENDING and the account unchanged', async () => {
+    const user = await newOperator('dis');
+    await prisma.user.update({ where: { id: user.id }, data: { status: 'DISABLED' } });
+    const id = await request('ENABLE_ACCOUNT', { username: user.username });
+    const before = await prisma.adminRequest.findUniqueOrThrow({ where: { id } });
+
+    for (const action of ['ADMIN_REQUEST_APPROVED', 'USER_ENABLED']) {
+      failOn.add(action);
+      await expect(approve(id)).rejects.toThrow(`simulated: the ${action} audit write failed`);
+      failOn.clear();
+      expect(await prisma.adminRequest.findUniqueOrThrow({ where: { id } })).toEqual(before);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).status).toBe('DISABLED');
+      expect(await rows('USER_ENABLED', user.id)).toBe(0);
+      expect(await rows('ADMIN_REQUEST_APPROVED', id)).toBe(0);
+    }
+
+    expect(await approve(id)).toMatchObject({ id, status: 'APPROVED', processedBy: ctx.userId, actionTaken: true });
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).status).toBe('ENABLED');
+    expect(await rows('USER_ENABLED', user.id)).toBe(1);
+    expect(await rows('ADMIN_REQUEST_APPROVED', id)).toBe(1);
+  });
+
+  it('FORGOT_PASSWORD: no session ends for a rolled-back approval; two at the same moment reset the password once', async () => {
+    const user = await newOperator('fp');
+    const { passwordHash: hashBefore } = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+    const session = await prisma.session.create({
+      data: { userId: user.id, tokenHash: `arat-${randomUUID()}`, expiresAt: new Date(Date.now() + 3_600_000) },
+    });
+    const id = await request('FORGOT_PASSWORD', { username: user.username });
+
+    failOn.add('ADMIN_REQUEST_APPROVED');
+    await expect(approve(id)).rejects.toThrow('simulated: the ADMIN_REQUEST_APPROVED audit write failed');
+    failOn.clear();
+    expect((await prisma.adminRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).passwordHash).toBe(hashBefore);
+    expect((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).isActive).toBe(true);
+    expect(await rows('PASSWORD_RESET', user.id)).toBe(0);
+
+    const results = await Promise.allSettled([approve(id), approve(id)]);
+    const won = results.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof approve>>> => r.status === 'fulfilled');
+    const lost = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect((lost[0].reason as Error).message).toBe('Request has already been processed');
+    expect(await rows('PASSWORD_RESET', user.id)).toBe(1);
+    expect(await rows('ADMIN_REQUEST_APPROVED', id)).toBe(1);
+    // The password the winner hands out is the one stored (two approvals used to
+    // overwrite each other's).
+    const temporaryPassword = (won[0].value as { temporaryPassword?: string }).temporaryPassword;
+    expect(temporaryPassword).toBeTruthy();
+    const after = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+    expect(await verifyPassword(temporaryPassword as string, after.passwordHash)).toBe(true);
+    // The compromise response ran after the commit.
+    expect(await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ isActive: false, terminationReason: 'password_reset' });
+  });
+
+  it('CREATE_USER: no account without its approval row; the requester role is read inside the transaction', async () => {
+    const username = await validUserId();
+    const id = await request('CREATE_USER', { username, fullName: `Arat New ${SUF}`, department: 'QA', requestedRole: 'OPERATOR' }, username);
+
+    failOn.add('ADMIN_REQUEST_APPROVED');
+    await expect(approve(id)).rejects.toThrow('simulated: the ADMIN_REQUEST_APPROVED audit write failed');
+    failOn.clear();
+    expect(await prisma.user.count({ where: { username } })).toBe(0);
+    expect((await prisma.adminRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+
+    expect(await approve(id)).toMatchObject({ id, status: 'APPROVED', username });
+    const created = await prisma.user.findUniqueOrThrow({ where: { username } });
+    userIds.push(created.id);
+    expect(await rows('USER_CREATED', created.id)).toBe(1);
+    // The requester IS the account just created: its role is read through the
+    // approval's transaction, which already holds the new row.
+    const decision = await prisma.auditTrail.findFirstOrThrow({ where: { action: 'ADMIN_REQUEST_APPROVED', targetId: id } });
+    expect(decision.afterValue).toMatchObject({ requesterRole: 'OPERATOR', status: 'APPROVED' });
   });
 });

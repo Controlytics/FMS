@@ -67,7 +67,10 @@ describe('a failed notification never fails the write', () => {
     const r = await blockChangeService.create(ctx, data);
     expect(r).toMatchObject({ id: 'req-1', status: 'PENDING' });
     expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'BLOCK_CHANGE_REQUESTED', targetId: 'req-1', reason: 'home bay closed' }), mockPrisma);
-    expect(notify).toHaveBeenCalledTimes(1); // threw on the first, never reached SUPER_ADMIN
+    // 2026-12-04 (notifyAfterCommit): each notice is tried three times and a failed
+    // one no longer skips the next, so the approver role AND Super Admin are tried.
+    expect(notify).toHaveBeenCalledTimes(6);
+    expect(notify.mock.calls.map((c) => (c[0] as { forRole?: string }).forRole)).toEqual(['QA', 'QA', 'QA', 'SUPER_ADMIN', 'SUPER_ADMIN', 'SUPER_ADMIN']);
   });
 
   it('process(): the decision and its audit row stand when notifying the requester throws', async () => {

@@ -66,6 +66,27 @@ async function auditTestSend(req: FastifyRequest, channel: 'EMAIL' | 'SMS', reci
   });
 }
 
+/** What the public OAuth2 callback page says about a failure on our side. */
+const OAUTH2_INTERNAL_ERROR = 'The authorization could not be completed because of an internal error. The details are in the server log.';
+
+/** Who started a pending OAuth2 mailbox connection (stored with its `state`). */
+interface OAuth2Initiator {
+  userId: string;
+  userRole: string;
+  sessionId: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+}
+
+/** The stored initiator, or null when there is none (or it is malformed). */
+function readInitiator(raw: unknown): OAuth2Initiator | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.userId !== 'string' || !r.userId || typeof r.userRole !== 'string' || !r.userRole) return null;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  return { userId: r.userId, userRole: r.userRole, sessionId: str(r.sessionId), ipAddress: str(r.ipAddress), userAgent: str(r.userAgent) };
+}
+
 export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
   // ====== Email Configuration ======
@@ -92,6 +113,8 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     // state and forge the callback, defeating the very protection it provides.
     delete value.oauth2PendingState;
     delete value.oauth2PendingStateAt;
+    // 2026-12-04: who started the pending connection (session id, IP) — server-only too.
+    delete value.oauth2PendingBy;
     return value;
   });
 
@@ -243,7 +266,8 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     const clientId = String(value.clientId ?? '');
     const tenantId = String(value.providerTenantId ?? 'common');
 
-    if (!clientId) {
+    // No client id, or a provider with no consent URL: nothing to start, nothing written.
+    if (!clientId || !['microsoft', 'office365', 'google'].includes(provider)) {
       return { authUrl: '' };
     }
 
@@ -252,9 +276,30 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     // it in the auth URL. The callback verifies it before exchanging the code, so an
     // attacker-initiated code (carrying THEIR state) can't link their mailbox.
     const state = randomUUID();
-    await prisma.systemConfig.update({
-      where: { configKey: 'notification-email' },
-      data: { configValue: { ...value, oauth2PendingState: state, oauth2PendingStateAt: Date.now() } as any },
+    // 2026-12-04: the pending state, WHO started the connection, and its audit row
+    // commit together (this write had no audit row). The callback that completes
+    // the connection is public — no signed-in user — so it is attributed to the
+    // initiator stored here.
+    const ctx = buildContext(req);
+    const initiator: OAuth2Initiator = {
+      userId: ctx.userId, userRole: ctx.userRole, sessionId: ctx.sessionId ?? null,
+      ipAddress: ctx.ipAddress ?? null, userAgent: ctx.userAgent ?? null,
+    };
+    await prisma.$transaction(async (tx) => {
+      await tx.systemConfig.update({
+        where: { configKey: 'notification-email' },
+        data: {
+          configValue: { ...value, oauth2PendingState: state, oauth2PendingStateAt: Date.now(), oauth2PendingBy: initiator } as any,
+          updatedBy: ctx.userId,
+        },
+      });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATE_EMAIL_CONFIG',
+        targetType: 'system_config', targetId: 'notification-email',
+        afterValue: { oauth2: 'AUTHORIZATION_STARTED', oauth2Provider: provider, clientId, providerTenantId: tenantId },
+        signatureMeaning: `Connection of the notification mailbox (OAuth2, ${provider}) started by ${ctx.userId}`,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
     });
 
     let authUrl = '';
@@ -324,7 +369,11 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       const storedState = String(value.oauth2PendingState ?? '');
       const storedStateAt = Number(value.oauth2PendingStateAt ?? 0);
       const STATE_TTL_MS = 10 * 60 * 1000;
-      if (!query.state || !storedState || query.state !== storedState || Date.now() - storedStateAt > STATE_TTL_MS) {
+      // 2026-12-04: the connection is recorded against the user who started it;
+      // a pending state with no recorded initiator (minted before this change) is
+      // refused like an expired one — the admin starts the connection again.
+      const initiator = readInitiator(value.oauth2PendingBy);
+      if (!query.state || !storedState || query.state !== storedState || Date.now() - storedStateAt > STATE_TTL_MS || !initiator) {
         return reply.type('text/html').send('<html><body><h2>Authorization Error</h2><p>Invalid or expired authorization state. Please restart the connection from the notification settings page.</p><script>window.close();</script></body></html>');
       }
 
@@ -389,12 +438,36 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
         // One-time use: consume the pending state so the same code+state can't be replayed.
         oauth2PendingState: null,
         oauth2PendingStateAt: null,
+        oauth2PendingBy: null,
       };
 
-      await prisma.systemConfig.update({
-        where: { configKey: 'notification-email' },
-        data: { configValue: updatedConfig as any },
-      });
+      // 2026-12-04: the tokens and their audit row commit together (this save had
+      // no audit row). Attributed to the user who started the connection; the IP
+      // and browser are this callback's (the same admin's browser, redirected
+      // back by the provider). No token value reaches the row: the allowlist
+      // masks everything but the public identifiers.
+      // Any failure of this save (database or audit write) is shown generically:
+      // this page is public, and only the token exchange's own reason above is
+      // useful (and safe) to show. Nothing was saved and the state is not consumed.
+      try {
+        await prisma.$transaction(async (tx) => {
+          await tx.systemConfig.update({
+            where: { configKey: 'notification-email' },
+            data: { configValue: updatedConfig as any, updatedBy: initiator.userId },
+          });
+          await auditLog({
+            userId: initiator.userId, userRole: initiator.userRole, action: 'UPDATE_EMAIL_CONFIG',
+            targetType: 'system_config', targetId: 'notification-email',
+            beforeValue: maskSecrets(value, EMAIL_AUDIT_SAFE_KEYS),
+            afterValue: { ...(maskSecrets(updatedConfig, EMAIL_AUDIT_SAFE_KEYS) as Record<string, unknown>), oauth2: 'CONNECTED' },
+            signatureMeaning: `Notification mailbox connected (OAuth2, ${provider}); connection started by ${initiator.userId}`,
+            ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: initiator.sessionId ?? undefined,
+          }, tx);
+        });
+      } catch (saveErr) {
+        req.log.error({ err: saveErr }, 'OAuth2 callback could not save the tokens');
+        return reply.type('text/html').send(`<html><body><h2>Error</h2><p>${OAUTH2_INTERNAL_ERROR}</p><script>window.close();</script></body></html>`);
+      }
 
       invalidateNotificationConfigCache();
       // OAuth2 tokens saved successfully
@@ -416,7 +489,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       const isDatabaseError = typeof name === 'string' && name.startsWith('PrismaClient');
       if (isDatabaseError) req.log.error({ err }, 'OAuth2 callback failed on a database error');
       const msg = isDatabaseError
-        ? 'The authorization could not be completed because of an internal error. The details are in the server log.'
+        ? OAUTH2_INTERNAL_ERROR
         : err instanceof Error ? err.message : String(err);
       return reply.type('text/html').send(`<html><body><h2>Error</h2><p>${escapeHtml(msg)}</p><script>window.close();</script></body></html>`);
     }

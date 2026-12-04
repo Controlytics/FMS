@@ -24,6 +24,10 @@ export const ACTION_COLORS: Record<string, string> = {
   // 2026-12-02: an administrator's Lock (reason in the reason column).
   ACCOUNT_LOCKED_BY_ADMIN: 'bg-red-100 text-red-700 border-red-200',
   ACCOUNT_UNLOCKED: 'bg-green-100 text-green-700 border-green-200',
+  // 2026-12-04: status changes the system makes at sign-in.
+  ACCOUNT_AUTO_UNLOCKED: 'bg-green-100 text-green-700 border-green-200',
+  ACCOUNT_EXPIRY_AUTO_CLEARED: 'bg-green-100 text-green-700 border-green-200',
+  ACCOUNT_ENABLED_AT_LOGIN: 'bg-green-100 text-green-700 border-green-200',
   PASSWORD_CHANGED: 'bg-amber-100 text-amber-700 border-amber-200',
   PASSWORD_RESET: 'bg-amber-100 text-amber-700 border-amber-200',
   PASSWORD_EXPIRED: 'bg-orange-100 text-orange-700 border-orange-200',

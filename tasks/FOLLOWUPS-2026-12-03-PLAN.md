@@ -23,12 +23,16 @@ Context: the 100-user test now PASSES (12-03: 10 min, 0 errors, p95 230 ms; `bat
   - Filter review / approve / reject commit in chunks of 100 (no wider timeout, no new maxItems).
   - The JSON/BAK restore writes BACKUP_RESTORED inside the restore and takes the chain lock first.
   - LDAP provisioning / sync are no longer best-effort.
-- **Left open, for the operator:**
-  - `ADMIN_REQUEST_APPROVED` (needs an intermediate claim status = a schema change).
-  - The e-mail OAuth2 authorize / callback write settings with NO audit row; the callback has no user.
+- **Left open, for the operator — ALL FOUR CLOSED 2026-12-04 (later), operator "fix everything"; see CHANGELOG:**
+  - `ADMIN_REQUEST_APPROVED` (needs an intermediate claim status = a schema change). → Done without a schema change:
+    the claim, the action and both audit rows are one transaction; the claim's row lock serialises two approvals.
+  - The e-mail OAuth2 authorize / callback write settings with NO audit row; the callback has no user. → Done:
+    `UPDATE_EMAIL_CONFIG` rows, the callback attributed to the administrator who started it (`oauth2PendingBy`).
   - login() writes three statuses with no audit row: Super Admin auto-unlock, Super Admin recovery from EXPIRED,
-    and temporary-password EXPIRED→ENABLED. They need new audit actions.
-  - A notification that fails after commit is not retried (pre-existing).
+    and temporary-password EXPIRED→ENABLED. They need new audit actions. → Done: `ACCOUNT_AUTO_UNLOCKED`,
+    `ACCOUNT_EXPIRY_AUTO_CLEARED`, `ACCOUNT_ENABLED_AT_LOGIN`.
+  - A notification that fails after commit is not retried (pre-existing). → Done: `lib/notify-after-commit.ts`
+    (retried twice, never fails the change). Not crash-durable: an outbox table would be a schema change.
 
 The original plan follows.
 

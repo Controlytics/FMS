@@ -6,7 +6,7 @@ import { enumValuesContaining } from '../../lib/enum-search.js';
 import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
 import type { RequestContext } from '../../types/context.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { getLogger } from '../../lib/logger.js';
 
 const blockChangeLog = getLogger('block-change-requests', 'application');
@@ -114,10 +114,10 @@ export const blockChangeService = {
         },
         createdBy: ctx.userId,
       };
-      await createNotification({ ...baseMsg, forRole: approvalRole });
+      await notifyAfterCommit({ ...baseMsg, forRole: approvalRole });
       // Also notify SUPER_ADMIN unless it IS the configured role (avoid duplicate).
       if (approvalRole !== 'SUPER_ADMIN') {
-        await createNotification({ ...baseMsg, forRole: 'SUPER_ADMIN' });
+        await notifyAfterCommit({ ...baseMsg, forRole: 'SUPER_ADMIN' });
       }
     } catch (e) {
       blockChangeLog.error({ err: e }, 'Failed to dispatch block-change approval notification');
@@ -247,7 +247,7 @@ export const blockChangeService = {
     // the `forUserId` field convention used elsewhere (see auth.service.ts
     // createNotification calls).
     try {
-      await createNotification({
+      await notifyAfterCommit({
         type: action === 'approve' ? 'BLOCK_CHANGE_APPROVED' : 'BLOCK_CHANGE_REJECTED',
         title: action === 'approve' ? 'Block Change Approved' : 'Block Change Rejected',
         message: action === 'approve'

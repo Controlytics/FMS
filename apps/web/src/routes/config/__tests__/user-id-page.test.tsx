@@ -188,6 +188,36 @@ describe('User ID configuration page', () => {
     err.mockRestore();
   });
 
+  // 2026-12-04: each message had its own bare timer, so a SUCCESS's 4 s timer cleared
+  // an error shown after it early (and fired after the page closed). Now one effect per
+  // message: a new message cancels the old timer and gets its full time.
+  it('a refusal shown after a success keeps its full 5 s: the success timer does not clear it', async () => {
+    // clearTimeout is faked too: the page cancels the old timer, and a real clearTimeout cannot cancel a fake one.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    setup({ extra: [
+      { method: 'PUT', path: PATH, body: { ok: true }, times: 1 },
+      { method: 'PUT', path: PATH, status: 400, body: { error: 'VALIDATION_ERROR', message: 'length must be 3-20' } },
+    ] });
+    await loaded();
+    fireEvent.change(control('Fixed Length'), { target: { value: '9' } });
+    await act(async () => { fireEvent.click(saveBtn()); });
+    expect(await screen.findByText('Configuration saved successfully!')).toBeInTheDocument();
+
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    fireEvent.change(control('Fixed Length'), { target: { value: '25' } });
+    await act(async () => { fireEvent.click(saveBtn()); });
+    expect(await screen.findByText('length must be 3-20')).toBeInTheDocument();
+
+    // 4.1 s after the success: its timer would have fired here and cleared the error.
+    await act(async () => { vi.advanceTimersByTime(1100); });
+    expect(screen.getByText('length must be 3-20')).toBeInTheDocument();
+    // The error's own 5 s.
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    await waitFor(() => expect(screen.queryByText('length must be 3-20')).toBeNull());
+    err.mockRestore();
+  });
+
   it('a refusal with an empty message falls back to a generic error', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     setup({ extra: [{ method: 'PUT', path: PATH, status: 400, body: { error: 'X', message: '' } }] });

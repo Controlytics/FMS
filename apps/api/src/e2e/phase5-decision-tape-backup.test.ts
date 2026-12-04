@@ -29,6 +29,7 @@
  * round-trip back through the parser cleanly") is preserved.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { gzipSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
@@ -378,17 +379,26 @@ describe('Phase 5 — Decision Tape + Dynamic Backup + Filter-Data-Mgmt + Sync',
       // returning { valid, metadata, tableSummary, checksumValid,
       // totalRecords } — proves end-to-end round-trip integrity without
       // mutating the test DB.
+      //
+      // The upload is the EXACT export bytes, gzipped (.bak; the server gunzips
+      // and parses them with the same parser and checksum). 2026-12-04: the shared
+      // test DB only grows (its audit trail cannot be deleted) and its JSON export
+      // passed the 100 MB upload cap (audit_trail alone ≈ 79 MB as JSON), so the raw
+      // upload was refused FILE_TOO_LARGE on every run. That refusal is the product's
+      // documented limit, tested on its own in backup-routes.test.ts; this test is
+      // about the JSON export parsing and checksumming, not about the cap.
+      const uploadBytes = gzipSync(exportedBytes);
       const boundary = `----phase5test${Date.now()}`;
-      const filename = `backup_${SUFFIX}.json`;
+      const filename = `backup_${SUFFIX}.bak`;
       const head =
         `--${boundary}\r\n` +
         `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
-        `Content-Type: application/json\r\n\r\n`;
+        `Content-Type: application/gzip\r\n\r\n`;
       const tail = `\r\n--${boundary}--\r\n`;
 
       const buildBody = () => Buffer.concat([
         Buffer.from(head, 'utf-8'),
-        exportedBytes,
+        uploadBytes,
         Buffer.from(tail, 'utf-8'),
       ]);
 

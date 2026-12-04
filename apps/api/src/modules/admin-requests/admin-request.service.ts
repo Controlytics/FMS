@@ -2,7 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog, type AuditTx } from '../../lib/audit.js';
 import { stripHtml } from '../../lib/sanitize.js';
 import { AppError, NotFoundError, ValidationError } from '../../lib/errors.js';
-import { userService, assertCanManageTarget, assertNotLocked } from '../users/user.service.js';
+import { userService, assertCanManageTarget, assertNotLocked, type InCallerTx } from '../users/user.service.js';
 import { userRepository } from '../users/user.repository.js';
 import { updateUserSchema, generatePassword, isDepartmentValid, DEPARTMENT_MAX } from '@digilog/shared';
 import type { PasswordGeneratorPolicy } from '@digilog/shared';
@@ -10,6 +10,17 @@ import { authRepository } from '../auth/auth.repository.js';
 import type { RequestContext } from '../../types/context.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { assertNotDirectoryManaged, isDirectoryManagedNow } from '../auth/password-check.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
+import { getLogger } from '../../lib/logger.js';
+
+const adminRequestLog = getLogger('admin-requests', 'application');
+
+/**
+ * An approval's transaction holds the request row from its claim to its commit
+ * (bcrypt hashing of a temporary password and the policy checks run inside it).
+ * Prisma's 5 s default is too tight for a busy PC; the statement limit is 30 s.
+ */
+const APPROVAL_TX_TIMEOUT_MS = 30_000;
 
 /** The account a request acts on: its trimmed requestData.username (the approval reads it the same way). */
 function targetUsernameOf(r: { requestData: unknown }): string {
@@ -131,15 +142,14 @@ export function subjectFields(requestType: string, data: Record<string, any>) {
  * record. Returns null when the ID matches no user (legacy rows, typos) — the
  * audit clause degrades to the id alone rather than asserting something false.
  */
-async function resolveRequesterRole(employeeId: string | null | undefined): Promise<string | null> {
+async function resolveRequesterRole(employeeId: string | null | undefined, db: Pick<AuditTx, 'user'> = prisma): Promise<string | null> {
   const id = (employeeId ?? '').trim();
   if (!id) return null;
-  try {
-    const user = await userRepository.findByUsername(id);
-    return (user as any)?.role ?? null;
-  } catch {
-    return null;
-  }
+  // 2026-12-04: no longer catches. Inside the approval's transaction a swallowed
+  // failure would leave Postgres refusing every later statement with an unrelated
+  // message; a database that cannot answer this cannot record the decision either.
+  const user = await db.user.findUnique({ where: { username: id }, select: { role: true } });
+  return user?.role ?? null;
 }
 
 /**
@@ -259,15 +269,15 @@ export const adminRequestService = {
       return request;
     });
 
-    // Create notification for admins
-    await prisma.notification.create({
-      data: {
-        type: 'USER_CREATION_REQUEST_SUBMITTED',
-        title: `New ${formatRequestType(request.requestType)} Request`,
-        message: `${request.requesterName} submitted a ${formatRequestType(request.requestType).toLowerCase()} request.`,
-        forRole: 'SUPER_ADMIN',
-        metadata: { requestId: request.id, requestType: request.requestType },
-      },
+    // Create notification for admins. After the commit and never failing the
+    // submission (2026-12-04): a refused insert used to answer 500 for a request
+    // that WAS stored, and the requester then submitted it again.
+    await notifyAfterCommit({
+      type: 'USER_CREATION_REQUEST_SUBMITTED',
+      title: `New ${formatRequestType(request.requestType)} Request`,
+      message: `${request.requesterName} submitted a ${formatRequestType(request.requestType).toLowerCase()} request.`,
+      forRole: 'SUPER_ADMIN',
+      metadata: { requestId: request.id, requestType: request.requestType },
     });
 
     return request;
@@ -441,34 +451,55 @@ export const adminRequestService = {
       return { ...updated };
     }
 
-    // An APPROVAL cannot be one transaction: the claim must COMMIT before
-    // executeApproval runs (two simultaneous approvals would otherwise both
-    // execute), and each action is a userService write with its own audited
-    // transaction (USER_CREATED / USER_UPDATED / PASSWORD_RESET / ...). The
-    // decision row is therefore still written after the action, on its own —
-    // a known gap, reported in the 2026-12-03 audit-in-transaction sweep.
-    const claimed = await claim(prisma);
-    if (claimed.count === 0) throw new ValidationError('Request has already been processed');
+    // An APPROVAL is ONE transaction too (2026-12-04): the claim, the account
+    // change with its own audit row (USER_CREATED / USER_UPDATED / PASSWORD_RESET
+    // / ACCOUNT_UNLOCKED / USER_ENABLED / USER_DISABLED) and the decision's
+    // ADMIN_REQUEST_APPROVED row commit together, or none of them does.
+    //  - Two simultaneous approvals: the claim holds the request row until the
+    //    commit, so the second waits on it, then matches nothing and stops
+    //    ("already processed") before any side effect — the guarantee the
+    //    separately committed claim used to give.
+    //  - A refused action, or a failed audit write, rolls everything back: the
+    //    request is PENDING again and nothing changed. Before, an action that
+    //    failed was handed back by a second write, and a decision row that failed
+    //    left the account changed and the request APPROVED with no §11 record of
+    //    who approved it.
+    //  - Ending sessions, the auth cache and notices follow the commit (`after`).
+    // Lock order: the request row, the user row(s), then the audit chain (taken
+    // by the account change's audit row; the decision row reuses it).
+    const inTx: InCallerTx = { tx: undefined as unknown as InCallerTx['tx'], after: [] };
+    const { updated, actionOutcome } = await prisma.$transaction(async (tx) => {
+      inTx.tx = tx;
+      const claimed = await claim(tx);
+      if (claimed.count === 0) throw new ValidationError('Request has already been processed');
+      const outcome = await executeApproval(request, ctx, adminRemarks, inTx);
+      const row = await tx.adminRequest.findUniqueOrThrow({ where: { id } });
+      // Read through the transaction: the requester of a new-account request may
+      // be the account it has just created.
+      const requesterRole = await resolveRequesterRole(request.requesterEmployeeId, tx);
+      await auditLog(decisionAudit(outcome, requesterRole), tx);
+      return { updated: row, actionOutcome: outcome };
+    }, { timeout: APPROVAL_TX_TIMEOUT_MS });
 
-    let actionOutcome: ActionOutcome = {};
-    try {
-      actionOutcome = await executeApproval(request, ctx, adminRemarks);
-    } catch (err) {
-      // Hand the request back so the admin can retry — the original
-      // "if it fails, leave it PENDING" intent. Scoped to our own claim, so a
-      // revert can never clobber someone else's decision.
-      await prisma.adminRequest.updateMany({
-        where: { id, status: newStatus, processedBy: ctx.userId },
-        data: { status: 'PENDING', adminRemarks: null, processedBy: null, processedAt: null },
-      });
-      throw err;
+    // Committed. A follow-up that fails now cannot undo the approval, and the
+    // answer must still reach the approver: it carries the temporary password,
+    // which exists nowhere else. So the failure is logged at error level AND
+    // said in the answer, never turned into an error response.
+    let followUpFailed = false;
+    for (const step of inTx.after) {
+      try {
+        await step();
+      } catch (err) {
+        followUpFailed = true;
+        adminRequestLog.error({ err, requestId: id, requestType: request.requestType },
+          'Admin request approved and committed, but a follow-up step (ending sessions / auth cache) failed');
+      }
     }
+    const outcome: ActionOutcome = followUpFailed
+      ? { ...actionOutcome, message: `${actionOutcome.message ?? 'Approved.'} Warning: a follow-up step failed after the approval was saved, so the account's open sessions may not have been ended (details in the server error log).` }
+      : actionOutcome;
 
-    const updated = await prisma.adminRequest.findUniqueOrThrow({ where: { id } });
-    const requesterRole = await resolveRequesterRole(request.requesterEmployeeId);
-    await auditLog(decisionAudit(actionOutcome, requesterRole));
-
-    return { ...updated, ...actionOutcome };
+    return { ...updated, ...outcome };
   },
 };
 
@@ -503,6 +534,8 @@ async function executeApproval(
   request: { id: string; requestType: string; requestData: unknown; requesterName: string; requesterEmail: string | null },
   ctx: RequestContext,
   adminRemarks: string,
+  /** The approval's transaction: every account write joins it (2026-12-04). */
+  inTx: InCallerTx,
 ): Promise<ActionOutcome> {
   const data = (request.requestData ?? {}) as Record<string, any>;
   // The account change an approval makes is audited on its own row (USER_UPDATED,
@@ -547,6 +580,7 @@ async function executeApproval(
           password: temporaryPassword,
         },
         ctx,
+        inTx,
       );
       return { username, temporaryPassword, message: `User "${username}" created.` };
     }
@@ -576,14 +610,14 @@ async function executeApproval(
       // 2026-12-02: a company-directory account is unlocked WITHOUT a temporary
       // password — its password belongs to the directory (userService.unlock).
       if (await isDirectoryManagedNow(user)) {
-        await userService.unlock(user.id, undefined, ctx, why);
+        await userService.unlock(user.id, undefined, ctx, why, inTx);
         return {
           username: targetUsername, actionTaken: true,
           message: `Account "${targetUsername}" unlocked. The user signs in with their company directory password.`,
         };
       }
       const temporaryPassword = await generateTempPassword();
-      await userService.unlock(user.id, temporaryPassword, ctx, why);
+      await userService.unlock(user.id, temporaryPassword, ctx, why, inTx);
       return { username: targetUsername, temporaryPassword, actionTaken: true, message: `Account "${targetUsername}" unlocked.` };
     }
 
@@ -604,7 +638,7 @@ async function executeApproval(
           message: `No action taken — account "${targetUsername}" is locked, not disabled. Submit an Unlock Account request to restore access.`,
         };
       }
-      await userService.enable(user.id, ctx, why);
+      await userService.enable(user.id, ctx, why, inTx);
       return { username: targetUsername, actionTaken: true, message: `Account "${targetUsername}" enabled (was ${user.status}).` };
     }
 
@@ -624,7 +658,7 @@ async function executeApproval(
           message: `No action taken — account "${targetUsername}" is locked and cannot sign in. Only an Unlock changes a locked account.`,
         };
       }
-      await userService.disable(user.id, ctx, why);
+      await userService.disable(user.id, ctx, why, inTx);
       return { username: targetUsername, actionTaken: true, message: `Account "${targetUsername}" disabled (was ${user.status}).` };
     }
 
@@ -639,13 +673,13 @@ async function executeApproval(
       assertNotLocked(user);
       await assertNotDirectoryManaged(user);
       const temporaryPassword = await generateTempPassword();
-      await userService.resetPassword(user.id, temporaryPassword, ctx, why);
+      await userService.resetPassword(user.id, temporaryPassword, ctx, why, inTx);
       return { username: targetUsername, temporaryPassword, message: `Password reset for "${targetUsername}".` };
     }
 
     case 'MODIFY_USER': {
       const { user, parsed, targetUsername, field } = await checkModifyUser(data);
-      await userService.update(user.id, parsed, ctx, why);
+      await userService.update(user.id, parsed, ctx, why, inTx);
       return { username: targetUsername, message: `User "${targetUsername}" updated (${field}).` };
     }
 

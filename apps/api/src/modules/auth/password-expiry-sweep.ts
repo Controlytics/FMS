@@ -30,7 +30,7 @@
  * login block uses, so warnings and enforcement never disagree.
  */
 import { prisma } from '../../lib/prisma.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { isPasswordExpired, daysUntilPasswordExpiry } from '../../lib/password-expiry.js';
 import { ldapService } from '../ldap/ldap.service.js';
 import { isDirectoryManaged } from './password-check.js';
@@ -82,27 +82,28 @@ export async function sweepPasswordExpiryNotifications(): Promise<{ warned: numb
         }),
       ]);
       let createdOne = false;
+      // 2026-12-04: a notice that could not be written is not counted, and one
+      // failed insert no longer ends the sweep for every later user; the next
+      // sweep tries again (the dedupe reads the notices that exist).
       if (!userNoticed) {
-        await createNotification({
+        if (await notifyAfterCommit({
           type: 'PASSWORD_EXPIRED_NOTICE',
           title: 'Your password has expired',
           message: 'Your password has expired. You must set a new password at your next login. Contact an administrator if you need help.',
           forUserId: u.username,
           targetUserId: u.username,
           metadata: { kind: 'PASSWORD_EXPIRED_NOTICE' },
-        });
-        createdOne = true;
+        })) createdOne = true;
       }
       if (!adminNoticed) {
-        await createNotification({
+        if (await notifyAfterCommit({
           type: 'PASSWORD_EXPIRED_NOTICE',
           title: `Password expired — ${u.username}`,
           message: `${u.fullName ?? u.username}'s password has expired. They must set a new password at next login; reset it if they need help.`,
           forRole: 'ADMIN',
           targetUserId: u.username,
           metadata: { kind: 'PASSWORD_EXPIRED_NOTICE', targetUsername: u.username },
-        });
-        createdOne = true;
+        })) createdOne = true;
       }
       if (createdOne) expired++;
       continue;
@@ -119,7 +120,7 @@ export async function sweepPasswordExpiryNotifications(): Promise<{ warned: numb
     if (warnedToday) continue;
 
     const dayLabel = daysLeft === 1 ? '1 day' : `${daysLeft} days`;
-    await createNotification({
+    const warnedNow = await notifyAfterCommit({
       type: 'PASSWORD_EXPIRY_WARNING',
       title: `Password expires in ${dayLabel}`,
       message: `Your password will expire in ${dayLabel}. Please change it before then to avoid being locked out.`,
@@ -127,7 +128,7 @@ export async function sweepPasswordExpiryNotifications(): Promise<{ warned: numb
       targetUserId: u.username,
       metadata: { kind: 'PASSWORD_EXPIRY_WARNING', daysLeft },
     });
-    warned++;
+    if (warnedNow) warned++;
   }
 
   return { warned, expired };

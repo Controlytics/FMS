@@ -116,6 +116,8 @@ export function EquipmentGroupsConfigPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedToast, setSavedToast] = useState('');
+  // Clears itself; the timer is cancelled when the message changes or the page closes (2026-12-04).
+  useEffect(() => { if (!savedToast) return; const t = setTimeout(() => setSavedToast(''), 3000); return () => clearTimeout(t); }, [savedToast]);
   const [deleteError, setDeleteError] = useState('');
   // Operator 2026-12-01: create, edit and delete of an equipment group each carry
   // a reason (>= 5 characters after trimming), recorded on the audit row and as
@@ -323,7 +325,6 @@ export function EquipmentGroupsConfigPage() {
           mutate(groupsKey);
           setEditing(null);
           setSavedToast(isNew ? 'Equipment group created' : 'Equipment group saved');
-          setTimeout(() => setSavedToast(''), 3000);
           setSaving(false);
         },
         onError: (e: any) => {

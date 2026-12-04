@@ -58,14 +58,16 @@ const NOTES = "Approved after identity check";
 
 /**
  * 2026-12-02: every account change writes its audit row through the change's own
- * transaction — the repository hands the service's `audit` callback a `tx`
- * (the LAST argument). These stand-ins run that callback with `TXU`, as the real
- * repository does, then answer `row`.
+ * transaction — the repository hands the service's `audit` callback a `tx`.
+ * The callback is the last FUNCTION argument: since 2026-12-04 an optional caller
+ * transaction (`outer`, an admin-request approval's) may follow it. These
+ * stand-ins run that callback with `TXU`, as the real repository does, then
+ * answer `row`.
  */
 const TXU = { tx: 'user-change' };
 const withRow = (row: Record<string, unknown>) => async (...args: any[]) => {
-  const audit = args[args.length - 1];
-  if (typeof audit === 'function') await audit(TXU, row);
+  const audit = [...args].reverse().find((a) => typeof a === 'function');
+  if (audit) await audit(TXU, row);
   return row;
 };
 
@@ -186,7 +188,7 @@ describe('userService', () => {
       }, adminCtx);
 
       expect(result.username).toBe('EMP001');
-      expect(mockUserRepo.createAudited).toHaveBeenCalledWith(expect.objectContaining({ username: 'EMP001', passwordHash: 'hashed' }), expect.any(Function));
+      expect(mockUserRepo.createAudited).toHaveBeenCalledWith(expect.objectContaining({ username: 'EMP001', passwordHash: 'hashed' }), expect.any(Function), undefined);
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_CREATED', targetId: 'new-1' }), TXU);
     });
 
@@ -249,7 +251,7 @@ describe('userService', () => {
       // email. Update must succeed and store NULL, not '' (which would collide
       // on the @unique index across multiple no-email users).
       await userService.update('1', { email: '' }, ctx, R);
-      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ email: null }), expect.any(Function));
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ email: null }), expect.any(Function), undefined);
       // The blank email must NOT trigger the duplicate-email probe.
       expect(mockUserRepo.findByEmail).not.toHaveBeenCalled();
     });
@@ -348,7 +350,7 @@ describe('userService', () => {
       mockUserRepo.updateAudited.mockImplementation(withRow({}));
 
       await userService.enable('1', ctx, R);
-      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ status: 'ENABLED' }), expect.any(Function));
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ status: 'ENABLED' }), expect.any(Function), undefined);
       expect(mockCreateNotification).toHaveBeenCalled();
     });
   });
@@ -502,7 +504,7 @@ describe('userService', () => {
       expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
       mockUserRepo.updateAudited.mockImplementation(withRow({ id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED' }));
       await userService.update('1', { role: 'OP', department: '  Stores  ' }, ctx, R);
-      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ department: 'Stores' }), expect.any(Function));
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ department: 'Stores' }), expect.any(Function), undefined);
     });
 
     it('a role-only edit of a user WITH a department on record needs none in the body', async () => {
@@ -771,6 +773,27 @@ describe('userService', () => {
       await expect(call()).rejects.toThrow('simulated: the audit write failed');
       expect(mockUserRepo.terminateSessions).not.toHaveBeenCalled();
       expect(mockCreateNotification).not.toHaveBeenCalled();
+    });
+
+    // 2026-12-04: an admin-request approval runs these writes inside ITS transaction
+    // (InCallerTx). The caller's tx reaches the repository, and nothing that must
+    // follow a commit (ending sessions, notices) runs until the caller runs `after`.
+    it('inside a caller\'s transaction: the tx reaches the repository and the after-commit steps wait for the caller', async () => {
+      status = 'ENABLED';
+      arrange();
+      const callerTx = { tx: 'approval' } as any;
+      const inTx = { tx: callerTx, after: [] as Array<() => Promise<unknown>> };
+      await userService.disable('1', ctx, R, inTx);
+
+      expect(mockUserRepo.updateAudited).toHaveBeenCalledWith('1', expect.objectContaining({ status: 'DISABLED' }), expect.any(Function), callerTx);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'USER_DISABLED' }), TXU);
+      expect(mockUserRepo.terminateSessions).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      expect(inTx.after).toHaveLength(1);
+
+      for (const step of inTx.after) await step();
+      expect(mockUserRepo.terminateSessions).toHaveBeenCalledWith('1', 'account_disabled');
+      expect(mockCreateNotification).toHaveBeenCalledTimes(2);
     });
   });
 });

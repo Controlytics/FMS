@@ -1,8 +1,35 @@
 import { prisma } from '../../lib/prisma.js';
-import { ConflictError } from '../../lib/errors.js';
+import { ConflictError, ValidationError } from '../../lib/errors.js';
 import { invalidateUserAuthCache, invalidateSessionAuthCache } from '../../plugins/auth.js';
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+export type UserTx = Tx;
+
+/**
+ * Run `body` in the CALLER's transaction when one is given, else in a
+ * transaction of its own (2026-12-04: an admin-request approval writes the
+ * account change, its audit row and the decision with its audit row in ONE
+ * transaction). With a caller's transaction the helpers below evict nothing
+ * from the auth cache: the row is not committed yet, and evicting now would let
+ * a request cache the OLD row again for 30 s. The caller evicts after its commit.
+ */
+function inTransaction<T>(outer: Tx | undefined, body: (tx: Tx) => Promise<T>): Promise<T> {
+  return outer ? body(outer) : prisma.$transaction(body);
+}
+
+/**
+ * Take a PENDING password-reset request for this decision, or refuse (2026-12-04).
+ * The update holds the request row until commit, so the second of two
+ * simultaneous decisions waits here and then matches nothing. The status itself
+ * is set by the caller's own update.
+ */
+async function claimPendingResetRequest(tx: Tx, requestId: string) {
+  const { count } = await tx.passwordResetRequest.updateMany({
+    where: { id: requestId, status: 'PENDING' },
+    data: { status: 'PENDING' },
+  });
+  if (count === 0) throw new ValidationError('Reset request has already been processed');
+}
 
 /** What a user delete records about each user (its audit beforeValue), read inside the delete's transaction. */
 const DELETABLE_USER_SELECT = { id: true, username: true, fullName: true, email: true, role: true, status: true } as const;
@@ -120,8 +147,8 @@ export const userRepository = {
    * creating (§11.10(e)). `audit` writes through `tx` after both rows (its
    * afterValue needs the created row); if it throws, nothing is created.
    */
-  async createAudited(data: NewUserData, audit: (tx: Tx, created: { id: string; username: string; fullName: string; email: string | null; department: string | null; role: string; status: string; createdAt: Date }) => Promise<unknown>) {
-    return prisma.$transaction(async (tx) => {
+  async createAudited(data: NewUserData, audit: (tx: Tx, created: { id: string; username: string; fullName: string; email: string | null; department: string | null; role: string; status: string; createdAt: Date }) => Promise<unknown>, outer?: Tx) {
+    return inTransaction(outer, async (tx) => {
       const row = await tx.user.create({ data: newUserRow(data) });
       await tx.passwordHistory.create({ data: { userId: row.id, passwordHash: data.passwordHash } });
       await audit(tx, row);
@@ -138,13 +165,13 @@ export const userRepository = {
    * updated row); if it throws, the change rolls back. The auth-cache eviction
    * runs after the commit, as before. (Replaces the unaudited `update`.)
    */
-  async updateAudited(id: string, data: Record<string, unknown>, audit: (tx: Tx, updated: { username: string; fullName: string; email: string | null; role: string; status: string; id: string }) => Promise<unknown>) {
-    const updated = await prisma.$transaction(async (tx) => {
+  async updateAudited(id: string, data: Record<string, unknown>, audit: (tx: Tx, updated: { username: string; fullName: string; email: string | null; role: string; status: string; id: string }) => Promise<unknown>, outer?: Tx) {
+    const updated = await inTransaction(outer, async (tx) => {
       const row = await tx.user.update({ where: { id }, data: data as any });
       await audit(tx, row);
       return row;
     });
-    invalidateUserAuthCache(id);
+    if (!outer) invalidateUserAuthCache(id);
     return updated;
   },
 
@@ -236,8 +263,8 @@ export const userRepository = {
    * password is issued and no change is forced (cf. unlockUser). Audited in the
    * same transaction (see updateAudited).
    */
-  async clearLock(id: string, updatedBy: string, audit: (tx: Tx) => Promise<unknown>) {
-    const updated = await prisma.$transaction(async (tx) => {
+  async clearLock(id: string, updatedBy: string, audit: (tx: Tx) => Promise<unknown>, outer?: Tx) {
+    const updated = await inTransaction(outer, async (tx) => {
       const row = await tx.user.update({
         where: { id },
         data: { status: 'ENABLED', failedLoginAttempts: 0, lockedAt: null, lockoutUntil: null, updatedBy },
@@ -245,7 +272,7 @@ export const userRepository = {
       await audit(tx);
       return row;
     });
-    invalidateUserAuthCache(id);
+    if (!outer) invalidateUserAuthCache(id);
     return updated;
   },
 
@@ -254,8 +281,8 @@ export const userRepository = {
    * the audit row (`audit`, written through `tx`) commit together or not at all
    * (2026-12-02: the audit row used to be written after the commit, on its own).
    */
-  async unlockUser(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string, audit: (tx: Tx) => Promise<unknown>) {
-    const result = await prisma.$transaction(async (tx) => {
+  async unlockUser(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string, audit: (tx: Tx) => Promise<unknown>, outer?: Tx) {
+    const result = await inTransaction(outer, async (tx) => {
       const row = await tx.user.update({
         where: { id },
         data: {
@@ -275,13 +302,13 @@ export const userRepository = {
       await audit(tx);
       return row;
     });
-    invalidateUserAuthCache(id);
+    if (!outer) invalidateUserAuthCache(id);
     return result;
   },
 
   /** Administrator password reset — row, history entry and audit row in ONE transaction (as unlockUser). */
-  async resetPassword(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string, audit: (tx: Tx) => Promise<unknown>) {
-    const result = await prisma.$transaction(async (tx) => {
+  async resetPassword(id: string, newHash: string, passwordExpiresAt: Date | null, updatedBy: string, audit: (tx: Tx) => Promise<unknown>, outer?: Tx) {
+    const result = await inTransaction(outer, async (tx) => {
       const row = await tx.user.update({
         where: { id },
         data: {
@@ -301,7 +328,7 @@ export const userRepository = {
       await audit(tx);
       return row;
     });
-    invalidateUserAuthCache(id);
+    if (!outer) invalidateUserAuthCache(id);
     return result;
   },
 
@@ -321,6 +348,11 @@ export const userRepository = {
   /** Approve a reset request — row, history, request and audit row in ONE transaction (2026-12-02, as unlockUser). */
   async approveResetRequest(requestId: string, userId: string, newHash: string, passwordExpiresAt: Date | null, processedBy: string, notes: string | undefined, audit: (tx: Tx) => Promise<unknown>) {
     const result = await prisma.$transaction(async (tx) => {
+      // CLAIM the request first (2026-12-04): the PENDING check in the service is
+      // a check-then-act, so two administrators approving one request at the same
+      // moment both set a password (the one read out first then failed at
+      // sign-in) and wrote two approval rows.
+      await claimPendingResetRequest(tx, requestId);
       const row = await tx.user.update({
         where: { id: userId },
         data: {
@@ -351,6 +383,7 @@ export const userRepository = {
   /** Reject a reset request — the decision and its audit row in ONE transaction (2026-12-02). */
   async rejectResetRequest(requestId: string, processedBy: string, notes: string | undefined, audit: (tx: Tx) => Promise<unknown>) {
     return prisma.$transaction(async (tx) => {
+      await claimPendingResetRequest(tx, requestId); // as approveResetRequest
       const row = await tx.passwordResetRequest.update({
         where: { id: requestId },
         data: { status: 'REJECTED', processedAt: new Date(), processedBy, notes },

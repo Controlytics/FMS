@@ -85,6 +85,25 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'Account "{targetUser}" unlocked by {actor}',
     placeholders: ['actor', 'targetUser'],
   },
+  // 2026-12-04: status changes the system makes at sign-in.
+  ACCOUNT_AUTO_UNLOCKED: {
+    label: 'Account Unlocked at Sign-in',
+    category: 'User Management',
+    template: 'Account "{targetUser}" unlocked automatically at sign-in (exempt from lockout)',
+    placeholders: ['targetUser'],
+  },
+  ACCOUNT_EXPIRY_AUTO_CLEARED: {
+    label: 'Expired Status Cleared at Sign-in',
+    category: 'User Management',
+    template: 'Expired status of account "{targetUser}" cleared automatically at sign-in (exempt from password expiry)',
+    placeholders: ['targetUser'],
+  },
+  ACCOUNT_ENABLED_AT_LOGIN: {
+    label: 'Account Enabled at Sign-in',
+    category: 'User Management',
+    template: 'Account "{targetUser}" enabled at sign-in with its temporary password (password change required)',
+    placeholders: ['targetUser'],
+  },
 
   // Password actions
   PROFILE_UPDATED: {

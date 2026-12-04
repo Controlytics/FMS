@@ -24,7 +24,7 @@
 import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import type { BatchReadCache } from './batch-cache.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { recordsSuperAdminExemption } from '../../lib/super-admin-own-work.js';
@@ -277,7 +277,7 @@ export async function notifyStageApprovalRequested(
   ctx: RequestContext,
 ): Promise<void> {
   try {
-    await createNotification({
+    await notifyAfterCommit({
       type: 'STAGE_APPROVAL_REQUESTED',
       title: 'Cleaning stage awaiting your approval',
       message: `${prettyStage(row.stageKey)} for filter "${filterName ?? row.filterId}" needs your approval before cleaning can continue.`,

@@ -260,7 +260,9 @@ describe('authService', () => {
 
       const res: any = await authService.login('superadmin', 'pass', '127.0.0.1', undefined);
       expect(res.token).toBe('sa-token'); // logged in despite the LOCKED status
-      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, expect.objectContaining({ status: 'ENABLED' }));
+      // 2026-12-04: the unlock and its ACCOUNT_AUTO_UNLOCKED row share one transaction.
+      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, expect.objectContaining({ status: 'ENABLED' }), TX);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ACCOUNT_AUTO_UNLOCKED', targetId: user.id }), TX);
     });
 
     it('throws SESSION_CONFLICT when session exists and force=false', async () => {
@@ -541,7 +543,7 @@ describe('authService', () => {
       mockVerifyPassword.mockResolvedValue(true);
       mockSignVerificationToken.mockResolvedValue('vtoken');
 
-      const result = await authService.verify('user-1', 'pass');
+      const result = await authService.verify('user-1', 'pass', '127.0.0.1', 'test-agent');
       expect(result).toBe('vtoken');
     });
 
@@ -549,7 +551,7 @@ describe('authService', () => {
       mockRepo.findUserById.mockResolvedValue(makeUser());
       mockVerifyPassword.mockResolvedValue(false);
 
-      await expect(authService.verify('user-1', 'wrong')).rejects.toThrow('incorrect');
+      await expect(authService.verify('user-1', 'wrong', '127.0.0.1', 'test-agent')).rejects.toThrow('incorrect');
     });
   });
 

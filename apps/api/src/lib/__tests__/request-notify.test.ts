@@ -12,6 +12,9 @@ import { notifyRequestRaised, notifyRequestDecided, approverRolesToNotify } from
 const TAG = `rqn_${Date.now().toString(36)}`;
 const byTag = () => prisma.notification.findMany({ where: { metadata: { path: ['tag'], equals: TAG } }, orderBy: { createdAt: 'asc' } });
 
+/** The real insert, taken before any test below puts a spy on the delegate. */
+const realCreate = prisma.notification.create.bind(prisma.notification);
+
 afterAll(async () => {
   await prisma.notification.deleteMany({ where: { metadata: { path: ['tag'], equals: TAG } } });
 });
@@ -50,10 +53,25 @@ describe('request notifications', () => {
     expect(rows[0].metadata).toMatchObject({ decision: expect.stringMatching(/APPROVED|REJECTED/) });
   });
 
-  it('a failed insert is logged, never thrown (the request is the record)', async () => {
-    // Once only, and never mockRestore() on a Prisma delegate (it leaves the method undefined, see pm-fixtures.ts).
-    const spy = vi.spyOn(prisma.notification, 'create').mockRejectedValueOnce(new Error('db down'));
+  it('a refused insert is retried, then logged, never thrown (the request is the record)', async () => {
+    // Once each, and never mockRestore() on a Prisma delegate (it leaves the method undefined, see pm-fixtures.ts).
+    // Three refusals = the first attempt and both retries (notifyAfterCommit, 2026-12-04).
+    const err = new Error('db down');
+    const spy = vi.spyOn(prisma.notification, 'create').mockRejectedValueOnce(err).mockRejectedValueOnce(err).mockRejectedValueOnce(err);
+    const calls = spy.mock.calls.length;
     await expect(notifyRequestDecided({ module: 'FCR', decision: 'APPROVED', requesterUsername: 'x', title: 't', message: 'm', metadata: { tag: TAG }, createdBy: TAG })).resolves.toBeUndefined();
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls.length - calls).toBe(3);
+  });
+
+  it('one transient refusal is retried and the notice is delivered', async () => {
+    // A spy on a Prisma delegate does not call through to the real insert, so the
+    // retry is routed to the real method, captured before any test spied on it.
+    const spy = vi.spyOn(prisma.notification, 'create')
+      .mockRejectedValueOnce(new Error('lock timeout'))
+      .mockImplementationOnce(((args: Parameters<typeof realCreate>[0]) => realCreate(args)) as never);
+    const calls = spy.mock.calls.length;
+    await notifyRequestDecided({ module: 'FCR', decision: 'REJECTED', requesterUsername: `${TAG}_retry`, title: 't', message: 'm', metadata: { tag: TAG }, createdBy: TAG });
+    expect(spy.mock.calls.length - calls).toBe(2);
+    expect(await prisma.notification.count({ where: { forUserId: `${TAG}_retry`, type: 'FCR_REJECTED' } })).toBe(1);
   });
 });

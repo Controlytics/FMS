@@ -11,7 +11,7 @@
  *  - assertSeparation: the "new candidate" mode (no entry id), grandfathered
  *    overlaps between OTHER entries, and siblings compared on live dates only
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../lib/prisma.js';
 import type { RequestContext } from '../../../types/context.js';
@@ -153,10 +153,25 @@ describe('generateQnn', () => {
     expect(note?.createdBy).toBeNull();
   });
 
-  it('the QNN is recorded even when the notification insert is refused by the database', async () => {
-    const before = await prisma.notification.count({ where: { createdBy: TAG } });
-    // A subject this long makes the notification title exceed varchar(200).
+  it('a title longer than its column is clipped, and the notice is delivered (2026-12-04)', async () => {
+    // A subject this long makes the title exceed varchar(200): the insert used to
+    // be refused and the notice lost; notifyAfterCommit clips it to fit.
     const q = await mint('REJECT', { subject: 'S'.repeat(250), ahuName: 'AHU-QNN' }, ctx());
+    expect(await prisma.qualityNotification.findUnique({ where: { qnn: q } })).toMatchObject({ action: 'REJECT', ahuName: 'AHU-QNN' });
+    const note = await noteFor(q);
+    expect(note?.title).toHaveLength(200);
+    expect(note?.title.startsWith(`${q} · `)).toBe(true);
+    expect(note?.title.endsWith('…')).toBe(true);
+  });
+
+  it('the QNN is recorded even when every notification insert is refused by the database', async () => {
+    const before = await prisma.notification.count({ where: { createdBy: TAG } });
+    // Three refusals = the first attempt and both retries. Once each, and never
+    // mockRestore() on a Prisma delegate (it leaves the method undefined, see pm-fixtures.ts).
+    const err = new Error('notification store down');
+    const spy = vi.spyOn(prisma.notification, 'create').mockRejectedValueOnce(err).mockRejectedValueOnce(err).mockRejectedValueOnce(err);
+    const q = await mint('REJECT', { subject: 'S', ahuName: 'AHU-QNN' }, ctx());
+    expect(spy).toHaveBeenCalledTimes(3);
     expect(await prisma.qualityNotification.findUnique({ where: { qnn: q } })).toMatchObject({ action: 'REJECT', ahuName: 'AHU-QNN' });
     expect(await noteFor(q)).toBeNull();
     expect(await prisma.notification.count({ where: { createdBy: TAG } })).toBe(before);

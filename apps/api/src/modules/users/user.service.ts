@@ -6,8 +6,8 @@ import { validatePasswordPolicy } from '../../lib/password-validator.js';
 import { validateUserId } from '../../lib/user-id-validator.js';
 import { AppError, NotFoundError, ValidationError, ConflictError, ForbiddenError } from '../../lib/errors.js';
 import { checkDepartment, assertDepartmentForEdit } from '../../lib/department.js';
-import { userRepository } from './user.repository.js';
-import { createNotification } from '../notifications/notification.service.js';
+import { userRepository, type UserTx } from './user.repository.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { dispatchNotification } from '../notification-delivery/notification-dispatcher.js';
 // Drop the per-user auth cache on every mutation so a role/status/password
 // change takes effect immediately instead of after the 30s TTL (audit M-7).
@@ -112,6 +112,26 @@ function assertBulkDeletable(users: Array<{ role: string; username: string }>): 
 export const LOCKED_USE_UNLOCK_CODE = 'ACCOUNT_LOCKED_USE_UNLOCK';
 export function assertNotLocked(user: { status: string }): void {
   if (user.status === 'LOCKED') throw new AppError(409, LOCKED_USE_UNLOCK_CODE, 'This account is locked. Use Unlock.');
+}
+
+/**
+ * Run an account write inside the CALLER's transaction (2026-12-04): an approved
+ * admin request commits the account change, its audit row, the request's new
+ * status and the approval's audit row together, or none of them. The write
+ * joins `tx`; what normally follows the commit (ending sessions, evicting the
+ * auth cache, notices) is queued on `after` for the caller to run once it has
+ * committed — running it earlier would end sessions, or announce a change, that
+ * a rollback then undoes.
+ */
+export interface InCallerTx {
+  tx: UserTx;
+  after: Array<() => Promise<unknown>>;
+}
+
+/** Now, or after the caller's commit when the write is part of the caller's transaction. */
+async function afterCommit(inTx: InCallerTx | undefined, step: () => Promise<unknown>): Promise<void> {
+  if (inTx) inTx.after.push(step);
+  else await step();
 }
 
 export const userService = {
@@ -223,7 +243,7 @@ export const userService = {
   async create(data: {
     username: string; fullName: string; email?: string; department?: string;
     role: string; password: string; status?: string;
-  }, ctx: RequestContext) {
+  }, ctx: RequestContext, inTx?: InCallerTx) {
     // assertCanCreate sanitizes its own copy: given the RAW data, so a value is
     // escaped once for its checks (escaping twice turned `&` into `&amp;amp;`
     // and could refuse a department the column holds).
@@ -258,29 +278,31 @@ export const userService = {
       afterValue: { username: data.username, fullName: data.fullName, email: data.email, department: created.department, role: data.role, status: data.status },
       signatureMeaning: 'New user account created by administrator',
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    }, tx));
+    }, tx), inTx?.tx);
 
-    await createNotification({
-      type: 'USER_CREATED',
-      title: 'New User Created',
-      message: `User ${data.fullName} (${data.username}) has been created with role ${data.role}.`,
-      targetUserId: data.username,
-      forRole: 'ADMIN',
-      metadata: { userId: user.id, role: data.role },
-      createdBy: ctx.userId,
+    await afterCommit(inTx, async () => {
+      await notifyAfterCommit({
+        type: 'USER_CREATED',
+        title: 'New User Created',
+        message: `User ${data.fullName} (${data.username}) has been created with role ${data.role}.`,
+        targetUserId: data.username,
+        forRole: 'ADMIN',
+        metadata: { userId: user.id, role: data.role },
+        createdBy: ctx.userId,
+      });
+
+      // Dispatch USER_CREATED notification
+      dispatchNotification({
+        eventType: 'USER_CREATED',
+        context: {},
+        variables: {
+          username: data.username, fullName: data.fullName ?? data.username,
+          email: data.email ?? 'N/A', role: data.role,
+          createdBy: ctx.userId ?? 'system',
+          timestamp: new Date().toISOString(),
+        },
+      }).catch(err => userLog.warn({ err }, 'User-created notification dispatch failed'));
     });
-
-    // Dispatch USER_CREATED notification
-    dispatchNotification({
-      eventType: 'USER_CREATED',
-      context: {},
-      variables: {
-        username: data.username, fullName: data.fullName ?? data.username,
-        email: data.email ?? 'N/A', role: data.role,
-        createdBy: ctx.userId ?? 'system',
-        timestamp: new Date().toISOString(),
-      },
-    }).catch(err => userLog.warn({ err }, 'User-created notification dispatch failed'));
 
     return {
       id: user.id, username: user.username, fullName: user.fullName,
@@ -340,7 +362,7 @@ export const userService = {
     return existing;
   },
 
-  async update(id: string, data: Record<string, any>, ctx: RequestContext, reason: string) {
+  async update(id: string, data: Record<string, any>, ctx: RequestContext, reason: string, inTx?: InCallerTx) {
     const why = changeReason(reason);
     // Never let a stray `reason` key reach the user row (Prisma has no such column).
     const { reason: _r, ...fields } = data;
@@ -380,23 +402,25 @@ export const userService = {
       afterValue: { ...auditData, username: updated.username, fullName: updated.fullName },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    }, tx));
+    }, tx), inTx?.tx);
 
-    // If role changed, invalidate all active sessions so user gets fresh JWT on re-login.
-    // Through terminateSessions (2026-12-02), which also evicts them from the 30 s
-    // session auth cache — the bare updateMany here left a role-changed session
-    // working, with its new role, until the cache entry aged out.
-    if (data.role && data.role !== existing.role) {
-      await userRepository.terminateSessions(id, 'role_changed');
-    }
+    await afterCommit(inTx, async () => {
+      // If role changed, invalidate all active sessions so user gets fresh JWT on re-login.
+      // Through terminateSessions (2026-12-02), which also evicts them from the 30 s
+      // session auth cache — the bare updateMany here left a role-changed session
+      // working, with its new role, until the cache entry aged out.
+      if (data.role && data.role !== existing.role) {
+        await userRepository.terminateSessions(id, 'role_changed');
+      }
 
-    // If status changed to non-ENABLED, also invalidate sessions
-    if (data.status && data.status !== 'ENABLED' && data.status !== existing.status) {
-      await userRepository.terminateSessions(id, 'account_disabled');
-    }
+      // If status changed to non-ENABLED, also invalidate sessions
+      if (data.status && data.status !== 'ENABLED' && data.status !== existing.status) {
+        await userRepository.terminateSessions(id, 'account_disabled');
+      }
 
-    // Take role/status/password change effect immediately (not after the 30s cache TTL).
-    invalidateUserAuthCache(id);
+      // Take role/status/password change effect immediately (not after the 30s cache TTL).
+      invalidateUserAuthCache(id);
+    });
 
     return { id: user.id, username: user.username, fullName: user.fullName, email: user.email, role: user.role, status: user.status };
   },
@@ -483,7 +507,7 @@ export const userService = {
     return user;
   },
 
-  async enable(id: string, ctx: RequestContext, reason: string) {
+  async enable(id: string, ctx: RequestContext, reason: string, inTx?: InCallerTx) {
     const why = changeReason(reason);
     const user = await userService.assertCanEnableDisable(id, ctx.userRole);
 
@@ -495,22 +519,25 @@ export const userService = {
       afterValue: { username: user.username, status: 'ENABLED' },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    }, tx));
-    invalidateUserAuthCache(id);
+    }, tx), inTx?.tx);
 
-    await createNotification({
-      type: 'ACCOUNT_ENABLED', title: 'Account Enabled',
-      message: `User ${user.fullName} (${user.username}) has been enabled.`,
-      targetUserId: user.username, forRole: 'ADMIN', createdBy: ctx.userId,
-    });
-    await createNotification({
-      type: 'ACCOUNT_ENABLED', title: 'Your Account Has Been Enabled',
-      message: `Your account has been enabled by ${ctx.userId}. You can now log in.`,
-      targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
+    await afterCommit(inTx, async () => {
+      invalidateUserAuthCache(id);
+
+      await notifyAfterCommit({
+        type: 'ACCOUNT_ENABLED', title: 'Account Enabled',
+        message: `User ${user.fullName} (${user.username}) has been enabled.`,
+        targetUserId: user.username, forRole: 'ADMIN', createdBy: ctx.userId,
+      });
+      await notifyAfterCommit({
+        type: 'ACCOUNT_ENABLED', title: 'Your Account Has Been Enabled',
+        message: `Your account has been enabled by ${ctx.userId}. You can now log in.`,
+        targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
+      });
     });
   },
 
-  async disable(id: string, ctx: RequestContext, reason: string) {
+  async disable(id: string, ctx: RequestContext, reason: string, inTx?: InCallerTx) {
     const why = changeReason(reason);
     const user = await userService.assertCanEnableDisable(id, ctx.userRole);
 
@@ -523,19 +550,22 @@ export const userService = {
       afterValue: { username: user.username, status: 'DISABLED' },
       reason: why,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    }, tx));
-    await userRepository.terminateSessions(id, 'account_disabled');
-    invalidateUserAuthCache(id); // revoke access immediately, not after the 30s TTL
+    }, tx), inTx?.tx);
 
-    await createNotification({
-      type: 'ACCOUNT_DISABLED', title: 'Account Disabled',
-      message: `User ${user.fullName} (${user.username}) has been disabled.`,
-      targetUserId: user.username, forRole: 'ADMIN', createdBy: ctx.userId,
-    });
-    await createNotification({
-      type: 'ACCOUNT_DISABLED', title: 'Your Account Has Been Disabled',
-      message: `Your account has been disabled. Please contact an administrator.`,
-      targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
+    await afterCommit(inTx, async () => {
+      await userRepository.terminateSessions(id, 'account_disabled');
+      invalidateUserAuthCache(id); // revoke access immediately, not after the 30s TTL
+
+      await notifyAfterCommit({
+        type: 'ACCOUNT_DISABLED', title: 'Account Disabled',
+        message: `User ${user.fullName} (${user.username}) has been disabled.`,
+        targetUserId: user.username, forRole: 'ADMIN', createdBy: ctx.userId,
+      });
+      await notifyAfterCommit({
+        type: 'ACCOUNT_DISABLED', title: 'Your Account Has Been Disabled',
+        message: `Your account has been disabled. Please contact an administrator.`,
+        targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
+      });
     });
   },
 
@@ -583,12 +613,12 @@ export const userService = {
     await userRepository.terminateSessions(id, 'account_locked');
     invalidateUserAuthCache(id); // revoke access immediately, not after the 30s TTL
 
-    await createNotification({
+    await notifyAfterCommit({
       type: 'ACCOUNT_LOCKED', title: 'Account Locked',
       message: `User ${user.fullName} (${user.username}) has been locked by ${ctx.userId}.`,
       targetUserId: user.username, forRole: 'ADMIN', createdBy: ctx.userId,
     });
-    await createNotification({
+    await notifyAfterCommit({
       type: 'ACCOUNT_LOCKED', title: 'Your Account Has Been Locked',
       message: 'Your account has been locked by an administrator. Please contact an administrator.',
       targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
@@ -649,7 +679,7 @@ export const userService = {
     await userService.assertPasswordSettable(resetRequest.userId, callerRole);
   },
 
-  async unlock(id: string, newPassword: string | undefined, ctx: RequestContext, reason: string): Promise<{ directoryManaged: boolean }> {
+  async unlock(id: string, newPassword: string | undefined, ctx: RequestContext, reason: string, inTx?: InCallerTx): Promise<{ directoryManaged: boolean }> {
     const why = changeReason(reason);
     const user = await userRepository.findByIdFull(id);
     if (!user) throw new NotFoundError('User not found');
@@ -672,62 +702,68 @@ export const userService = {
         reason: why,
         signatureMeaning: 'User account unlocked by administrator (company-directory account: password unchanged)',
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-      }, tx));
+      }, tx), inTx?.tx);
       // Same compromise-response as below: no session survives an unlock.
-      await userRepository.terminateSessions(id, 'account_unlocked');
-      invalidateUserAuthCache(id);
-      return { directoryManaged: true };
-    }
-    // assertCanUnlock above refused a missing temporary password and held it to
-    // the configured policy.
-    const newHash = await hashPassword(newPassword as string);
-    const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
+      await afterCommit(inTx, async () => {
+          await userRepository.terminateSessions(id, 'account_unlocked');
+          invalidateUserAuthCache(id);
+        });
+        return { directoryManaged: true };
+      }
+      // assertCanUnlock above refused a missing temporary password and held it to
+      // the configured policy.
+      const newHash = await hashPassword(newPassword as string);
+      const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
 
-    await userRepository.unlockUser(id, newHash, passwordExpiresAt, ctx.userId, (tx) => auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'ACCOUNT_UNLOCKED',
-      targetType: 'user', targetId: id,
-      beforeValue: { username: user.username, fullName: user.fullName, status: user.status, failedLoginAttempts: user.failedLoginAttempts },
-      afterValue: { username: user.username, fullName: user.fullName, status: 'ENABLED', failedLoginAttempts: 0, forcePasswordChange: true, isTemporaryPassword: true },
-      reason: why,
-      signatureMeaning: 'User account unlocked by administrator with temporary password',
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    }, tx));
-    // Compromise-response: evict any live sessions/JWTs held for this user so a
-    // stolen session can't survive the reset (mirrors disable()).
-    await userRepository.terminateSessions(id, 'account_unlocked');
-    invalidateUserAuthCache(id);
-    return { directoryManaged: false };
-  },
+      await userRepository.unlockUser(id, newHash, passwordExpiresAt, ctx.userId, (tx) => auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'ACCOUNT_UNLOCKED',
+        targetType: 'user', targetId: id,
+        beforeValue: { username: user.username, fullName: user.fullName, status: user.status, failedLoginAttempts: user.failedLoginAttempts },
+        afterValue: { username: user.username, fullName: user.fullName, status: 'ENABLED', failedLoginAttempts: 0, forcePasswordChange: true, isTemporaryPassword: true },
+        reason: why,
+        signatureMeaning: 'User account unlocked by administrator with temporary password',
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx), inTx?.tx);
+      // Compromise-response: evict any live sessions/JWTs held for this user so a
+      // stolen session can't survive the reset (mirrors disable()).
+      await afterCommit(inTx, async () => {
+        await userRepository.terminateSessions(id, 'account_unlocked');
+        invalidateUserAuthCache(id);
+      });
+      return { directoryManaged: false };
+    },
 
-  async resetPassword(id: string, newPassword: string, ctx: RequestContext, reason: string) {
-    const why = changeReason(reason);
-    const user = await userRepository.findByIdFull(id);
-    if (!user) throw new NotFoundError('User not found');
-    await assertCanManageTarget(ctx.userRole, (user as any).role);
-    // Unlock is the only way out of a lock (2026-12-02): a reset would lift it.
-    assertNotLocked(user);
-    // A company-directory account's password is the directory's (2026-12-02).
-    await assertNotDirectoryManaged(user);
-    // Same policy parity as unlock()/create() — see note in unlock().
-    await validatePasswordPolicy(newPassword, user.username);
+    async resetPassword(id: string, newPassword: string, ctx: RequestContext, reason: string, inTx?: InCallerTx) {
+      const why = changeReason(reason);
+      const user = await userRepository.findByIdFull(id);
+      if (!user) throw new NotFoundError('User not found');
+      await assertCanManageTarget(ctx.userRole, (user as any).role);
+      // Unlock is the only way out of a lock (2026-12-02): a reset would lift it.
+      assertNotLocked(user);
+      // A company-directory account's password is the directory's (2026-12-02).
+      await assertNotDirectoryManaged(user);
+      // Same policy parity as unlock()/create() — see note in unlock().
+      await validatePasswordPolicy(newPassword, user.username);
 
-    const newHash = await hashPassword(newPassword);
-    const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
+      const newHash = await hashPassword(newPassword);
+      const passwordExpiresAt = await userRepository.getPasswordExpiresAt();
 
-    // 2026-12-02: the reset and its PASSWORD_RESET row commit together.
-    await userRepository.resetPassword(id, newHash, passwordExpiresAt, ctx.userId, (tx) => auditLog({
-      userId: ctx.userId, userRole: ctx.userRole, action: 'PASSWORD_RESET',
-      targetType: 'user', targetId: id,
-      beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
-      afterValue: { status: 'ENABLED', forcePasswordChange: true, isTemporaryPassword: true },
-      reason: why,
-      signatureMeaning: 'Administrator reset user password',
-      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-    }, tx));
-    // Compromise-response: evict any live sessions/JWTs held for this user so a
-    // stolen session can't survive the reset (mirrors disable()).
-    await userRepository.terminateSessions(id, 'password_reset');
-    invalidateUserAuthCache(id);
+      // 2026-12-02: the reset and its PASSWORD_RESET row commit together.
+      await userRepository.resetPassword(id, newHash, passwordExpiresAt, ctx.userId, (tx) => auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'PASSWORD_RESET',
+        targetType: 'user', targetId: id,
+        beforeValue: { username: user.username, fullName: user.fullName, status: user.status },
+        afterValue: { status: 'ENABLED', forcePasswordChange: true, isTemporaryPassword: true },
+        reason: why,
+        signatureMeaning: 'Administrator reset user password',
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx), inTx?.tx);
+      // Compromise-response: evict any live sessions/JWTs held for this user so a
+      // stolen session can't survive the reset (mirrors disable()).
+      await afterCommit(inTx, async () => {
+        await userRepository.terminateSessions(id, 'password_reset');
+        invalidateUserAuthCache(id);
+    });
   },
 
   async listResetRequests() {
@@ -819,13 +855,18 @@ export const userService = {
         reason: notes,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx));
+      // 2026-12-04: the same compromise-response as resetPassword() (and the admin
+      // request's Forgot Password approval, which goes through it): no session
+      // survives a new password, and the 30 s auth cache does not keep the old flags.
+      await userRepository.terminateSessions(user.id, 'password_reset');
+      invalidateUserAuthCache(user.id);
 
-      await createNotification({
+      await notifyAfterCommit({
         type: 'PASSWORD_RESET_APPROVED', title: 'Password Reset Approved',
         message: `Password reset request for ${user.username} has been approved.`,
         targetUserId: user.username, forRole: 'ADMIN', createdBy: ctx.userId,
       });
-      await createNotification({
+      await notifyAfterCommit({
         type: 'PASSWORD_RESET_APPROVED', title: 'Password Reset Approved',
         message: `Your password reset request has been approved. Please login with your new temporary password.`,
         targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
@@ -842,7 +883,7 @@ export const userService = {
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx));
 
-      await createNotification({
+      await notifyAfterCommit({
         type: 'PASSWORD_RESET_REJECTED', title: 'Password Reset Rejected',
         message: `Your password reset request has been rejected. Please contact an administrator.`,
         targetUserId: user.username, forUserId: user.username, createdBy: ctx.userId,
