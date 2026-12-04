@@ -10,6 +10,10 @@
 
     1. Takes a .pfx/.p12 (with its password), or a .crt/.pem/.cer plus its .key.
        A password-protected key is opened here; FMS needs it unprotected.
+       Since 2026-12-04 (Setup's certificate page uses this script) any of the
+       usual formats: a certificate as PEM or DER (.cer), a .p7b / .p7c chain
+       (PEM or DER) with its .key, a key as PEM or DER (also password-protected),
+       intermediates in a separate -ChainFile, a -RootCa as PEM, DER or .p7b.
     2. check-certificate.mjs refuses (nothing changes) a certificate that:
        does not match its key, is a CA, is expired / not yet valid, is not made
        for servers, lacks an intermediate (tablets never fetch one), does not end
@@ -36,6 +40,8 @@
 .EXAMPLE
   set-certificate.ps1 -Pfx D:\fms.company.local.pfx
   set-certificate.ps1 -CertFile D:\fms.crt -KeyFile D:\fms.key -RootCa D:\company-root.cer
+  set-certificate.ps1 -CertFile D:\fms.p7b -KeyFile D:\fms.key
+  set-certificate.ps1 -CertFile D:\fms.crt -KeyFile D:\fms.key -ChainFile D:\intermediate.crt
   set-certificate.ps1 -UseBuiltIn
 #>
 [CmdletBinding()]
@@ -43,6 +49,8 @@ param(
   [string]$Pfx,
   [string]$CertFile,
   [string]$KeyFile,
+  # Intermediate certificate(s) IT sent as a separate file (PEM, DER or .p7b).
+  [string]$ChainFile,
   # The company ROOT certificate, when this PC does not already trust it.
   [string]$RootCa,
   # .pfx or key password. Asked for when needed and not given.
@@ -61,13 +69,20 @@ param(
   [string]$NodeExe,
   [string]$OpenSsl,
   # Tests only: a script run INSTEAD of Restart-Service (a throwaway HTTPS server).
-  [string]$RestartWith
+  [string]$RestartWith,
+  # A JSON summary of the outcome, for a caller that is a script (install.ps1 /
+  # Setup, tests): ok, reason, the certificate, and what the tablets need.
+  [string]$ResultFile
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $InstallDir) { $InstallDir = Split-Path -Parent $PSScriptRoot }
 if (-not $NodeExe)    { $NodeExe    = Join-Path $InstallDir 'runtime\node.exe' }
 if (-not $OpenSsl)    { $OpenSsl    = Join-Path $InstallDir 'openssl\openssl.exe' }
+# For every OpenSSL call (a .pfx, a DER / .p7b conversion): its configuration, and
+# the legacy provider an old .pfx needs (RC2 / 3DES).
+$env:OPENSSL_CONF = Join-Path (Split-Path $OpenSsl) 'openssl.cnf'
+$env:OPENSSL_MODULES = Join-Path (Split-Path $OpenSsl) 'ossl-modules'
 . (Join-Path $PSScriptRoot 'address-config.ps1')
 . (Join-Path $PSScriptRoot 'health-probe.ps1')
 
@@ -85,7 +100,12 @@ $stamp      = Get-Date -Format 'yyyyMMdd-HHmmss'
 
 function Write-Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Write-Warn($m) { Write-Host "!!  $m" -ForegroundColor Yellow }
-function Fail($m) { Write-Host "FAILED: $m" -ForegroundColor Red; exit 1 }
+function Write-Result([hashtable]$h) {
+  if (-not $ResultFile) { return }
+  try { Set-Content -Path $ResultFile -Value ($h | ConvertTo-Json -Depth 4) -Encoding UTF8 }
+  catch { Write-Warn "Could not write $ResultFile ($($_.Exception.Message))." }
+}
+function Fail($m) { Write-Result @{ ok = $false; reason = "$m" }; Write-Host "FAILED: $m" -ForegroundColor Red; exit 1 }
 function Write-ChangeLog([string]$line) {
   try {
     New-Item -ItemType Directory -Force -Path (Split-Path $logFile) | Out-Null
@@ -124,6 +144,31 @@ function Restart-Api {
   if ($RestartWith) { & $RestartWith -EnvFile $envFile; return }
   Restart-Service -Name $ApiService -Force
 }
+# Any certificate file IT may send -> its certificates as PEM in $out: PEM (one or
+# many, a key beside them is ignored), DER (.cer / .crt), or a PKCS#7 bundle
+# (.p7b / .p7c, PEM or DER). $true when $out holds at least one certificate.
+function ConvertTo-PemCerts([string]$in, [string]$out) {
+  $text = [IO.File]::ReadAllText($in, [Text.Encoding]::GetEncoding(28591))   # Latin-1: bytes as they are
+  $blocks = @([regex]::Matches($text, '-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----') | ForEach-Object { $_.Value })
+  if ($blocks.Count) { Set-Content -Path $out -Value (($blocks -join "`n") + "`n") -Encoding ascii -NoNewline; return $true }
+  if (-not (Test-Path $OpenSsl)) { return $false }
+  # A List, not `$x = if (...) { ,@(...) }`: PowerShell unrolls a one-element
+  # array of arrays there, and the loop then ran 'pkcs7', '-print_certs', ...
+  # as separate commands (every PEM .p7b was refused).
+  $tries = New-Object System.Collections.Generic.List[object]
+  if ($text -match '-----BEGIN PKCS7-----') { $tries.Add(@('pkcs7', '-print_certs', '-in', $in, '-out', $out)) }
+  else {
+    $tries.Add(@('x509', '-inform', 'DER', '-in', $in, '-out', $out))
+    $tries.Add(@('pkcs7', '-inform', 'DER', '-print_certs', '-in', $in, '-out', $out))
+  }
+  foreach ($t in $tries) {
+    Remove-Item $out -Force -ErrorAction SilentlyContinue
+    $null = Invoke-Native $OpenSsl $t
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $out) -and ((Get-Content $out -Raw) -match '-----BEGIN CERTIFICATE-----')) { return $true }
+  }
+  Remove-Item $out -Force -ErrorAction SilentlyContinue
+  return $false
+}
 function Protect-Folder([string]$dir) {
   # SYSTEM (the DigiLogAPI service account) + Administrators + whoever runs this.
   # Not the inherited ProgramData ACL, under which every local user can read.
@@ -149,14 +194,14 @@ if ($interactive) {
     $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
     $dlg.Title = 'Choose the certificate from IT'
-    $dlg.Filter = 'Certificate (*.pfx;*.p12;*.crt;*.cer;*.pem)|*.pfx;*.p12;*.crt;*.cer;*.pem|All files (*.*)|*.*'
+    $dlg.Filter = 'Certificate (*.pfx;*.p12;*.crt;*.cer;*.pem;*.der;*.p7b;*.p7c)|*.pfx;*.p12;*.crt;*.cer;*.pem;*.der;*.p7b;*.p7c|All files (*.*)|*.*'
     if ($dlg.ShowDialog($owner) -ne 'OK') { Write-Host 'Cancelled. Nothing was changed.'; exit 1 }
     if ($dlg.FileName -match '\.(pfx|p12)$') { $Pfx = $dlg.FileName }
     else {
       $CertFile = $dlg.FileName
       if (-not ([IO.File]::ReadAllText($CertFile) -match 'PRIVATE KEY-----')) {
         $dlg.Title = 'Choose the PRIVATE KEY file that belongs to this certificate'
-        $dlg.Filter = 'Private key (*.key;*.pem)|*.key;*.pem|All files (*.*)|*.*'
+        $dlg.Filter = 'Private key (*.key;*.pem;*.der)|*.key;*.pem;*.der|All files (*.*)|*.*'
         if ($dlg.ShowDialog($owner) -ne 'OK') { Write-Host 'Cancelled. Nothing was changed.'; exit 1 }
         $KeyFile = $dlg.FileName
       }
@@ -164,7 +209,11 @@ if ($interactive) {
   } else { Write-Host 'Cancelled. Nothing was changed.'; exit 1 }
 }
 if ($Pfx -and $CertFile) { Fail 'Give either -Pfx or -CertFile, not both.' }
-foreach ($f in @($Pfx, $CertFile, $KeyFile, $RootCa)) { if ($f -and -not (Test-Path -LiteralPath $f)) { Fail "File not found: $f" } }
+foreach ($f in @($Pfx, $CertFile, $KeyFile, $ChainFile, $RootCa)) { if ($f -and -not (Test-Path -LiteralPath $f)) { Fail "File not found: $f" } }
+# Only a .pfx or a PEM file can carry the key: a .cer, .der or .p7b never does.
+if ($CertFile -and -not $KeyFile -and ([IO.File]::ReadAllText($CertFile, [Text.Encoding]::GetEncoding(28591)) -notmatch 'PRIVATE KEY-----')) {
+  Fail "No private key given: $CertFile holds none (a .cer, .der or .p7b never does). Give the key file that belongs to it too. Nothing was changed."
+}
 
 $needsAdmin = -not $CheckOnly -and -not $RestartWith
 if ($needsAdmin) {
@@ -208,8 +257,6 @@ if ($UseBuiltIn) {
   Protect-Folder $work
   if ($Pfx) {
     if (-not (Test-Path $OpenSsl)) { Fail "openssl.exe not found at $OpenSsl (needed to open a .pfx)." }
-    $env:OPENSSL_CONF = Join-Path (Split-Path $OpenSsl) 'openssl.cnf'
-    $env:OPENSSL_MODULES = Join-Path (Split-Path $OpenSsl) 'ossl-modules'
     $pfxCerts = Join-Path $work 'pfx-certs.pem'
     $pfxKey   = Join-Path $work 'pfx-key.pem'
     $asked = $false
@@ -243,6 +290,31 @@ if ($UseBuiltIn) {
   } else {
     $certIn = $CertFile; $keyIn = if ($KeyFile) { $KeyFile } else { $CertFile }
   }
+  # Every certificate as PEM in ONE file - the certificate (with any chain inside
+  # it), then a separate chain file - because the checker reads a single DER
+  # certificate or PEM, never a .p7b or DER joined to anything.
+  $inputCerts = Join-Path $work 'input-certs.pem'
+  if (-not (ConvertTo-PemCerts $certIn $inputCerts)) {
+    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+    Fail "No certificate could be read from $(if ($Pfx) { $Pfx } else { $CertFile }) (expected PEM, DER / .cer, or a .p7b / .p7c chain). Nothing was changed."
+  }
+  if ($ChainFile) {
+    $chainPem = Join-Path $work 'input-chain.pem'
+    if (-not (ConvertTo-PemCerts $ChainFile $chainPem)) {
+      Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+      Fail "No certificate could be read from the chain file $ChainFile (expected PEM, DER / .cer, or a .p7b / .p7c). Nothing was changed."
+    }
+    Add-Content -Path $inputCerts -Value (Get-Content $chainPem -Raw) -Encoding ascii -NoNewline
+  }
+  $certIn = $inputCerts
+  if ($RootCa) {
+    $rootPem = Join-Path $work 'input-root.pem'
+    if (-not (ConvertTo-PemCerts $RootCa $rootPem)) {
+      Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+      Fail "No certificate could be read from the root certificate file $RootCa (expected PEM, DER / .cer, or a .p7b). Nothing was changed."
+    }
+    $RootCa = $rootPem
+  }
   $newCrt = Join-Path $work 'server.crt'
   $newKey = Join-Path $work 'server.key'
 }
@@ -261,7 +333,10 @@ if (-not $r.ok -and @($r.errors | Where-Object { $_.code -eq 'KEY_ENCRYPTED' }).
   $r = Invoke-Checker $checkArgs $plain
 }
 $plain = $null
-if ($work) { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $work 'pfx-certs.pem'), (Join-Path $work 'pfx-key.pem') }
+if ($work) {
+  Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $work 'pfx-certs.pem'), (Join-Path $work 'pfx-key.pem'),
+    (Join-Path $work 'input-certs.pem'), (Join-Path $work 'input-chain.pem'), (Join-Path $work 'input-root.pem')
+}
 
 Write-Host ''
 if ($r.leaf) {
@@ -276,7 +351,7 @@ if (-not $r.ok) {
   foreach ($e in @($r.errors)) { Write-Host "  X  $($e.message)" -ForegroundColor Red }
   if ($work) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
   Write-Host ''
-  Fail 'This certificate cannot be used. Nothing was changed.'
+  Fail ("This certificate cannot be used: " + ((@($r.errors) | ForEach-Object { $_.message }) -join ' ') + ' Nothing was changed.')
 }
 Write-Host '  OK - the certificate and key can be used.' -ForegroundColor Green
 
@@ -302,9 +377,19 @@ if (-not $ipSans.Count) {
 Write-Host ''
 Write-Host 'Tablets:' -ForegroundColor Cyan
 $tablet | ForEach-Object { Write-Host "  $_" }
+# The file the tablets must trust once, after a switch: none for a public authority
+# or an unchanged root.
+$tabletRoot = $null
+if (-not $CheckOnly -and -not ($r.root -and $r.root.source -eq 'public') -and $r.rootChanged -ne $false) {
+  $tabletRoot = if ($UseBuiltIn) { $ownRootCa } else { Join-Path $work 'root-ca.pem' }
+}
+$summary = @{ ok = $true; checkOnly = [bool]$CheckOnly; subject = "$($r.leaf.subject)"; validTo = "$($r.leaf.validTo)";
+              names = @($r.leaf.sans); rootSubject = "$($r.root.subject)"; rootSource = "$($r.root.source)";
+              tabletRoot = $tabletRoot; namesOnly = (-not $ipSans.Count); tablet = @($tablet) }
 
 if ($CheckOnly) {
   if ($work) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
+  Write-Result $summary
   Write-Host ''
   Write-Host 'Check only: nothing was changed.' -ForegroundColor Green
   exit 0
@@ -327,14 +412,19 @@ Set-DigilogEnvKey $envFile 'TLS_KEY_PATH' $newKey
 Set-DigilogEnvKey $envFile 'TLS_CERT_PATH' $newCrt
 Write-Step "digilog.env now points at $(Split-Path $newCrt) (backup: $(Split-Path -Leaf $envBackup))"
 Write-Step "Restarting $ApiService..."
-Restart-Api
-$healthy = Wait-DigilogHealth -Port $apiPort -Seconds 120
+# A restart that throws (the service did not stop in time) must still reach the
+# roll-back below: under 'Stop' it used to end the script with digilog.env already
+# pointing at the new files (found 2026-12-04, when Setup began to run this).
+$restartError = $null
+try { Restart-Api } catch { $restartError = $_.Exception.Message }
+$healthy = if ($restartError) { $false } else { Wait-DigilogHealth -Port $apiPort -Seconds 120 }
 $after = if ($healthy) { Get-Served $apiPort } else { $null }
 $what = if ($UseBuiltIn) { 'action=use-built-in' } else { 'action=switch' }
 $newDesc = "new=""$($r.leaf.subject)"" newExpires=$($r.leaf.validTo) newSha256=$($r.leaf.fingerprint256)"
 $oldDesc = if ($before -and $before.ok) { "old=""$($before.subject)"" oldSha256=$($before.fingerprint256)" } else { 'old=(not answering)' }
 if ($healthy -and $after -and $after.ok -and $after.fingerprint256 -eq $r.leaf.fingerprint256) {
   Write-ChangeLog "$what result=OK $newDesc $oldDesc folder=$(Split-Path $newCrt)"
+  Write-Result $summary
   Write-Host ''
   Write-Host "Done. FMS is serving the new certificate on port $apiPort." -ForegroundColor Green
   if ($curCrt -and ($curCrt -ne $newCrt)) { Write-Host "  The previous certificate files were kept ($(Split-Path $curCrt))." -ForegroundColor Gray }
@@ -342,11 +432,12 @@ if ($healthy -and $after -and $after.ok -and $after.fingerprint256 -eq $r.leaf.f
   exit 0
 }
 
-$why = if (-not $healthy) { "FMS did not answer within 120 s" } elseif (-not ($after -and $after.ok)) { 'the served certificate could not be read' } else { "FMS is serving a different certificate ($($after.subject))" }
+$why = if ($restartError) { "$ApiService could not be restarted ($restartError)" } elseif (-not $healthy) { "FMS did not answer within 120 s" } elseif (-not ($after -and $after.ok)) { 'the served certificate could not be read' } else { "FMS is serving a different certificate ($($after.subject))" }
 Write-Warn "Switch failed: $why. Putting the previous certificate back..."
 Copy-Item $envBackup $envFile -Force
-Restart-Api
-$back = Wait-DigilogHealth -Port $apiPort -Seconds 120
+$back = $false
+try { Restart-Api; $back = Wait-DigilogHealth -Port $apiPort -Seconds 120 }
+catch { Write-Warn "$ApiService could not be restarted on the previous certificate either ($($_.Exception.Message))." }
 Write-ChangeLog "$what result=FAILED reason=""$why"" rolledBack=$back $newDesc $oldDesc"
 if ($work -and (Test-Path $work)) { Rename-Item $work "$stamp-FAILED" -ErrorAction SilentlyContinue }
 if ($back) { Fail "Switch failed ($why). FMS is back on the previous certificate. Check $DataRoot\logs\app\error." }

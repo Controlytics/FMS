@@ -34,11 +34,22 @@ describe('app.ts', () => {
     expect(app).toMatch(/disconnectHealthDatabase\(\)/);
   });
 
+  // Since 2026-12-04 (Services page) every job goes through ONE registry, lib/background-jobs.ts:
+  // runJob holds the in-flight guard (and the STOPPED switch) for boot runs and cron ticks alike.
   it('password_expiry_check and pm_overdue_check run once at boot, guarded, not awaited', () => {
-    const boot = /for \(const \[name, fn\] of \[\['password_expiry_check', sweepPasswordExpiryNotifications\], \['pm_overdue_check', pmOverdueSweep\]\] as const\) \{\s*runSweep\(name, fn\)\.catch\(/;
+    const boot = /for \(const id of \['password_expiry_check', 'pm_overdue_check'\] as const\) \{\s*runJob\(id, 'start-up'\)\.catch\(/;
     expect(app).toMatch(boot);
-    // ...and the nightly tick uses the same PM_DISABLED-tolerant sweep.
-    expect(app).toMatch(/cron\.schedule\('0 3 \* \* \*', \(\) => runSweep\('pm_overdue_check', pmOverdueSweep\)\)/);
+    expect(app).not.toMatch(/await runJob\(id, 'start-up'\)/);
+    // The registered PM sweep is the PM_DISABLED-tolerant one, and the expiry sweep is the real one.
+    expect(app).toMatch(/registerJob\('pm_overdue_check', pmOverdueSweep\)/);
+    expect(app).toMatch(/registerJob\('password_expiry_check', sweepPasswordExpiryNotifications\)/);
+    expect(app).toMatch(/const pmOverdueSweep = async \(\) => \{[\s\S]{0,200}?=== 'PM_DISABLED'\) return \{ skipped:/);
+    // ...the nightly ticks use the same guarded runJob (03:00 PM, 00:00 expiry).
+    const jobs = read('apps/api/src/lib/background-jobs.ts');
+    expect(jobs).toMatch(/id: 'pm_overdue_check',[\s\S]{0,400}?schedule: '0 3 \* \* \*'/);
+    expect(jobs).toMatch(/id: 'password_expiry_check',[\s\S]{0,400}?schedule: '0 0 \* \* \*'/);
+    expect(jobs).toMatch(/cron\.schedule\(def\.schedule, \(\) => \{ void runJob\(def\.id, 'schedule'\); \}\)/);
+    expect(jobs).toMatch(/if \(s\.running\) \{[\s\S]{0,200}?return 'already-running';/);
   });
 });
 
@@ -46,7 +57,8 @@ describe('installed DATABASE_URL', () => {
   it('a fresh install writes connection_limit=10 and pool_timeout=5 - and no `options` (pg_dump reads this URL)', () => {
     const install = psCode(read('scripts/install.ps1'));
     expect(install).toMatch(/\$poolParams = \[ordered\]@\{ connection_limit = '10'; pool_timeout = '5' \}/);
-    expect(install).toMatch(/\$dbUrl = "postgresql:\/\/digilog:\$appDbPassword@localhost:\$\{PgPort\}\/\$\{AppDb\}\?schema=public&\$poolQuery"/);
+    // The password typed in Setup is URL-encoded into the URL (2026-12-04: it may hold ' @ : / # % etc.).
+    expect(install).toMatch(/\$dbUrl = "postgresql:\/\/digilog:\$\(\[uri\]::EscapeDataString\(\$appDbPassword\)\)@localhost:\$\{PgPort\}\/\$\{AppDb\}\?schema=public&\$poolQuery"/);
     expect(install).not.toMatch(/options=|statement_timeout/);
   });
 

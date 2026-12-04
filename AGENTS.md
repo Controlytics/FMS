@@ -6,15 +6,15 @@ Monorepo: Fastify API (apps/api), React SPA (apps/web), shared packages.
 Branch: RFID (active development) → merges to DigitalFMS → main.
 
 ## Current Module Count (verified 2026-07-06)
-- **Backend:** 33 API modules
+- **Backend:** 35 API modules
 - **Frontend:** 76 routes in `apps/web/src/main.tsx`
 - **Database:** 61 Prisma models, 24 enums (single database `digilog_db`; TimescaleDB `digilog_tsdb` dropped 2026-06-11)
 - **Permissions:** 106 constants, 87 feature privileges, 127 reauth actions across 16 categories, 27 sidebar items
 
 > Many modules/models were removed across 2026 tear-outs: multi-tenancy (`org-admin`/`tenant-admin` + org scoping, 2026-04-30), rule-chain + alarms (2026-05-17), data-ingestion + UNS + connectivity + queries + TimescaleDB (2026-06-11..17), qr-code (2026-06-06), and the reports generate/sign + report-templates engine (2026-07-04). See `CLAUDE.md` System Stats + `CHANGELOG.md`.
 
-## Backend Modules (33)
-admin-requests, assets (templates, instances, identifiers), audit, auth, backup, block-change-requests, checklist-profiles, cleaning-profiles, config (35 auto-discovered defs), dashboards, debug-traces, deployment-check, equipment-groups, filter-operations, filter-profiles, help, hierarchy, ldap, notification-delivery, notification-rules, notifications, pm-schedules, replacement-schedule, report-reviews, roles, stage-approvals, super-admin, sync, system-health, uploads, user-groups, users.
+## Backend Modules (35, verified `ls` 2026-12-04)
+admin-requests, ahu-state, assets (templates, instances, identifiers), audit, auth, backup, block-change-requests, checklist-profiles, cleaning-profiles, config (38 auto-discovered defs), dashboards, debug-traces, deployment-check, equipment-groups, fcr, filter-operations, filter-profiles, help, hierarchy, ldap, notification-delivery, notification-rules, notifications, pm-schedules, replacement-schedule, report-reviews, roles, services, stage-approvals, super-admin, sync, system-health, uploads, user-groups, users. (2026-12-01: +`ahu-state`, +`fcr`; 2026-12-03: −`guest`; 2026-12-04: +`services`.)
 
 ## Review Focus Areas
 

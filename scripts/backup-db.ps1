@@ -97,7 +97,9 @@ if (-not $dbUrl) { Finish $false "DATABASE_URL not found in $envFile" '(none)' 0
 if ($dbUrl -notmatch 'postgres(?:ql)?://([^:]+):([^@]+)@([^:/]+):(\d+)/([^?]+)') {
   Finish $false "could not parse DATABASE_URL from $envFile" '(none)' 0
 }
-$dbUser = $Matches[1]; $dbPass = $Matches[2]; $dbHost = $Matches[3]; $dbPort = $Matches[4]; $dbName = $Matches[5]
+# Decoded (2026-12-04): since 2026-12-04 the password is typed by a person in Setup and
+# URL-encoded in DATABASE_URL, like restore-database.ps1 has always read it.
+$dbUser = [uri]::UnescapeDataString($Matches[1]); $dbPass = [uri]::UnescapeDataString($Matches[2]); $dbHost = $Matches[3]; $dbPort = $Matches[4]; $dbName = [uri]::UnescapeDataString($Matches[5])
 
 $stamp      = (Get-Date -Format 'yyyyMMdd-HHmmss')
 $backupFile = Join-Path $backupDir "nightly-$dbName-$stamp.sql"

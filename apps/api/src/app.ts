@@ -585,8 +585,6 @@ try {
   try {
     // Log type 6 — background work goes to its own file, so "did the nightly
     // job run?" is one short file rather than a search through request traffic.
-    // Log type 6 — background work goes to its own file, so "did the nightly
-    // job run?" is one short file rather than a search through request traffic.
     // Since 2026-12-04 the jobs live in lib/background-jobs.ts (one registry: the
     // in-flight guard, last run / result / next run, and the STOPPED switch the
     // Services page sets). Same jobs, same times, same order as before.

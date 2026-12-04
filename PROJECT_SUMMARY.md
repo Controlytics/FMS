@@ -13,7 +13,7 @@ Pharmaceutical factories use air handling units (AHUs) with filters that must be
 | Layer | Technology | Details |
 |---|---|---|
 | **Frontend** | React 19 + TypeScript | Vite SPA, Tailwind CSS, SWR |
-| **Backend** | Node.js + Fastify 5 | TypeScript, 33 API modules, 200+ endpoints (org-admin + tenant-admin removed in MT removal 2026-04-30; reports + report-templates removed 2026-07-04) |
+| **Backend** | Node.js + Fastify 5 | TypeScript, 35 API modules (verified `ls` 2026-12-04), 200+ endpoints (org-admin + tenant-admin removed in MT removal 2026-04-30; reports + report-templates removed 2026-07-04) |
 | **Primary DB** | PostgreSQL 18 | 61 Prisma models, 23 enums (single DB `digilog_db`; TemplateKind lookup; MT removal dropped Organization; Step 6 added FilterDetails 1:1 sidecar; Step 5b A.1 added ChecklistProfileVersion immutable-history table; Phase A.2 added `FilterCleaningProfile.lineageId` for rowful version-history tracking — no new model; Phase A.3 added `FilterProfileVersion` sidecar; Phase A.4 added `EquipmentGroupVersion` sidecar — group + 3 instruments composite snapshot per version; **Step 4 (2026-05-02)** replaced `FilterProfile.applicableTemplates` JSONB array with `FilterProfileApplicableTemplate` join table — cascade FKs to AssetTemplate kill the dangling-reference foot-gun, and AssetTemplate delete is guarded with 409 IN_USE) |
 | **Job Queue** | graphile-worker on PostgreSQL | LISTEN/NOTIFY + SKIP LOCKED + advisory locks; no separate Redis service |
 | **Mobile** | Capacitor (Android APK) | Wraps web app for tablet use |
@@ -24,7 +24,7 @@ Pharmaceutical factories use air handling units (AHUs) with filters that must be
 ```
 21cfrlogbook-DigitalFMS/
 ├── apps/
-│   ├── api/            — Fastify backend (33 modules, TypeScript)
+│   ├── api/            — Fastify backend (35 modules, TypeScript)
 │   ├── web/            — React SPA (77 routes, Vite + Tailwind)
 │   └── android/        — Capacitor wrapper for Android APK (incl. RfidPlugin.java for SDK-mode RFID)
 ├── packages/
@@ -86,7 +86,7 @@ Pharmaceutical factories use air handling units (AHUs) with filters that must be
 | Feature privileges | 83 |
 | Re-auth actions | 92 |
 | Sidebar items | 26 |
-| API modules | 33 |
+| API modules | 35 |
 | API endpoints | 200+ |
 | Config definitions | 35 |
 | Config pages | 34 |

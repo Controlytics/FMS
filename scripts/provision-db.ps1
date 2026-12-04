@@ -22,7 +22,14 @@
 .PARAMETER DataDir   Target cluster data directory (must be empty/absent)
 .PARAMETER Port      TCP port for this private cluster (default 5433)
 .PARAMETER AppDb / AppRole / AppPassword   The application database + login
-.PARAMETER SuperPassword   Password for the cluster bootstrap superuser
+.PARAMETER SuperUser       Name of the cluster superuser (default 'postgres'). Since
+                           2026-12-04 the person installing chooses it in Setup.
+.PARAMETER SuperPassword   Password for the cluster bootstrap superuser. Since 2026-12-04
+                           typed by the person installing and NOT stored anywhere.
+                           Typed passwords: printable ASCII, no spaces (one rule with
+                           the wizard), because they cross a pwfile, psql's stdin and
+                           a URL. Never put either password on a command line or in
+                           a printed line: Setup logs every line this script prints.
 .PARAMETER AdminPassword   INITIAL_ADMIN_PASSWORD for the app seed
 .PARAMETER ApiDir    apps/api (for prisma schema, extensions.sql, seed)
 .PARAMETER NodeExe   node.exe to run prisma/seed with (default: 'npx'/'node' on PATH)
@@ -46,6 +53,7 @@ param(
   # other script (upgrade, backup-db) reads instead of assuming a name.
   [string]$AppDb = 'dfms',
   [string]$AppRole = 'digilog',
+  [string]$SuperUser = 'postgres',
   [Parameter(Mandatory)] [string]$AppPassword,
   [Parameter(Mandatory)] [string]$SuperPassword,
   [Parameter(Mandatory)] [string]$AdminPassword,
@@ -68,9 +76,30 @@ if ((Test-Path $DataDir) -and (Get-ChildItem $DataDir -Force -ErrorAction Silent
   Write-Host "Refusing to clobber non-empty data dir: $DataDir" -ForegroundColor Red; exit 1
 }
 if (-not $LogDir) { $LogDir = Join-Path (Split-Path $DataDir -Parent) 'logs' }
+
+# Names go into SQL unquoted and onto command lines: lower-case identifiers only.
+# The superuser must not be the app role, or the role-exists check below would skip
+# creating it and the API would connect as superuser with the wrong password.
+$identRule = '^[a-z_][a-z0-9_]{0,62}$'
+foreach ($n in @(@{ Name = $SuperUser; What = 'database administrator name' }, @{ Name = $AppRole; What = 'database account name' }, @{ Name = $AppDb; What = 'database name' })) {
+  if ($n.Name -cnotmatch $identRule -or $n.Name -like 'pg_*' -or $n.Name -eq 'public') {
+    Write-Host "FATAL: the $($n.What) '$($n.Name)' is not allowed: lower-case letters, digits and _ only, starting with a letter or _, not pg_... or public." -ForegroundColor Red; exit 1
+  }
+}
+if ($SuperUser -eq $AppRole) { Write-Host "FATAL: the database administrator cannot be named '$AppRole' (that is the FMS account)." -ForegroundColor Red; exit 1 }
+# Passwords: printable ASCII without spaces, 1..100 characters. The values are never printed.
+foreach ($p in @(@{ Value = $SuperPassword; What = 'database administrator password' }, @{ Value = $AppPassword; What = 'FMS database account password' })) {
+  if ($p.Value -cnotmatch '^[\x21-\x7E]{1,100}$') {
+    Write-Host "FATAL: the $($p.What) may only use letters, digits and keyboard symbols (no spaces, no accented letters), at most 100 characters." -ForegroundColor Red; exit 1
+  }
+}
+
 New-Item -ItemType Directory -Force -Path $DataDir, $LogDir | Out-Null
 $pgLog = Join-Path $LogDir 'postgres.log'
-$dbUrl = "postgresql://${AppRole}:${AppPassword}@localhost:${Port}/${AppDb}?schema=public"
+# User and password URL-encoded: a typed password may hold @ : / # % ? and the like.
+# Every reader decodes (Prisma, backup/pg-tools.ts, backup-db.ps1, upgrade.ps1,
+# restore-database.ps1).
+$dbUrl = "postgresql://$([uri]::EscapeDataString($AppRole)):$([uri]::EscapeDataString($AppPassword))@localhost:${Port}/${AppDb}?schema=public"
 
 function Run($exe, $argList, $desc) {
   Write-Host "==> $desc" -ForegroundColor Cyan
@@ -78,11 +107,13 @@ function Run($exe, $argList, $desc) {
   if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: $desc (exit $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
 }
 
-# 1. initdb - scram auth, UTF8. Superuser password via temp pwfile.
-$pwFile = Join-Path $LogDir '.initpw.tmp'
+# 1. initdb - scram auth, UTF8. Superuser password via temp pwfile, in this
+#    account's own %TEMP% (readable only by it, SYSTEM and Administrators) - not
+#    the logs folder, which every local user can read - and deleted right after.
+$pwFile = [IO.Path]::GetTempFileName()
 Set-Content -Path $pwFile -Value $SuperPassword -NoNewline -Encoding ascii
 try {
-  Run $initdb @('-D', $DataDir, '-U', 'postgres', '--auth=scram-sha-256', "--pwfile=$pwFile", '-E', 'UTF8') 'initdb (fresh cluster)'
+  Run $initdb @('-D', $DataDir, '-U', $SuperUser, '--auth=scram-sha-256', "--pwfile=$pwFile", '-E', 'UTF8') "initdb (fresh cluster, administrator '$SuperUser')"
 } finally {
   Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
 }
@@ -141,10 +172,33 @@ Add-Content -Path $conf -Value $pgLogSettings
 & (Join-Path $PSScriptRoot 'set-pg-memory.ps1') -DataDir $DataDir
 if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: PostgreSQL memory left at its defaults (set-pg-memory exit $LASTEXITCODE). Run scripts\set-pg-memory.ps1 -DataDir `"$DataDir`" later and restart DigiLogDB." -ForegroundColor Yellow }
 
-$env:PGPASSWORD = $SuperPassword
+# The superuser password is in PGPASSWORD only for the length of one psql call, so
+# no other child (node / prisma in apply-schema) ever inherits it.
 function Psql($db, $sql) {
-  & $psql -h localhost -p $Port -U postgres -d $db -v ON_ERROR_STOP=1 -qtAc $sql
+  $env:PGPASSWORD = $SuperPassword
+  try { & $psql -X -h localhost -p $Port -U $SuperUser -d $db -v ON_ERROR_STOP=1 -qtAc $sql }
+  finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+  # Only for SQL without a secret: the failure line prints the statement.
   if ($LASTEXITCODE -ne 0) { Write-Host "psql failed: $sql" -ForegroundColor Red; & $pgctl -D $DataDir stop -m fast | Out-Null; exit 1 }
+}
+
+# SQL that carries a password: sent on psql's STDIN (never its command line, which
+# any local user can see in the process list), nothing printed but a line with the
+# passwords masked, and the session tells the server never to write the statement
+# to its own log (log_min_error_statement would log it on an error).
+function Invoke-SecretSql([string]$sql, [string]$what) {
+  $env:PGPASSWORD = $SuperPassword
+  try {
+    $script = "SET log_min_error_statement TO panic;`nSET log_min_duration_statement TO -1;`nSET log_statement TO 'none';`n$sql`n"
+    $out = $script | & $psql -X -h localhost -p $Port -U $SuperUser -d postgres -v ON_ERROR_STOP=1 -qtA -f - 2>&1
+    $code = $LASTEXITCODE
+  } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+  if ($code -ne 0) {
+    $said = ($out | ForEach-Object { "$_" }) -join ' '
+    foreach ($s in @($AppPassword, $AppPassword.Replace("'", "''"), $SuperPassword)) { if ($s) { $said = $said.Replace($s, '********') } }
+    Write-Host "FAILED: $what (psql exit $code). psql said (passwords masked): $said" -ForegroundColor Red
+    & $pgctl -D $DataDir stop -m fast | Out-Null; exit 1
+  }
 }
 
 # From `pg_ctl start` on, EVERY way out of this script must pass the finally below
@@ -159,15 +213,23 @@ try {
   # 3. Start the cluster
   Run $pgctl @('-D', $DataDir, '-l', $pgLog, '-w', 'start') "start cluster on :$Port"
 
-  # 4. App role + database (CREATE ROLE is idempotent-guarded)
+  # 4. App role + database. The cluster is brand new (a non-empty data dir is refused
+  #    above), so the role cannot exist yet unless it IS the superuser, which is
+  #    refused above too. No DO $$ block: a typed password holding $$ would end it.
+  #    In a standard string only ' needs doubling (standard_conforming_strings is on).
   Write-Host "==> create role + database" -ForegroundColor Cyan
-  Psql 'postgres' "DO `$`$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='$AppRole') THEN CREATE ROLE $AppRole LOGIN PASSWORD '$AppPassword'; END IF; END `$`$;"
+  $roleExists = Psql 'postgres' "SELECT 1 FROM pg_roles WHERE rolname='$AppRole';"
+  if (-not $roleExists) {
+    Invoke-SecretSql "CREATE ROLE $AppRole LOGIN PASSWORD '$($AppPassword.Replace("'", "''"))';" "create the database account '$AppRole'"
+  }
   $exists = Psql 'postgres' "SELECT 1 FROM pg_database WHERE datname='$AppDb';"
   if (-not $exists) { Psql 'postgres' "CREATE DATABASE $AppDb OWNER $AppRole;" }
 
   # 5. Extensions BEFORE migrate (baseline uses ltree/pgcrypto, doesn't create them)
   Write-Host "==> apply extensions.sql" -ForegroundColor Cyan
-  & $psql -h localhost -p $Port -U postgres -d $AppDb -v ON_ERROR_STOP=1 -q -f (Join-Path $ApiDir 'prisma\sql\extensions.sql')
+  $env:PGPASSWORD = $SuperPassword
+  try { & $psql -X -h localhost -p $Port -U $SuperUser -d $AppDb -v ON_ERROR_STOP=1 -q -f (Join-Path $ApiDir 'prisma\sql\extensions.sql') }
+  finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
   if ($LASTEXITCODE -ne 0) { Write-Host "extensions failed" -ForegroundColor Red; & $pgctl -D $DataDir stop -m fast | Out-Null; exit 1 }
 
   # 6 + 7. migrate deploy + seed via the shared, customer-safe apply-schema step
@@ -194,6 +256,7 @@ try {
   if ($EnvOut) { Set-Content -Path $EnvOut -Value "DATABASE_URL=$dbUrl" -Encoding ascii; Write-Host "Wrote $EnvOut" }
 }
 finally {
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
   if ($StopWhenDone) {
     # -w: wait for shutdown to complete, so postmaster.pid is gone before the
     # caller registers/starts the Windows service over the same data directory.

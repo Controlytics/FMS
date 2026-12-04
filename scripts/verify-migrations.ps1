@@ -86,17 +86,19 @@ $scratchDb = "${refDb}_driftcheck"
 $scratchUrl = "postgresql://${pgUser}:${pgPass}@${pgHost}:${pgPort}/${scratchDb}?schema=public"
 
 if (-not (Test-Path $PsqlPath)) { throw "psql not found at $PsqlPath (override with -PsqlPath)" }
-$env:PGPASSWORD = $pgPass
+# psql takes the DECODED user / password; $scratchUrl above keeps them encoded (2026-12-04).
+$pgUserPlain = [uri]::UnescapeDataString($pgUser)
+$env:PGPASSWORD = [uri]::UnescapeDataString($pgPass)
 $extensionsSql = Join-Path $apiDir 'prisma\sql\extensions.sql'
 
 function Invoke-Psql([string]$db, [string]$sql) {
-  & $PsqlPath -h $pgHost -p $pgPort -U $pgUser -d $db -v ON_ERROR_STOP=1 -qtAc $sql
+  & $PsqlPath -h $pgHost -p $pgPort -U $pgUserPlain -d $db -v ON_ERROR_STOP=1 -qtAc $sql
   if ($LASTEXITCODE -ne 0) { throw "psql failed (db=$db): $sql" }
 }
 
 # Runs a read-only .sql file and returns its non-empty output lines.
 function Get-PsqlLines([string]$db, [string]$file) {
-  $out = & $PsqlPath -h $pgHost -p $pgPort -U $pgUser -d $db -v ON_ERROR_STOP=1 -qtA -f $file
+  $out = & $PsqlPath -h $pgHost -p $pgPort -U $pgUserPlain -d $db -v ON_ERROR_STOP=1 -qtA -f $file
   if ($LASTEXITCODE -ne 0) { throw "psql failed (db=$db, file=$file)" }
   return @($out | Where-Object { $_ -ne '' })
 }
@@ -111,11 +113,11 @@ try {
   # 1. Fresh scratch DB
   Write-Host "==> Creating scratch DB..." -ForegroundColor Cyan
   Invoke-Psql 'postgres' "DROP DATABASE IF EXISTS $scratchDb;"
-  Invoke-Psql 'postgres' "CREATE DATABASE $scratchDb OWNER $pgUser;"
+  Invoke-Psql 'postgres' "CREATE DATABASE $scratchDb OWNER $pgUserPlain;"
 
   # 2. Extensions BEFORE deploy (baseline uses ltree/pgcrypto but does not create them)
   Write-Host "==> Applying extensions.sql..." -ForegroundColor Cyan
-  & $PsqlPath -h $pgHost -p $pgPort -U $pgUser -d $scratchDb -v ON_ERROR_STOP=1 -q -f $extensionsSql
+  & $PsqlPath -h $pgHost -p $pgPort -U $pgUserPlain -d $scratchDb -v ON_ERROR_STOP=1 -q -f $extensionsSql
   if ($LASTEXITCODE -ne 0) { throw "Failed applying extensions.sql" }
 
   # 3. Build schema purely from migrations
@@ -175,7 +177,7 @@ try {
 finally {
   # 6. Always clean up the scratch DB
   Write-Host "==> Dropping scratch DB..." -ForegroundColor Cyan
-  & $PsqlPath -h $pgHost -p $pgPort -U $pgUser -d 'postgres' -qtAc "DROP DATABASE IF EXISTS $scratchDb;" | Out-Null
+  & $PsqlPath -h $pgHost -p $pgPort -U $pgUserPlain -d 'postgres' -qtAc "DROP DATABASE IF EXISTS $scratchDb;" | Out-Null
 }
 
 exit $exit

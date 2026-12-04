@@ -150,6 +150,13 @@ if (-not (Test-Path $srvKey)) {
   Invoke-Ssl genrsa -out $srvKey 2048
   if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: openssl genrsa (server) failed." -ForegroundColor Red; exit 1 }
 }
+# The two private keys: SYSTEM + Administrators only (2026-12-04). The certs folder
+# itself stays readable - rootCA.pem is what every tablet is given. A readable
+# rootCA.key let any local user mint a certificate the tablets trust.
+. (Join-Path $PSScriptRoot 'secure-paths.ps1')
+foreach ($k in @($caKey, $srvKey)) {
+  if (-not (Protect-DigilogPath -Path $k)) { Write-Host "WARN: could not restrict access to $k (icacls failed); every local user can read it." -ForegroundColor Yellow }
+}
 Invoke-Ssl req -new -key $srvKey -subj "/CN=$lanIp" -out $csr
 if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: openssl server CSR failed." -ForegroundColor Red; exit 1 }
 # Into a NEW file, verified, and only then over server.crt. OpenSSL opens -out

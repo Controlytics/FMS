@@ -5,11 +5,16 @@
 ; ProgramData). Driven by test-run-setup-script.ps1, which compiles it with
 ;   /DTestSecret=<value>  the fake password handed over (compiled in, so it is not
 ;                         on Setup's command line, which Setup logs)
+;   /DTestSecret2=<value> a second one, queued with AddSetupScriptSecret as
+;                         FMS_SETUP_DB_APP_PASSWORD (2026-12-04: several secrets per run)
 ;   /DOutDir=<dir>        where the harness exe is written
-; and runs it with /DIR=<dir> /DataRoot=<dir> /Mode=ok|warn|fail.
+; and runs it with /DIR=<dir> /DataRoot=<dir> /Mode=ok|warn|note|fail|orphan.
 
 #ifndef TestSecret
   #define TestSecret "harness-secret"
+#endif
+#ifndef TestSecret2
+  #define TestSecret2 "harness-secret-2"
 #endif
 #ifndef OutDir
   #define OutDir "Output"
@@ -53,9 +58,18 @@ begin
   begin
     Title := 'The harness run';
     ForceDirectories(SetupDataRoot);
+    AddSetupScriptSecret('FMS_SETUP_DB_APP_PASSWORD', '{#TestSecret2}');
+    { An empty value is not queued: the script must see the variable as absent. }
+    AddSetupScriptSecret('FMS_SETUP_HARNESS_EMPTY', '');
     if not RunSetupScript(Title, ExpandConstant('{app}\scripts\fake-setup-script.ps1'),
              '-Mode "' + ExpandConstant('{param:Mode|ok}') + '" -DataRoot "' + SetupDataRoot + '"',
              'install', 'Running the harness script...', '{#TestSecret}') then
       ReportSetupScriptFailure(Title, 'Harness advice paragraph.');
+    { Read back by test-run-setup-script.ps1 from Setup's own log. }
+    if (GetEnv('FMS_SETUP_DB_APP_PASSWORD') = '') and (GetEnv(SetupScriptSecretEnv) = '') and
+       (GetArrayLength(SetupScriptSecretNames) = 0) then
+      Log('harness: every secret cleared after the run')
+    else
+      Log('harness: a secret is STILL SET after the run');
   end;
 end;

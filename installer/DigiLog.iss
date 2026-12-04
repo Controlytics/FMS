@@ -134,10 +134,25 @@ Filename: "powershell.exe"; \
   RunOnceId: "DigiLogServices"; Flags: runhidden waituntilterminated
 
 #include "run-setup-script.iss"
+#include "setup-rules.iss"
 
 [Code]
 var
+  { Fresh install only (skipped on upgrade), in this order after the folder page:
+    the database administrator (PostgreSQL superuser) name + password, the FMS
+    database account's password, then the superadmin password (2026-12-04). }
+  DbAdminPage: TInputQueryWizardPage;
+  DbAppPage: TInputQueryWizardPage;
   AdminPage: TInputQueryWizardPage;
+  { Then (2026-12-04) the names people type to reach the server, and the HTTPS
+    certificate: the FMS's own, or one from IT in the format IT sent - one file
+    page per format, then its password. Applied by install.ps1 once FMS runs. }
+  ServerPage: TInputQueryWizardPage;
+  CertKindPage: TInputOptionWizardPage;
+  PfxPage: TInputFileWizardPage;
+  PemPage: TInputFileWizardPage;
+  P7bPage: TInputFileWizardPage;
+  CertPasswordPage: TInputQueryWizardPage;
   IsUpgradeFlag: Boolean;
 
 { Written by install.ps1 when a first install starts on an EMPTY data root and
@@ -156,14 +171,56 @@ begin
   Result := IsUpgradeFlag;
 end;
 
+{ File-dialog filters of the certificate pages. }
+function CertFileFilter: String;
+begin
+  Result := 'Certificates (*.crt;*.cer;*.pem;*.der;*.p7b;*.p7c)|*.crt;*.cer;*.pem;*.der;*.p7b;*.p7c|All files|*.*';
+end;
+
+function KeyFileFilter: String;
+begin
+  Result := 'Private keys (*.key;*.pem;*.der)|*.key;*.pem;*.der|All files|*.*';
+end;
+
 procedure InitializeWizard;
 begin
   SetupDataRoot := ExpandConstant('{commonappdata}\DigiLog');
   IsUpgradeFlag := FileExists(ExpandConstant('{commonappdata}\DigiLog\config\digilog.env'));
+
+  { The database pages. Neither password goes on a command line: Setup hands them
+    to install.ps1 in environment variables (AddSetupScriptSecret), and the
+    scripts never print them. The rules match install.ps1 / provision-db.ps1. }
+  DbAdminPage := CreateInputQueryPage(wpSelectDir,
+    'Database administrator',
+    'Create the administrator account of the FMS database server.',
+    'Setup installs a new database server (PostgreSQL) with the FMS database DFMS (named ' +
+    '"dfms" inside PostgreSQL). Choose the name and the password of its administrator ' +
+    '(PostgreSQL superuser). FMS itself never signs in with this account and Setup does not ' +
+    'store this password anywhere: write it down and keep it safe. IT needs it only for ' +
+    'database maintenance.' + #13#10 +
+    'Name: lower-case letters, digits and _. Password: at least 8 characters with an ' +
+    'upper-case letter, a lower-case letter, a number and a special character; no spaces.');
+  DbAdminPage.Add('Administrator name:', False);
+  DbAdminPage.Add('Password:', True);
+  DbAdminPage.Add('Confirm password:', True);
+  DbAdminPage.Values[0] := 'postgres';
+
+  DbAppPage := CreateInputQueryPage(DbAdminPage.ID,
+    'FMS database account',
+    'Set the password of the account FMS uses to reach its database.',
+    'FMS connects to the DFMS database as "digilog" with this password. It is kept in ' +
+    ExpandConstant('{commonappdata}\DigiLog\config\digilog.env') + ', which only Administrators ' +
+    'and the FMS service can read, so FMS can start on its own. It must differ from the ' +
+    'database administrator password.' + #13#10 +
+    'At least 8 characters with an upper-case letter, a lower-case letter, a number and a ' +
+    'special character; no spaces.');
+  DbAppPage.Add('Password:', True);
+  DbAppPage.Add('Confirm password:', True);
+
   { The seed does NOT force a change at first login (forcePasswordChange=false):
     the person installing chose this password. The old text promised a forced
     change that never happened. }
-  AdminPage := CreateInputQueryPage(wpSelectDir,
+  AdminPage := CreateInputQueryPage(DbAppPage.ID,
     'Administrator password',
     'Set the password for the built-in ''superadmin'' account.',
     'You will sign in to FMS as superadmin with this password. Keep it safe: it is ' +
@@ -171,15 +228,182 @@ begin
     'letter, a lower-case letter, a number and a special character.');
   AdminPage.Add('Password:', True);          { True = password (masked) }
   AdminPage.Add('Confirm password:', True);
+
+  ServerPage := CreateInputQueryPage(AdminPage.ID,
+    'Server name',
+    'How will other computers and tablets reach FMS?',
+    'They reach FMS at this computer''s IP address. If they will also use a NAME from your ' +
+    'company network (for example fms.company.local), type it here; several names: separate ' +
+    'them with commas. The FMS certificate covers these names, and a certificate from IT must ' +
+    'name one of them or the IP address.' + #13#10 +
+    'Type only the name: no https:// and no port. Leave empty to use the IP address only.');
+  ServerPage.Add('Server name(s) (optional):', False);
+
+  CertKindPage := CreateInputOptionPage(ServerPage.ID,
+    'HTTPS certificate',
+    'Which certificate should FMS use for its secure (HTTPS) connections?',
+    'Choose the format of the file(s) your IT department gave you. If they gave you nothing, ' +
+    'keep the FMS''s own certificate: the tablets trust it through the file the Start menu ' +
+    'shortcut "Install tablet certificate" opens.' + #13#10 +
+    'A certificate from IT is checked and switched to at the end of the installation; Setup then ' +
+    'names the root file the tablets need (not that shortcut''s). If it cannot be used, Setup says ' +
+    'why and FMS keeps its own. Change it any time: Start menu > FMS > Change SSL certificate.',
+    True, False);
+  CertKindPage.Add('The FMS''s own certificate (nothing from IT)');
+  CertKindPage.Add('One .pfx or .p12 file (certificate and private key together, with a password)');
+  CertKindPage.Add('A certificate file (.crt, .cer, .pem or .der) and its private key file (.key)');
+  CertKindPage.Add('A .p7b or .p7c chain file and its private key file (.key)');
+  CertKindPage.SelectedValueIndex := 0;
+
+  PfxPage := CreateInputFilePage(CertKindPage.ID,
+    'Certificate from IT: .pfx / .p12',
+    'Choose the file IT gave you.',
+    'The intermediate and root certificates are usually inside the .pfx. Give them separately ' +
+    'only if IT sent them as extra files.');
+  PfxPage.Add('Certificate file (.pfx or .p12):', 'Certificate with key (*.pfx;*.p12)|*.pfx;*.p12|All files|*.*', '.pfx');
+  PfxPage.Add('Intermediate certificate(s) (optional):', CertFileFilter, '.cer');
+  PfxPage.Add('Company root certificate (optional):', CertFileFilter, '.cer');
+
+  PemPage := CreateInputFilePage(PfxPage.ID,
+    'Certificate from IT: certificate + private key',
+    'Choose the files IT gave you.',
+    'The private key file belongs to the certificate (it usually ends in .key). Leave it empty only ' +
+    'if the certificate file holds the key too. Give the intermediate and root certificates if IT ' +
+    'sent them as separate files.');
+  PemPage.Add('Certificate file (.crt, .cer, .pem or .der):', CertFileFilter, '.crt');
+  PemPage.Add('Private key file (.key):', KeyFileFilter, '.key');
+  PemPage.Add('Intermediate certificate(s) (optional):', CertFileFilter, '.cer');
+  PemPage.Add('Company root certificate (optional):', CertFileFilter, '.cer');
+
+  P7bPage := CreateInputFilePage(PemPage.ID,
+    'Certificate from IT: .p7b / .p7c chain + private key',
+    'Choose the files IT gave you.',
+    'A .p7b holds certificates only: its private key is always a separate file (it usually ends ' +
+    'in .key). Give the root certificate if it is not inside the .p7b.');
+  P7bPage.Add('Certificate chain file (.p7b or .p7c):', 'Certificate chain (*.p7b;*.p7c)|*.p7b;*.p7c|All files|*.*', '.p7b');
+  P7bPage.Add('Private key file (.key):', KeyFileFilter, '.key');
+  P7bPage.Add('Company root certificate (optional):', CertFileFilter, '.cer');
+
+  CertPasswordPage := CreateInputQueryPage(P7bPage.ID,
+    'Certificate password',
+    'Type the password of the certificate file or of its private key.',
+    'A .pfx / .p12 file always has a password; a .key file may have one. Leave empty if there is ' +
+    'none. It is used once, to open the file, and is not stored anywhere.');
+  CertPasswordPage.Add('Password:', True);
 end;
 
-{ Skip the admin-password page on upgrade: the superadmin already exists and its
-  password is never touched (the seed upsert preserves it). }
+{ Skip the password pages on upgrade: the superadmin already exists and its
+  password is never touched (the seed upsert preserves it), and the database and
+  its accounts are kept as they are (upgrade.ps1 reads digilog.env). The server
+  name and certificate pages too: an installed server changes them from the Start
+  menu (Edit / Apply server addresses, Change SSL certificate). On a fresh install
+  only the file page of the chosen certificate format is shown. }
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
-  if IsUpgradeFlag and (PageID = AdminPage.ID) then
-    Result := True;
+  if IsUpgradeFlag then
+    Result := (PageID = AdminPage.ID) or (PageID = DbAdminPage.ID) or (PageID = DbAppPage.ID) or
+              (PageID = ServerPage.ID) or (PageID = CertKindPage.ID) or (PageID = PfxPage.ID) or
+              (PageID = PemPage.ID) or (PageID = P7bPage.ID) or (PageID = CertPasswordPage.ID)
+  else if PageID = PfxPage.ID then Result := CertKindPage.SelectedValueIndex <> 1
+  else if PageID = PemPage.ID then Result := CertKindPage.SelectedValueIndex <> 2
+  else if PageID = P7bPage.ID then Result := CertKindPage.SelectedValueIndex <> 3
+  else if PageID = CertPasswordPage.ID then Result := CertKindPage.SelectedValueIndex = 0;
+end;
+
+{ The server name field, as install.ps1 -ServerNames gets it (setup-rules.iss). }
+function ServerNamesParam: String;
+begin
+  Result := JoinServerNames(ServerPage.Values[0]);
+end;
+
+{ A file box of a certificate page: '' = acceptable. Required = must be filled. }
+function CertFileProblem(const Path, What: String; Required: Boolean): String;
+begin
+  Result := '';
+  if Trim(Path) = '' then
+  begin
+    if Required then Result := 'Choose the ' + What + '.';
+  end
+  else if not FileExists(Trim(Path)) then
+    Result := 'The ' + What + ' was not found: ' + Trim(Path);
+end;
+
+{ ' -Name "path"', or '' for an empty box. }
+function CertParam(const Name, Path: String): String;
+begin
+  Result := '';
+  if Trim(Path) <> '' then Result := ' -' + Name + ' "' + Trim(Path) + '"';
+end;
+
+{ The certificate chosen in Setup, as install.ps1 parameters ('' = the FMS's own). }
+function CertParams: String;
+begin
+  Result := '';
+  case CertKindPage.SelectedValueIndex of
+    1: Result := CertParam('CertPfx', PfxPage.Values[0]) + CertParam('CertChainFile', PfxPage.Values[1]) +
+                 CertParam('CertRootCa', PfxPage.Values[2]);
+    2: Result := CertParam('CertFile', PemPage.Values[0]) + CertParam('CertKeyFile', PemPage.Values[1]) +
+                 CertParam('CertChainFile', PemPage.Values[2]) + CertParam('CertRootCa', PemPage.Values[3]);
+    3: Result := CertParam('CertFile', P7bPage.Values[0]) + CertParam('CertKeyFile', P7bPage.Values[1]) +
+                 CertParam('CertRootCa', P7bPage.Values[2]);
+  end;
+end;
+
+{ The database administrator's name: a PostgreSQL role name that needs no quoting
+  (install.ps1 / provision-db.ps1 apply the same rule). }
+function DbNameProblem(const N: String): String;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := '';
+  if (Length(N) < 1) or (Length(N) > 63) then
+  begin
+    Result := 'must be 1 to 63 characters long';
+    Exit;
+  end;
+  for I := 1 to Length(N) do
+  begin
+    C := N[I];
+    if not (((C >= 'a') and (C <= 'z')) or (C = '_') or ((I > 1) and (C >= '0') and (C <= '9'))) then
+    begin
+      Result := 'may use only lower-case letters (a-z), digits and _, and must start with a letter or _';
+      Exit;
+    end;
+  end;
+  if N = 'digilog' then
+    Result := 'cannot be digilog: that is the account FMS itself uses'
+  else if (N = 'public') or (Copy(N, 1, 3) = 'pg_') then
+    Result := 'cannot be public or start with pg_ (reserved by PostgreSQL)';
+end;
+
+{ A database password crosses a password file, psql and a connection URL:
+  printable ASCII only, no spaces (install.ps1 / provision-db.ps1: same rule). }
+function DbPasswordCharsProblem(const Pw: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  if Length(Pw) > 100 then
+  begin
+    Result := 'at most 100 characters';
+    Exit;
+  end;
+  for I := 1 to Length(Pw) do
+    if (Ord(Pw[I]) < 33) or (Ord(Pw[I]) > 126) then
+    begin
+      Result := 'only letters, digits and keyboard symbols (no spaces, no accented letters)';
+      Exit;
+    end;
+end;
+
+{ The administrator name as typed, without surrounding spaces; 'postgres' when
+  the page was never shown (a silent install). }
+function DbSuperUserName: String;
+begin
+  Result := Trim(DbAdminPage.Values[0]);
+  if Result = '' then Result := 'postgres';
 end;
 
 { Same rules as the shipped password policy (8+ chars, upper, lower, number,
@@ -207,11 +431,60 @@ begin
   else if not HasSpecial then Result := 'a special character';
 end;
 
+{ True when Pw is acceptable as a database password and matches Confirm;
+  otherwise says why (What = 'database administrator password', ...). }
+function DbPasswordOk(const What, Pw, Confirm: String): Boolean;
+var
+  Problem: String;
+begin
+  Result := False;
+  Problem := DbPasswordCharsProblem(Pw);
+  if Problem <> '' then
+  begin
+    MsgBox('The ' + What + ' may use ' + Problem + '.', mbError, MB_OK);
+    Exit;
+  end;
+  Problem := PasswordProblem(Pw);
+  if Problem <> '' then
+  begin
+    MsgBox('The ' + What + ' needs ' + Problem + '.', mbError, MB_OK);
+    Exit;
+  end;
+  if Pw <> Confirm then
+  begin
+    MsgBox('The two ' + What + 's do not match.', mbError, MB_OK);
+    Exit;
+  end;
+  Result := True;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Problem: string;
 begin
   Result := True;
+  if (not IsUpgradeFlag) and (CurPageID = DbAdminPage.ID) then
+  begin
+    Problem := DbNameProblem(Trim(DbAdminPage.Values[0]));
+    if Problem <> '' then
+    begin
+      MsgBox('The database administrator name ' + Problem + '.', mbError, MB_OK);
+      Result := False;
+    end
+    else
+      Result := DbPasswordOk('database administrator password', DbAdminPage.Values[1], DbAdminPage.Values[2]);
+  end;
+  if (not IsUpgradeFlag) and (CurPageID = DbAppPage.ID) then
+  begin
+    Result := DbPasswordOk('FMS database account password', DbAppPage.Values[0], DbAppPage.Values[1]);
+    if Result and (DbAppPage.Values[0] = DbAdminPage.Values[1]) then
+    begin
+      MsgBox('The FMS database account password must differ from the database administrator ' +
+             'password: it is kept in a file on this computer, the administrator password is not.',
+             mbError, MB_OK);
+      Result := False;
+    end;
+  end;
   if (not IsUpgradeFlag) and (CurPageID = AdminPage.ID) then
   begin
     Problem := PasswordProblem(AdminPage.Values[0]);
@@ -226,6 +499,109 @@ begin
       Result := False;
     end;
   end;
+  if (not IsUpgradeFlag) and (CurPageID = ServerPage.ID) then
+  begin
+    Problem := ServerNamesProblem(ServerPage.Values[0]);
+    if Problem <> '' then
+    begin
+      MsgBox('The server name ' + Problem + '.', mbError, MB_OK);
+      Result := False;
+    end;
+  end;
+  Problem := '';
+  if (not IsUpgradeFlag) and (CurPageID = PfxPage.ID) then
+  begin
+    Problem := CertFileProblem(PfxPage.Values[0], '.pfx / .p12 file', True);
+    if Problem = '' then Problem := CertFileProblem(PfxPage.Values[1], 'intermediate certificate file', False);
+    if Problem = '' then Problem := CertFileProblem(PfxPage.Values[2], 'root certificate file', False);
+  end;
+  if (not IsUpgradeFlag) and (CurPageID = PemPage.ID) then
+  begin
+    Problem := CertFileProblem(PemPage.Values[0], 'certificate file', True);
+    { An empty key box is right only for a PEM file that holds the key too; any
+      .cer / .der never does. Said here, not as a WARN at the end of the install. }
+    if (Problem = '') and (Trim(PemPage.Values[1]) = '') and not FileHoldsPrivateKey(Trim(PemPage.Values[0])) then
+      Problem := 'The certificate file holds no private key. Choose the private key file (.key) that belongs to it.';
+    if Problem = '' then Problem := CertFileProblem(PemPage.Values[1], 'private key file', False);
+    if Problem = '' then Problem := CertFileProblem(PemPage.Values[2], 'intermediate certificate file', False);
+    if Problem = '' then Problem := CertFileProblem(PemPage.Values[3], 'root certificate file', False);
+  end;
+  if (not IsUpgradeFlag) and (CurPageID = P7bPage.ID) then
+  begin
+    Problem := CertFileProblem(P7bPage.Values[0], '.p7b / .p7c file', True);
+    if Problem = '' then Problem := CertFileProblem(P7bPage.Values[1], 'private key file (a .p7b never holds the key)', True);
+    if Problem = '' then Problem := CertFileProblem(P7bPage.Values[2], 'root certificate file', False);
+  end;
+  if Problem <> '' then
+  begin
+    MsgBox(Problem, mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+{ Ready-page lines of the server name and certificate pages. }
+function ServerNamesMemo: String;
+var
+  Names: String;
+begin
+  Result := '';
+  Names := ServerNamesParam;
+  StringChangeEx(Names, ',', ', ', True);
+  if Names <> '' then Result := ', and ' + Names;
+end;
+
+{ One line per chosen file, its NAME only: a full path runs off the Ready page. }
+function CertFileMemo(const Indent, NewLine, What, Path: String): String;
+begin
+  Result := '';
+  if Trim(Path) <> '' then Result := NewLine + Indent + What + ': ' + ExtractFileName(Trim(Path));
+end;
+
+function CertMemo(const Space, NewLine: String): String;
+begin
+  Result := Space;
+  case CertKindPage.SelectedValueIndex of
+    1: Result := Result + 'From IT, a .pfx / .p12 file:' +
+                 CertFileMemo(Space + Space, NewLine, 'Certificate and key', PfxPage.Values[0]) +
+                 CertFileMemo(Space + Space, NewLine, 'Intermediate', PfxPage.Values[1]) +
+                 CertFileMemo(Space + Space, NewLine, 'Root', PfxPage.Values[2]);
+    2: Result := Result + 'From IT, a certificate and its private key:' +
+                 CertFileMemo(Space + Space, NewLine, 'Certificate', PemPage.Values[0]) +
+                 CertFileMemo(Space + Space, NewLine, 'Private key', PemPage.Values[1]) +
+                 CertFileMemo(Space + Space, NewLine, 'Intermediate', PemPage.Values[2]) +
+                 CertFileMemo(Space + Space, NewLine, 'Root', PemPage.Values[3]);
+    3: Result := Result + 'From IT, a .p7b / .p7c chain and its private key:' +
+                 CertFileMemo(Space + Space, NewLine, 'Chain', P7bPage.Values[0]) +
+                 CertFileMemo(Space + Space, NewLine, 'Private key', P7bPage.Values[1]) +
+                 CertFileMemo(Space + Space, NewLine, 'Root', P7bPage.Values[2]);
+  else
+    Result := Result + 'The FMS''s own certificate';
+  end;
+  if CertKindPage.SelectedValueIndex > 0 then
+    Result := Result + NewLine + Space + 'Checked and switched to at the end. If it cannot be used,' +
+              NewLine + Space + 'Setup says why and FMS keeps its own certificate.';
+end;
+
+{ The "Ready to Install" page: what this run will do, passwords never shown. }
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result := MemoDirInfo + NewLine + NewLine;
+  if IsUpgradeFlag then
+    Result := Result + 'Upgrade:' + NewLine + Space +
+              'The database, its accounts, the users and every setting are kept.' + NewLine +
+              Space + 'A backup of the database is taken before it is changed.'
+  else
+    Result := Result + 'Database:' + NewLine +
+              Space + 'New database server (PostgreSQL) with the database DFMS ("dfms")' + NewLine +
+              Space + 'Administrator: ' + DbSuperUserName + ' (password you chose, not stored)' + NewLine +
+              Space + 'FMS account: digilog (password you chose, kept for the FMS service)' + NewLine +
+              Space + 'FMS sign-in: superadmin (password you chose)' + NewLine + NewLine +
+              'Server address:' + NewLine +
+              Space + 'This computer''s IP address' + ServerNamesMemo + NewLine + NewLine +
+              'HTTPS certificate:' + NewLine + CertMemo(Space, NewLine);
+  if MemoTasksInfo <> '' then
+    Result := Result + NewLine + NewLine + MemoTasksInfo;
 end;
 
 { Is the VC++ 2015-2022 x64 runtime missing or too old?
@@ -323,7 +699,7 @@ end;
   program folder. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  UrlPath, Title: string;
+  UrlPath, Title, Params: string;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -354,8 +730,16 @@ begin
         health check. The password goes in an environment variable, never on the
         command line (run-setup-script.iss). }
       Title := 'The FMS {#AppVersion} installation';
-      if not RunSetupScript(Title, ExpandConstant('{app}\scripts\install.ps1'),
-               '-InstallDir "' + ExpandConstant('{app}') + '"', 'install',
+      { The two database passwords: environment only, cleared after the run. }
+      AddSetupScriptSecret('FMS_SETUP_DB_SUPER_PASSWORD', DbAdminPage.Values[1]);
+      AddSetupScriptSecret('FMS_SETUP_DB_APP_PASSWORD', DbAppPage.Values[0]);
+      { The certificate's password, likewise; only with a certificate from IT. }
+      if CertKindPage.SelectedValueIndex > 0 then
+        AddSetupScriptSecret('FMS_SETUP_CERT_PASSWORD', CertPasswordPage.Values[0]);
+      Params := '-InstallDir "' + ExpandConstant('{app}') + '" -DbSuperUser "' + DbSuperUserName + '"';
+      if ServerNamesParam <> '' then Params := Params + ' -ServerNames "' + ServerNamesParam + '"';
+      Params := Params + CertParams;
+      if not RunSetupScript(Title, ExpandConstant('{app}\scripts\install.ps1'), Params, 'install',
                'Setting up the FMS database and services (this can take a minute)...',
                AdminPage.Values[0]) then
       begin

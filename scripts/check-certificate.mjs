@@ -71,7 +71,13 @@ function readKey(file) {
     if (encrypted && !passphrase) return { encrypted: true };
     return { key: createPrivateKey({ key: m[0], format: 'pem', passphrase }), encrypted };
   }
-  for (const type of ['pkcs8', 'pkcs1', 'sec1']) {
+  // DER. Only PKCS#8 can be password-protected: try it WITH the passphrase, so an
+  // encrypted DER key opens (2026-12-04) and a wrong password is reported as one.
+  try { return { key: createPrivateKey({ key: buf, format: 'der', type: 'pkcs8', passphrase }), encrypted: false }; } catch (e) {
+    if (e.code === 'ERR_MISSING_PASSPHRASE') return { encrypted: true };
+    if (passphrase && /bad decrypt/i.test(String(e.message))) throw e;   // the caller says "wrong password"
+  }
+  for (const type of ['pkcs1', 'sec1']) {
     try { return { key: createPrivateKey({ key: buf, format: 'der', type }), encrypted: false }; } catch { /* next */ }
   }
   return { none: true };
@@ -173,6 +179,11 @@ function buildChain(leaf, fileCerts, sources) {
       return { chain, root: current, rootSource: current === leaf ? 'leaf' : 'file' };
     }
     const next = fileCerts.find((c) => !used.has(c.fingerprint256) && issuedBy(current, c));
+    // The ROOT may be in the file too (a .pfx exported "with all certificates in the path"). It ends
+    // the chain: it is not an intermediate, so it is not counted, served or expiry-checked as one
+    // (2026-12-04: "1 intermediate(s) included" for leaf + root, and an expired root was also
+    // reported as "The intermediate certificate ... expired").
+    if (next && isSelfSigned(next)) return { chain, root: next, rootSource: 'file' };
     if (next) {
       chain.push(next);
       used.add(next.fingerprint256);
@@ -270,7 +281,14 @@ function check(opts) {
   if (opts.current && fs.existsSync(opts.current)) {
     try {
       const cur = readCerts(opts.current);
-      const curBuilt = buildChain(cur[0], cur.slice(1), sources);
+      // The root of the certificate IN USE: --out keeps it as root-ca.pem beside its server.crt, which
+      // never holds the root itself (2026-12-04). Read only to NAME the current root (rootChanged): it
+      // is never a source for accepting the new certificate.
+      const curRootFile = path.join(path.dirname(opts.current), 'root-ca.pem');
+      const curSources = fs.existsSync(curRootFile)
+        ? [...readCerts(curRootFile).map((c) => ({ cert: c, source: 'current' })), ...sources]
+        : sources;
+      const curBuilt = buildChain(cur[0], cur.slice(1), curSources);
       result.current = { ...describe(cur[0]), rootFingerprint256: curBuilt.root?.fingerprint256 ?? null, rootSubject: curBuilt.root ? oneLine(curBuilt.root.subject) : null,
         serverId: authorityKeyIdFromDer(cur[0].raw) };
       if (result.root && result.current.rootFingerprint256) result.rootChanged = result.root.fingerprint256 !== result.current.rootFingerprint256;

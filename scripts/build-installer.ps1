@@ -87,6 +87,54 @@ function Step($name, $block) {
   if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: $name (exit $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
 }
 
+# Copy ONLY the zip entries a step needs, straight from the archive, never the whole
+# zip. Expand-Archive unpacks everything: the EDB PostgreSQL zip holds pgAdmin entries
+# 170 characters long, and with the repo in OneDrive (2026-11-17; dist\ alone is 99
+# characters) they passed Windows' 260-character path limit. Expand-Archive then
+# failed, rolled back and deleted bin\ ("could not locate pgsql root", Setup build
+# 2026-12-04). The entries kept here are at most 62 characters (pgsql) and the path
+# limit is not reached. $Prefix is the entry-name start to keep ('/' separators); it
+# is cut off, the rest of the name is kept under $Dest. Returns the files written.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function Expand-ZipEntries([string]$Zip, [string]$Prefix, [string]$Dest) {
+  $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+  try {
+    $root = [IO.Path]::GetFullPath($Dest).TrimEnd('\') + '\'
+    $files = 0
+    foreach ($e in $archive.Entries) {
+      $name = $e.FullName.Replace('\', '/')
+      if (-not $name.StartsWith($Prefix, [StringComparison]::Ordinal)) { continue }
+      $rest = $name.Substring($Prefix.Length)
+      if ($rest -eq '') { continue }
+      $target = [IO.Path]::GetFullPath((Join-Path $root $rest.Replace('/', '\')))
+      if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "zip entry '$name' in $Zip points outside $Dest" }
+      if ($name.EndsWith('/')) { New-Item -ItemType Directory -Force -Path $target | Out-Null; continue }
+      New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $target, $true)
+      $files++
+    }
+    return $files
+  } finally { $archive.Dispose() }
+}
+# One entry ($Name, as Find-ZipEntry returns it) written to the file $Target.
+function Expand-ZipFile([string]$Zip, [string]$Name, [string]$Target) {
+  $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+  try {
+    $e = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq $Name } | Select-Object -First 1
+    if (-not $e) { throw "no entry '$Name' in $Zip" }
+    New-Item -ItemType Directory -Force -Path (Split-Path $Target -Parent) | Out-Null
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $Target, $true)
+  } finally { $archive.Dispose() }
+}
+# The shortest entry name matching $Pattern (a regex over '/'-separated names).
+function Find-ZipEntry([string]$Zip, [string]$Pattern) {
+  $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+  try {
+    return ($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') } | Where-Object { $_ -match $Pattern } |
+            Sort-Object Length | Select-Object -First 1)
+  } finally { $archive.Dispose() }
+}
+
 # Locate signtool.exe from the newest installed Windows SDK (not bundled - it
 # ships with the Windows 10/11 SDK on the build machine).
 function Find-SignTool {
@@ -162,11 +210,15 @@ Step "Clean-room npm ci --omit=dev" {
   } finally { Pop-Location }
 }
 
-# 3. Extract portable node.exe
+# 3. Extract portable node.exe - only node.exe (stage-runtime copies that one file;
+#    the zip's npm tree reached 237 of the 260 characters a path may have).
 $nodeTmp = Join-Path $OutDir 'node-extract'
 if (Test-Path $nodeTmp) { Remove-Item -Recurse -Force $nodeTmp }
-Expand-Archive -Path $NodeZip -DestinationPath $nodeTmp -Force
-$nodeExe = (Get-ChildItem $nodeTmp -Recurse -Filter 'node.exe' | Select-Object -First 1).FullName
+$nodeEntry = Find-ZipEntry $NodeZip '(^|/)node\.exe$'
+if (-not $nodeEntry) { Write-Host "FAILED: no node.exe inside $NodeZip" -ForegroundColor Red; exit 1 }
+$nodeExe = Join-Path $nodeTmp 'node.exe'
+Expand-ZipFile $NodeZip $nodeEntry $nodeExe
+if (-not (Test-Path $nodeExe)) { Write-Host "FAILED: node.exe was not extracted from $NodeZip" -ForegroundColor Red; exit 1 }
 
 # 4. Stage runtime/ (uses the clean-room production node_modules)
 Step "Stage runtime" {
@@ -204,18 +256,17 @@ Step "Stamp version $AppVersion into the install baseline" {
 #    pgsql subdirectory. (The pgAdmin mentions in the backup module are comments about
 #    the -Fc dump format being restorable in a DBA's OWN pgAdmin, not this one.)
 Write-Host "==> Stage pgsql (bin/lib/share only)" -ForegroundColor Cyan
-$pgTmp = Join-Path $OutDir 'pg-extract'
-if (Test-Path $pgTmp) { Remove-Item -Recurse -Force $pgTmp }
-Expand-Archive -Path $PgZip -DestinationPath $pgTmp -Force
-# EDB zip extracts to a 'pgsql' subfolder
-$pgRoot = (Get-ChildItem $pgTmp -Recurse -Directory -Filter 'bin' | Where-Object { Test-Path (Join-Path $_.FullName 'initdb.exe') } | Select-Object -First 1).Parent.FullName
-if (-not $pgRoot) { Write-Host "FAILED: could not locate pgsql root (no bin\initdb.exe) in $PgZip" -ForegroundColor Red; exit 1 }
+# Only those three folders are copied, straight from the zip (Expand-ZipEntries: the
+# whole zip no longer fits the path limit, and 736 MB of it was thrown away anyway).
+# The EDB zip keeps everything under a 'pgsql/' folder; found from bin/initdb.exe.
+$initdbEntry = Find-ZipEntry $PgZip '(^|/)bin/initdb\.exe$'
+if (-not $initdbEntry) { Write-Host "FAILED: could not locate pgsql root (no bin\initdb.exe) in $PgZip" -ForegroundColor Red; exit 1 }
+$pgPrefix = $initdbEntry.Substring(0, $initdbEntry.Length - 'bin/initdb.exe'.Length)
 $pgDest = Join-Path $stage 'pgsql'
 New-Item -ItemType Directory -Force -Path $pgDest | Out-Null
 foreach ($sub in 'bin','lib','share') {
-  $src = Join-Path $pgRoot $sub
-  if (-not (Test-Path $src)) { Write-Host "FAILED: bundled PostgreSQL is missing '$sub' - refusing to ship an unusable cluster." -ForegroundColor Red; exit 1 }
-  Copy-Item $src (Join-Path $pgDest $sub) -Recurse -Force
+  $n = Expand-ZipEntries $PgZip "$pgPrefix$sub/" (Join-Path $pgDest $sub)
+  if ($n -eq 0) { Write-Host "FAILED: bundled PostgreSQL is missing '$sub' - refusing to ship an unusable cluster." -ForegroundColor Red; exit 1 }
 }
 # Fail loud if a binary an orchestrator calls did not survive the prune.
 # NOTE: openssl.exe is deliberately NOT in this list. PostgreSQL ships no OpenSSL CLI;
@@ -256,7 +307,7 @@ Copy-Item $VcRedistExe (Join-Path $stage 'prereq\VC_redist.x64.exe') -Force
 # Certificate Check" task. 2026-12-03: set-pg-memory.ps1 sizes PostgreSQL's memory from
 # the RAM (provision-db + upgrade call it). A sibling missing here fails ON THE CUSTOMER'S PC - locked by
 # apps/api/src/lib/__tests__/windows-scripts.test.ts.
-foreach ($s in 'provision-db.ps1','set-pg-memory.ps1','apply-schema.ps1','register-services.ps1','unregister-services.ps1','install.ps1','upgrade.ps1','uninstall.ps1','register-backup-task.ps1','backup-db.ps1','issue-lan-cert.ps1','address-config.ps1','apply-addresses.ps1','apply-addresses.cmd','edit-addresses.cmd','restore-database.ps1','restore-database-helper.mjs','restore-database.cmd','health-probe.ps1','set-certificate.ps1','set-certificate.cmd','check-certificate.mjs','check-lan-cert.ps1','register-cert-check-task.ps1','register-restart-tasks.ps1','restart-fms-service.ps1') {
+foreach ($s in 'provision-db.ps1','set-pg-memory.ps1','apply-schema.ps1','register-services.ps1','unregister-services.ps1','install.ps1','upgrade.ps1','uninstall.ps1','register-backup-task.ps1','backup-db.ps1','issue-lan-cert.ps1','address-config.ps1','apply-addresses.ps1','apply-addresses.cmd','edit-addresses.cmd','restore-database.ps1','restore-database-helper.mjs','restore-database.cmd','health-probe.ps1','set-certificate.ps1','set-certificate.cmd','check-certificate.mjs','check-lan-cert.ps1','register-cert-check-task.ps1','register-restart-tasks.ps1','restart-fms-service.ps1','secure-paths.ps1') {
   Copy-Item (Join-Path $PSScriptRoot $s) (Join-Path $stage 'scripts') -Force
 }
 Copy-Item (Join-Path $repoRoot 'apps\api\prisma\sql') (Join-Path $stage 'runtime\api\prisma\sql') -Recurse -Force -ErrorAction SilentlyContinue

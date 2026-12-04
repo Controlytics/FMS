@@ -1,10 +1,12 @@
-# SETUP 1.1.1 + SERVICES PAGE (operator 2026-12-04) - clean install on a new laptop
+# SETUP 1.1.0 (rebuilt) + SERVICES PAGE (operator 2026-12-04) - clean install on a new laptop
 
 Operator answers (2026-12-04): Setup asks the DB admin (superuser) name + password AND the app account password;
 a refused company certificate = install continues on the built-in one and says why; API + Database = Restart only;
 all 5 background jobs may be stopped (reason + password, audited, red warning while stopped).
 Assumptions (stated to the operator): DB created as DFMS = `dfms` (PostgreSQL lower-cases names, as since 1.2.1);
-version 1.1.1 (after the 1.1.0 handed out); superadmin page, bundled Node / PostgreSQL / OpenSSL / VC++ unchanged.
+version 1.1.1 (after the 1.1.0 handed out) - CORRECTED by the operator the same day: Setup and application version
+stay **1.1.0** (the 31 Oct release, sha256 BC366C16, moved to dist\superseded\...-RELEASED.exe; tell the two apart by
+SHA256); superadmin page, bundled Node / PostgreSQL / OpenSSL / VC++ unchanged.
 
 Touch points
 - installer/DigiLog.iss (pages, checks, finish text), installer/run-setup-script.iss (several secrets, never logged)
@@ -25,10 +27,29 @@ Touch points
 - [x] 2 services module (API) + Windows adapter + restart task scripts + tests
 - [x] 3 shared registries (re-auth rows always-on, audit actions/templates) + count tests
 - [x] 4 web Services page + sidebar + route + tests (UI checked in a browser, console clean)
-- [ ] 5 Setup: DB page (superuser name/password, app password), provision/install/backup/upgrade decode
-- [ ] 6 Setup: certificate pages (built-in / PFX-P12 / CRT-CER-PEM + KEY / P7B, chain, root CA) + apply after health
-- [ ] 7 rehearsal on the staged payload (typed passwords with symbols; certificate formats); ISCC build 1.1.1
-- [ ] 8 full suites (API single-fork, web, shared), docs + counts, install guide, commit (no push)
+- [x] 5 Setup: DB page (superuser name/password, app password), provision/install/backup/upgrade decode
+  (+ digilog.env and certificate keys locked to SYSTEM + Administrators, secure-paths.ps1)
+- [x] 6 Setup: certificate pages (built-in / PFX-P12 / CRT-CER-PEM + KEY / P7B, chain, root CA) + apply after health
+  (+ server names page; set-certificate: DER / p7b / DER keys / -ChainFile / -ResultFile; rollback when the
+  restart throws (bug); Setup warning box cut at 300 chars (bug); page rules in setup-rules.iss checked against
+  install.ps1; wizard pages checked on screen from a preview build that cannot install)
+- [x] 7 rehearsal on the staged payload (typed passwords with symbols; certificate formats); ISCC build 1.1.0
+  (first build failed: long paths after the OneDrive move - fixed in build-installer.ps1). First rehearsal (build
+  25d8eb1f, not handed out): accounts, no password in any log, staged API + sign-in, backup, live .pfx switch and a
+  refused wrong-password .pfx all PASS - and it found a checker bug: a root inside the certificate file was counted
+  as an intermediate and served (fixed in check-certificate.mjs, + the current root read from root-ca.pem beside
+  server.crt; 2 tests). FINAL build 86C9A04A… (172,966,550 bytes) + second rehearsal on a fresh folder: 24 PASS /
+  0 FAIL (section 7 scans all 5 typed secrets in 30 files after the certificate switch; control: the encoded
+  DATABASE_URL password IS found in digilog.env, so the scan reads the files).
+- [x] 8 full suites (API single-fork, web, shared), docs + counts, install guide, commit (no push). Suites:
+  API 5527 / 2 failed (db-limits-wiring.test.ts, red since cc6c9b0 + the encoded install URL; fixed, rerun green),
+  web 5818/5818, shared 439/439. Guide: 17 pages, every page checked, dist\FMS-Installation-Guide-1.1.0.* +
+  Downloads\FMS-Installation-Guide-1.1.0-2026-12-04.* (the 31 Oct edition kept in dist\superseded).
+- [ ] FOLLOW-UP (next build, comment only): scripts/restore-database.ps1:44 still says the cluster superuser
+  password "is generated at install"; since 12-04 Setup asks for it (still stored nowhere). Not changed now so the
+  handed-out exe matches the commit.
+- [ ] OPERATOR, on the new laptop: a real Setup run (wizard to Install, services, firewall, restart tasks via the
+  Services page, a company certificate chosen in Setup). Not verifiable on this PC.
 
 # FIX EVERYTHING 2 (operator 2026-12-03 "fix everything" = go on the 12-02 OQ app-fix list, recommendations 1-6) - f6
 

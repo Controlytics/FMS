@@ -88,7 +88,23 @@ if (-not $dbUrl) { Write-Host "FATAL: DATABASE_URL not found in $envFile" -Foreg
 if ($dbUrl -notmatch 'postgres(?:ql)?://([^:]+):([^@]+)@([^:/]+):(\d+)/([^?]+)') {
   Write-Host "FATAL: could not parse DATABASE_URL from $envFile" -ForegroundColor Red; exit 1
 }
-$dbUser = $Matches[1]; $dbPass = $Matches[2]; $dbHost = $Matches[3]; $dbPort = $Matches[4]; $dbName = $Matches[5]
+# Decoded (2026-12-04): since 2026-12-04 the password is typed by a person in Setup and
+# URL-encoded in DATABASE_URL, like restore-database.ps1 has always read it.
+$dbUser = [uri]::UnescapeDataString($Matches[1]); $dbPass = [uri]::UnescapeDataString($Matches[2]); $dbHost = $Matches[3]; $dbPort = $Matches[4]; $dbName = [uri]::UnescapeDataString($Matches[5])
+
+# 1a. Lock the config folder (digilog.env = JWT secret, audit-chain key, database
+#     password) and the certificate private keys to SYSTEM + Administrators
+#     (2026-12-04; installs made before then left them readable by every local user).
+#     secure-paths.ps1 says why nothing legitimate loses access. A warning, never
+#     a reason to stop the upgrade.
+. (Join-Path $PSScriptRoot 'secure-paths.ps1')
+if ($DryRun) { Write-Host "[dry-run] lock $configDir and certs\*.key to SYSTEM + Administrators" -ForegroundColor Yellow }
+else {
+  $locked = Protect-DigilogPath -Path $configDir -Folder
+  foreach ($k in @('server.key', 'rootCA.key')) { $locked = (Protect-DigilogPath -Path (Join-Path (Join-Path $DataRoot 'certs') $k)) -and $locked }
+  if ($locked) { Write-Host "==> $configDir and the certificate keys locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+  else { Write-Host "WARN: could not restrict access to $configDir or a certificate key (icacls failed); every local user may still read them." -ForegroundColor Yellow }
+}
 
 # 1b. Re-create missing services (2026-10-17). Setup treats a machine as an
 #     UPGRADE whenever digilog.env survives - and uninstall keeps it, on purpose,

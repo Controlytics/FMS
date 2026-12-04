@@ -135,4 +135,105 @@ describe('Windows scripts', () => {
     expect(b).toMatch(/Join-Path \$sslDest 'ossl-modules\\legacy\.dll'/);
     expect(read('scripts/set-certificate.ps1')).toMatch(/\$env:OPENSSL_MODULES\s*=\s*Join-Path \(Split-Path \$OpenSsl\) 'ossl-modules'/);
   });
+
+  // 2026-12-04: with the repo in OneDrive, unpacking the WHOLE PostgreSQL zip put
+  // pgAdmin's files past the 260-character path limit; Expand-Archive rolled back,
+  // deleted bin\ and the installer could not be built. Only bin/lib/share and only
+  // node.exe are taken from the archives.
+  it('the build takes only what it ships from the PostgreSQL and Node zips (no whole-zip unpack)', () => {
+    const b = read('scripts/build-installer.ps1');
+    expect(b).not.toMatch(/Expand-Archive[^\n]*\$PgZip/);
+    expect(b).not.toMatch(/Expand-Archive[^\n]*\$NodeZip/);
+    expect(b).toMatch(/foreach \(\$sub in 'bin','lib','share'\) \{\s*\$n = Expand-ZipEntries \$PgZip "\$pgPrefix\$sub\/"/);
+    expect(b).toMatch(/Expand-ZipFile \$NodeZip \$nodeEntry \$nodeExe/);
+  });
+});
+
+// Setup, 2026-12-04: the database administrator's name and both database
+// passwords are TYPED by the person installing. A typed password may hold
+// ' @ : / # % $ and must never reach a command line or a log.
+describe('Database accounts typed in Setup', () => {
+  it('Setup passes every password in the environment, and install.ps1 drops each one before any child process starts', () => {
+    const iss = read('installer/DigiLog.iss');
+    const install = withoutComments(read('scripts/install.ps1'));
+    const names = [...iss.matchAll(/AddSetupScriptSecret\('([A-Z_]+)'/g)].map((m) => m[1]);
+    expect(names.sort()).toEqual(['FMS_SETUP_CERT_PASSWORD', 'FMS_SETUP_DB_APP_PASSWORD', 'FMS_SETUP_DB_SUPER_PASSWORD']);
+    const firstChild = install.indexOf("'issue-lan-cert.ps1'");
+    expect(firstChild).toBeGreaterThan(0);
+    for (const n of [...names, 'FMS_SETUP_ADMIN_PASSWORD']) {
+      expect(install, `install.ps1 must read ${n}`).toContain(`$env:${n}`);
+      const dropped = install.search(new RegExp(`Remove-Item [^\\n]*Env:${n}\\b`));
+      expect(dropped, `install.ps1 must Remove-Item Env:${n}`).toBeGreaterThan(0);
+      expect(dropped, `${n} must be dropped before openssl / psql / node inherit it`).toBeLessThan(firstChild);
+    }
+    // the name is not a secret and goes as a parameter; no password does
+    expect(iss).toMatch(/-DbSuperUser "' \+ DbSuperUserName \+ '"/);
+    expect(iss).not.toMatch(/-(?:Db)?\w*Password\b/);
+    // a script Setup runs can never wait, unseen, on a question
+    expect(read('installer/run-setup-script.iss')).toMatch(/Params := '-NoProfile -NonInteractive /);
+  });
+
+  it('provision-db.ps1: the typed administrator, no fixed postgres account, the account password only over stdin', () => {
+    const src = withoutComments(read('scripts/provision-db.ps1'));
+    expect(src).toMatch(/'-U', \$SuperUser, '--auth=scram-sha-256', "--pwfile=\$pwFile"/);
+    expect(src).not.toMatch(/-U'?,?\s*'?postgres\b/);
+    expect(src, 'a DO block with a password lands in the server log on any error').not.toMatch(/DO\s+\$\$[\s\S]{0,400}PASSWORD/);
+    const pwLines = src.split('\n').filter((l) => /PASSWORD '/.test(l));
+    expect(pwLines.length).toBeGreaterThan(0);
+    for (const l of pwLines) expect(l.trim(), 'the password SQL must go through Invoke-SecretSql').toMatch(/^Invoke-SecretSql "/);
+    const fn = src.slice(src.indexOf('function Invoke-SecretSql'), src.indexOf('function Invoke-SecretSql') + 1600);
+    expect(fn).toMatch(/SET log_statement TO 'none'/);
+    expect(fn).toMatch(/SET log_min_error_statement TO panic/);
+    expect(fn).toMatch(/-f -/);              // stdin, never -c (a command line)
+    expect(fn).toMatch(/'\*{8}'/);            // psql's own error text is masked
+  });
+
+  it('the password is URL-encoded where DATABASE_URL is written and decoded where a shipped script reads it', () => {
+    expect(withoutComments(read('scripts/install.ps1'))).toMatch(/postgresql:\/\/digilog:\$\(\[uri\]::EscapeDataString\(\$appDbPassword\)\)@/);
+    expect(withoutComments(read('scripts/provision-db.ps1'))).toMatch(/\[uri\]::EscapeDataString\(\$AppPassword\)/);
+    const readers = stagedScripts().filter((s) => s.endsWith('.ps1') && /postgres\(\?:ql\)\?:\/\//.test(read(`scripts/${s}`)));
+    expect(readers.sort()).toEqual(['backup-db.ps1', 'restore-database.ps1', 'upgrade.ps1']);
+    for (const s of readers) {
+      const full = withoutComments(read(`scripts/${s}`));
+      // only the statements right after the URL parse: other regexes reuse $Matches
+      const at = full.search(/postgres\(\?:ql\)\?:\/\//);
+      const src = full.slice(at, at + 600);
+      const all = (src.match(/\$Matches\[2\]/g) ?? []).length;
+      const decoded = (src.match(/\[uri\]::UnescapeDataString\(\$Matches\[2\]\)/g) ?? []).length;
+      expect(all, `${s}: parses no password?`).toBeGreaterThan(0);
+      expect(decoded, `${s}: every password read from DATABASE_URL must be [uri]::UnescapeDataString-decoded`).toBe(all);
+    }
+  });
+
+  it('the certificate chosen in Setup: its password never on a command line, applied once FMS runs, never a question', () => {
+    const iss = read('installer/DigiLog.iss');
+    const params = iss.slice(iss.indexOf('function CertParams'), iss.indexOf('end;', iss.indexOf('function CertParams')));
+    expect(params).toMatch(/CertPfx/);
+    expect(params, 'CertParams builds install.ps1 parameters: file paths only').not.toMatch(/Password/i);
+    const install = withoutComments(read('scripts/install.ps1'));
+    expect(install).not.toMatch(/\[string\]\$Cert\w*Pass/);
+    expect(install, 'kept as a SecureString, the form set-certificate.ps1 takes').toMatch(/ConvertTo-SecureString \$env:FMS_SETUP_CERT_PASSWORD -AsPlainText -Force/);
+    const health = install.indexOf('Wait-DigilogHealth -Port $ApiPort -Seconds 120');
+    const apply = install.indexOf("'set-certificate.ps1'");
+    expect(apply, 'switched only once FMS answers on its own certificate').toBeGreaterThan(health);
+    expect(install.slice(apply - 400, apply)).toMatch(/Yes = \$true; ResultFile = \$resultFile/);
+    // every question set-certificate.ps1 can ask is behind -Yes / the interactive menu
+    const sc = withoutComments(read('scripts/set-certificate.ps1'));
+    const asks = [...sc.matchAll(/Read-Host/g)].map((m) => m.index!);
+    expect(asks.length).toBeGreaterThan(0);
+    for (const at of asks) expect(sc.slice(Math.max(0, at - 420), at), 'a Read-Host Setup could reach').toMatch(/-not \$Yes|if \(\$interactive\)/);
+  });
+
+  it('digilog.env and the certificate private keys are locked to SYSTEM + Administrators', () => {
+    const install = withoutComments(read('scripts/install.ps1'));
+    const lock = install.indexOf('Protect-DigilogPath -Path $configDir -Folder');
+    expect(lock).toBeGreaterThan(0);
+    expect(lock, 'lock the folder BEFORE digilog.env is written into it').toBeLessThan(install.indexOf('Set-Content -Path $envFile'));
+    expect(withoutComments(read('scripts/upgrade.ps1'))).toContain('Protect-DigilogPath -Path $configDir -Folder');
+    const cert = withoutComments(read('scripts/issue-lan-cert.ps1'));
+    expect(cert).toMatch(/foreach \(\$k in @\(\$caKey, \$srvKey\)\)[\s\S]{0,80}Protect-DigilogPath -Path \$k/);
+    const helper = withoutComments(read('scripts/secure-paths.ps1'));
+    expect(helper).toContain("'/inheritance:r'");
+    expect(helper).toMatch(/\*S-1-5-18:\$grant" "\*S-1-5-32-544:\$grant"/);
+  });
 });

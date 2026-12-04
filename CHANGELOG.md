@@ -6,6 +6,95 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-04 (evening) - Setup 1.1.0 (rebuilt): database accounts and HTTPS certificate chosen in Setup; Services page
+
+Version: Setup and application **1.1.0** (operator 2026-12-04), the same number as the 31 October 2026 release
+(sha256 `BC366C16…`, kept as `dist\superseded\FMS-Setup-1.1.0.2026-10-31-bc366c16-RELEASED.exe`). The two files
+share a name and a login-page version: tell them apart by SHA256 (installation guide section 2.3). This build:
+`dist\FMS-Setup-1.1.0.exe`, 172,966,550 bytes, sha256
+`86C9A04AFE8676E7AB626E83B1F2EFFC81BF9BF9E13810FBA3884B1A7C2816BC`. An interim build of the same day (`25D8EB1F…`,
+the old certificate checker) was never handed out: `dist\superseded\…-12-04a-25d8eb1f-not-handed-out.exe`.
+
+Operator: "in exe only every thing should install, database super user credentials should be asked ... ssl
+certificate selection should come in exe ... pfx, crt, key and whatever formats ... and add Services for super
+admin". Decisions: DECISIONS #50 (Services), #51 (Setup).
+
+- **Setup asks for the database accounts (fresh install).** New pages: database administrator NAME + password
+  (PostgreSQL superuser, default name `postgres`, NOT stored: write it down), and the password of the FMS account
+  `digilog` (kept in `digilog.env`; must differ). Database DFMS = `dfms`. The superadmin page is unchanged.
+  - Passwords never on a command line or in a log: Setup passes them in environment variables that `install.ps1`
+    reads and deletes before any child process starts; `provision-db.ps1` gives psql the account password over stdin
+    with statement logging off and masks it in psql's error text; `initdb` reads the administrator's from a temp file.
+  - A typed password may hold `' @ : / # % $`: `DATABASE_URL` is URL-encoded where written and decoded where read
+    (`backup-db.ps1`, `upgrade.ps1`, `verify-migrations.ps1` were reading it raw).
+  - Same rules on the page and in the scripts: name = lower-case letters, digits, `_` (not `digilog`, `public`,
+    `pg_*`); password = 8+ with upper, lower, digit, symbol, printable ASCII, no spaces.
+- **`digilog.env` and the certificate private keys are locked to SYSTEM + Administrators** (`scripts/secure-paths.ps1`,
+  install + upgrade + `issue-lan-cert.ps1`). Every local user could read the JWT secret, the audit-chain key, the
+  database password and `rootCA.key` (with which anyone could mint a certificate every tablet trusts).
+- **Setup asks for server names and the HTTPS certificate (fresh install).** Server name(s) (optional) go into
+  `digilog-addresses.ini` with the LAN IP. Certificate: the FMS's own, a `.pfx/.p12`, a certificate
+  (`.crt/.cer/.pem/.der`) + `.key`, or a `.p7b/.p7c` + `.key`, with optional intermediate / root files and a
+  password page. Applied by `set-certificate.ps1` once FMS answers on its own certificate; a certificate that cannot
+  be used is a warning, FMS keeps its own (operator: "Continue on built-in"). The Ready page lists every choice,
+  never a password. A certificate file without a key and no key file is refused on its page.
+- **`set-certificate.ps1` (also the Start menu "Change SSL certificate") reads more formats:** DER `.cer/.der`
+  certificates, PEM or DER `.p7b/.p7c` chains, DER keys (plain or password-protected), `-ChainFile` for separate
+  intermediates; refuses a `.cer/.p7b` with no key up front; says WHY a certificate is refused (the checker's
+  reasons were dropped); `-ResultFile` JSON for Setup.
+  - **Bug fixed:** when the restart itself failed (service cannot be stopped), the script stopped with `digilog.env`
+    already pointing at the new certificate. It now rolls back and restarts on the previous one.
+  - `check-certificate.mjs`: a wrong password for a DER key now says "wrong password", not "not a key".
+- **Setup's message boxes:** warnings were cut at 300 characters and lost after six problem lines (a refused
+  certificate's reason was the line that vanished); now collected on their own, up to ten, 700 characters each.
+  `NOTE:` lines (e.g. which root file the tablets need for a company certificate) are shown in a box and on the
+  Finish page.
+- **Services page (Super Admin, committed `cc6c9b0`).** `/services`: the API process, the database, the 5 background
+  jobs + 3 start-up steps (last run, result, next run), the FMS Windows services and tasks. Restart API / database
+  (through two on-demand SYSTEM tasks, `scripts/register-restart-tasks.ps1`), stop / start / run now any job, disable
+  / enable / run the two Windows tasks. Reason + always-on signature on every action; the audit row and the command
+  in one transaction. A stopped job stays stopped across restarts (`system_config` `background-jobs`).
+  +1 module (34 → 35), +1 route (79 → 80), +4 re-auth actions (136 → 140, always-on 34 → 38), +4 audit actions and
+  templates (111 → 115, 176 → 180). The backup and certificate-check tasks now also run on battery (laptop servers).
+- **Bug fixed: the installer no longer built from the OneDrive folder.** `build-installer.ps1` unpacked the whole
+  PostgreSQL zip (877 MB, pgAdmin included) and threw most of it away. Since the repo moved into OneDrive
+  (2026-11-17), pgAdmin's longest paths reached 280 characters, past Windows' 260 limit (long paths are off here):
+  `Expand-Archive` failed, rolled back, deleted `bin\` and the build stopped at "could not locate pgsql root". It now
+  copies only `bin` / `lib` / `share` (1,583 files, longest 62 characters) and only `node.exe` from the Node zip,
+  straight out of the archives. The staged files are byte-for-byte the zip's.
+- **Bug fixed: a certificate file that also holds the ROOT.** A `.pfx` exported "with all certificates in the path"
+  (or a PEM / `.p7b` with the root in it) had its root counted as an intermediate: "Change SSL certificate" printed
+  "1 intermediate(s) included", the FMS server sent the root to every browser and tablet, and an expired root was also
+  reported as "The intermediate certificate … expired". `check-certificate.mjs` now ends the chain at a root found in
+  the file; the decision (which root the tablets trust, accept or refuse) is unchanged. Because the saved
+  `server.crt` no longer holds the root, the NEXT change reads the root in use from the `root-ca.pem` saved beside
+  it, so a renewal under the same root still says "Same root as the certificate in use now: NOTHING to do on the
+  tablets." (that file only names the current root; it never makes a new certificate acceptable). Found by the Setup
+  rehearsal (a `.pfx` of leaf + root); guard: `check-certificate-script.test.ts` (2 new cases).
+- **Tests:** `set-certificate-script.test.ts` (new: 19 cases — every format, wrong / missing passwords, junk, a
+  certificate naming only a server name, switch, rollback on a stale API AND on a failing restart);
+  `windows-scripts.test.ts` (Setup secrets never on a command line, dropped before any child process, certificate
+  applied after the health check, no reachable question); `installer/test/test-run-setup-script.ps1` (176 checks:
+  long warnings, notes, and Setup's name rules against `install.ps1`'s on 29 shared inputs). The wizard pages were
+  checked on screen from a preview build that cannot install. `db-limits-wiring.test.ts` had gone red with the
+  Services page commit (`cc6c9b0`): it pinned the old boot-run code. It now checks the same guarantees in
+  `lib/background-jobs.ts` (both sweeps once at boot, not awaited, through the guarded `runJob`; the 03:00 / 00:00
+  ticks take the same path) and the URL-encoded password in the fresh-install `DATABASE_URL`.
+- **Rehearsed on the built payload** (`dist\stage` of the final build, a scratch cluster on :5439, the staged API on
+  :3901, no Windows services; typed passwords holding `' @ : / # % $ " \ ? &`): 24 checks PASS — the administrator
+  account typed in Setup is the only superuser (no `postgres` role) and refuses a wrong password; `digilog` reaches
+  `dfms` and is not a superuser; superadmin seeded and signs in first time (200, no retry); `DATABASE_URL` holds the
+  password URL-encoded; `backup-db.ps1` writes a dump with it; `set-certificate.ps1 -Yes` switches the running API to
+  a `.pfx` (leaf + root) with its password, the API serves it, the root is neither reported as an intermediate nor
+  served, the tablets' root file is named; a wrong `.pfx` password is refused with nothing changed; and none of the
+  five typed secrets (plain, URL-encoded or SQL-quoted) appears in any of 30 files: provision output, PostgreSQL and
+  API logs, the API console, both set-certificate windows, `digilog.env` + its backup (beyond the expected encoded
+  `DATABASE_URL`), backups and the certificate folder. Full suites: API 5527 / 2 failed (the wiring test above, fixed
+  and rerun green), web 5818/5818, shared 439/439.
+- **Not verified here:** a real Setup run on a clean machine (the wizard reaching Install, Windows services, firewall,
+  the restart tasks through `schtasks`, the certificate switch as Setup's last step). The APK inside Setup is the
+  12-04 build (`5cdebd4`); it has no Services page (Super Admin web page).
+
 ### 2026-12-04 (later) - The four items the audit sweep left open, closed (compliance)
 
 Operator: "fix everything". The four "still open" items of the entry below.

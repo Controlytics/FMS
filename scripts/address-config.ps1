@@ -34,6 +34,20 @@ function Test-DigilogHost([string]$h) {
   return $null
 }
 
+# One server name typed in Setup's "Server name" field (install.ps1 -ServerNames,
+# 2026-12-04): '' when usable, otherwise why not. A name people TYPE: no wildcard,
+# and not this PC itself (the certificate always covers it). installer\setup-rules.iss
+# is Setup's copy - stricter (no scheme, port or IPv6) and never looser: proved on a
+# shared list by installer\test\test-run-setup-script.ps1.
+function Get-DigilogServerNameProblem([string]$raw) {
+  $h = ConvertTo-DigilogHost $raw
+  if (-not $h) { return 'is empty' }
+  if ($h.StartsWith('*')) { return "'$raw' is a wildcard; type the name people use" }
+  if ($h -eq 'localhost' -or $h -like '127.*' -or $h -eq '::1') { return "'$raw' is this computer itself, which is always covered" }
+  if (-not (Test-DigilogHost $h)) { return "'$raw' is not a server name or IP address" }
+  return ''
+}
+
 <#
   Reads and validates the file. Throws (naming every bad line) rather than
   applying half a file. Returns:

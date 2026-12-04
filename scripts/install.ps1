@@ -19,6 +19,27 @@
                           FMS_SETUP_ADMIN_PASSWORD environment variable instead
                           (installer\run-setup-script.iss), because a command line
                           lands in Setup's log. Use this only when running by hand.
+.PARAMETER DbSuperUser    Name of the database administrator (PostgreSQL superuser)
+                          of a FRESH install (Setup from 2026-12-04 on, its "Database
+                          administrator" page). Not a secret.
+                          Its password and the FMS account's ('digilog') come in the
+                          FMS_SETUP_DB_SUPER_PASSWORD / FMS_SETUP_DB_APP_PASSWORD
+                          environment variables, never as parameters. Missing (a run
+                          by hand) = random ones; the administrator password is then
+                          known to nobody, as before 2026-12-04.
+.PARAMETER ServerNames    Names (or more IPs) people will type to reach this server
+                          besides its LAN IP, comma separated, e.g. fms.company.local.
+                          Setup's "Server name" field (2026-12-04). Written into
+                          digilog-addresses.ini when it is created (fresh install),
+                          so the FMS certificate, the allowed origins and a company
+                          certificate's name check all cover them.
+.PARAMETER CertPfx        Setup's certificate page (2026-12-04): a company certificate
+                          to switch to once FMS runs - a .pfx / .p12, OR -CertFile (PEM
+                          / DER .cer / .p7b) with -CertKeyFile; -CertChainFile and
+                          -CertRootCa when IT sent those separately. Its password comes
+                          in FMS_SETUP_CERT_PASSWORD, never as a parameter. A certificate
+                          that cannot be used does not fail the install (operator
+                          decision 2026-12-04): FMS stays on its own certificate, WARN.
 .PARAMETER DryRun         Print the plan + commands without executing.
 #>
 [CmdletBinding()]
@@ -31,6 +52,13 @@ param(
   # created digilog_db). A kept digilog.env keeps whatever name it already has.
   [string]$AppDb = 'dfms',
   [string]$AdminPassword,
+  [string]$DbSuperUser = 'postgres',
+  [string]$ServerNames,
+  [string]$CertPfx,
+  [string]$CertFile,
+  [string]$CertKeyFile,
+  [string]$CertChainFile,
+  [string]$CertRootCa,
   [int]$BackupRetainDays = 14,
   [switch]$Upgrade,
   [switch]$DryRun
@@ -62,6 +90,19 @@ $incompleteMarker = Join-Path $configDir 'install-incomplete'
 # Read it, then drop it so no child process (node, pg tools) inherits it.
 if (-not $AdminPassword -and $env:FMS_SETUP_ADMIN_PASSWORD) { $AdminPassword = $env:FMS_SETUP_ADMIN_PASSWORD }
 Remove-Item Env:FMS_SETUP_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+# The two database passwords from Setup's database pages (2026-12-04), same rule.
+# Dropped from the environment BEFORE any child process starts (openssl below).
+$dbSuperPassword = $env:FMS_SETUP_DB_SUPER_PASSWORD
+$dbAppPassword   = $env:FMS_SETUP_DB_APP_PASSWORD
+Remove-Item Env:FMS_SETUP_DB_SUPER_PASSWORD, Env:FMS_SETUP_DB_APP_PASSWORD -ErrorAction SilentlyContinue
+# The password of the certificate chosen in Setup (.pfx, or a protected key). Kept
+# only as a SecureString, the form set-certificate.ps1 takes it in (step 7).
+$certPassword = $null
+if ($env:FMS_SETUP_CERT_PASSWORD) { $certPassword = ConvertTo-SecureString $env:FMS_SETUP_CERT_PASSWORD -AsPlainText -Force }
+Remove-Item Env:FMS_SETUP_CERT_PASSWORD -ErrorAction SilentlyContinue
+
+. (Join-Path $PSScriptRoot 'secure-paths.ps1')
+. (Join-Path $PSScriptRoot 'address-config.ps1')
 
 function NewSecret([int]$bytes) {
   $b = New-Object byte[] $bytes
@@ -84,9 +125,71 @@ if ($Upgrade) {
   exit $LASTEXITCODE
 }
 
+# 0. A FRESH install's database administrator name + passwords, checked before
+#    anything is written (provision-db.ps1 checks the same again). The rule matches
+#    Setup's database pages: a name of lower-case letters, digits and _, not the
+#    FMS account 'digilog'; passwords of printable ASCII without spaces (they cross
+#    a pwfile, psql's stdin and a URL). A kept digilog.env ignores all of this.
+if (-not (Test-Path $envFile)) {
+  if ($DbSuperUser -cnotmatch '^[a-z_][a-z0-9_]{0,62}$' -or $DbSuperUser -like 'pg_*' -or $DbSuperUser -eq 'public' -or $DbSuperUser -eq 'digilog') {
+    Write-Host "FATAL: the database administrator name '$DbSuperUser' is not allowed (lower-case letters, digits and _, starting with a letter or _; not digilog, public or pg_...)." -ForegroundColor Red; exit 1
+  }
+  foreach ($p in @(@{ Value = $dbSuperPassword; What = 'database administrator password' }, @{ Value = $dbAppPassword; What = 'FMS database account password' })) {
+    if ($p.Value -and $p.Value -cnotmatch '^[\x21-\x7E]{8,100}$') {
+      Write-Host "FATAL: the $($p.What) must be 8 to 100 letters, digits and keyboard symbols (no spaces, no accented letters)." -ForegroundColor Red; exit 1
+    }
+  }
+  if ($dbSuperPassword -and $dbAppPassword -and $dbSuperPassword -ceq $dbAppPassword) {
+    Write-Host "FATAL: the FMS database account password must differ from the database administrator password (it is stored in digilog.env)." -ForegroundColor Red; exit 1
+  }
+  $who = if ($dbSuperPassword) { 'password chosen in Setup' } else { 'random password, not kept' }
+  Write-Host "==> Database administrator: $DbSuperUser ($who); FMS account: digilog ($(if ($dbAppPassword) { 'password chosen in Setup' } else { 'random password' }))" -ForegroundColor Cyan
+}
+
+# 0b. Setup's "Server name" field (2026-12-04): the same rule as the address file
+#     (address-config.ps1) and as Setup's page. No wildcard (a name people TYPE) and
+#     no loopback (the certificate always covers it).
+$extraNames = @()
+foreach ($raw in @("$ServerNames" -split '[,;\s]+' | Where-Object { $_ })) {
+  $problem = Get-DigilogServerNameProblem $raw
+  if ($problem) { Write-Host "FATAL: server name: $problem (e.g. fms.company.local or 192.168.1.20)." -ForegroundColor Red; exit 1 }
+  $h = ConvertTo-DigilogHost $raw
+  if ($extraNames -notcontains $h) { $extraNames += $h }
+}
+if ($extraNames.Count) { Write-Host "==> Server names besides this PC's IP: $($extraNames -join ', ')" -ForegroundColor Cyan }
+
+# 0c. Setup's certificate page (2026-12-04): applied in step 7, once FMS runs. A
+#     certificate that cannot be used never stops the install (operator decision):
+#     here a missing file only drops the switch, with a WARN.
+$certChoice = $null
+if ($CertPfx -or $CertFile) {
+  $files = @($CertPfx, $CertFile, $CertKeyFile, $CertChainFile, $CertRootCa) | Where-Object { $_ }
+  $missing = @($files | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+  $refusal = if ($CertPfx -and $CertFile) { 'Setup gave both a .pfx and a certificate file; neither is used.' }
+             elseif ($missing.Count) { "certificate file(s) not found: $($missing -join ', ')." }
+  if ($refusal) {
+    Write-Host "WARN: $refusal" -ForegroundColor Yellow
+    Write-Host "WARN: FMS uses its own certificate. Change it later from Start menu: FMS > Change SSL certificate." -ForegroundColor Yellow
+  } else {
+    $certChoice = @{}
+    if ($CertPfx) { $certChoice.Pfx = $CertPfx } else { $certChoice.CertFile = $CertFile; if ($CertKeyFile) { $certChoice.KeyFile = $CertKeyFile } }
+    if ($CertChainFile) { $certChoice.ChainFile = $CertChainFile }
+    if ($CertRootCa) { $certChoice.RootCa = $CertRootCa }
+    Write-Host "==> Certificate chosen in Setup: $($files -join ', ') (switched to once FMS runs)" -ForegroundColor Cyan
+  }
+}
+
 # 1. Data directories (survive program upgrades)
-if ($DryRun) { Write-Host "[dry-run] create $dbDir, $uploadDir, $logDir, $configDir" -ForegroundColor Yellow }
-else { New-Item -ItemType Directory -Force -Path $dbDir, $uploadDir, $logDir, $configDir | Out-Null }
+if ($DryRun) { Write-Host "[dry-run] create $dbDir, $uploadDir, $logDir, $configDir; lock $configDir to SYSTEM + Administrators" -ForegroundColor Yellow }
+else {
+  New-Item -ItemType Directory -Force -Path $dbDir, $uploadDir, $logDir, $configDir | Out-Null
+  # 2026-12-04: the config folder (digilog.env = JWT secret, audit-chain key,
+  # database password) is SYSTEM + Administrators only, BEFORE the env file is
+  # written into it. secure-paths.ps1 says why; upgrade.ps1 does the same for an
+  # existing install.
+  if (Protect-DigilogPath -Path $configDir -Folder) { Write-Host "==> $configDir locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+  else { Write-Host "WARN: could not restrict access to $configDir (icacls failed). Every local user can read digilog.env; restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
+}
 
 # 1a. First install on an empty data root: mark it unfinished until the database
 #     is complete (removed after step 3). Never on a data root that already has an
@@ -119,19 +222,22 @@ $srvCrt = Join-Path $certDir 'server.crt'
 # 1c. digilog-addresses.ini - the ONE place for this server's names / IPs / port
 #     (tasks/AUTO-IP-RECOVERY-PLAN.md, Part 3). Created here on a fresh install;
 #     a file left by an earlier install is kept and wins over -ApiPort, so the
-#     port, certificate, origins and firewall all agree with it.
-. (Join-Path $scriptsDir 'address-config.ps1')
+#     port, certificate, origins and firewall all agree with it. Setup's server
+#     names (step 0b) go in with the LAN IP (2026-12-04).
 $addrFile = Join-Path $configDir 'digilog-addresses.ini'
+$firstAddresses = @(@($lanIp | Where-Object { $_ -ne '127.0.0.1' }) + $extraNames | Select-Object -Unique)
 if (-not (Test-Path $addrFile)) {
-  if ($DryRun) { Write-Host "[dry-run] create $addrFile (address $lanIp, api $ApiPort)" -ForegroundColor Yellow }
+  if ($DryRun) { Write-Host "[dry-run] create $addrFile (addresses $($firstAddresses -join ', '), api $ApiPort)" -ForegroundColor Yellow }
   else {
-    New-DigilogAddressFile -Path $addrFile -Addresses @($lanIp | Where-Object { $_ -ne '127.0.0.1' }) -ApiPort $ApiPort -Apply 'Start menu: FMS > Apply server addresses'
+    New-DigilogAddressFile -Path $addrFile -Addresses $firstAddresses -ApiPort $ApiPort -Apply 'Start menu: FMS > Apply server addresses'
     Write-Host "==> Created $addrFile" -ForegroundColor Cyan
   }
+} elseif ($extraNames.Count) {
+  Write-Host "WARN: $addrFile already exists and is kept, so the server names from Setup ($($extraNames -join ', ')) were not added. Add them under [server] and run Start menu: FMS > Apply server addresses." -ForegroundColor Yellow
 }
 try {
   $addrCfg = if (Test-Path $addrFile) { Read-DigilogAddresses -Path $addrFile -DefaultApiPort $ApiPort }
-             else { @{ Addresses = @($lanIp | Where-Object { $_ -ne '127.0.0.1' }); Ips = @(); Names = @(); ApiPort = $ApiPort; WebPort = 0 } }
+             else { @{ Addresses = $firstAddresses; Ips = @(); Names = @(); ApiPort = $ApiPort; WebPort = 0 } }
 } catch { Write-Host "FATAL: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
 $addrCfg.WebPort = 0
 if ($addrCfg.ApiPort -ne $ApiPort) {
@@ -203,12 +309,13 @@ if (Test-Path $envFile) {
   }
 } else {
   if (-not $AdminPassword) { Write-Host "FATAL: no superadmin password (FMS_SETUP_ADMIN_PASSWORD or -AdminPassword) on a fresh install." -ForegroundColor Red; exit 1 }
-  $appDbPassword = NewSecret 18
+  $appDbPassword = if ($dbAppPassword) { $dbAppPassword } else { NewSecret 18 }
   $jwt           = NewSecret 48
   $verify        = NewSecret 48
   $offline       = NewSecret 48
   $auditKey      = NewSecret 48
-  $dbUrl = "postgresql://digilog:$appDbPassword@localhost:${PgPort}/${AppDb}?schema=public&$poolQuery"
+  # URL-encoded: a typed password may hold @ : / # % ? (every reader decodes it).
+  $dbUrl = "postgresql://digilog:$([uri]::EscapeDataString($appDbPassword))@localhost:${PgPort}/${AppDb}?schema=public&$poolQuery"
   $envBody = @"
 DATABASE_URL=$dbUrl
 JWT_SECRET=$jwt
@@ -266,7 +373,8 @@ if ($dbAlreadyInit) {
   # Hashtable splatting (binds by NAME). Array splatting would bind positionally.
   $provArgs = @{
     PgBin = $pgBin; DataDir = $dbDir; Port = $PgPort; AppDb = $AppDb;
-    AppPassword = $appDbPassword; SuperPassword = (NewSecret 18);
+    AppPassword = $appDbPassword; SuperUser = $DbSuperUser;
+    SuperPassword = $(if ($dbSuperPassword) { $dbSuperPassword } else { NewSecret 18 });
     AdminPassword = $AdminPassword; ApiDir = $apiDir; LogDir = $logDir;
     NodeExe = $nodeExe
     # Fresh install: seed the approved roles / re-auth / tablet access / settings
@@ -356,6 +464,48 @@ if (-not $DryRun) {
   . (Join-Path $scriptsDir 'health-probe.ps1')
   if (Wait-DigilogHealth -Port $ApiPort -Seconds 120) { Write-Host "`nDigiLog is running. Open https://localhost:$ApiPort  (login: superadmin)" -ForegroundColor Green }
   else { Write-Host "`nWARN: API did not report healthy within 120 s. Check $logDir." -ForegroundColor Yellow; exit 1 }
+}
+
+# 7. The certificate chosen in Setup (2026-12-04). set-certificate.ps1 is the
+#    Start-menu tool itself: it checks the files, switches digilog.env, restarts
+#    DigiLogAPI, proves the server SERVES the new certificate and otherwise puts the
+#    FMS certificate back. Never a question (-Yes; Setup runs -NonInteractive). A
+#    refusal is a WARN, not a failed install (operator decision): FMS keeps running
+#    on its own certificate. Only an API that is not running afterwards fails.
+if ($certChoice) {
+  if ($DryRun) { Write-Host "[dry-run] set-certificate.ps1 -Yes $(($certChoice.Keys | ForEach-Object { "-$_" }) -join ' ')" -ForegroundColor Yellow }
+  else {
+    Write-Host "==> Switching FMS to the certificate chosen in Setup..." -ForegroundColor Cyan
+    $resultFile = Join-Path $logDir "certificate-setup-$(Get-Date -Format 'yyyyMMdd-HHmmss').json"
+    $scArgs = @{ InstallDir = $InstallDir; DataRoot = $DataRoot; Yes = $true; ResultFile = $resultFile } + $certChoice
+    if ($certPassword) { $scArgs.Password = $certPassword }
+    $scError = $null
+    try { & (Join-Path $scriptsDir 'set-certificate.ps1') @scArgs } catch { $scError = $_.Exception.Message }
+    $certPassword = $null
+    # The script's own record of the outcome: its exit code is not trustworthy
+    # after a throw, and its FAILED: line names no next step for Setup's box.
+    $sc = $null
+    if (Test-Path $resultFile) {
+      try { $sc = Get-Content $resultFile -Raw | ConvertFrom-Json } catch { $sc = $null }
+      Remove-Item $resultFile -Force -ErrorAction SilentlyContinue
+    }
+    if ($sc -and $sc.ok -and -not $scError) {
+      Write-Host "==> FMS now uses the certificate chosen in Setup: $($sc.subject) (valid until $($sc.validTo))" -ForegroundColor Green
+      # Not certs\rootCA.pem: the Start-menu "Install tablet certificate" shortcut
+      # opens the FMS's OWN root, which this certificate does not chain to.
+      if ($sc.tabletRoot) { Write-Host "NOTE: Tablets must trust the company root certificate once: copy $($sc.tabletRoot) to each tablet (Settings > Security > Install certificate), or build a site APK with it. It is NOT the file the Start menu shortcut 'Install tablet certificate' opens (that one belongs to the FMS's own certificate)." }
+      elseif ($sc.rootSource -eq 'public') { Write-Host "NOTE: The certificate is from a public authority Android already trusts: nothing to install on the tablets." }
+      if ($sc.namesOnly) { Write-Host "NOTE: The certificate names only server names ($(@($sc.names) -join ', ')). Open FMS at https://$(@($sc.names)[0]):$ApiPort on every PC and tablet - an IP address will be refused." }
+    } else {
+      $why = if ($sc -and $sc.reason) { $sc.reason } elseif ($scError) { $scError } else { 'set-certificate.ps1 gave no result' }
+      # Two lines: Setup's box shortens a long line, and the next step must survive.
+      Write-Host "WARN: The certificate chosen in Setup was not used: $why" -ForegroundColor Yellow
+      Write-Host "WARN: FMS uses its own certificate. Change it later from Start menu: FMS > Change SSL certificate." -ForegroundColor Yellow
+      # set-certificate.ps1 puts the previous certificate back; make sure FMS runs.
+      if (Wait-DigilogHealth -Port $ApiPort -Seconds 120) { Write-Host "==> FMS is running on its own certificate." -ForegroundColor Cyan }
+      else { Write-Host "FATAL: FMS is not running after the certificate could not be used. Check $logDir and the DigiLogAPI service." -ForegroundColor Red; exit 1 }
+    }
+  }
 }
 
 Write-Host "Install orchestration complete." -ForegroundColor Green

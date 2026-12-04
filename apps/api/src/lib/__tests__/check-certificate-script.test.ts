@@ -84,6 +84,20 @@ describe.skipIf(!OPENSSL)('check-certificate.mjs on a real chain (root > interme
 
   const base = () => ['--root-ca', f('root.pem'), '--names', '10.9.8.7'];
 
+  // 2026-12-04: a file that ALSO holds the root (a .pfx exported "with all certificates")
+  // listed the root as an intermediate and served it.
+  it('a file that also holds the ROOT: the root ends the chain, is no intermediate and is not served', () => {
+    writeFileSync(f('with-root.pem'), ['leaf.crt', 'inter.pem', 'root.pem'].map((p) => readFileSync(f(p), 'utf8')).join(''));
+    const r = check('--cert', f('with-root.pem'), '--key', f('leaf.key'), ...base(), '--out', f('out-with-root'));
+    expect(r.code).toBe(0);
+    expect(codes(r)).toEqual([]);
+    expect(r.chain.map((c: { subject: string }) => c.subject)).toEqual([expect.stringMatching(/Test Issuing CA/)]);
+    expect(r.root.subject).toMatch(/Test Root CA/);
+    expect(r.root.source).toBe('file');
+    expect(readFileSync(f('out-with-root/server.crt'), 'utf8').match(/-----BEGIN CERTIFICATE-----/g)).toHaveLength(2);
+    expect(r.warnings.map((w: { code: string }) => w.code)).not.toContain('EXTRA_CERTS');
+  });
+
   it('accepts the full chain and writes leaf-first server.crt + root-ca.pem', () => {
     const r = check('--cert', f('reversed.pem'), '--key', f('leaf.key'), ...base(), '--out', f('out'));
     expect(r.code).toBe(0);
@@ -138,5 +152,24 @@ describe.skipIf(!OPENSSL)('check-certificate.mjs on a real chain (root > interme
     expect(r.code).toBe(0);
     expect(r.rootChanged).toBe(false);
     expect(r.serverIdChanged).toBe(false);
+  });
+
+  // The server.crt in use never holds the root (above), so the CURRENT root is read from the
+  // root-ca.pem written beside it - else a renewal whose root sits only in the files reported
+  // rootChanged=null and told the operator to touch every tablet for nothing.
+  it('renewal with the root only in the files: the current root is read from root-ca.pem beside server.crt', () => {
+    writeFileSync(f('cur-in.pem'), ['leaf.crt', 'inter.pem', 'root.pem'].map((p) => readFileSync(f(p), 'utf8')).join(''));
+    expect(check('--cert', f('cur-in.pem'), '--key', f('leaf.key'), '--names', '10.9.8.7', '--out', f('cur-out')).code).toBe(0);
+    expect(existsSync(f('cur-out/root-ca.pem'))).toBe(true);
+    makeLeaf('renewed2', 'inter', 'DNS:fms.example.test');
+    writeFileSync(f('renewed2-full.pem'), ['renewed2.crt', 'inter.pem', 'root.pem'].map((p) => readFileSync(f(p), 'utf8')).join(''));
+    const r = check('--cert', f('renewed2-full.pem'), '--key', f('renewed2.key'), '--names', 'fms.example.test', '--current', f('cur-out/server.crt'));
+    expect(r.code).toBe(0);
+    expect(r.current.rootSubject).toMatch(/Test Root CA/);
+    expect(r.rootChanged).toBe(false);
+    // ...and that saved root only NAMES the current root: a new file without its root is still refused.
+    writeFileSync(f('renewed2-noroot.pem'), ['renewed2.crt', 'inter.pem'].map((p) => readFileSync(f(p), 'utf8')).join(''));
+    const refused = check('--cert', f('renewed2-noroot.pem'), '--key', f('renewed2.key'), '--names', 'fms.example.test', '--current', f('cur-out/server.crt'));
+    expect(codes(refused)).toContain('CHAIN_INCOMPLETE');
   });
 });

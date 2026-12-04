@@ -545,6 +545,49 @@ Response: { certificate: { subject, issuer, validFrom, validTo, daysLeft, finger
 
 ---
 
+## Services (2026-12-04)
+
+Super Admin page `/services`: what runs on the server, with restart / stop / start / run now.
+Every route is `SUPER_ADMIN` only. Every POST needs `{ reason }` (a change reason, at least 5
+characters, checked BEFORE the signature) and is **always signed** (OD-01: the password is asked of
+every caller and the Action Re-auth policy cannot switch it off). The audit row and the Windows
+command are one transaction: a refused command leaves no row. Windows is reached through a fixed
+allow-list of names (`modules/services/windows-control.ts`), never user text.
+
+```
+GET  /api/services
+Response: { checkedAt, api: { pid, startedAt, nodeVersion }, database: { connected, version, startedAt },
+            jobs: [ { id, label, description, scheduleText, stopWarning, available, unavailableReason,
+                      stopped: { at, by, reason } | null, nextRunAt, running, lastStartedAt, lastFinishedAt,
+                      lastResult: OK | FAILED | SKIPPED_STOPPED, lastError, lastDurationMs,
+                      lastTrigger: schedule | start-up | manual } ],
+            startupSteps: [ ... ] }       (lib/background-jobs.ts: the 5 cron jobs + the 3 start-up steps)
+            503 DATABASE_UNAVAILABLE when the stopped-job setting cannot be read.
+
+GET  /api/services/windows        (takes a few seconds; cached briefly)
+Response: { checkedAt, platformSupported, error,
+            services: [ { key: api | database, name: DigiLogAPI | DigiLogDB, label, installed, state, startMode,
+                          pid, startedAt, restartAvailable } ],
+            tasks: [ { key, name: "DigiLog Nightly Backup" | "DigiLog Certificate Check", label, description,
+                       stopWarning, installed, state, lastRunAt, lastResult, nextRunAt } ] }
+            Anything Windows does not report reads installed: false; its actions answer 409
+            SERVICE_CONTROL_UNAVAILABLE.
+
+POST /api/services/windows/:key/restart      key = api | database     re-auth RESTART_SERVICE
+     Runs the on-demand SYSTEM task "DigiLog Restart API" / "DigiLog Restart Database"
+     (scripts/register-restart-tasks.ps1): the API cannot restart itself. Audit SERVICE_RESTART_REQUESTED.
+POST /api/services/jobs/:id/stop | start     re-auth STOP_ / START_SCHEDULED_JOB
+     A stopped job is kept in system_config `background-jobs`, read at every run, so it stays stopped
+     across restarts; its scheduled and start-up runs are skipped. Audit SCHEDULED_JOB_STOPPED / _STARTED.
+POST /api/services/jobs/:id/run              re-auth RUN_SCHEDULED_JOB   -> 202 { id, started: true }
+     Audit SCHEDULED_JOB_RUN_REQUESTED. Runs once even when the job is stopped. 409 JOB_ALREADY_RUNNING
+     while it runs, 409 JOB_UNAVAILABLE when it cannot run on this server (both before the signature).
+POST /api/services/tasks/:key/stop | start | run    the FMS Windows scheduled tasks (disable / enable /
+     run now), same re-auth actions and audit actions as the jobs.
+```
+
+---
+
 ## Notifications
 
 ```

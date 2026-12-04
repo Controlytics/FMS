@@ -21,7 +21,7 @@
 
 ## What the current stack is (and isn't)
 
-- **Two components on the server:** PostgreSQL 18 (single database: `dfms` on an install made by FMS-Setup 1.2.1 or later, `digilog_db` on older installs and on the dev PC — an upgrade never renames it; the name in use is the one in `C:\ProgramData\DigiLog\config\digilog.env` `DATABASE_URL`) and one Node process — the Fastify API serves the built SPA on `:3000` (HTTPS). There is no job queue: five scheduled jobs run in-process (node-cron), plus a Windows Scheduled Task for the nightly DB backup.
+- **Two components on the server:** PostgreSQL 18 (single database: `dfms` on an install made by FMS-Setup 1.2.1 or later, `digilog_db` on older installs and on the dev PC — an upgrade never renames it; the name in use is the one in `C:\ProgramData\DigiLog\config\digilog.env` `DATABASE_URL`) and one Node process — the Fastify API serves the built SPA on `:3000` (HTTPS). There is no job queue: five scheduled jobs run in-process (node-cron), plus Windows Scheduled Tasks for the nightly DB backup and the certificate check (and two on-demand restart tasks used only by the Services page).
 - **Services:** the installer registers `DigiLogDB` (bundled Postgres) and `DigiLogAPI` (WinSW) as auto-starting Windows services.
 - **Data survives upgrades:** program files in `C:\Program Files\DigiLog`, data + secrets + backups in `C:\ProgramData\DigiLog`. `upgrade.ps1` is data-safe (pg_dump backup → forward-only `prisma migrate deploy`, never `db push`).
 - **Setup records what it did (1.2.3, 2026-10-23):** everything `install.ps1` / `upgrade.ps1` print goes to `C:\ProgramData\DigiLog\logs\install-<stamp>.log` / `upgrade-<stamp>.log`. A failed step shows its FATAL lines and the log path, ends on "Setup did not finish" and exits with code 10 (`installer/run-setup-script.iss`). The superadmin password is never on a command line or in a log (earlier Setups left it in `%TEMP%\Setup Log *.txt` — see CHANGELOG 1.2.3). A first install that stopped before its database was set up leaves `config\install-incomplete`; Setup refuses to run over it until the folder is cleared.
@@ -34,6 +34,20 @@
   it, the previous `postgresql.conf` (kept as `postgresql.conf.before-memory`) goes back and the upgrade continues on
   the old settings. After a RAM change: run the script (as Administrator, `-DataDir C:\ProgramData\DigiLog\db`) and
   restart DigiLogDB. The upgrade and `restore-database.ps1` also run `ANALYZE` (fresh planner statistics; never fatal).
+- **What Setup asks on a FRESH install (1.1.0 rebuilt 2026-12-04; an upgrade asks none of it):** the database
+  administrator's name (default `postgres`) and password — the PostgreSQL superuser; **not stored anywhere, IT must
+  keep it**; the password of the FMS database account `digilog` (stored in `digilog.env`, must differ); the
+  superadmin password; optional server NAMES (e.g. `fms.company.local`, added to `digilog-addresses.ini` beside the
+  LAN IP); and the HTTPS certificate — the FMS's own, or IT's as a `.pfx/.p12`, a certificate (`.crt/.cer/.pem/.der`)
+  + `.key`, or a `.p7b/.p7c` + `.key`, with optional intermediate / root files and a password. IT's certificate is
+  switched to after FMS first answers on its own; if it cannot be used, Setup shows the reason, FMS keeps its own
+  certificate and the install completes (change it later: Start menu → FMS → **Change SSL certificate**). For a
+  company certificate Setup names the ROOT file the tablets must trust (not the "Install tablet certificate" one).
+  `digilog.env` and the two certificate private keys are readable only by SYSTEM and Administrators (also applied by
+  every upgrade).
+- **Services page (Super Admin, 2026-12-04):** shows `DigiLogAPI`, `DigiLogDB`, the five in-app jobs and the two
+  scheduled tasks; Restart API / database (through the on-demand tasks `DigiLog Restart API` / `DigiLog Restart
+  Database`), stop / start / run now a job or task. Each action asks for a reason and the password, and is audited.
 - **Login page "Version":** a fresh install shows the installer's `-AppVersion` (stamped into the staged `install-baseline.json` by `build-installer.ps1`); an upgrade keeps the site's own Configuration → Branding value.
 - **HTTPS is required for the APK** — use an internal-CA cert bound to an internal DNS hostname (or the mkcert dev certs with `rootCA.pem` trusted on each tablet). See `docs/PHARMA_DEPLOYMENT_21CFR.md` §3.2.
 - **Server addresses live in ONE file (2026-10-10):** `C:\ProgramData\DigiLog\config\digilog-addresses.ini` — every name/IP the server is reached by and its port. Edit it from Start menu → FMS → **Edit server addresses**, then **Apply server addresses** (asks for Administrator): certificate, `PORT`, `ALLOWED_ORIGINS`, firewall, shortcut, API restart. A mistake in the file changes nothing. Created on install; created + applied on upgrade for older installs.

@@ -9,7 +9,7 @@
 
 ## Overview
 
-Fastify 5 backend with TypeScript, **33 API modules** (verified `ls` 2026-07-04 — see `apps/api/CLAUDE.md`). Runs locally on Windows: `tsx watch` in dev, compiled JS for prod-style local builds. Under the `DigiLog-Setup.exe` installer, production runs as the `DigiLogAPI` Windows service (WinSW-wrapped `node dist/app.js`, via `scripts/register-services.ps1`); a manual deploy can run `node dist/app.js` in the foreground (Phase 4 retired PM2). See `docs/PHARMA_DEPLOYMENT_21CFR.md`. EC2 is no longer in scope.
+Fastify 5 backend with TypeScript, **35 API modules** (verified `ls` 2026-12-04 — see `apps/api/CLAUDE.md`). Runs locally on Windows: `tsx watch` in dev, compiled JS for prod-style local builds. Under the `DigiLog-Setup.exe` installer, production runs as the `DigiLogAPI` Windows service (WinSW-wrapped `node dist/app.js`, via `scripts/register-services.ps1`); a manual deploy can run `node dist/app.js` in the foreground (Phase 4 retired PM2). See `docs/PHARMA_DEPLOYMENT_21CFR.md`. EC2 is no longer in scope.
 
 **Entry point:** `apps/api/src/app.ts`
 **Dev:** `cd apps/api && npx tsx watch src/app.ts` (port 3000)
@@ -28,7 +28,7 @@ The main application file registers everything in this order:
 6. **Auth plugin** — JWT verification, user lookup, session validation
 7. **RBAC plugin** — `requirePermission()` decorator
 8. **Audit logger plugin** — SHA-256 hash-chain logging
-9. **33 route modules** — registered under `/api/` prefix
+9. **35 route modules** — registered under `/api/` prefix
 10. **Scheduler** — in-process `node-cron` (see "Scheduled jobs" below). The
    graphile-worker job queue and `packages/queue` were deleted 2026-08-26. *The
    MQTT client, `/ws` handler, and the ingestion/maintenance workers were removed
