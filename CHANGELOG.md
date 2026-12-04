@@ -45,7 +45,9 @@ Operator: "fix everything". The four "still open" items of the entry below.
   (`notifyAfterCommit`): clips title / message to their columns, retries twice (100 / 400 ms), logs at error level
   on the final failure, returns whether it was written, never throws. It replaces every in-app notice written after
   a commit (users, auth, admin requests, password-expiry sweep, PM deviations, PM QNNs, report reviews, stage
-  approvals and interlock, block change, AHU / FCR requests).
+  approvals and interlock, block change, AHU / FCR requests, and the notification-rule dispatcher's in-app notice,
+  which was a bare insert caught and logged once). Checked: no call of it, or of any notice helper, sits inside a
+  transaction (83 call sites; the same scan finds 173 of the 210 `auditLog` calls inside one, so it can see them).
   - Before, a bare `await createNotification(…)` turned a committed change into a 500 (the client then retried an
     action that had happened), stopped the overdue-PM sweep before its CLOSE half, and stopped the password-expiry
     sweep for every later user.

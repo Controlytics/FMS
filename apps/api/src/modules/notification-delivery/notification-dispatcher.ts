@@ -8,6 +8,7 @@ import { sendNotification } from './delivery.service.js';
 import { resolveTemplate } from './template-engine.js';
 import { formatConfiguredDateTime } from '../../lib/format-datetime.js';
 import { getLogger } from '../../lib/logger.js';
+import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 
 /** Log type 6 — notification delivery is background work with external deps. */
 const notifyLog = getLogger('notifications', 'services');
@@ -200,22 +201,20 @@ export async function dispatchNotification(event: DispatchEvent): Promise<void> 
           userVars,
           'text',
         );
-        try {
-          await prisma.notification.create({
-            data: {
-              type: eventType,
-              title: rule.name,
-              message,
-              // forUserId is VarChar(50) and the visibility filter compares it
-              // against the caller's username — must be the username string,
-              // not the user UUID. See resolveRecipients() for the select.
-              forUserId: user.username,
-              metadata: { eventType, severity: mapEventToSeverity(eventType) } as any,
-            },
-          });
-        } catch (err: any) {
-          notifyLog.error({ err, user: user.username, rule: rule.name, eventType }, 'In-app notification failed');
-        }
+        // notifyAfterCommit (2026-12-04): clipped to the columns, retried twice,
+        // logged on the final failure, never thrown — like every other in-app
+        // notice written after a commit. It used to be a bare insert, caught and
+        // logged once.
+        await notifyAfterCommit({
+          type: eventType,
+          title: rule.name,
+          message,
+          // forUserId is VarChar(50) and the visibility filter compares it
+          // against the caller's username — must be the username string,
+          // not the user UUID. See resolveRecipients() for the select.
+          forUserId: user.username,
+          metadata: { eventType, severity: mapEventToSeverity(eventType) },
+        });
       }
     }
   }
