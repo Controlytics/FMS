@@ -94,7 +94,8 @@ describe('Filter Operations — the equipment group for the readings', () => {
     expect(within(d).getByText('Select Equipment Group:')).toBeInTheDocument();
     expect(within(d).queryByText('Dryer temp TG-A')).toBeNull();
     fireEvent.click(within(d).getByRole('button', { name: /Dryer B/ }));
-    fireEvent.change(within(d).getByRole('combobox'), { target: { value: '60' } });
+    // The chosen group's reading box renders after the choice; wait for it.
+    fireEvent.change(await within(d).findByRole('combobox'), { target: { value: '60' } });
     fireEvent.click(within(d).getByRole('button', { name: /Submit/ }));
     await waitFor(() => expect(sent(api)).toHaveLength(1));
     expect(sent(api)[0]).toMatchObject({ targetState: 'DRY_IN', dryerAction: 'SUBMIT_READINGS', equipmentGroupId: 'db', instrumentReadings: { tb: 60 } });

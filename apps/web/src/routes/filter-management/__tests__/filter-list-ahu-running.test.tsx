@@ -84,7 +84,9 @@ describe('Filters page — a write refused with AHU_RUNNING shows the one popup,
     giveReason('label misprinted', dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     await expectOnePopup(['AHU-01']);
-    expect(within(card('Edit Filter')).getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+    // The popup can open a render before the refused save settles (the button reads
+    // "Saving..." until then); wait for the settled dialog, never assume it.
+    await waitFor(() => expect(within(card('Edit Filter')).getByRole('button', { name: 'Save Changes' })).toBeEnabled());
   });
 
   it('bulk status: the held filter is listed as "AHU is ON" in the summary; the popup names its AHU', async () => {
