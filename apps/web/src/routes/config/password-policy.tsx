@@ -170,10 +170,10 @@ export function PasswordPolicyPage() {
                   <div className="space-y-2">
                     <label htmlFor="pp-idleTimeoutMinutes" className="text-sm font-medium text-slate-600">Idle Timeout</label>
                     <div className="relative">
-                      <Input id="pp-idleTimeoutMinutes" {...register('idleTimeoutMinutes', { valueAsNumber: true })} type="number" min={5} max={60} className="h-11 pr-16" />
+                      <Input id="pp-idleTimeoutMinutes" {...register('idleTimeoutMinutes', { valueAsNumber: true })} type="number" min={2} max={60} className="h-11 pr-16" />
                       <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">minutes</span>
                     </div>
-                    <p className="text-xs text-slate-400">5-60 minutes</p>
+                    <p className="text-xs text-slate-400">2-60 minutes</p>
                   </div>
                   <div className="space-y-2">
                     <label htmlFor="pp-warningMinutes" className="text-sm font-medium text-slate-600">Warning Before Logout</label>

@@ -25,6 +25,6 @@ export const sessionDef: ModuleConfigDefinition = {
     // Allowed range capped at 60 min — anything longer would weaken the
     // unattended-session-attack guarantee that's audited during pharma
     // installations. Admins can lower per-deployment via /config/password-policy.
-    { key: 'idleTimeoutMinutes', type: 'number', label: 'Idle Timeout (minutes)', min: 5, max: 60, default: 15, group: 'Idle' },
+    { key: 'idleTimeoutMinutes', type: 'number', label: 'Idle Timeout (minutes)', min: 2, max: 60, default: 15, group: 'Idle' },
   ],
 };

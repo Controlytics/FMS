@@ -79,7 +79,8 @@ const passwordPolicyFields = z.object({
 
   // Session Settings (moved from sessionConfigSchema)
   autoLogoutEnabled: z.boolean().default(true),
-  idleTimeoutMinutes: z.number().min(5).max(60).default(15),
+  // 2 minutes allowed since 2026-12-07 (operator: auto logout 2 min, warning 1 min); was 5.
+  idleTimeoutMinutes: z.number().min(2).max(60).default(15),
   warningMinutes: z.number().min(1).max(5).default(2),
 });
 
@@ -98,6 +99,12 @@ export const passwordPolicySchema = passwordPolicyFields.superRefine((p, ctx) =>
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['maxLength'],
       message: `Maximum length (${p.maxLength}) is less than the ${required} characters the policy requires` });
   }
+  // The warning is shown that many minutes BEFORE the auto logout, so it must be shorter than the idle timeout
+  // (2026-12-07: with a 2-minute idle timeout a 2..5-minute warning would start at once).
+  if (p.autoLogoutEnabled && p.warningMinutes >= p.idleTimeoutMinutes) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['warningMinutes'],
+      message: `The warning must be shorter than the idle timeout (${p.idleTimeoutMinutes} minutes)` });
+  }
 });
 
 // loginSecuritySchema (lockoutType TEMPORARY|PERMANENT + lockoutDurationMinutes)
@@ -109,7 +116,7 @@ export const passwordPolicySchema = passwordPolicyFields.superRefine((p, ctx) =>
 export const sessionConfigSchema = z.object({
   sessionDurationHours: z.number().min(1).max(24).default(8),
   autoLogoutEnabled: z.boolean().default(true),
-  idleTimeoutMinutes: z.number().min(5).max(60).default(15),
+  idleTimeoutMinutes: z.number().min(2).max(60).default(15),
   warningMinutes: z.number().min(1).max(5).default(2),
 });
 

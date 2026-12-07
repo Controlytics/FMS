@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PERMISSIONS, REAUTH_ACTIONS, SIDEBAR_ITEMS, FEATURE_PRIVILEGES } from '@digilog/shared';
+import { PERMISSIONS, REAUTH_ACTIONS, SIDEBAR_ITEMS, FEATURE_PRIVILEGES, passwordPolicySchema } from '@digilog/shared';
 import { SETTINGS_ALLOWLIST } from '../../prisma/install-baseline-allowlist.js';
 
 const baseline = JSON.parse(
@@ -318,6 +318,16 @@ describe('install baseline (fresh-install starting setup)', () => {
       const eo = setting('export-options') as Record<string, Record<string, string>>;
       for (const role of Object.keys(ON)) for (const [surface, fmt] of Object.entries(eo[role])) expect(fmt, `${role} ${surface}`).toBe('PDF');
     });
+  });
+
+  // Operator 2026-12-07: min 4, max 24, prevent reuse 5, lock after 3, auto logout 2 min with the warning 1 min before.
+  it('password policy as the site set it (2026-12-07), and valid under the policy schema', () => {
+    const pp = baseline.settings.find((s: any) => s.configKey === 'password-policy').configValue;
+    expect(pp).toMatchObject({ minLength: 4, maxLength: 24, preventReuseCount: 5, maxFailedAttempts: 3,
+      autoLogoutEnabled: true, idleTimeoutMinutes: 2, warningMinutes: 1 });
+    expect(passwordPolicySchema.safeParse(pp).success).toBe(true);
+    const session = baseline.settings.find((s: any) => s.configKey === 'session').configValue;
+    expect(session).toMatchObject({ idleTimeoutMinutes: 2, warningMinutes: 1 });
   });
 
 });

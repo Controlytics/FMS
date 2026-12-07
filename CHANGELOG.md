@@ -6,6 +6,21 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-07 (night) - Site password values; automatic logout from 2 minutes
+
+- **Operator: "password min length 4, max 24, prevent password use 5, auto logout 2 mins, warning 1 min, password lock
+  out 3".** Install baseline (a fresh install) and this PC's dev database: `password-policy` minLength 4, maxLength 24,
+  preventReuseCount 5, maxFailedAttempts 3, idleTimeoutMinutes 2, warningMinutes 1 (`session` 2 / 1 too). Existing
+  installed servers keep their own settings (create-only seed).
+- **App:** the idle timeout could not go below 5 minutes (shared `passwordPolicySchema` / `sessionConfigSchema`, the
+  Password Policy page input, the `session` def). Now 2 to 60. New rule in the shared schema (API and page): with auto
+  logout on, the warning must be shorter than the idle timeout ("The warning must be shorter than the idle timeout (N
+  minutes)"); a 2-minute timeout with a 2..5-minute warning would otherwise show the warning at once. The server's
+  session sweep still ends a session idle for the timeout + 2 minutes (4 minutes).
+- Tests: `install-baseline.test.ts` pins the values and validates them with the schema; shared schema tests for 2 / 1
+  and the warning rule. Documents: SOP + OQ updated with these values, the two IoT gateway panels (six sensors) and the
+  application address https://glsfms.granulesindia.com.
+
 ### 2026-12-07 (late) - Tablet Replace Filter password dialog named the wrong action; SOP + OQ updated
 
 - **Fix (found while rewriting the OQ scripts):** on the tablet, Replace Filter for ONE filter never set the action name

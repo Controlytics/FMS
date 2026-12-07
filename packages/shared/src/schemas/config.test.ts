@@ -150,8 +150,17 @@ describe('sessionConfigSchema', () => {
     expect(sessionConfigSchema.safeParse({ sessionDurationHours: 25 }).success).toBe(false);
   });
 
-  it('rejects idle timeout below 5', () => {
-    expect(sessionConfigSchema.safeParse({ idleTimeoutMinutes: 2 }).success).toBe(false);
+  it('password policy: the warning must be shorter than the idle timeout (2026-12-07)', () => {
+    expect(passwordPolicySchema.safeParse({ idleTimeoutMinutes: 2, warningMinutes: 1 }).success).toBe(true);
+    const bad = passwordPolicySchema.safeParse({ idleTimeoutMinutes: 2, warningMinutes: 2 });
+    expect(bad.success).toBe(false);
+    expect(bad.error!.issues[0]).toMatchObject({ path: ['warningMinutes'], message: 'The warning must be shorter than the idle timeout (2 minutes)' });
+    expect(passwordPolicySchema.safeParse({ idleTimeoutMinutes: 2, warningMinutes: 5, autoLogoutEnabled: false }).success).toBe(true);
+  });
+
+  it('rejects idle timeout below 2 (2 is allowed since 2026-12-07)', () => {
+    expect(sessionConfigSchema.safeParse({ idleTimeoutMinutes: 1 }).success).toBe(false);
+    expect(sessionConfigSchema.safeParse({ idleTimeoutMinutes: 2, warningMinutes: 1 }).success).toBe(true);
   });
 });
 

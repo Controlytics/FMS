@@ -1800,21 +1800,21 @@
     {
       "configKey": "password-policy",
       "configValue": {
-        "maxLength": 128,
-        "minLength": 8,
+        "maxLength": 24,
+        "minLength": 4,
         "minNumbers": 1,
         "minLowercase": 1,
         "minUppercase": 1,
         "cannotBeUserId": true,
         "requireNumbers": true,
-        "warningMinutes": 2,
+        "warningMinutes": 1,
         "minSpecialChars": 1,
         "requireLowercase": true,
         "requireUppercase": true,
         "autoLogoutEnabled": true,
         "maxFailedAttempts": 3,
-        "preventReuseCount": 3,
-        "idleTimeoutMinutes": 10,
+        "preventReuseCount": 5,
+        "idleTimeoutMinutes": 2,
         "passwordExpiryDays": 360,
         "cannotContainUserId": true,
         "requireSpecialChars": true,
@@ -1923,9 +1923,9 @@
     {
       "configKey": "session",
       "configValue": {
-        "warningMinutes": 2,
+        "warningMinutes": 1,
         "autoLogoutEnabled": true,
-        "idleTimeoutMinutes": 20,
+        "idleTimeoutMinutes": 2,
         "sessionDurationHours": 8
       },
       "configType": "security",
