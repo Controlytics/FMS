@@ -2,26 +2,30 @@
  * AHU ON/OFF requests (operator 2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md § A).
  *
  * A user of a configured request role asks for one or many AHUs to go ON or OFF
- * (remarks mandatory). A user of a configured approve role approves or rejects
- * (remarks mandatory, single or bulk). Approval flips `ahus.running_state`; reject
- * changes nothing. While an AHU is ON its filters are fixed in it: every write to
- * them is refused by ahu-running-gate.ts (409 AHU_RUNNING).
+ * (remarks mandatory). A user of a configured switch role ("approveRoles", the key
+ * kept) opens the request and SWITCHES the AHU as asked, or rejects it (remarks
+ * mandatory, single or bulk). There is no separate approval (operator 2026-12-05:
+ * "i dont need like approve"): switching flips `ahus.running_state`; reject changes
+ * nothing. The stored status of a switched request stays `APPROVED` (no schema
+ * change); its audit row is AHU_STATE_REQUEST_DONE since 2026-12-05
+ * (AHU_STATE_APPROVED before). While an AHU is ON its filters are fixed in it:
+ * every write to them is refused by ahu-running-gate.ts (409 AHU_RUNNING).
  *
  *  - Every AHU starts OFF (D1).
  *  - ON while a filter of the AHU is in a cleaning cycle (D2, Super Admin setting
  *    `ahu-state-approval.midCleaningOnPolicy`):
- *      REFUSE (default) — the ON request, and its approval, are refused;
+ *      REFUSE (default) — the ON request, and its switch, are refused;
  *      FREEZE           — the AHU goes ON and that cleaning waits, frozen by the
  *                         gate, until the AHU is OFF again.
  *  - Roles: the `ahu-state-approval` config names which roles may request and
- *    which may approve; an empty list means Super Admin only; a Super Admin
+ *    which may switch; an empty list means Super Admin only; a Super Admin
  *    always may (config/request-approval-config.ts, the one reader).
  *  - A Super Admin's own request is applied at once (operator rule 2026-10-24,
  *    "SA own work not held"), recorded as superAdminExemptGates ['AHU_STATE_APPROVAL'].
  *    Its data-integrity refusals (already in that state, already pending, the
  *    REFUSE policy) still apply.
- *  - Nobody decides their own request (403 SELF_APPROVAL_FORBIDDEN), Super Admin
- *    included.
+ *  - Nobody switches or rejects their own request (403 SELF_APPROVAL_FORBIDDEN),
+ *    Super Admin included: another user carries it out.
  *  - One PENDING request per AHU (partial unique index; 409 AHU_REQUEST_PENDING).
  *  - Every refusal runs in assertCan* BEFORE the re-auth gate (validate before
  *    sign) and again in the write, where the AHU rows are locked FOR UPDATE.
@@ -42,7 +46,8 @@ import type { RequestContext } from '../../types/context.js';
 
 export type AhuRunningState = 'ON' | 'OFF';
 export interface AhuStateRequestInput { ahuIds: string[]; targetState: AhuRunningState; remarks?: string }
-export interface AhuStateDecideInput { requestIds: string[]; action: 'APPROVE' | 'REJECT'; remarks?: string }
+/** SWITCH = carry the request out (the AHU switches); APPROVE = the same, sent by an APK built before 2026-12-05. */
+export interface AhuStateDecideInput { requestIds: string[]; action: 'SWITCH' | 'APPROVE' | 'REJECT'; remarks?: string }
 export interface AhuStateListQuery { status?: string; from?: string; to?: string; ahuId?: string; page?: number; limit?: number }
 
 /** AHUs one request may name, and requests one decision may take. */
@@ -56,6 +61,8 @@ function namesLine(names: string[]): string {
 }
 
 const stateWord = (s: string) => (s === 'ON' ? 'ON' : 'OFF');
+/** A request's stored status in words: a switched request is stored APPROVED (key kept) but reads "done". */
+const statusWord = (s: string) => (s === 'APPROVED' ? 'done' : s === 'REJECTED' ? 'rejected' : s.toLowerCase());
 
 // ─── Roles ─────────────────────────────────────────────────────────────────
 
@@ -64,7 +71,7 @@ export function assertAhuStateRole(ctx: Pick<RequestContext, 'userRole'>, cfg: A
   if (roleMayAct(cfg, ctx.userRole, step)) return;
   const allowed = step === 'request' ? cfg.requestRoles : cfg.approveRoles;
   const who = allowed.length ? allowed.map((r) => `"${r}"`).join(' or ') : 'Super Admin';
-  const verb = step === 'request' ? 'request an AHU ON or OFF' : 'approve or reject AHU ON/OFF requests';
+  const verb = step === 'request' ? 'request an AHU ON or OFF' : 'switch AHUs on ON/OFF requests or reject them';
   throw new AppError(403, 'FORBIDDEN_ROLE', `Only ${who} can ${verb} (Config → Role Assignments → AHU ON/OFF Requests).`);
 }
 
@@ -102,7 +109,8 @@ function cleaningInProgressError(busy: Array<{ name: string; filters: string[] }
   const lines = busy.map((b) => `${b.name} (${namesLine(b.filters)})`);
   return new AppError(409, 'AHU_CLEANING_IN_PROGRESS',
     `A filter of ${busy.length === 1 ? 'this AHU is' : 'these AHUs is'} being cleaned, so it cannot be switched ON: ${lines.slice(0, NAMES_IN_MESSAGE).join('; ')}${lines.length > NAMES_IN_MESSAGE ? ` and ${lines.length - NAMES_IN_MESSAGE} more` : ''}. `
-    + 'Finish or terminate the cleaning first (Config → Role Assignments → AHU ON/OFF Requests: "Refuse ON while a filter is being cleaned").',
+    // Names the setting as the Role Assignments card shows it ("ON while a filter is being cleaned" → "Refuse ON").
+    + 'Finish or terminate the cleaning first (Config → Role Assignments → AHU ON/OFF Requests → ON while a filter is being cleaned: "Refuse ON").',
     { ahus: busy.map((b) => ({ name: b.name, filters: b.filters })) });
 }
 
@@ -187,7 +195,7 @@ export async function assertCanRequest(ctx: RequestContext, input: AhuStateReque
   if (pending.length) {
     const nameOf = new Map(ahus.map((a) => [a.id, a.name]));
     throw new AppError(409, 'AHU_REQUEST_PENDING',
-      `A request is already waiting for approval for: ${namesLine(pending.map((p) => `${nameOf.get(p.ahuId) ?? p.ahuId} (${stateWord(p.targetState)})`))}. Decide or reject it first.`,
+      `A request is already waiting for: ${namesLine(pending.map((p) => `${nameOf.get(p.ahuId) ?? p.ahuId} (${stateWord(p.targetState)})`))}. Switch it or reject it first.`,
       { ahuIds: pending.map((p) => p.ahuId) });
   }
   if (input.targetState === 'ON') await assertPolicyAllowsOn(cfg, ahus);
@@ -269,10 +277,10 @@ export async function createRequests(ctx: RequestContext, input: AhuStateRequest
         if (saOwn) {
           await auditLog({
             userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-            action: 'AHU_STATE_APPROVED', targetType: 'ahu_state_request', targetId: req.id,
+            action: 'AHU_STATE_REQUEST_DONE', targetType: 'ahu_state_request', targetId: req.id,
             beforeValue: { status: 'PENDING' },
             afterValue: { name: a.name, ahuId: a.id, batchId, targetState: target, status: 'APPROVED', ...exempt },
-            reason: `${remarks} — applied at once (a Super Admin's own request)`,
+            reason: `${remarks} — switched at once (a Super Admin's own request)`,
           }, tx);
           await applyState(tx, ctx, a, from, target, { requestId: req.id, batchId, remarks, exempt });
         }
@@ -283,7 +291,7 @@ export async function createRequests(ctx: RequestContext, input: AhuStateRequest
     // The partial unique index (one PENDING request per AHU) caught a request
     // raised for the same AHU at the same moment.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-      throw new AppError(409, 'AHU_REQUEST_PENDING', 'A request for one of these AHUs was raised at the same moment and is waiting for approval. Refresh the page.');
+      throw new AppError(409, 'AHU_REQUEST_PENDING', 'A request for one of these AHUs was raised at the same moment and is waiting to be switched. Refresh the page.');
     }
     throw err;
   }
@@ -292,8 +300,9 @@ export async function createRequests(ctx: RequestContext, input: AhuStateRequest
     const names = ahus.map((a) => a.name);
     await notifyRequestRaised({
       module: 'AHU_STATE', approverRoles: cfg.approveRoles, createdBy: ctx.userId,
-      title: `AHU ${stateWord(target)} request needs approval (${names.length} AHU${names.length === 1 ? '' : 's'})`,
-      message: `${ctx.userId} requested ${namesLine(names)} to be switched ${stateWord(target)}. Reason: ${remarks}`,
+      title: `AHU ${stateWord(target)} request to switch (${names.length} AHU${names.length === 1 ? '' : 's'})`,
+      // The instruction comes before the reason: a long reason is clipped at 1000 characters.
+      message: `${ctx.userId} requested ${namesLine(names)} to be switched ${stateWord(target)}. Open AHU → Requests to switch ${names.length === 1 ? 'it' : 'them'}. Reason: ${remarks}`,
       metadata: { batchId, targetState: target, requestIds: created.map((c) => c.id) },
     });
   }
@@ -355,7 +364,7 @@ export async function listRequests(q: AhuStateListQuery) {
 export async function assertCanDecide(ctx: RequestContext, input: AhuStateDecideInput) {
   const cfg = await getAhuStateApprovalConfig();
   assertAhuStateRole(ctx, cfg, 'approve');
-  if (input.action !== 'APPROVE' && input.action !== 'REJECT') throw new AppError(400, 'VALIDATION', 'action must be "APPROVE" or "REJECT".');
+  if (input.action !== 'SWITCH' && input.action !== 'APPROVE' && input.action !== 'REJECT') throw new AppError(400, 'VALIDATION', 'action must be "SWITCH" or "REJECT".');
   const ids = [...new Set((input.requestIds ?? []).filter((x) => typeof x === 'string' && x))];
   if (ids.length === 0) throw new AppError(400, 'VALIDATION', 'Select at least one request.');
   if (ids.length > AHU_STATE_MAX_ITEMS) throw new AppError(400, 'VALIDATION', `At most ${AHU_STATE_MAX_ITEMS} requests can be decided at once.`);
@@ -369,16 +378,16 @@ export async function assertCanDecide(ctx: RequestContext, input: AhuStateDecide
   }
   const notPending = rows.filter((r) => r.status !== 'PENDING');
   if (notPending.length) {
-    throw new AppError(409, 'INVALID_STATUS', `Already decided: ${namesLine(notPending.map((r) => `${r.ahu.name} (${r.status.toLowerCase()})`))}.`);
+    throw new AppError(409, 'INVALID_STATUS', `Already done or rejected: ${namesLine(notPending.map((r) => `${r.ahu.name} (${statusWord(r.status)})`))}.`);
   }
   // Separation of duties, fail closed: an unidentified caller cannot prove it is someone else.
   if (!ctx.userSub) throw new AppError(403, 'SELF_APPROVAL_FORBIDDEN', 'The signing user could not be identified, so separation of duties cannot be verified.');
   const own = rows.filter((r) => r.requestedBy === ctx.userSub);
   if (own.length) {
-    throw new AppError(403, 'SELF_APPROVAL_FORBIDDEN', `You cannot approve or reject your own request (${namesLine(own.map((r) => r.ahu.name))}). A different user must decide it.`);
+    throw new AppError(403, 'SELF_APPROVAL_FORBIDDEN', `You cannot switch or reject your own request (${namesLine(own.map((r) => r.ahu.name))}). A different user must carry it out.`);
   }
   const remarks = requireRemark(input.remarks);
-  if (input.action === 'APPROVE') {
+  if (input.action !== 'REJECT') {
     const gone = rows.filter((r) => !r.ahu.isActive);
     if (gone.length) {
       throw new AppError(409, 'AHU_TARGET_INVALID', `Deactivated since the request: ${namesLine(gone.map((r) => r.ahu.name))}. Reject the request instead.`);
@@ -394,7 +403,8 @@ export async function assertCanDecide(ctx: RequestContext, input: AhuStateDecide
 
 export async function decideRequests(ctx: RequestContext, input: AhuStateDecideInput) {
   const { cfg, rows, remarks } = await assertCanDecide(ctx, input);
-  const approve = input.action === 'APPROVE';
+  // SWITCH (or APPROVE from an older APK) carries the request out; REJECT changes nothing.
+  const doSwitch = input.action !== 'REJECT';
   const decided: Array<{ id: string; ahuId: string; ahuName: string; targetState: string; status: string; requestedByName: string }> = [];
   const skipped: Array<{ id: string; ahuName: string; code: string; message: string }> = [];
 
@@ -408,28 +418,28 @@ export async function decideRequests(ctx: RequestContext, input: AhuStateDecideI
         const now = new Date();
         const res = await tx.ahuStateRequest.updateMany({
           where: { id: r.id, status: 'PENDING' },
-          data: { status: approve ? 'APPROVED' : 'REJECTED', decidedBy: ctx.userSub, decidedByName: ctx.userId, decisionRemarks: remarks, decidedAt: now },
+          data: { status: doSwitch ? 'APPROVED' : 'REJECTED', decidedBy: ctx.userSub, decidedByName: ctx.userId, decisionRemarks: remarks, decidedAt: now },
         });
         if (res.count === 0) return false; // decided concurrently
-        if (approve) {
+        if (doSwitch) {
           if (!locked?.is_active) throw new AppError(409, 'AHU_TARGET_INVALID', `${r.ahu.name} was deactivated since the request.`);
           if (locked.running_state === r.targetState) throw new AppError(409, 'AHU_ALREADY_IN_STATE', `${r.ahu.name} is already ${stateWord(r.targetState)}.`);
           if (r.targetState === 'ON') await assertPolicyAllowsOn(cfg, [{ id: r.ahuId, name: r.ahu.name }], tx);
         }
         await auditLog({
           userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-          action: approve ? 'AHU_STATE_APPROVED' : 'AHU_STATE_REJECTED', targetType: 'ahu_state_request', targetId: r.id,
+          action: doSwitch ? 'AHU_STATE_REQUEST_DONE' : 'AHU_STATE_REJECTED', targetType: 'ahu_state_request', targetId: r.id,
           beforeValue: { status: 'PENDING' },
-          afterValue: { name: r.ahu.name, ahuId: r.ahuId, batchId: r.batchId, targetState: r.targetState, status: approve ? 'APPROVED' : 'REJECTED', requestedByName: r.requestedByName },
+          afterValue: { name: r.ahu.name, ahuId: r.ahuId, batchId: r.batchId, targetState: r.targetState, status: doSwitch ? 'APPROVED' : 'REJECTED', requestedByName: r.requestedByName },
           reason: remarks,
         }, tx);
-        if (approve) {
+        if (doSwitch) {
           await applyState(tx, ctx, { id: r.ahuId, name: r.ahu.name }, locked.running_state, r.targetState as AhuRunningState, { requestId: r.id, batchId: r.batchId, remarks, exempt: {} });
         }
         return true;
       });
-      if (ok) decided.push({ id: r.id, ahuId: r.ahuId, ahuName: r.ahu.name, targetState: r.targetState, status: approve ? 'APPROVED' : 'REJECTED', requestedByName: r.requestedByName });
-      else skipped.push({ id: r.id, ahuName: r.ahu.name, code: 'INVALID_STATUS', message: 'Decided by someone else at the same moment.' });
+      if (ok) decided.push({ id: r.id, ahuId: r.ahuId, ahuName: r.ahu.name, targetState: r.targetState, status: doSwitch ? 'APPROVED' : 'REJECTED', requestedByName: r.requestedByName });
+      else skipped.push({ id: r.id, ahuName: r.ahu.name, code: 'INVALID_STATUS', message: 'Switched or rejected by someone else at the same moment.' });
     } catch (err) {
       if (!(err instanceof AppError) || rows.length === 1) throw err;
       skipped.push({ id: r.id, ahuName: r.ahu.name, code: err.code, message: err.message });
@@ -442,10 +452,10 @@ export async function decideRequests(ctx: RequestContext, input: AhuStateDecideI
   for (const [requester, list] of byRequester) {
     const lines = list.map((d) => `${d.ahuName} → ${stateWord(d.targetState)}`);
     await notifyRequestDecided({
-      module: 'AHU_STATE', decision: approve ? 'APPROVED' : 'REJECTED', requesterUsername: requester, createdBy: ctx.userId,
-      title: `AHU ON/OFF request ${approve ? 'approved' : 'rejected'} (${list.length} AHU${list.length === 1 ? '' : 's'})`,
-      message: approve
-        ? `${ctx.userId} approved: ${namesLine(lines)}. The AHU state has changed. Remarks: ${remarks}`
+      module: 'AHU_STATE', decision: doSwitch ? 'APPROVED' : 'REJECTED', requesterUsername: requester, createdBy: ctx.userId,
+      title: `AHU ON/OFF request ${doSwitch ? 'done' : 'rejected'} (${list.length} AHU${list.length === 1 ? '' : 's'})`,
+      message: doSwitch
+        ? `${ctx.userId} switched: ${namesLine(lines)}. Remarks: ${remarks}`
         : `${ctx.userId} rejected: ${namesLine(lines)}. Nothing changed. Remarks: ${remarks}`,
       metadata: { requestIds: list.map((d) => d.id) },
     });

@@ -60,7 +60,7 @@ const cell = (name: string) => screen.getByText(name, { selector: 'td div' });
 const findCell = (name: string) => screen.findByText(name, { selector: 'td div' });
 
 describe('AHU page — AHUs tab', () => {
-  it('lists each AHU with its state, last change and the request under review; Block narrows the list', async () => {
+  it('lists each AHU with its state, last change and the request waiting; Block narrows the list', async () => {
     render(REQUESTER);
     const row1 = (await findCell('AHU-01')).closest('tr')!;
     expect(within(row1).getByText('OFF')).toBeInTheDocument();
@@ -68,7 +68,7 @@ describe('AHU page — AHUs tab', () => {
     const row2 = cell('AHU-02').closest('tr')!;
     expect(within(row2).getByText('ON')).toBeInTheDocument();
     expect(within(row2).getByText('Never changed')).toBeInTheDocument();
-    expect(within(cell('AHU-03').closest('tr')!).getByText('Under review: ON')).toBeInTheDocument();
+    expect(within(cell('AHU-03').closest('tr')!).getByText('Waiting: ON')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Block'), { target: { value: 'b2' } });
     expect(screen.queryByText('AHU-01', { selector: 'td div' })).not.toBeInTheDocument();
@@ -120,7 +120,7 @@ describe('AHU page — AHUs tab', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(within(dialog).getByRole('list', { name: 'AHUs to request' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['AHU-01']);
-    expect(within(dialog).getByText(/Left out: AHU-02 \(already ON\); AHU-03 \(a request is already under review\)/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Left out: AHU-02 \(already ON\); AHU-03 \(a request is already waiting\)/)).toBeInTheDocument();
 
     const confirm = within(dialog).getByRole('button', { name: 'Request ON' });
     expect(confirm).toBeDisabled();
@@ -154,33 +154,57 @@ describe('AHU page — AHUs tab', () => {
 });
 
 describe('AHU page — Requests tab', () => {
-  it('approver: decides others\' PENDING requests; their own has no checkbox or buttons', async () => {
+  it('switch role: each other user\'s waiting request has a Switch ON / Switch OFF button as it asks; their own has none', async () => {
     render({ ...APPROVER, id: 'u-test' });
     openRequests();
     const own = (await screen.findByText('mine')).closest('tr')!;
     expect(within(own).queryByRole('checkbox')).not.toBeInTheDocument();
-    expect(within(own).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
-    expect(within(own).getByText('Your request. Another approver decides it.')).toBeInTheDocument();
+    expect(within(own).queryByRole('button', { name: /^Switch/ })).not.toBeInTheDocument();
+    expect(within(own).getByText('Your request. Another user switches it.')).toBeInTheDocument();
     const other = screen.getByText('start of shift').closest('tr')!;
-    expect(within(other).getByRole('button', { name: 'Approve' })).toBeInTheDocument();
-    expect(within(other).getByText('Under review')).toBeInTheDocument();
+    expect(within(other).getByRole('button', { name: 'Switch ON' })).toBeInTheDocument();
+    expect(within(other).getByText('Waiting')).toBeInTheDocument();
+    const off = screen.getByText('maintenance').closest('tr')!;
+    expect(within(off).getByRole('button', { name: 'Switch OFF' })).toBeInTheDocument();
+    // No approval wording anywhere on the tab.
+    expect(screen.queryByRole('button', { name: /Approve/ })).not.toBeInTheDocument();
   });
 
-  it('bulk approve: every selected id in one signed call with the approval remarks', async () => {
+  it('single Switch ON: the dialog says what will happen, sends SWITCH, signed', async () => {
+    const api = setup({ extra: [reauthOnce('POST', '/api/ahu-state/requests/decide')] });
+    render(APPROVER, api);
+    openRequests();
+    const row = (await screen.findByText('start of shift')).closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Switch ON' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Each AHU switches to the requested state now.')).toBeInTheDocument();
+    expect(within(within(dialog).getByRole('list', { name: 'AHUs to switch' })).getAllByRole('listitem').map((li) => li.textContent))
+      .toEqual(['AHU-01: switch ON (requested by op1)']);
+    typeRemarks('AHU started at the panel');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Switch ON' }));
+    await passReauth();
+    await waitFor(() => expect(api.calls('POST', '/api/ahu-state/requests/decide')).toHaveLength(2));
+    const signed = api.calls('POST', '/api/ahu-state/requests/decide')[1];
+    expect(signed.json).toMatchObject({ requestIds: ['q1'], action: 'SWITCH', remarks: 'AHU started at the panel' });
+    expectSigned(signed);
+  });
+
+  it('bulk switch: every selected id in one signed call with the remarks', async () => {
     const api = setup({ extra: [reauthOnce('POST', '/api/ahu-state/requests/decide')] });
     render(APPROVER, api);
     openRequests();
     await screen.findByText('maintenance');
-    fireEvent.click(screen.getByLabelText('Select all requests you can decide'));
-    fireEvent.click(screen.getByRole('button', { name: 'Approve (2)' }));
+    fireEvent.click(screen.getByLabelText('Select all requests you can switch or reject'));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch selected (2)' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByRole('listitem')).toHaveLength(2);
     typeRemarks('Checked with production');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    // One ON and one OFF request: the button says just "Switch".
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Switch' }));
     await passReauth();
     await waitFor(() => expect(api.calls('POST', '/api/ahu-state/requests/decide')).toHaveLength(2));
     const signed = api.calls('POST', '/api/ahu-state/requests/decide')[1];
-    expect(signed.json).toMatchObject({ requestIds: ['q1', 'q2'], action: 'APPROVE', remarks: 'Checked with production' });
+    expect(signed.json).toMatchObject({ requestIds: ['q1', 'q2'], action: 'SWITCH', remarks: 'Checked with production' });
     expectSigned(signed);
   });
 
@@ -206,30 +230,32 @@ describe('AHU page — Requests tab', () => {
     render(APPROVER, api);
     openRequests();
     await screen.findByText('maintenance');
-    fireEvent.click(screen.getByLabelText('Select all requests you can decide'));
-    fireEvent.click(screen.getByRole('button', { name: 'Approve (2)' }));
+    fireEvent.click(screen.getByLabelText('Select all requests you can switch or reject'));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch selected (2)' }));
     typeRemarks('Checked with production');
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText('1 request approved. The AHU state has changed.')).toBeInTheDocument();
-    expect(screen.getByText('1 not decided')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Switch' }));
+    expect(await screen.findByText('1 AHU switched as requested.')).toBeInTheDocument();
+    expect(screen.getByText('1 not done')).toBeInTheDocument();
     expect(screen.getByText('AHU-02: A filter of this AHU is being cleaned.')).toBeInTheDocument();
   });
 
-  it('a requester (not an approver) sees the list but no decision controls', async () => {
+  it('a requester (not a switch role) sees the list but no Switch / Reject controls', async () => {
     render(REQUESTER);
     openRequests();
     await screen.findByText('maintenance');
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Switch/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
   });
 
-  it('status and period are sent to the server; a decided request shows who, when and the remarks', async () => {
+  it('status and period are sent to the server; a switched request reads Done with who, when and the remarks', async () => {
     const api = setup();
     render(APPROVER, api);
     openRequests();
     await screen.findByText('maintenance');
-    fireEvent.click(screen.getByRole('button', { name: 'Approved' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(await screen.findByText('ok go')).toBeInTheDocument();
+    expect(within(screen.getByText('ok go').closest('tr')!).getByText('Done')).toBeInTheDocument();
     expect(api.calls('GET', /^\/api\/ahu-state\/requests\?.*status=APPROVED/).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
     await waitFor(() => expect(api.calls('GET', /^\/api\/ahu-state\/requests\?page=1&limit=\d+$/).length).toBeGreaterThan(0));
@@ -251,10 +277,10 @@ describe('AHU page — Requests tab', () => {
     fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
     await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
     expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({
-      reportType: 'AHU State Requests', format: 'Excel', recordCount: 3, period: 'All Time', filters: { Status: 'Under review' },
+      reportType: 'AHU State Requests', format: 'Excel', recordCount: 3, period: 'All Time', filters: { Status: 'Waiting' },
     });
     const arg = vi.mocked(exportToExcel).mock.calls[0][0];
-    expect(arg.head).toEqual(['S.No', 'AHU', 'Block / Area', 'Requested', 'Status', 'Requested By', 'Requested On', 'Request Remarks', 'Decided By', 'Decided On', 'Decision Remarks']);
+    expect(arg.head).toEqual(['S.No', 'AHU', 'Block / Area', 'Requested', 'Status', 'Requested By', 'Requested On', 'Request Remarks', 'Switched / Rejected By', 'Switched / Rejected On', 'Switch / Rejection Remarks']);
     expect(arg.rows.map((r) => r[7])).toEqual(['start of shift', 'maintenance', 'mine']);
     expect(arg.filename).toMatch(/^ahu-state-requests_/);
 
@@ -279,7 +305,7 @@ describe('AHU page — Requests tab', () => {
 });
 
 describe('AHU page — Super Admin and refresh', () => {
-  it('a Super Admin\'s own request is applied at once, and the page says so (not "when approved")', async () => {
+  it('a Super Admin\'s own request is switched at once, and the page says so', async () => {
     const api = setup({
       cfg: { requestRoles: [], approveRoles: [] },
       extra: [{ method: 'POST', path: '/api/ahu-state/requests', status: 201,
@@ -289,11 +315,11 @@ describe('AHU page — Super Admin and refresh', () => {
     fireEvent.click(await screen.findByLabelText('Select AHU-01'));
     fireEvent.click(screen.getByRole('button', { name: 'Request ON' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/at once: your own request is applied without waiting for approval/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/at once: your own request is switched without waiting for anyone/)).toBeInTheDocument();
     typeRemarks('Start of production');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Request ON' }));
     expect(await screen.findByText("1 AHU switched ON at once (Super Admin's own request).")).toBeInTheDocument();
-    expect(screen.queryByText(/when the request is approved/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/when the request is carried out/)).not.toBeInTheDocument();
   });
 
   // The page refreshes through swr's GLOBAL mutate, which reaches only the
@@ -301,7 +327,7 @@ describe('AHU page — Super Admin and refresh', () => {
   // clear re-renders a mounted page outside act().
   const unmountAndClear = async () => { cleanup(); await clearGlobalSwrCache(); };
 
-  it('after a request the AHU list is read again and shows the request under review', async () => {
+  it('after a request the AHU list is read again and shows the request waiting', async () => {
     await clearGlobalSwrCache();
     let sent = false;
     const api = setup({ extra: [
@@ -314,11 +340,11 @@ describe('AHU page — Super Admin and refresh', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Request ON' }));
     typeRemarks('Production start');
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Request ON' }));
-    expect(await within(cell('AHU-01').closest('tr')!).findByText('Under review: ON')).toBeInTheDocument();
+    expect(await within(cell('AHU-01').closest('tr')!).findByText('Waiting: ON')).toBeInTheDocument();
     await unmountAndClear();
   });
 
-  it('after a decision the requests list is read again and the decided request leaves Under review', async () => {
+  it('after a switch the requests list is read again and the switched request leaves Waiting', async () => {
     await clearGlobalSwrCache();
     let decided = false;
     const api = setup({ extra: [
@@ -328,12 +354,34 @@ describe('AHU page — Super Admin and refresh', () => {
     renderPage(<AhuStatePage />, { user: { ...APPROVER }, api, globalCache: true });
     openRequests();
     const row = (await screen.findByText('maintenance')).closest('tr')!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Approve' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Switch OFF' }));
     typeRemarks('Checked');
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Approve' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Switch OFF' }));
     await waitFor(() => expect(screen.queryByText('maintenance')).not.toBeInTheDocument());
     expect(screen.getByText('start of shift')).toBeInTheDocument();
     await unmountAndClear();
+  });
+});
+
+describe('AHU page — opening on the Requests tab (a request notification, 2026-12-05)', () => {
+  it('?tab=requests in the address opens the Requests tab with the waiting requests', async () => {
+    window.history.pushState({}, '', '/ahu-state?tab=requests');
+    try {
+      render(APPROVER);
+      expect(await screen.findByText('start of shift')).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Requests' })).toHaveAttribute('aria-selected', 'true');
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('initialTab (the tablet) opens the Requests tab; without it the page opens on AHUs', async () => {
+    renderPage(<AhuStatePage initialTab="requests" />, { user: APPROVER, api: setup() });
+    expect(await screen.findByText('start of shift')).toBeInTheDocument();
+    cleanup();
+    render(APPROVER);
+    expect(await findCell('AHU-01')).toBeInTheDocument();
+    expect(screen.queryByText('start of shift')).not.toBeInTheDocument();
   });
 });
 
@@ -388,7 +436,7 @@ describe('ahuRequestReportRows', () => {
   it('one row per request in column order, status as its label, blanks as "-"', () => {
     const rows = ahuRequestReportRows([REQ({ requestRemarks: '  long remark kept whole  ' }), APPROVED[0]], (s) => `<${s}>`);
     expect(rows[0]).toHaveLength(AHU_REQUEST_REPORT_COLS.length);
-    expect(rows[0]).toEqual(['1', 'AHU-01', 'Block A / Area 1', 'ON', 'Under review', 'op1', '<2026-12-01T03:00:00.000Z>', 'long remark kept whole', '-', '-', '-']);
-    expect(rows[1].slice(4)).toEqual(['Approved', 'op1', '<2026-12-01T03:00:00.000Z>', 'start of shift', 'qa1', '<2026-12-01T05:00:00.000Z>', 'ok go']);
+    expect(rows[0]).toEqual(['1', 'AHU-01', 'Block A / Area 1', 'ON', 'Waiting', 'op1', '<2026-12-01T03:00:00.000Z>', 'long remark kept whole', '-', '-', '-']);
+    expect(rows[1].slice(4)).toEqual(['Done', 'op1', '<2026-12-01T03:00:00.000Z>', 'start of shift', 'qa1', '<2026-12-01T05:00:00.000Z>', 'ok go']);
   });
 });

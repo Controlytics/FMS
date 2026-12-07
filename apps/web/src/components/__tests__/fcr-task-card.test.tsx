@@ -11,7 +11,7 @@ import { mockApi, renderPage } from '@/test-utils/page-harness';
 import { baseRoutes, usePageTestLifecycle, SA } from '../../routes/filter-management/__tests__/fm-test-kit';
 import { DT_UTC } from '../../routes/cleaning-cycles/__tests__/cycles-fixtures';
 import type { ReactElement } from 'react';
-import { FcrTaskCard, type FcrTask } from '../fcr-task-card';
+import { FcrTaskCard, fcrCleanPath, type FcrTask } from '../fcr-task-card';
 
 usePageTestLifecycle();
 
@@ -54,5 +54,22 @@ describe('FcrTaskCard', () => {
     expect(within(card).getAllByTestId('fcr-task-filter').map((li) => li.textContent)).toEqual(['F-1· To clean', 'F-2· Retired — not required', 'F-3-R1(replaced F-3)· Done']);
     for (const el of Array.from(card.querySelectorAll<HTMLElement>('button'))) expect(el).toHaveAccessibleName();
     expect(screen.getByRole('button', { name: 'Hide filters of AHU-7' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('a request opened at once (2026-12-05) has no acknowledgement: the card says when it was requested', async () => {
+    const open: FcrTask = { ...TASK, approvedByName: null, approvedAt: null, requestedAt: '2026-12-05T06:00:00.000Z' };
+    renderPage(<FcrTaskCard task={open} onClean={() => {}} />, { user: SA, api: mockApi([DT_UTC, ...baseRoutes()]) });
+    expect(await screen.findByText('Requested on 2026-12-05')).toBeInTheDocument();
+    expect(screen.queryByText(/Acknowledged/)).toBeNull();
+  });
+});
+
+describe('fcrCleanPath (web Clean: My Tasks and the FCR page)', () => {
+  it('Filter Operations on the AHU, the filter too for a filter task, with the reason FCR', () => {
+    expect(fcrCleanPath({ itemType: 'AHU', ahuId: 'a1', filterId: null })).toBe('/filters?ahuId=a1&reason=FCR');
+    expect(fcrCleanPath({ itemType: 'FILTER', ahuId: 'a2', filterId: 'f4' })).toBe('/filters?ahuId=a2&filterId=f4&reason=FCR');
+    // An AHU task never narrows to a filter; a missing AHU still keeps the reason.
+    expect(fcrCleanPath({ itemType: 'AHU', ahuId: 'a1', filterId: 'f9' })).toBe('/filters?ahuId=a1&reason=FCR');
+    expect(fcrCleanPath({ itemType: 'FILTER', ahuId: null, filterId: 'f4' })).toBe('/filters?filterId=f4&reason=FCR');
   });
 });

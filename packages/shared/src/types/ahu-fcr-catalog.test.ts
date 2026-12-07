@@ -65,9 +65,9 @@ describe('AHU ON/OFF + FCR permission catalog', () => {
     expect(resolveNodePermissions('operations.start')).toEqual(['FILTER_OPERATE']);
   });
 
-  it('the eight audit actions exist, each with a template', () => {
-    for (const a of ['AHU_STATE_REQUESTED', 'AHU_STATE_APPROVED', 'AHU_STATE_REJECTED', 'AHU_STATE_CHANGED',
-      'FCR_REQUESTED', 'FCR_APPROVED', 'FCR_REJECTED', 'FCR_TASK_COMPLETED']) {
+  it('the AHU / FCR audit actions exist, each with a template (old names kept for older rows)', () => {
+    for (const a of ['AHU_STATE_REQUESTED', 'AHU_STATE_APPROVED', 'AHU_STATE_REQUEST_DONE', 'AHU_STATE_REJECTED', 'AHU_STATE_CHANGED',
+      'FCR_REQUESTED', 'FCR_APPROVED', 'FCR_ACKNOWLEDGED', 'FCR_REJECTED', 'FCR_TASK_COMPLETED']) {
       expect((AUDIT_ACTIONS as Record<string, string>)[a], a).toBe(a);
       expect(AUDIT_TEMPLATE_DEFAULTS[a]?.template, a).toBeTruthy();
     }

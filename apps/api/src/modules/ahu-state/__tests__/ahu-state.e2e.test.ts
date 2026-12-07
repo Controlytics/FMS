@@ -64,7 +64,7 @@ const ahu = async (label: string, block = B1) => {
 const OMIT = Symbol('omit');
 const request = (ahuIds: string[], targetState: 'ON' | 'OFF', h = reqH, remarks: unknown = 'Area handed over to production') =>
   post('/api/ahu-state/requests', { ahuIds, targetState, ...(remarks === OMIT ? {} : { remarks }) }, h);
-const decide = (requestIds: string[], action: 'APPROVE' | 'REJECT', h = aprH, remarks: unknown = 'Checked with production') =>
+const decide = (requestIds: string[], action: 'SWITCH' | 'APPROVE' | 'REJECT', h = aprH, remarks: unknown = 'Checked with production') =>
   post('/api/ahu-state/requests/decide', { requestIds, action, ...(remarks === OMIT ? {} : { remarks }) }, h);
 const expectCode = (res: { statusCode: number; json: () => any; body: string }, status: number, code: string) =>
   expect([res.statusCode, res.json().error], res.body).toEqual([status, code]);
@@ -107,7 +107,7 @@ beforeEach(() => {
 afterEach(() => { expect(internalErrors).toEqual([]); });
 
 describe('raising a request', () => {
-  it('a valid request: one PENDING row per AHU sharing a batch, audited with the remarks as reason, approvers told', async () => {
+  it('a valid request: one PENDING row per AHU sharing a batch, audited with the remarks as reason, the switch role told', async () => {
     const a = await ahu('RQ1'); const b = await ahu('RQ2');
     const res = await request([a.id, b.id, a.id], 'ON');
     expect(res.statusCode, res.body).toBe(201);
@@ -123,7 +123,11 @@ describe('raising a request', () => {
     expect((audit!.afterValue as any).name).toBeTruthy();
     // Nothing switched yet.
     expect((await ahuRow(a.id))!.runningState).toBe('OFF');
-    expect(await prisma.notification.count({ where: { forRole: APR, type: 'AHU_STATE_REQUESTED', createdBy: req1.username } })).toBeGreaterThan(0);
+    const notice = await prisma.notification.findFirst({ where: { forRole: APR, type: 'AHU_STATE_REQUESTED', createdBy: req1.username }, orderBy: { createdAt: 'desc' } });
+    // The switch role is told to open the request and switch the AHU — no "approval" (2026-12-05).
+    expect(notice!.title).toBe('AHU ON request to switch (2 AHUs)');
+    expect(notice!.message).toContain('to be switched ON. Open AHU → Requests to switch them. Reason: Area handed over to production');
+    expect(`${notice!.title} ${notice!.message}`).not.toMatch(/approv/i);
   });
 
   it.each([
@@ -169,10 +173,10 @@ describe('raising a request', () => {
 });
 
 describe('deciding', () => {
-  it('approve: the AHU switches, AHU_STATE_CHANGED carries the remarks, the requester is told', async () => {
+  it('switch: the AHU switches, AHU_STATE_REQUEST_DONE + AHU_STATE_CHANGED carry the remarks, the requester is told', async () => {
     const a = await ahu('DA');
     const id = (await request([a.id], 'ON')).json().requests[0].id;
-    const res = await decide([id], 'APPROVE');
+    const res = await decide([id], 'SWITCH');
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toMatchObject({ processed: 1, results: [{ id, status: 'APPROVED', targetState: 'ON' }], skipped: [] });
     const row = await ahuRow(a.id);
@@ -183,11 +187,18 @@ describe('deciding', () => {
     expect(changed!.reason).toBe('Checked with production');
     expect(changed!.afterValue).toMatchObject({ name: a.name, status: 'ON', requestId: id });
     expect(changed!.beforeValue).toEqual({ runningState: 'OFF' });
-    expect(await prisma.auditTrail.count({ where: { action: 'AHU_STATE_APPROVED', targetId: id } })).toBe(1);
-    expect(await prisma.notification.count({ where: { forUserId: req1.username, type: 'AHU_STATE_APPROVED' } })).toBeGreaterThan(0);
+    const done = await prisma.auditTrail.findFirst({ where: { action: 'AHU_STATE_REQUEST_DONE', targetId: id } });
+    expect([done!.reason, (done!.afterValue as any).targetState]).toEqual(['Checked with production', 'ON']);
+    // The old approval record is no longer written (it stays for the rows written before 2026-12-05).
+    expect(await prisma.auditTrail.count({ where: { action: 'AHU_STATE_APPROVED', targetId: id } })).toBe(0);
+    // The stored notification type is kept (database enum); its text says switched, not approved.
+    const told = await prisma.notification.findFirst({ where: { forUserId: req1.username, type: 'AHU_STATE_APPROVED' }, orderBy: { createdAt: 'desc' } });
+    expect(told!.title).toBe('AHU ON/OFF request done (1 AHU)');
+    expect(told!.message).toContain(`${apr.username} switched: ${a.name} → ON.`);
+    expect(`${told!.title} ${told!.message}`).not.toMatch(/approv/i);
     // And back OFF through another request.
     const off = (await request([a.id], 'OFF')).json().requests[0].id;
-    expect((await decide([off], 'APPROVE')).statusCode).toBe(200);
+    expect((await decide([off], 'SWITCH')).statusCode).toBe(200);
     expect((await ahuRow(a.id))!.runningState).toBe('OFF');
   });
 
@@ -201,40 +212,54 @@ describe('deciding', () => {
     expect(await prisma.auditTrail.count({ where: { action: 'AHU_STATE_REJECTED', targetId: id } })).toBe(1);
     expect(await prisma.auditTrail.count({ where: { action: 'AHU_STATE_CHANGED', targetId: a.id } })).toBe(0);
     const since = new Date();
-    expectCode(await decide([id], 'APPROVE'), 409, 'INVALID_STATUS');
+    expectCode(await decide([id], 'SWITCH'), 409, 'INVALID_STATUS');
     expect(await signatures(apr.username, since)).toBe(0);
     // A new request may be raised after a decision.
     expect((await request([a.id], 'ON')).statusCode).toBe(201);
   });
 
-  it('nobody decides their own request; a non-approver role is refused; remarks required — all before the signature', async () => {
+  it('nobody switches their own request; a role not on the switch list is refused; remarks required — all before the signature', async () => {
     const a = await ahu('DS');
     const own = (await request([a.id], 'ON', aprH)).json().requests[0].id;
     const since = new Date();
-    expectCode(await decide([own], 'APPROVE', aprH), 403, 'SELF_APPROVAL_FORBIDDEN');
+    expectCode(await decide([own], 'SWITCH', aprH), 403, 'SELF_APPROVAL_FORBIDDEN');
     expectCode(await decide([own], 'REJECT', aprH), 403, 'SELF_APPROVAL_FORBIDDEN');
     expect(await signatures(apr.username, since)).toBe(0);
     // req1 has no AHU_STATE_APPROVE permission → 403 at the permission gate.
-    expect((await decide([own], 'APPROVE', reqH)).statusCode).toBe(403);
+    expect((await decide([own], 'SWITCH', reqH)).statusCode).toBe(403);
     const b = await ahu('DS2');
     const other = (await request([b.id], 'ON')).json().requests[0].id;
     cfg.value.approveRoles = [];
-    expectCode(await decide([other], 'APPROVE'), 403, 'FORBIDDEN_ROLE');
+    expectCode(await decide([other], 'SWITCH'), 403, 'FORBIDDEN_ROLE');
     cfg.value.approveRoles = [APR];
-    expectCode(await decide([other], 'APPROVE', aprH, '  '), 400, 'REMARKS_REQUIRED');
+    expectCode(await decide([other], 'SWITCH', aprH, '  '), 400, 'REMARKS_REQUIRED');
     expect(await signatures(apr.username, since)).toBe(0);
     // A Super Admin may decide another user's request.
-    expect((await decide([other], 'APPROVE', saH)).statusCode).toBe(200);
+    expect((await decide([other], 'SWITCH', saH)).statusCode).toBe(200);
   });
 
-  it('bulk: several requests decided at once', async () => {
+  it('APPROVE (what an APK built before 2026-12-05 sends) still switches, recorded the same way; an unknown action is 400', async () => {
+    const a = await ahu('DAL');
+    const id = (await request([a.id], 'ON')).json().requests[0].id;
+    const res = await decide([id], 'APPROVE');
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await ahuRow(a.id))!.runningState).toBe('ON');
+    expect(await prisma.auditTrail.count({ where: { action: 'AHU_STATE_REQUEST_DONE', targetId: id } })).toBe(1);
+    const b = await ahu('DAL2');
+    const other = (await request([b.id], 'ON')).json().requests[0].id;
+    const since = new Date();
+    expect((await post('/api/ahu-state/requests/decide', { requestIds: [other], action: 'DONE', remarks: 'x y z' }, aprH)).statusCode).toBe(400);
+    expect(await signatures(apr.username, since)).toBe(0);
+  });
+
+  it('bulk: several requests switched at once', async () => {
     const a = await ahu('DB1'); const b = await ahu('DB2');
     const ids = (await request([a.id, b.id], 'ON')).json().requests.map((r: any) => r.id);
-    const res = await decide(ids, 'APPROVE');
+    const res = await decide(ids, 'SWITCH');
     expect(res.json()).toMatchObject({ processed: 2, skipped: [] });
     expect((await ahuRow(a.id))!.runningState).toBe('ON');
     expect((await ahuRow(b.id))!.runningState).toBe('ON');
-    expectCode(await decide(['00000000-0000-4000-8000-000000000000'], 'APPROVE'), 404, 'NOT_FOUND');
+    expectCode(await decide(['00000000-0000-4000-8000-000000000000'], 'SWITCH'), 404, 'NOT_FOUND');
   });
 });
 
@@ -247,19 +272,22 @@ describe('D2: ON while a filter of the AHU is being cleaned', () => {
     const res = await request([a.id], 'ON');
     expectCode(res, 409, 'AHU_CLEANING_IN_PROGRESS');
     expect(res.json().message).toContain(a.name);
+    // The message names the setting as Role Assignments shows it (group label → option label),
+    // never a label that appears nowhere on screen (it quoted "Refuse ON while a filter is being cleaned").
+    expect(res.json().message).toContain('ON while a filter is being cleaned: "Refuse ON"');
     expect(await signatures(req1.username, since)).toBe(0);
     // OFF is never refused for it (the AHU is OFF already, so only check the policy did not block a request for another AHU).
     const b = await ahu('PR2');
     expect((await request([b.id], 'ON')).statusCode).toBe(201);
   });
 
-  it('REFUSE: an ON request raised before the cleaning started is refused at approval', async () => {
+  it('REFUSE: an ON request raised before the cleaning started is refused when switched', async () => {
     const a = await ahu('PA');
     const f = await fx.filter('PAF', a.id, FP);
     const id = (await request([a.id], 'ON')).json().requests[0].id;
     await fx.rawCycle(f, CP, { status: 'IN_PROGRESS', completedAt: null });
     const since = new Date();
-    expectCode(await decide([id], 'APPROVE'), 409, 'AHU_CLEANING_IN_PROGRESS');
+    expectCode(await decide([id], 'SWITCH'), 409, 'AHU_CLEANING_IN_PROGRESS');
     expect(await signatures(apr.username, since)).toBe(0);
     expect((await prisma.ahuStateRequest.findUnique({ where: { id } }))!.status).toBe('PENDING');
     expect((await ahuRow(a.id))!.runningState).toBe('OFF');
@@ -273,7 +301,7 @@ describe('D2: ON while a filter of the AHU is being cleaned', () => {
     const f = await fx.filter('PFF', a.id, FP);
     await fx.rawCycle(f, CP, { status: 'IN_PROGRESS', completedAt: null });
     const id = (await request([a.id], 'ON')).json().requests[0].id;
-    expect((await decide([id], 'APPROVE')).statusCode).toBe(200);
+    expect((await decide([id], 'SWITCH')).statusCode).toBe(200);
     expect((await ahuRow(a.id))!.runningState).toBe('ON');
   });
 });
@@ -288,7 +316,7 @@ describe("a Super Admin's own request", () => {
     const r = await prisma.ahuStateRequest.findUnique({ where: { id } });
     expect([r!.status, r!.superAdminExempt, r!.decidedBy]).toEqual(['APPROVED', true, sa.id]);
     expect((await ahuRow(a.id))!.runningState).toBe('ON');
-    for (const action of ['AHU_STATE_REQUESTED', 'AHU_STATE_APPROVED']) {
+    for (const action of ['AHU_STATE_REQUESTED', 'AHU_STATE_REQUEST_DONE']) {
       const row = await prisma.auditTrail.findFirst({ where: { action, targetId: id } });
       expect((row!.afterValue as any).superAdminExemptGates).toEqual(['AHU_STATE_APPROVAL']);
     }
@@ -355,7 +383,7 @@ describe('REFUSE under concurrency: start vs ON approval', () => {
       const reqId = (await request([a.id], 'ON')).json().requests[0].id;
       const [st, dec] = await Promise.all([
         app.inject({ method: 'POST', url: `/api/filters/${f}/start-cycle`, headers: opsH, payload: { cleaningReasonKey: 'ROUTINE' } }),
-        decide([reqId], 'APPROVE'),
+        decide([reqId], 'SWITCH'),
       ]);
       const startWon = st.statusCode === 201;
       const approveWon = dec.statusCode === 200;

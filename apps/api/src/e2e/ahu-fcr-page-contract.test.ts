@@ -148,12 +148,13 @@ describe('FCR page (routes/fcr) against /api/fcr', () => {
     expect([f.ahuId, f.openFcr]).toEqual([ahuB, false]);
   });
 
-  it('Request cleaning: an AHU item and a filter item in one body; the answer carries the number', async () => {
+  it('Request cleaning: an AHU item and a filter item in one body; the answer carries the number and is open at once (2026-12-05)', async () => {
     const res = await post('/api/fcr/requests', 'req', { items: [{ type: 'AHU', ahuId: ahuA }, { type: 'FILTER', filterId: fB1 }], remarks: 'Visible dust' });
     expect(res.statusCode, res.body).toBe(201);
     const body = res.json();
-    hasKeys(body, ['id', 'requestNumber', 'status', 'approvedAtOnce']);
-    expect([body.status, body.approvedAtOnce]).toEqual(['PENDING', false]);
+    // status is what the page's toast reads; acknowledgedAtOnce / approvedAtOnce what older tablets read.
+    hasKeys(body, ['id', 'requestNumber', 'status', 'openedAtOnce', 'acknowledgedAtOnce', 'approvedAtOnce']);
+    expect([body.status, body.openedAtOnce, body.acknowledgedAtOnce, body.approvedAtOnce]).toEqual(['APPROVED', true, true, true]);
     requestId = body.id;
     fcrIds.push(requestId);
     const scope = (await get('/api/fcr/scope', 'req')).json();
@@ -162,17 +163,22 @@ describe('FCR page (routes/fcr) against /api/fcr', () => {
 
   it('Requests tab: page and export queries accepted; each row and item carries what the page reads', async () => {
     for (const limit of [25, 500]) {
-      const res = await get(listUrl('/api/fcr/requests', limit, 'PENDING'), 'apr');
+      const res = await get(listUrl('/api/fcr/requests', limit, 'APPROVED'), 'apr');
       expect(res.statusCode, res.body).toBe(200);
       const body = res.json();
       hasKeys(body, ['items', 'total']);
       const row = body.items.find((r: any) => r.id === requestId);
       expect(row).toBeTruthy();
       hasKeys(row, ['id', 'requestNumber', 'status', 'requestedBy', 'requestedByName', 'requestRemarks', 'requestedAt',
-        'decidedByName', 'decisionRemarks', 'decidedAt', 'completedAt', 'superAdminExempt', 'progress', 'items']);
+        'decidedByName', 'decisionRemarks', 'decidedAt', 'completedAt', 'superAdminExempt', 'openedAt', 'cleaningStarted', 'progress', 'items']);
       expect([u.req.id, u.req.username]).toContain(row.requestedBy);
+      expect(row.cleaningStarted).toBe(false);
       expect(row.items).toHaveLength(2);
-      for (const item of row.items) hasKeys(item, ['id', 'type', 'filterId', 'filterName', 'ahuId', 'ahuName', 'completedAt', 'progress']);
+      // The item's Clean (fcrTaskOf → fcrCleanPath / the tablet's first station) reads the AHU, filter, block and area.
+      for (const item of row.items) {
+        hasKeys(item, ['id', 'type', 'itemType', 'filterId', 'filterName', 'ahuId', 'ahuName', 'areaId', 'areaName', 'blockId', 'blockName',
+          'completedAt', 'progress', 'cleaningRunning', 'filters']);
+      }
     }
     for (const status of ['PENDING', 'APPROVED', 'COMPLETED', 'REJECTED', undefined]) {
       const res = await get(listUrl('/api/fcr/requests', 25, status), 'apr');
@@ -180,10 +186,7 @@ describe('FCR page (routes/fcr) against /api/fcr', () => {
     }
   });
 
-  it('Approve: accepted; afterwards each item counts the FILTERS it covers, the request counts ITEMS', async () => {
-    const res = await post('/api/fcr/requests/decide', 'apr', { requestIds: [requestId], action: 'APPROVE', remarks: 'Approved for today' });
-    expect(res.statusCode, res.body).toBe(200);
-    hasKeys(res.json(), ['processed']);
+  it('an open request: each item counts the FILTERS it covers, the request counts ITEMS', async () => {
     const row = (await get(listUrl('/api/fcr/requests', 25, 'APPROVED'), 'apr')).json().items.find((r: any) => r.id === requestId);
     expect(row.status).toBe('APPROVED');
     expect(row.progress).toEqual({ done: 0, total: 2 });
@@ -198,5 +201,14 @@ describe('FCR page (routes/fcr) against /api/fcr', () => {
     const { name } = await prisma.assetInstance.findUniqueOrThrow({ where: { id: fB1 }, select: { name: true } });
     expect(res.json().message).toContain(name);
     expect(res.json().details.open[0]).toMatchObject({ filterId: fB1, requestNumber: expect.stringMatching(/^FCR-/) });
+  });
+
+  it('Reject: the body the page sends is accepted; the answer carries processed + skipped', async () => {
+    const res = await post('/api/fcr/requests/decide', 'apr', { requestIds: [requestId], action: 'REJECT', remarks: 'Not needed today' });
+    expect(res.statusCode, res.body).toBe(200);
+    hasKeys(res.json(), ['processed', 'skipped']);
+    expect([res.json().processed, res.json().skipped]).toEqual([1, []]);
+    const row = (await get(listUrl('/api/fcr/requests', 25, 'REJECTED'), 'apr')).json().items.find((r: any) => r.id === requestId);
+    expect([row.status, row.decidedByName, row.decisionRemarks]).toEqual(['REJECTED', u.apr.username, 'Not needed today']);
   });
 });

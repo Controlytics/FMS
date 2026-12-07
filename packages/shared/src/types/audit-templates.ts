@@ -1167,10 +1167,18 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'AHU ON/OFF change requested for "{targetName}" by {actor}',
     placeholders: ['actor', 'targetName'],
   },
+  // Written until 2026-12-05 (kept for those rows); since then AHU_STATE_REQUEST_DONE.
   AHU_STATE_APPROVED: {
     label: 'AHU ON/OFF Request Approved',
     category: 'Filter Management',
     template: 'AHU ON/OFF request for "{targetName}" approved by {actor}',
+    placeholders: ['actor', 'targetName'],
+  },
+  // 2026-12-05: the user receiving the request switches the AHU (no approval step).
+  AHU_STATE_REQUEST_DONE: {
+    label: 'AHU ON/OFF Request Done',
+    category: 'Filter Management',
+    template: 'AHU ON/OFF request for "{targetName}" carried out by {actor}',
     placeholders: ['actor', 'targetName'],
   },
   AHU_STATE_REJECTED: {
@@ -1185,6 +1193,8 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'AHU "{targetName}" switched {status} by {actor}',
     placeholders: ['actor', 'targetName', 'status'],
   },
+  // Since 2026-12-05 the request is open at once (its cleaning in My Tasks); no
+  // acknowledge row follows it.
   FCR_REQUESTED: {
     label: 'Filter Cleaning Requested (FCR)',
     category: 'Filter Management',
@@ -1198,6 +1208,8 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'Filter cleaning request {targetName} approved by {actor}',
     placeholders: ['actor', 'targetName'],
   },
+  // Written 2026-12-03 .. 2026-12-04, and since then only when a request raised
+  // before 2026-12-05 is opened.
   FCR_ACKNOWLEDGED: {
     label: 'Filter Cleaning Request Acknowledged',
     category: 'Filter Management',

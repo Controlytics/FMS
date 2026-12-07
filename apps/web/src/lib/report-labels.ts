@@ -191,9 +191,10 @@ export const REPORT_DEFS: ReportDef[] = [
       { key: 'requestedBy', default: 'Requested By' },
       { key: 'requestedAt', default: 'Requested On' },
       { key: 'requestRemarks', default: 'Request Remarks' },
-      { key: 'decidedBy', default: 'Decided By' },
-      { key: 'decidedAt', default: 'Decided On' },
-      { key: 'decisionRemarks', default: 'Decision Remarks' },
+      // 2026-12-05: no approval step; the receiver switches the AHU (a site's own labels are kept).
+      { key: 'decidedBy', default: 'Switched / Rejected By' },
+      { key: 'decidedAt', default: 'Switched / Rejected On' },
+      { key: 'decisionRemarks', default: 'Switch / Rejection Remarks' },
     ],
   },
   {
@@ -204,15 +205,17 @@ export const REPORT_DEFS: ReportDef[] = [
       { key: 'sNo', default: 'S.No' },
       { key: 'requestNumber', default: 'FCR No.' },
       { key: 'items', default: 'AHUs / Filters' },
-      // 2026-12-03: an FCR is acknowledged, not approved; the two status columns.
+      // 2026-12-05: an FCR is open at once (no acknowledgement): Status is Open /
+      // Done / Rejected; the decision is a rejection (or, for a request from
+      // before that day, its acknowledgement).
       { key: 'progress', default: 'Cleaning' },
-      { key: 'status', default: 'Acknowledged' },
+      { key: 'status', default: 'Status' },
       { key: 'requestedBy', default: 'Requested By' },
       { key: 'requestedAt', default: 'Requested On' },
       { key: 'requestRemarks', default: 'Request Remarks' },
-      { key: 'decidedBy', default: 'Acknowledged / Rejected By' },
-      { key: 'decidedAt', default: 'Acknowledged / Rejected On' },
-      { key: 'decisionRemarks', default: 'Acknowledgement Remarks' },
+      { key: 'decidedBy', default: 'Decided By' },
+      { key: 'decidedAt', default: 'Decided On' },
+      { key: 'decisionRemarks', default: 'Decision Remarks' },
     ],
   },
   {

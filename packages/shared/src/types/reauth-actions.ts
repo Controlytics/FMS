@@ -276,10 +276,13 @@ export const REAUTH_ACTIONS = {
   // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md). Policy-driven
   // (Config → Action Re-auth), NOT always-on.
   REQUEST_AHU_STATE: { label: 'Request AHU ON / OFF', category: 'Filter Management' },
-  APPROVE_AHU_STATE: { label: 'Approve AHU ON / OFF Request', category: 'Filter Management' },
+  // Key kept (stored policy rows); since 2026-12-05 the receiver switches the AHU, no approval.
+  APPROVE_AHU_STATE: { label: 'Switch AHU ON / OFF on a Request', category: 'Filter Management' },
   REJECT_AHU_STATE: { label: 'Reject AHU ON / OFF Request', category: 'Filter Management' },
   REQUEST_FCR: { label: 'Request Filter Cleaning (FCR)', category: 'Filter Management' },
-  APPROVE_FCR: { label: 'Acknowledge Filter Cleaning Request (FCR)', category: 'Filter Management' },
+  // Since 2026-12-05 a request is open at once; this row signs only opening one
+  // raised before that day (and an older tablet's acknowledge).
+  APPROVE_FCR: { label: 'Open Filter Cleaning Request raised before 5 Dec 2026 (FCR)', category: 'Filter Management' },
   REJECT_FCR: { label: 'Reject Filter Cleaning Request (FCR)', category: 'Filter Management' },
   // Services page (2026-12-04, Super Admin only). Always signed: each changes what
   // runs on the server (operator: "every button asks for a reason and your password").

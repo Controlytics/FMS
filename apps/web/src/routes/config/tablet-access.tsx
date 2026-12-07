@@ -20,8 +20,9 @@ const FEATURES = [
   { key: 'rfid_assign', label: 'RFID Assign', description: 'Assign or remove RFID tags on filters from the tablet' },
   // 2026-12-01. The screen only: the backend still requires AHU_STATE_* / FCR_*
   // and the configured request / approve roles.
-  { key: 'ahu_state', label: 'AHU', description: 'Request an AHU ON or OFF, and approve requests' },
-  { key: 'fcr', label: 'FCR', description: 'Request filter cleaning, acknowledge requests, track progress' },
+  // 2026-12-05: no approval step: the receiving role switches the AHU on the request (DECISIONS #52).
+  { key: 'ahu_state', label: 'AHU', description: 'Request an AHU ON or OFF, or switch it on a request' },
+  { key: 'fcr', label: 'FCR', description: 'Request filter cleaning, open a request and clean it, track progress' },
   { key: 'logout', label: 'Logout', description: 'Allow logout from the tablet app' },
 ];
 

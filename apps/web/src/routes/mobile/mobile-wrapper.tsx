@@ -32,8 +32,9 @@ import { Pagination } from '@/components/ui/pagination';
 import { usePageSize } from '@/hooks/use-pagination-config';
 import { StageApprovalsPage } from '../stage-approvals';
 // AHU ON/OFF + FCR (2026-12-01): the web pages themselves, never a tablet copy.
-import { AhuStatePage } from '../ahu-state';
-import { FcrPage } from '../fcr';
+import { AhuStatePage, type AhuStateTab } from '../ahu-state';
+import { notificationLink } from '@/lib/notification-links';
+import { FcrPage, type FcrTab } from '../fcr';
 import { normalizeRfidScan, rfidValuesMatch } from '@/lib/rfid-scan';
 import { onServerMoved } from '@/lib/server-discovery';
 import { useToast } from '@/hooks/use-toast';
@@ -438,6 +439,16 @@ function MobileShell() {
   const markNotifRead = async (n: any) => {
     if (n.isRead) return;
     try { await apiClient.put(`/api/notifications/${n.id}/read`, {}); mutateNotifs(); } catch { /* ignore */ }
+  };
+  // The AHU and FCR pages' opening tab: a request notification opens it on
+  // Requests (2026-12-05), the tile on its first tab.
+  const [ahuTab, setAhuTab] = useState<AhuStateTab>('ahus');
+  const [fcrTab, setFcrTab] = useState<FcrTab>('request');
+  const openNotification = (n: any) => {
+    void markNotifRead(n);
+    const link = notificationLink(n?.type);
+    if (link?.tabletView === 'ahu-state' && canAhuState) { setAhuTab('requests'); setView('ahu-state'); }
+    if (link?.tabletView === 'fcr' && canFcr) { setFcrTab('requests'); setView('fcr'); }
   };
   const markAllNotifsRead = async () => {
     try { await apiClient.put('/api/notifications/mark-all-read', {}); mutateNotifs(); } catch { /* ignore */ }
@@ -1716,14 +1727,15 @@ function MobileShell() {
               {(canAhuState || canFcr) && (
                 <div className="animate-rise grid grid-cols-2 gap-2" style={{ animationDelay: '412ms' }}>
                 {canAhuState && (online ? (
-                  <button onClick={() => setView('ahu-state')}
+                  <button onClick={() => { setAhuTab('ahus'); setView('ahu-state'); }}
                     className="tile-lift bg-white rounded-2xl border border-slate-200 px-4 py-3 flex items-center gap-2.5 text-left">
                     <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 grid place-items-center text-white shrink-0">
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.2}><path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="font-display text-[13px] font-semibold text-slate-900 leading-tight">AHU</div>
-                      <div className="text-[10px] text-slate-400 truncate">request ON &middot; OFF</div>
+                      {/* Requester and switching role share the tile (2026-12-06): not "request" only. */}
+                      <div className="text-[10px] text-slate-400 truncate">ON &middot; OFF requests</div>
                     </div>
                   </button>
                 ) : (
@@ -1738,7 +1750,7 @@ function MobileShell() {
                   </div>
                 ))}
                 {canFcr && (online ? (
-                  <button onClick={() => setView('fcr')}
+                  <button onClick={() => { setFcrTab('request'); setView('fcr'); }}
                     className="tile-lift bg-white rounded-2xl border border-slate-200 px-4 py-3 flex items-center gap-2.5 text-left">
                     <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500 to-blue-600 grid place-items-center text-white shrink-0">
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
@@ -2394,7 +2406,7 @@ function MobileShell() {
                 const isOverdue = n.type === 'PM_OVERDUE';
                 const isDone = n.type === 'PM_OVERDUE_COMPLETED';
                 return (
-                  <button key={n.id} onClick={() => markNotifRead(n)}
+                  <button key={n.id} onClick={() => openNotification(n)}
                     className={`w-full text-left rounded-2xl border px-4 py-3 active:opacity-80 transition-opacity ${n.isRead ? 'bg-white border-slate-200' : 'bg-cyan-50/40 border-cyan-200'}`}>
                     <div className="flex items-start gap-2.5">
                       {!n.isRead && <span className="w-2 h-2 rounded-full bg-cyan-500 mt-1.5 shrink-0" />}
@@ -2439,7 +2451,7 @@ function MobileShell() {
                 Requests and decisions are live server state, signed with your password. Reconnect to use it.
               </span>
             </div>
-        ) : <AhuStatePage overlayBackRef={ahuStateBack} />)}
+        ) : <AhuStatePage key={ahuTab} initialTab={ahuTab} overlayBackRef={ahuStateBack} />)}
         {view === 'fcr' && (!online ? (
             <div className="flex flex-col items-center justify-center px-4 py-16 gap-2 text-center">
               <span className="text-[13px] text-slate-500 font-semibold">The FCR page needs a connection</span>
@@ -2447,7 +2459,7 @@ function MobileShell() {
                 Requests and decisions are live server state, signed with your password. Reconnect to use it.
               </span>
             </div>
-        ) : <FcrPage overlayBackRef={fcrBack} />)}
+        ) : <FcrPage key={fcrTab} initialTab={fcrTab} overlayBackRef={fcrBack} onCleanItem={cleanFcrTask} />)}
 
         {/* === STAGE APPROVALS VIEW ===
             The web /stage-approvals page, rendered as-is (2026-10-01) — same

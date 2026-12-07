@@ -6,6 +6,86 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-05 - FCR: no acknowledge step; a request goes straight to My Tasks
+
+Operator (2026-12-05): "for fcr also same process", then chose "No step: straight to My Tasks". DECISIONS #53.
+
+- **API (`modules/fcr`).** `POST /api/fcr/requests` stores the request **open** (`APPROVED`) with each AHU item's
+  covered filters frozen inside the create transaction (an AHU emptied meanwhile: 400 `FCR_AHU_EMPTY`), audits
+  `FCR_REQUESTED` (`openedAtOnce: true`) and, after the commit, notifies the receiving roles ("{FCR no.}: filter
+  cleaning requested … Open FCR → Requests and clean it with the reason FCR"). No acknowledgement row, no Super Admin
+  exemption. The answer adds `openedAtOnce`, and `acknowledgedAtOnce` / `approvedAtOnce: true` for tablets built before
+  today. Nothing writes `decidedAt` at create, so every reader of "since when do cleanings count" goes through one
+  helper, `fcrOpenedAt` (`decidedAt ?? requestedAt`): `openItemsFor`, the start gate (`FCR_TASK_REQUIRED`), item
+  completion, `/tasks` (and its period filter), `/requests`, `/scope`. **Reject** works on an open request until its
+  cleaning starts: a linked FCR cycle IN_PROGRESS, or any covered filter cleaned → 409 `FCR_CLEANING_STARTED` (before
+  the signature, and re-checked per request inside the transaction, where a request that changed meanwhile is
+  skipped). A Reject and a cleaning start at the same moment serialise on the request row: the Reject locks it
+  `FOR UPDATE` before its re-check, a start (`start-cycle`, bulk start, manual cycle) reads it again under
+  `FOR SHARE` (`findOpenFcrItemForFilter` with `lock`), so a running FCR cycle can never end up on a rejected
+  request. `ACKNOWLEDGE` (or `APPROVE`) applies only to a request still PENDING from before today; elsewhere 409
+  `INVALID_STATUS` "Nothing to acknowledge". `/requests` rows add `openedAt`, `cleaningStarted` and per item
+  `cleaningRunning`. New refusal text for `FCR_TASK_REQUIRED`.
+- **Web + tablet (same component).** FCR page: status Open / Done / Rejected (and "Waiting (raised before 5 Dec 2026)"
+  for an old PENDING row, with "Open for cleaning"); the filter offers All / Open / Cleaning done / Rejected; each open
+  item has **Clean** for a user who cleans filters (web: Filter Operations on its AHU / filter with reason FCR; tablet:
+  its operations screen, the same handler as My Tasks); a request whose cleaning started reads "Cleaning started"
+  instead of Reject; bulk action is Reject only. `?tab=requests` / `initialTab` open the Requests tab. The request
+  dialog and toast say the cleaning goes to My Tasks at once. Export default labels Status / Decided By / Decided On /
+  Decision Remarks. My Tasks card: "Requested on …" when nothing was acknowledged.
+- **Notifications.** An `FCR_REQUESTED` notice shows **Open request** (web: FCR → Requests, marked read) for a reader
+  holding an FCR privilege; on the tablet, tapping it opens the FCR page on Requests. `notification-links.ts` now carries
+  each link's privileges. Types read FCR REQUEST / FCR ACKNOWLEDGED / FCR REJECTED.
+- **Labels.** Role Assignments FCR card: Request / **Receive**; config def "Receiving Roles"; permission "Receive /
+  Reject Filter Cleaning Requests"; re-auth `APPROVE_FCR` "Open Filter Cleaning Request raised before 5 Dec 2026 (FCR)";
+  tablet-access description.
+- **Counts.** Unchanged (no new permission, re-auth action, audit action, route or lib file).
+- **Not done here:** the APK (older tablets show "Acknowledge" on open requests, which the server now refuses; they
+  cannot reject from the tablet until it is rebuilt; their request toast reads "Acknowledged at once (Super Admin).
+  The cleaning is in My Tasks."), the Setup exe, and the OQ / SOP documents that describe an FCR
+  acknowledgement. No step converts a PENDING request restored from an older backup: the page offers "Open for
+  cleaning" on it.
+- Tests: `e2e/fcr-requests.test.ts` rewritten (open at once, a request with no decision found by the start gate,
+  cleanings before the request do not count, Reject refused once cleaning started, legacy PENDING opened by APPROVE,
+  and the two races: a start waiting on a Reject, a Reject waiting on a start; both fail with the locks removed),
+  `ahu-fcr-page-contract.test.ts`, `fcr-page.test.tsx`, `fcr-task-card.test.tsx`, `wrapper-ahu-fcr-pages.test.tsx`,
+  `notifications-page.test.tsx`, `role-assignments-page.test.tsx`.
+
+### 2026-12-05 - AHU ON/OFF: the user who receives a request switches the AHU; no "approve" step
+
+Operator (2026-12-05): "i dont need like approve, once request is received user will open that request and proceed
+with action". Defaults stated (the operator said "go" without choosing): Reject stays (reason mandatory); the buttons
+read "Switch ON" / "Switch OFF". DECISIONS #52.
+
+- **API (`modules/ahu-state`).** `POST /api/ahu-state/requests/decide` takes `action: 'SWITCH'` (the request is carried
+  out: the AHU switches) or `'REJECT'`; `'APPROVE'`, what a tablet built before today sends, does the same as SWITCH.
+  Anything else is 400 before the signature. New audit action `AHU_STATE_REQUEST_DONE` (template "AHU ON/OFF request
+  for {targetName} carried out by {actor}") for every switched request, a Super Admin's own included;
+  `AHU_STATE_APPROVED` is no longer written and stays for the rows before (21 CFR §11). `AHU_STATE_CHANGED` unchanged.
+  The notice to the switch role reads "AHU ON request to switch (n AHUs)" and tells them to open AHU → Requests (before
+  the reason, which can be clipped); the requester's reads "AHU ON/OFF request done … switched: AHU-01 → ON".
+  Refusals say switch / carried out instead of approve / decide. Kept: separation of duties (403
+  SELF_APPROVAL_FORBIDDEN, "A different user must carry it out"), the REFUSE / FREEZE policy, every check before the
+  signature, the stored status `APPROVED`, the keys `approveRoles`, `AHU_STATE_APPROVE`, `APPROVE_AHU_STATE` and the
+  `AHU_STATE_APPROVED` notification type (no migration).
+- **Web + tablet (same component).** Requests tab: per request **Switch ON** / **Switch OFF** as it asks, and
+  Reject; bulk "Switch selected (n)"; status Waiting / Done / Rejected (filter, chip and export); "Switched / rejected
+  by" column; AHUs tab "Waiting: ON". `?tab=requests` (web) or `initialTab` (tablet) opens the Requests tab.
+  Export default labels Switched / Rejected By, On, Switch / Rejection Remarks (a site's own labels are kept).
+- **A request notification opens the request.** `lib/notification-links.ts` (new): the web Notifications page shows
+  **Open request** on an `AHU_STATE_REQUESTED` notice for a user who may open the AHU page (marks it read, opens AHU →
+  Requests); on the tablet, tapping that notice opens the AHU page on Requests. AHU notice types read "AHU ON/OFF
+  REQUEST / DONE / REJECTED".
+- **Labels.** Role Assignments AHU card: Request / **Switch**; config def "Switch Roles"; permission "Switch AHU
+  ON/OFF on Requests / Reject"; re-auth "Switch AHU ON / OFF on a Request"; the REFUSE text "and switching it ON".
+- **Counts.** Audit actions 115→116, templates 180→181; web lib entries 62→63.
+- **Not done here:** the APK (tablets show "Approve" until it is rebuilt; it still works), the Setup exe, and the
+  OQ / SOP documents that describe an AHU approval.
+- Tests: `ahu-state.e2e.test.ts` (SWITCH, the APPROVE alias, 400 on an unknown action, the new audit row, notice
+  wording), `ahu-state-page.test.tsx` (buttons, statuses, single + bulk switch, `?tab=requests`, `initialTab`),
+  `notifications-page.test.tsx` (Open request, type labels), `wrapper-ahu-fcr-pages.test.tsx` (tablet notice opens
+  Requests; the tile opens AHUs), `role-assignments-page.test.tsx` (Switch roles).
+
 ### 2026-12-04 (evening) - Setup 1.1.0 (rebuilt): database accounts and HTTPS certificate chosen in Setup; Services page
 
 Version: Setup and application **1.1.0** (operator 2026-12-04), the same number as the 31 October 2026 release

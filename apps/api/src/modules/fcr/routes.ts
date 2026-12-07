@@ -2,9 +2,11 @@
  * FCR — Filter Cleaning Request routes, prefix /api/fcr (see app.ts and
  * tasks/AHU-ONOFF-AND-FCR-PLAN.md "API contracts").
  *
- * Permissions open the routes (FCR_VIEW / FCR_REQUEST / FCR_APPROVE; the My Tasks
- * feed FILTER_OPERATE, operator decision D4); the `fcr-approval` config decides
- * which ROLES may request and approve (fcr-config.ts). Every refusal runs before
+ * Permissions open the routes (FCR_VIEW / FCR_REQUEST / FCR_APPROVE = reject; the
+ * My Tasks feed FILTER_OPERATE, operator decision D4); the `fcr-approval` config
+ * decides which ROLES may request and which RECEIVE requests (notified; may
+ * reject) (fcr-config.ts). Since 2026-12-05 a request is open at once: no
+ * acknowledgement step. Every refusal runs before
  * the re-auth gate (validate before sign), so a refused request costs no
  * password and writes no REAUTH_* row.
  */
@@ -30,7 +32,8 @@ export default async function fcrRoutes(app: FastifyInstance) {
       tags: ['FCR'], summary: 'Raise a filter cleaning request (single or bulk filters / AHUs)',
       description: 'Needs a configured request role (Config → Role Assignments → FCR; 403 FORBIDDEN_ROLE). Remarks are required (400 REMARKS_REQUIRED). '
         + 'A target already on an open request is 409 FCR_ALREADY_OPEN; an AHU with no approved active filters 400 FCR_AHU_EMPTY. '
-        + 'All refused before the re-auth gate (REQUEST_FCR). A Super Admin\'s own request is approved at once.',
+        + 'All refused before the re-auth gate (REQUEST_FCR). Since 2026-12-05 the request is OPEN at once (stored status APPROVED): '
+        + 'each AHU item covers the AHU\'s approved active filters now, the cleaning is in My Tasks, and the receiving roles are notified.',
       body: {
         type: 'object', required: ['items'],
         properties: {
@@ -73,11 +76,12 @@ export default async function fcrRoutes(app: FastifyInstance) {
   app.post('/requests/decide', {
     preHandler: [app.requirePermission('FCR_APPROVE')],
     schema: {
-      tags: ['FCR'], summary: 'Acknowledge or reject requests (single or bulk)',
-      description: 'Needs a configured acknowledge role (403 FORBIDDEN_ROLE). The requester may acknowledge or reject their own request. '
-        + 'Only PENDING requests (409 INVALID_STATUS). Remarks required (400 REMARKS_REQUIRED). All refused before the re-auth gate '
-        + '(APPROVE_FCR = acknowledge / REJECT_FCR). Acknowledge freezes what each AHU item covers: the AHU\'s approved active filters now; '
-        + 'the stored status is APPROVED (= acknowledged). APPROVE is accepted as ACKNOWLEDGE (tablets built before 2026-12-03). Reject adds nothing.',
+      tags: ['FCR'], summary: 'Reject requests (single or bulk); acknowledge one waiting from before 2026-12-05',
+      description: 'Needs a configured receiving role (403 FORBIDDEN_ROLE). The requester may reject their own request. '
+        + 'REJECT closes an open request (or one still waiting) before its cleaning starts: a cleaning running for it, or a filter '
+        + 'already cleaned for it, is 409 FCR_CLEANING_STARTED. ACKNOWLEDGE (APPROVE from tablets built before 2026-12-03) only opens a '
+        + 'request raised before 2026-12-05 and still PENDING; on any other it is 409 INVALID_STATUS. Remarks required (400 REMARKS_REQUIRED). '
+        + 'All refused before the re-auth gate (REJECT_FCR / APPROVE_FCR). A request that changed at the same moment is listed in `skipped`.',
       body: {
         type: 'object', required: ['requestIds', 'action'],
         properties: {
@@ -101,7 +105,8 @@ export default async function fcrRoutes(app: FastifyInstance) {
     preHandler: [app.requirePermission('FILTER_OPERATE')],
     schema: {
       tags: ['FCR'], summary: 'FCR cleaning tasks for My Tasks',
-      description: 'No range: every open task plus tasks done in the last 7 days. With from / to: tasks acknowledged in that period, open or done.',
+      description: 'No range: every open task plus tasks done in the last 7 days. With from / to: tasks of requests opened in that period '
+        + '(raised; acknowledged, for a request from before 2026-12-05), open or done.',
       querystring: { type: 'object', properties: { from: DATE_PARAM, to: DATE_PARAM } },
       response: { 200: OPEN_OBJECT, ...errorResponses },
     },

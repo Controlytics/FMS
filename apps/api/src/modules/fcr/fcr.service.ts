@@ -2,25 +2,28 @@
  * FCR — Filter Cleaning Request (operator 2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md § B).
  *
  * A user of a configured request role selects single or many filters or AHUs and
- * asks for them to be cleaned. A user of a configured ACKNOWLEDGE role
- * acknowledges or rejects (remarks mandatory, single or bulk). On
- * acknowledgement every item becomes a cleaning task in My Tasks; reject adds
- * nothing.
+ * asks for them to be cleaned. Since 2026-12-05 (operator: "for fcr also same
+ * process" — no step between the request and the work) the request is OPEN at
+ * once: every item is a cleaning task in My Tasks straight away, and the
+ * configured RECEIVING roles (`fcr-approval.approveRoles`, the key predates the
+ * word) are notified; the notification opens FCR → Requests, where each open
+ * item has Clean. The stored status of an open request is APPROVED (backups taken
+ * since 2026-12-01 hold that code).
  *
- * Acknowledge, not approve (operator 2026-12-03): the requester may acknowledge
- * or reject their OWN request, as a separate step with its own signature; there
- * is no separation of duties. The stored status code stays APPROVED (it means
- * acknowledged): backups taken since 2026-12-01 hold it. The decide body takes
- * action ACKNOWLEDGE, and APPROVE from a tablet built before this change.
- *
- *  - An AHU item covers the AHU's COUNTED filters at the moment of
- *    acknowledgement (`covered_filter_ids`, frozen: a filter added later is not
- *    part of it, a FILTER item covers [filterId]).
+ *  - Reject (remarks mandatory, single or bulk; the requester may reject their
+ *    own request, operator 2026-12-03) closes an open request, but only before
+ *    its cleaning has started (409 FCR_CLEANING_STARTED): a cleaning already done
+ *    or running for it must not end in a REJECTED request.
+ *  - A request raised before 2026-12-05 and still waiting (PENDING; only from a
+ *    restored backup) is opened by ACKNOWLEDGE, the old step (APPROVE from a
+ *    tablet built before 2026-12-03); nothing else is acknowledged any more.
+ *  - An AHU item covers the AHU's COUNTED filters when the request OPENS
+ *    (`covered_filter_ids`, frozen: a filter added later is not part of it, a
+ *    FILTER item covers [filterId]).
  *  - Progress and completion follow ONE rule (fcr-cycle.ts): a covered filter is
- *    done when it has a COMPLETED FCR-reason cleaning after the acknowledgement.
- *  - A Super Admin's own request is acknowledged at once (operator rule
- *    2026-10-24, "SA own work not held"), recorded as superAdminExemptGates
- *    ['FCR_ACKNOWLEDGEMENT'] (rows before 2026-12-03 say 'FCR_APPROVAL').
+ *    done when it has a COMPLETED FCR-reason cleaning after the request opened
+ *    (fcrOpenedAt: the request time; the acknowledgement time for a request
+ *    acknowledged before 2026-12-05).
  *  - Every refusal runs in assertCan* BEFORE the re-auth gate (validate before
  *    sign) and again in the write.
  */
@@ -30,23 +33,31 @@ import { AppError } from '../../lib/errors.js';
 import { auditLog } from '../../lib/audit.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
-import { isSuperAdminOwnWork, superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
 import { notifyRequestRaised, notifyRequestDecided } from '../../lib/request-notify.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import type { RequestContext } from '../../types/context.js';
 import { getFcrApprovalConfig, assertFcrRole, type FcrApprovalConfig } from './fcr-config.js';
-import { coveredIdsOf, evaluateFcrItems, type FcrItemState } from './fcr-cycle.js';
+import { coveredIdsOf, evaluateFcrItems, fcrOpenedAt, type FcrItemState } from './fcr-cycle.js';
 
 export type FcrItemType = 'FILTER' | 'AHU';
 export interface FcrItemInput { type: FcrItemType; filterId?: string; ahuId?: string }
 export interface FcrRequestInput { items: FcrItemInput[]; remarks?: string }
-/** ACKNOWLEDGE; APPROVE is the same decision from a tablet built before 2026-12-03. */
+/**
+ * REJECT closes an open (or waiting) request. ACKNOWLEDGE opens a request still
+ * waiting from before 2026-12-05; APPROVE is the same from a tablet built before
+ * 2026-12-03.
+ */
 export interface FcrDecideInput { requestIds: string[]; action: 'ACKNOWLEDGE' | 'APPROVE' | 'REJECT'; remarks?: string }
 
-/** The stored status of an acknowledged request (the code predates the word). */
-export const FCR_ACKNOWLEDGED_STATUS = 'APPROVED';
+/**
+ * The stored status of an OPEN request: cleaning to do, in My Tasks. The code
+ * predates the word (it meant approved, then acknowledged); kept so backups and
+ * older tablets read the same rows.
+ */
+export const FCR_OPEN_STATUS = 'APPROVED';
 const isAcknowledge = (action: FcrDecideInput['action']) => action === 'ACKNOWLEDGE' || action === 'APPROVE';
-const statusWord = (status: string) => (status === FCR_ACKNOWLEDGED_STATUS ? 'acknowledged' : status.toLowerCase());
+const STATUS_WORDS: Record<string, string> = { PENDING: 'waiting', APPROVED: 'open', COMPLETED: 'done', REJECTED: 'rejected' };
+const statusWord = (status: string) => STATUS_WORDS[status] ?? status.toLowerCase();
 
 /** Requests and items a request can carry at once. */
 export const FCR_MAX_ITEMS = 500;
@@ -81,9 +92,9 @@ const itemKey = (i: { type?: string; itemType?: string; filterId?: string | null
  * Validate and resolve what a request names: each FILTER a counted filter, each
  * AHU an active AHU with at least one counted filter (an AHU task with nothing to
  * clean could never be completed, nor honestly be called done). Duplicates in
- * the body collapse; a target that already has an OPEN request (pending, or
- * approved and not yet cleaned) is refused, so one filter never carries two
- * tasks for the same cleaning.
+ * the body collapse; a target that already has an OPEN request (open and not
+ * yet cleaned, or waiting from before 2026-12-05) is refused, so one filter
+ * never carries two tasks for the same cleaning.
  */
 async function resolveTargets(items: FcrItemInput[]) {
   const unique = new Map<string, FcrItemInput>();
@@ -119,11 +130,11 @@ async function resolveTargets(items: FcrItemInput[]) {
     throw new AppError(400, 'FCR_AHU_EMPTY', `${empty.map((a) => a.name).join(', ')} ${empty.length === 1 ? 'has' : 'have'} no approved active filters to clean.`, { ahuIds: empty.map((a) => a.id) });
   }
 
-  // Open = pending, or acknowledged and not yet done. Same target twice is refused.
+  // Open = open (or waiting from before 2026-12-05) and not yet done. Same target twice is refused.
   const open = await prisma.fcrItem.findMany({
     where: {
       OR: [{ filterId: { in: filterIds } }, { ahuId: { in: ahuIds } }],
-      AND: [{ OR: [{ request: { status: 'PENDING' } }, { request: { status: FCR_ACKNOWLEDGED_STATUS }, completedAt: null }] }],
+      AND: [{ OR: [{ request: { status: 'PENDING' } }, { request: { status: FCR_OPEN_STATUS }, completedAt: null }] }],
     },
     select: { itemType: true, filterId: true, ahuId: true, request: { select: { requestNumber: true } } },
   });
@@ -160,19 +171,27 @@ export async function assertCanRequest(ctx: RequestContext, input: FcrRequestInp
 
 export async function createRequest(ctx: RequestContext, input: FcrRequestInput) {
   const { cfg, targets, remarks } = await assertCanRequest(ctx, input);
-  const saOwn = isSuperAdminOwnWork(ctx);
   const names = targets.list.map((t) => targetName(t, targets));
 
   const request = await prisma.$transaction(async (tx) => {
     // request_number (FCR-000001) is the column default, from sequence fcr_seq.
+    // Open at once (operator 2026-12-05): what each AHU item covers is frozen now.
     const now = new Date();
-    // A Super Admin's own request is acknowledged now, so its AHU items are frozen now.
-    const covered = saOwn ? await countedFiltersOf(targets.list.filter((t) => t.type === 'AHU').map((t) => t.ahuId!), tx) : null;
+    const covered = await countedFiltersOf(targets.list.filter((t) => t.type === 'AHU').map((t) => t.ahuId!), tx);
+    // Checked again in the write: an AHU that lost its last counted filter since
+    // the check before the signature would give an item that can never complete.
+    const emptied = targets.list.filter((t) => t.type === 'AHU' && !(covered.get(t.ahuId!)?.length));
+    if (emptied.length) {
+      throw new AppError(400, 'FCR_AHU_EMPTY',
+        `${emptied.map((t) => targets.ahus.get(t.ahuId!)!.name).join(', ')} ${emptied.length === 1 ? 'has' : 'have'} no approved active filters to clean.`,
+        { ahuIds: emptied.map((t) => t.ahuId!) });
+    }
     const created = await tx.fcrRequest.create({
       data: {
         requestedBy: ctx.userSub, requestedByName: ctx.userId, requestRemarks: remarks, requestedAt: now,
-        status: saOwn ? FCR_ACKNOWLEDGED_STATUS : 'PENDING',
-        ...(saOwn ? { decidedBy: ctx.userSub, decidedByName: ctx.userId, decidedAt: now, superAdminExempt: true } : {}),
+        // Open: no decision columns (decided_* are written only by a Reject, or
+        // by the acknowledgement of a request from before 2026-12-05).
+        status: FCR_OPEN_STATUS,
         items: {
           create: targets.list.map((t) => ({
             itemType: t.type,
@@ -180,49 +199,87 @@ export async function createRequest(ctx: RequestContext, input: FcrRequestInput)
             // A FILTER item records its AHU too: after a replacement the place is
             // found by the AHU's filters' lineage (assets/filter-slots.ts).
             ahuId: t.type === 'AHU' ? t.ahuId! : targets.filters.get(t.filterId!)!.ahuId,
-            coveredFilterIds: !saOwn ? [] : t.type === 'FILTER' ? [t.filterId!] : (covered!.get(t.ahuId!) ?? []).map((f) => f.id),
+            coveredFilterIds: t.type === 'FILTER' ? [t.filterId!] : (covered.get(t.ahuId!) ?? []).map((f) => f.id),
           })),
         },
       },
       include: { items: true },
     });
-    const exempt = superAdminExemptionFields(saOwn ? ['FCR_ACKNOWLEDGEMENT'] : []);
     await auditLog({
       userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       action: 'FCR_REQUESTED', targetType: 'fcr_request', targetId: created.id,
-      afterValue: { name: created.requestNumber, requestNumber: created.requestNumber, status: created.status, items: created.items.map((i) => ({ itemType: i.itemType, filterId: i.filterId, ahuId: i.ahuId })), targets: names, ...exempt },
+      afterValue: {
+        name: created.requestNumber, requestNumber: created.requestNumber, status: created.status, openedAtOnce: true,
+        items: created.items.map((i) => ({ itemType: i.itemType, filterId: i.filterId, ahuId: i.ahuId, coveredFilterIds: i.coveredFilterIds })),
+        targets: names,
+      },
       reason: remarks,
     }, tx);
-    if (saOwn) {
-      await auditLog({
-        userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
-        action: 'FCR_ACKNOWLEDGED', targetType: 'fcr_request', targetId: created.id,
-        afterValue: { name: created.requestNumber, requestNumber: created.requestNumber, status: FCR_ACKNOWLEDGED_STATUS, items: created.items.map((i) => ({ itemType: i.itemType, filterId: i.filterId, ahuId: i.ahuId, coveredFilterIds: i.coveredFilterIds })), ...exempt },
-        reason: `${remarks} — acknowledged at once (a Super Admin's own request)`,
-      }, tx);
-    }
     return created;
   });
 
-  if (!saOwn) {
-    await notifyRequestRaised({
-      module: 'FCR', approverRoles: cfg.approveRoles, createdBy: ctx.userId,
-      title: `${request.requestNumber}: filter cleaning request needs acknowledgement`,
-      message: `${ctx.userId} requested cleaning of ${namesLine(names)}. Reason: ${remarks}`,
-      metadata: { requestId: request.id, requestNumber: request.requestNumber },
-    });
-  }
-  // approvedAtOnce: the name a tablet built before 2026-12-03 reads.
-  return { ...request, acknowledgedAtOnce: saOwn, approvedAtOnce: saOwn };
+  // The receiving roles: the cleaning is theirs to start (or to reject).
+  await notifyRequestRaised({
+    module: 'FCR', approverRoles: cfg.approveRoles, createdBy: ctx.userId,
+    title: `${request.requestNumber}: filter cleaning requested`,
+    // What to do comes before the reason: the message is clipped at 1000 characters.
+    message: `${ctx.userId} requested cleaning of ${namesLine(names)}. Open FCR → Requests and clean ${names.length === 1 ? 'it' : 'them'} with the reason FCR (also in My Tasks). Reason: ${remarks}`,
+    metadata: { requestId: request.id, requestNumber: request.requestNumber },
+  });
+  // acknowledgedAtOnce / approvedAtOnce: the names a tablet built before
+  // 2026-12-05 reads to say "the cleaning is in My Tasks" — true for every request now.
+  return { ...request, openedAtOnce: true, acknowledgedAtOnce: true, approvedAtOnce: true };
 }
 
 // ─── Decide ────────────────────────────────────────────────────────────────
+
+type DecideRow = Prisma.FcrRequestGetPayload<{ include: { items: true } }>;
+
+/** The items with an FCR cleaning running for them now (cleaning_cycles.fcr_item_id). */
+async function runningFcrItemIds(itemIds: string[], db: Prisma.TransactionClient = prisma): Promise<Set<string>> {
+  if (itemIds.length === 0) return new Set();
+  const rows = await db.cleaningCycle.findMany({ where: { fcrItemId: { in: itemIds }, status: 'IN_PROGRESS' }, select: { fcrItemId: true } });
+  return new Set(rows.map((c) => c.fcrItemId!).filter(Boolean));
+}
+
+/**
+ * Why an OPEN request's cleaning has started, or null: an FCR cleaning for one of
+ * its items is running, an item is complete, or a filter of it is done already.
+ * Such a request can no longer be rejected (the work exists; it ends by being
+ * finished). ONE rule: the Reject refusal and the list's `cleaningStarted`.
+ */
+function cleaningStartedWhy(
+  r: { status: string; items: Array<{ id: string; completedAt: Date | null }> },
+  running: Set<string>,
+  states: Map<string, FcrItemState>,
+): string | null {
+  if (r.status !== FCR_OPEN_STATUS) return null;
+  if (r.items.some((i) => running.has(i.id))) return 'a cleaning for it is in progress';
+  if (r.items.some((i) => i.completedAt != null || (states.get(i.id)?.done ?? 0) > 0)) return 'filters are already cleaned for it';
+  return null;
+}
+
+async function cleaningStarted(rows: DecideRow[], db: Prisma.TransactionClient = prisma): Promise<Array<{ requestId: string; requestNumber: string; why: string }>> {
+  const open = rows.filter((r) => r.status === FCR_OPEN_STATUS);
+  if (open.length === 0) return [];
+  const items = open.flatMap((r) => r.items);
+  const running = await runningFcrItemIds(items.map((i) => i.id), db);
+  const states = await evaluateFcrItems(items, new Map(open.map((r) => [r.id, fcrOpenedAt(r)])), db);
+  const out: Array<{ requestId: string; requestNumber: string; why: string }> = [];
+  for (const r of open) {
+    const why = cleaningStartedWhy(r, running, states);
+    if (why) out.push({ requestId: r.id, requestNumber: r.requestNumber, why });
+  }
+  return out;
+}
 
 /** Every refusal of a decision, before the signature and again in the write. */
 export async function assertCanDecide(ctx: RequestContext, input: FcrDecideInput) {
   const cfg: FcrApprovalConfig = await getFcrApprovalConfig();
   assertFcrRole(ctx, cfg, 'approve');
-  if (!['ACKNOWLEDGE', 'APPROVE', 'REJECT'].includes(input.action)) throw new AppError(400, 'VALIDATION', 'action is ACKNOWLEDGE or REJECT.');
+  if (!['ACKNOWLEDGE', 'APPROVE', 'REJECT'].includes(input.action)) {
+    throw new AppError(400, 'VALIDATION', 'action is REJECT (or ACKNOWLEDGE, for a request waiting from before 5 Dec 2026).');
+  }
   const ids = [...new Set(input.requestIds ?? [])];
   if (ids.length === 0) throw new AppError(400, 'VALIDATION', 'Select at least one request.');
   const rows = await prisma.fcrRequest.findMany({ where: { id: { in: ids } }, include: { items: true } });
@@ -230,13 +287,19 @@ export async function assertCanDecide(ctx: RequestContext, input: FcrDecideInput
     const found = new Set(rows.map((r) => r.id));
     throw new AppError(404, 'NOT_FOUND', 'Request not found.', { requestIds: ids.filter((id) => !found.has(id)) });
   }
-  const notPending = rows.filter((r) => r.status !== 'PENDING');
-  if (notPending.length) {
-    throw new AppError(409, 'INVALID_STATUS', `Already acknowledged or rejected: ${notPending.map((r) => `${r.requestNumber} (${statusWord(r.status)})`).join(', ')}.`);
+  const acknowledge = isAcknowledge(input.action);
+  // Reject: an open request, or one still waiting from before 2026-12-05.
+  // Acknowledge: only one still waiting (every newer request is open at once).
+  const refused = rows.filter((r) => (acknowledge ? r.status !== 'PENDING' : r.status !== 'PENDING' && r.status !== FCR_OPEN_STATUS));
+  if (refused.length) {
+    const list = refused.map((r) => `${r.requestNumber} (${statusWord(r.status)})`).join(', ');
+    throw new AppError(409, 'INVALID_STATUS', acknowledge
+      ? `Nothing to acknowledge: ${list}. A request is open for cleaning as soon as it is raised; only one waiting from before 5 Dec 2026 is acknowledged.`
+      : `Already done or rejected: ${list}.`);
   }
-  // No separation of duties (operator 2026-12-03): the requester may acknowledge or reject their own request.
+  // No separation of duties (operator 2026-12-03): the requester may reject their own request.
   const remarks = requireRemark(input.remarks);
-  if (isAcknowledge(input.action)) {
+  if (acknowledge) {
     // What each item will cover, checked now: a target that has gone since the request cannot be acknowledged.
     const ahuIds = rows.flatMap((r) => r.items.filter((i) => i.itemType === 'AHU').map((i) => i.ahuId!));
     const filterIds = rows.flatMap((r) => r.items.filter((i) => i.itemType === 'FILTER').map((i) => i.filterId!));
@@ -249,6 +312,13 @@ export async function assertCanDecide(ctx: RequestContext, input: FcrDecideInput
       throw new AppError(409, 'FCR_TARGET_INVALID',
         `${gone.map((r) => r.requestNumber).join(', ')}: a filter has been retired, deactivated or unapproved, or an AHU has no approved active filters left, since the request. It cannot be acknowledged: reject it and raise a new one.`);
     }
+  } else {
+    const started = await cleaningStarted(rows);
+    if (started.length) {
+      throw new AppError(409, 'FCR_CLEANING_STARTED',
+        `${started.map((x) => `${x.requestNumber} (${x.why})`).join(', ')}: the cleaning has started, so ${started.length === 1 ? 'it' : 'they'} can no longer be rejected. Finish the cleaning with the reason FCR.`,
+        { requests: started });
+    }
   }
   return { cfg, rows, remarks };
 }
@@ -256,15 +326,22 @@ export async function assertCanDecide(ctx: RequestContext, input: FcrDecideInput
 export async function decideRequests(ctx: RequestContext, input: FcrDecideInput) {
   const { rows, remarks } = await assertCanDecide(ctx, input);
   const acknowledge = isAcknowledge(input.action);
-  const decided: Array<{ id: string; requestNumber: string; status: string; requestedBy: string; requestedByName: string }> = [];
+  const decided: Array<{ id: string; requestNumber: string; status: string; wasOpen: boolean; requestedBy: string; requestedByName: string }> = [];
+  const skipped: Array<{ id: string; requestNumber: string; reason: string }> = [];
   for (const r of rows) {
-    const ok = await prisma.$transaction(async (tx) => {
+    const outcome = await prisma.$transaction(async (tx) => {
       const now = new Date();
+      // The request row first, FOR UPDATE: a cleaning start reads it under a SHARE lock
+      // (fcr-cycle findOpenFcrItemForFilter), so a start in progress commits before the
+      // check below, and a start after this waits and then finds the request closed.
+      await tx.$queryRaw`SELECT id FROM fcr_requests WHERE id = ${r.id}::uuid FOR UPDATE`;
+      // Checked again in the write: a cleaning may have started since the check before the signature.
+      if (!acknowledge && (await cleaningStarted([r], tx)).length) return 'started' as const;
       const res = await tx.fcrRequest.updateMany({
-        where: { id: r.id, status: 'PENDING' },
-        data: { status: acknowledge ? FCR_ACKNOWLEDGED_STATUS : 'REJECTED', decidedBy: ctx.userSub, decidedByName: ctx.userId, decisionRemarks: remarks, decidedAt: now },
+        where: { id: r.id, status: r.status },
+        data: { status: acknowledge ? FCR_OPEN_STATUS : 'REJECTED', decidedBy: ctx.userSub, decidedByName: ctx.userId, decisionRemarks: remarks, decidedAt: now },
       });
-      if (res.count === 0) return false; // decided concurrently
+      if (res.count === 0) return 'changed' as const; // decided concurrently
       let coveredByItem: Array<{ itemId: string; coveredFilterIds: string[] }> = [];
       if (acknowledge) {
         const counted = await countedFiltersOf(r.items.filter((i) => i.itemType === 'AHU').map((i) => i.ahuId!), tx);
@@ -274,17 +351,21 @@ export async function decideRequests(ctx: RequestContext, input: FcrDecideInput)
       await auditLog({
         userId: ctx.userId, userRole: ctx.userRole, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         action: acknowledge ? 'FCR_ACKNOWLEDGED' : 'FCR_REJECTED', targetType: 'fcr_request', targetId: r.id,
-        beforeValue: { status: 'PENDING' },
+        beforeValue: { status: r.status },
         afterValue: {
-          name: r.requestNumber, requestNumber: r.requestNumber, status: acknowledge ? FCR_ACKNOWLEDGED_STATUS : 'REJECTED', requestedByName: r.requestedByName,
+          name: r.requestNumber, requestNumber: r.requestNumber, status: acknowledge ? FCR_OPEN_STATUS : 'REJECTED', requestedByName: r.requestedByName,
           ...(r.requestedBy === ctx.userSub ? { ownRequest: true } : {}),
           ...(acknowledge ? { items: coveredByItem } : {}),
         },
         reason: remarks,
       }, tx);
-      return true;
+      return 'done' as const;
     });
-    if (ok) decided.push({ id: r.id, requestNumber: r.requestNumber, status: acknowledge ? FCR_ACKNOWLEDGED_STATUS : 'REJECTED', requestedBy: r.requestedBy, requestedByName: r.requestedByName });
+    if (outcome === 'done') {
+      decided.push({ id: r.id, requestNumber: r.requestNumber, status: acknowledge ? FCR_OPEN_STATUS : 'REJECTED', wasOpen: r.status === FCR_OPEN_STATUS, requestedBy: r.requestedBy, requestedByName: r.requestedByName });
+    } else {
+      skipped.push({ id: r.id, requestNumber: r.requestNumber, reason: outcome === 'started' ? 'Its cleaning started at the same moment.' : 'Decided by someone else at the same moment.' });
+    }
   }
   for (const d of decided) {
     // Your own decision needs no message to yourself.
@@ -294,11 +375,11 @@ export async function decideRequests(ctx: RequestContext, input: FcrDecideInput)
       title: `${d.requestNumber}: filter cleaning request ${acknowledge ? 'acknowledged' : 'rejected'}`,
       message: acknowledge
         ? `${ctx.userId} acknowledged your filter cleaning request ${d.requestNumber}. The cleaning tasks are in My Tasks. Remarks: ${remarks}`
-        : `${ctx.userId} rejected your filter cleaning request ${d.requestNumber}. Nothing was added to My Tasks. Remarks: ${remarks}`,
+        : `${ctx.userId} rejected your filter cleaning request ${d.requestNumber}. ${d.wasOpen ? 'Its cleaning is no longer in My Tasks.' : 'Nothing was added to My Tasks.'} Remarks: ${remarks}`,
       metadata: { requestId: d.id, requestNumber: d.requestNumber },
     });
   }
-  return { processed: decided.length, results: decided.map((d) => ({ id: d.id, requestNumber: d.requestNumber, status: d.status })) };
+  return { processed: decided.length, results: decided.map((d) => ({ id: d.id, requestNumber: d.requestNumber, status: d.status })), skipped };
 }
 
 // ─── Names + progress (list, tasks) ────────────────────────────────────────
@@ -369,7 +450,7 @@ export interface FcrListQuery { status?: string; from?: string; to?: string; pag
 
 export async function listRequests(q: FcrListQuery) {
   const where: Prisma.FcrRequestWhereInput = {};
-  if (q.status) where.status = q.status; // schema enum: PENDING / APPROVED (= acknowledged) / REJECTED / COMPLETED
+  if (q.status) where.status = q.status; // schema enum: APPROVED (= open) / COMPLETED / REJECTED / PENDING (waiting, before 2026-12-05)
   if (q.from || q.to) {
     where.requestedAt = {
       ...(q.from ? { gte: rangeStartOrThrow(q.from, 'from') } : {}),
@@ -383,12 +464,19 @@ export async function listRequests(q: FcrListQuery) {
     prisma.fcrRequest.findMany({ where, include: { items: true }, orderBy: { requestedAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
   ]);
   const allItems = rows.flatMap((r) => r.items);
-  const states = await evaluateFcrItems(allItems, new Map(rows.map((r) => [r.id, r.status === FCR_ACKNOWLEDGED_STATUS || r.status === 'COMPLETED' ? r.decidedAt : null])));
+  const [states, running] = await Promise.all([
+    evaluateFcrItems(allItems, new Map(rows.map((r) => [r.id, fcrOpenedAt(r)]))),
+    runningFcrItemIds(allItems.filter((i) => i.completedAt == null).map((i) => i.id)),
+  ]);
   const names = await namesFor(allItems, states);
   const items = rows.map((r) => {
-    const views = r.items.map((i) => itemView(i, names, states.get(i.id)));
+    const views = r.items.map((i) => ({ ...itemView(i, names, states.get(i.id)), cleaningRunning: running.has(i.id) }));
     return {
       ...r,
+      // When it opened for cleaning (null: waiting from before 2026-12-05, or rejected).
+      openedAt: fcrOpenedAt(r),
+      // An open request whose cleaning has started can no longer be rejected (the same rule as the refusal).
+      cleaningStarted: cleaningStartedWhy(r, running, states) != null,
       items: views,
       // Items done / items in the request (a request is COMPLETED when every item is).
       progress: { done: r.items.filter((i) => i.completedAt != null).length, total: r.items.length },
@@ -402,36 +490,40 @@ export async function listRequests(q: FcrListQuery) {
 /**
  * The FCR tasks for My Tasks (operator decision D4: every FILTER_OPERATE holder
  * and Super Admin). With no range: every OPEN task, plus tasks done in the last
- * 7 days. With a range: tasks acknowledged in it, open or done.
+ * 7 days. With a range: tasks of requests that OPENED in it (fcrOpenedAt: the
+ * request time; the acknowledgement time before 2026-12-05), open or done.
  */
 export async function listTasks(q: { from?: string; to?: string }) {
   const RECENT_DONE_DAYS = 7;
-  const where: Prisma.FcrItemWhereInput = q.from || q.to
+  const range = q.from || q.to
+    ? { ...(q.from ? { gte: rangeStartOrThrow(q.from, 'from') } : {}), ...(q.to ? { lte: rangeEndOrThrow(q.to, 'to') } : {}) }
+    : null;
+  const where: Prisma.FcrItemWhereInput = range
     ? {
       request: {
-        status: { in: [FCR_ACKNOWLEDGED_STATUS, 'COMPLETED'] },
-        decidedAt: {
-          ...(q.from ? { gte: rangeStartOrThrow(q.from, 'from') } : {}),
-          ...(q.to ? { lte: rangeEndOrThrow(q.to, 'to') } : {}),
-        },
+        status: { in: [FCR_OPEN_STATUS, 'COMPLETED'] },
+        // fcrOpenedAt in SQL: decided_at when acknowledged (before 2026-12-05), else requested_at.
+        OR: [{ decidedAt: range }, { decidedAt: null, requestedAt: range }],
       },
     }
     : {
-      request: { status: { in: [FCR_ACKNOWLEDGED_STATUS, 'COMPLETED'] } },
+      request: { status: { in: [FCR_OPEN_STATUS, 'COMPLETED'] } },
       OR: [{ completedAt: null }, { completedAt: { gte: new Date(Date.now() - RECENT_DONE_DAYS * 86_400_000) } }],
     };
   const items = await prisma.fcrItem.findMany({
     where,
-    include: { request: { select: { id: true, requestNumber: true, requestedByName: true, requestRemarks: true, decidedByName: true, decidedAt: true, decisionRemarks: true } } },
-    orderBy: [{ completedAt: { sort: 'asc', nulls: 'first' } }, { request: { decidedAt: 'asc' } }],
+    include: { request: { select: { id: true, requestNumber: true, status: true, requestedByName: true, requestedAt: true, requestRemarks: true, decidedByName: true, decidedAt: true, decisionRemarks: true } } },
+    orderBy: [{ completedAt: { sort: 'asc', nulls: 'first' } }, { request: { requestedAt: 'asc' } }],
   });
-  const states = await evaluateFcrItems(items, new Map(items.map((i) => [i.requestId, i.request.decidedAt])));
+  const states = await evaluateFcrItems(items, new Map(items.map((i) => [i.requestId, fcrOpenedAt(i.request)])));
   const names = await namesFor(items, states);
   return {
     tasks: items.map((i) => ({
       ...itemView(i, names, states.get(i.id)),
       requestId: i.request.id, requestNumber: i.request.requestNumber,
-      requestedByName: i.request.requestedByName, requestRemarks: i.request.requestRemarks,
+      requestedByName: i.request.requestedByName, requestedAt: i.request.requestedAt, requestRemarks: i.request.requestRemarks,
+      openedAt: fcrOpenedAt(i.request),
+      // Only a request acknowledged before 2026-12-05 has these (a newer one opens at once).
       acknowledgedByName: i.request.decidedByName, acknowledgedAt: i.request.decidedAt,
       // The names a tablet built before 2026-12-03 reads.
       approvedByName: i.request.decidedByName, approvedAt: i.request.decidedAt, decisionRemarks: i.request.decisionRemarks,
@@ -458,15 +550,15 @@ export async function getScope() {
   });
   const counted = await countedFiltersOf(ahus.map((a) => a.id));
   const open = await prisma.fcrItem.findMany({
-    where: { OR: [{ request: { status: 'PENDING' } }, { request: { status: FCR_ACKNOWLEDGED_STATUS }, completedAt: null }] },
-    include: { request: { select: { status: true, decidedAt: true } } },
+    where: { OR: [{ request: { status: 'PENDING' } }, { request: { status: FCR_OPEN_STATUS }, completedAt: null }] },
+    include: { request: { select: { status: true, decidedAt: true, requestedAt: true } } },
   });
   // A filter is on an open FCR when an open item holds it: a PENDING item for it
-  // (a FILTER item, or an AHU item for its AHU — frozen only at acknowledgement, so
-  // every counted filter of that AHU), or an acknowledged item one of whose places it holds
-  // and has not cleaned yet (itself, or as a replacement; the one rule).
-  const approved = open.filter((o) => o.request.status === FCR_ACKNOWLEDGED_STATUS);
-  const states = await evaluateFcrItems(approved, new Map(approved.map((o) => [o.requestId, o.request.decidedAt])));
+  // (waiting from before 2026-12-05: a FILTER item, or an AHU item for its AHU —
+  // not frozen yet, so every counted filter of that AHU), or an open item one of
+  // whose places it holds and has not cleaned yet (itself, or as a replacement; the one rule).
+  const opened = open.filter((o) => o.request.status === FCR_OPEN_STATUS);
+  const states = await evaluateFcrItems(opened, new Map(opened.map((o) => [o.requestId, fcrOpenedAt(o.request)])));
   const openFilters = new Set<string>();
   const openAhus = new Set<string>();
   for (const o of open) {

@@ -1,17 +1,21 @@
 /**
  * FCR ↔ cleaning cycle (operator decision D3, 2026-12-01): only an FCR-reason
  * cleaning completes an FCR task, and the FCR reason may be chosen only for a
- * filter that has an OPEN, APPROVED FCR item.
+ * filter that has an OPEN FCR item (request status APPROVED = open).
+ *
+ * Since 2026-12-05 a request is open the moment it is raised (no acknowledgement
+ * step): cleanings count from fcrOpenedAt() — the request time, or for a request
+ * acknowledged before that day its acknowledgement time.
  *
  * ONE progress rule (evaluateFcrItems), used by the start gate, the completion
  * hook, the retirement reconcile, the My Tasks feed, the request list and the
- * FCR page. An item covers PLACES: the filters frozen at approval
+ * FCR page. An item covers PLACES: the filters frozen when the request opened
  * (covered_filter_ids). Filters then come and go by the operator's "Qty follows
  * the AHU" rule (assets/filter-slots.ts, decision 2026-12-01 — reused, never
  * copied):
  *  - REPLACED: the filter now in the place (FILTER_REPLACED links, loadFilterSlots
  *    lineage) inherits it; an FCR cleaning of any filter of that lineage after
- *    the approval does the place;
+ *    the request opened does the place;
  *  - RETIRED with no replacement, or DELETED: the place drops out of the item —
  *    not required, not counted;
  *  - an item is complete when every remaining place is done; one whose places
@@ -35,7 +39,21 @@ const log = getLogger('fcr', 'application');
 /** A transaction client, or the root client (assignable to it). */
 type Db = Prisma.TransactionClient;
 
-/** The covered filter ids of an item, as frozen at approval (jsonb array of uuids). */
+/**
+ * When a request opened for cleaning: an FCR cleaning counts at or after it.
+ * A request raised since 2026-12-05 is open at once (its request time); one
+ * acknowledged before that day opened at its acknowledgement (decidedAt). Null
+ * when it has nothing to clean: waiting (PENDING, a request from before
+ * 2026-12-05 not acknowledged yet) or REJECTED. The ONE rule — every progress
+ * map, the start gate and My Tasks read it (never decidedAt alone: a request
+ * raised since 2026-12-05 has none until it is rejected).
+ */
+export function fcrOpenedAt(r: { status: string; decidedAt: Date | null; requestedAt: Date }): Date | null {
+  if (r.status !== 'APPROVED' && r.status !== 'COMPLETED') return null;
+  return r.decidedAt ?? r.requestedAt;
+}
+
+/** The covered filter ids of an item, as frozen when the request opened (jsonb array of uuids). */
 export function coveredIdsOf(item: { coveredFilterIds: unknown }): string[] {
   return Array.isArray(item.coveredFilterIds) ? (item.coveredFilterIds as unknown[]).map(String) : [];
 }
@@ -66,11 +84,11 @@ export interface FcrItemLike {
 }
 
 export interface FcrPlace {
-  /** The filter covered at approval. */
+  /** The filter covered when the request opened. */
   placeId: string;
   /** The counted filter holding the place today (itself, or its replacement); null = dropped out. */
   holderId: string | null;
-  /** When the place was done: the first FCR cleaning of its lineage after the approval. */
+  /** When the place was done: the first FCR cleaning of its lineage after the request opened. */
   doneAt: Date | null;
 }
 
@@ -111,18 +129,18 @@ async function ahusOfItems(items: FcrItemLike[], db: Db): Promise<Map<string, st
 
 /**
  * The state of each item: who holds each of its places today, which are done,
- * how many are still required. `approvedAt`: requestId → the approval time (a
- * cleaning counts at or after it). Reads through `db` so a cycle completed in
+ * how many are still required. `openedAt`: requestId → when the request opened
+ * (fcrOpenedAt; a cleaning counts at or after it; null = nothing to clean). Reads through `db` so a cycle completed in
  * the caller's transaction counts; the slot links come from committed rows.
  */
 export async function evaluateFcrItems(
   items: FcrItemLike[],
-  approvedAt: Map<string, Date | null>,
+  openedAt: Map<string, Date | null>,
   db: Db = prisma,
 ): Promise<Map<string, FcrItemState>> {
   const out = new Map<string, FcrItemState>();
-  const live = items.filter((i) => approvedAt.get(i.requestId));
-  for (const i of items) if (!approvedAt.get(i.requestId)) out.set(i.id, { places: [], required: 0, done: 0, complete: false, allDropped: false });
+  const live = items.filter((i) => openedAt.get(i.requestId));
+  for (const i of items) if (!openedAt.get(i.requestId)) out.set(i.id, { places: [], required: 0, done: 0, complete: false, allDropped: false });
   if (live.length === 0) return out;
 
   const ahusOf = await ahusOfItems(live, db);
@@ -133,7 +151,7 @@ export async function evaluateFcrItems(
       select: { id: true, parentId: true, createdAt: true, approvedAt: true },
     })
     : [];
-  const since = new Date(Math.min(...live.map((i) => approvedAt.get(i.requestId)!.getTime())));
+  const since = new Date(Math.min(...live.map((i) => openedAt.get(i.requestId)!.getTime())));
   // THE slot rule (filter-slots.ts): each counted filter's lineage, newest first.
   const slots = await loadFilterSlots(counted, since);
   const byAhu = new Map<string, Array<{ id: string; lineage: string[] }>>();
@@ -154,7 +172,7 @@ export async function evaluateFcrItems(
   const cleanings = await fcrCleaningsSince([...new Set([...segments.values()].flat())], since, db);
 
   for (const i of live) {
-    const from = approvedAt.get(i.requestId)!;
+    const from = openedAt.get(i.requestId)!;
     const places: FcrPlace[] = coveredIdsOf(i).map((placeId) => {
       const key = `${i.id}:${placeId}`;
       let doneAt: Date | null = null;
@@ -190,40 +208,59 @@ async function openItemsFor(where: { ahuIds?: string[]; filterIds?: string[]; co
   if (or.length === 0) return [];
   const items = await db.fcrItem.findMany({
     where: { completedAt: null, request: { status: 'APPROVED' }, OR: or },
-    include: { request: { select: { id: true, requestNumber: true, decidedAt: true } } },
+    include: { request: { select: { id: true, requestNumber: true, status: true, decidedAt: true, requestedAt: true } } },
   });
   return items
-    .filter((i) => i.request.decidedAt != null)
-    .sort((a, b) => a.request.decidedAt!.getTime() - b.request.decidedAt!.getTime());
+    .map((i) => ({ ...i, openedAt: fcrOpenedAt(i.request) }))
+    .filter((i): i is typeof i & { openedAt: Date } => i.openedAt != null)
+    .sort((a, b) => a.openedAt.getTime() - b.openedAt.getTime());
 }
 
 /**
  * The OPEN item a cleaning of `filterId` with the FCR reason is performed FOR:
- * its request APPROVED, the item not completed, and the filter holding one of
+ * its request open (APPROVED), the item not completed, and the filter holding one of
  * its places that is not done yet (itself, or as the replacement of the covered
- * filter). Oldest approval first. null when there is none (the caller refuses:
+ * filter). Oldest opened first. null when there is none (the caller refuses:
  * 400 FCR_TASK_REQUIRED online, an unlinked start recorded as replay-exempt on
  * offline replay).
+ *
+ * `lock` (a start's own transaction, 2026-12-05): the found item's request row is
+ * read again under a SHARE lock. A Reject takes FOR UPDATE on that row before it
+ * checks whether the cleaning started (fcr.service decideRequests), so the two
+ * serialise: a start waits for a Reject in progress and then sees the request
+ * closed; a Reject waits for a start in progress and then sees its running cycle.
+ * Without it both could commit: a running FCR cycle linked to a rejected request.
+ * Lock order: filter_details -> AHU row -> fcr_requests -> the audit chain (a
+ * Reject takes no filter or AHU lock).
  */
 export async function findOpenFcrItemForFilter(
   filterId: string,
   db: Db = prisma,
+  opts: { lock?: boolean } = {},
 ): Promise<{ itemId: string; requestId: string; requestNumber: string } | null> {
   const f = await db.assetInstance.findUnique({ where: { id: filterId }, select: { parentId: true } });
-  const items = await openItemsFor({ ahuIds: f?.parentId ? [f.parentId] : [], filterIds: [filterId], coveringFilterIds: [filterId] }, db);
-  if (items.length === 0) return null;
-  const states = await evaluateFcrItems(items, new Map(items.map((i) => [i.requestId, i.request.decidedAt])), db);
-  for (const item of items) {
-    if (states.get(item.id)?.places.some((p) => p.holderId === filterId && !p.doneAt)) {
-      return { itemId: item.id, requestId: item.requestId, requestNumber: item.request.requestNumber };
-    }
+  // Requests found closed under the lock: looked past on the next read.
+  const closed = new Set<string>();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const items = (await openItemsFor({ ahuIds: f?.parentId ? [f.parentId] : [], filterIds: [filterId], coveringFilterIds: [filterId] }, db))
+      .filter((i) => !closed.has(i.requestId));
+    if (items.length === 0) return null;
+    const states = await evaluateFcrItems(items, new Map(items.map((i) => [i.requestId, i.openedAt])), db);
+    const item = items.find((i) => states.get(i.id)?.places.some((p) => p.holderId === filterId && !p.doneAt));
+    if (!item) return null;
+    const found = { itemId: item.id, requestId: item.requestId, requestNumber: item.request.requestNumber };
+    if (!opts.lock) return found;
+    const [row] = await db.$queryRaw<Array<{ status: string }>>`
+      SELECT status FROM fcr_requests WHERE id = ${item.requestId}::uuid FOR SHARE`;
+    if (row?.status === 'APPROVED') return found;
+    closed.add(item.requestId); // rejected (or completed) meanwhile: no longer open
   }
   return null;
 }
 
 /** The refusal message of a start with the FCR reason and no open item. */
 export const FCR_TASK_REQUIRED_MESSAGE =
-  'This filter has no acknowledged filter cleaning request (FCR) waiting for it. The FCR reason can be used only for a filter on an acknowledged FCR; raise one on the FCR page and have it acknowledged, or choose another cleaning reason.';
+  'This filter has no open filter cleaning request (FCR) waiting for it. The FCR reason can be used only for a filter on an open FCR: raise one on the FCR page, or choose another cleaning reason.';
 
 /**
  * The throwing form of findOpenFcrItemForFilter: not the FCR reason → null;
@@ -236,7 +273,8 @@ export async function assertFcrStartAllowed(
   opts: { db?: Db; isReplay?: boolean } = {},
 ): Promise<{ fcrItemId: string | null; replayExempt?: true } | null> {
   if (reasonKey !== FCR_REASON_KEY) return null;
-  const open = await findOpenFcrItemForFilter(filterId, opts.db ?? prisma);
+  // In the start's own transaction (opts.db) the request row is locked: see findOpenFcrItemForFilter.
+  const open = await findOpenFcrItemForFilter(filterId, opts.db ?? prisma, { lock: opts.db !== undefined });
   if (open) return { fcrItemId: open.itemId };
   if (opts.isReplay) return { fcrItemId: null, replayExempt: true };
   throw new AppError(400, 'FCR_TASK_REQUIRED', FCR_TASK_REQUIRED_MESSAGE);
@@ -259,7 +297,7 @@ async function completeFinishedItems(
   cause: { cycleId?: string },
 ): Promise<number> {
   if (items.length === 0) return 0;
-  const states = await evaluateFcrItems(items, new Map(items.map((i) => [i.requestId, i.request.decidedAt])), db);
+  const states = await evaluateFcrItems(items, new Map(items.map((i) => [i.requestId, i.openedAt])), db);
   let completed = 0;
   for (const item of items) {
     const st = states.get(item.id);

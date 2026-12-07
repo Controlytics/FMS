@@ -3,11 +3,12 @@
  * (routes/my-tasks) and tablet (mobile-wrapper) render THIS component, never a
  * copy (the 2026-10-01 rule: a second copy drifts).
  *
- * A task is one approved request item: a FILTER, or an AHU whose covered filters
- * were frozen at approval. It shows per-filter progress (done / to clean) and is
- * done when every covered filter has an FCR-reason cleaning after the approval
- * (server rule, modules/fcr/fcr-cycle.ts). The Clean action is the caller's
- * (web: /filters with reason FCR; tablet: its own operations screen).
+ * A task is one item of an OPEN request (open the moment it is raised since
+ * 2026-12-05; acknowledged before): a FILTER, or an AHU whose covered filters
+ * were frozen when the request opened. It shows per-filter progress (done / to
+ * clean) and is done when every covered filter has an FCR-reason cleaning after
+ * the request opened (server rule, modules/fcr/fcr-cycle.ts). The Clean action is
+ * the caller's (web: fcrCleanPath; tablet: its own operations screen).
  */
 import { useState } from 'react';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
@@ -19,11 +20,11 @@ export interface FcrTaskFilter {
   cleanedAt: string | null;
   /**
    * The place's filter was retired or deleted without a replacement after the
-   * approval: the place dropped out — not required, not counted ("Qty follows the
-   * AHU", assets/filter-slots.ts).
+   * request opened: the place dropped out — not required, not counted ("Qty
+   * follows the AHU", assets/filter-slots.ts).
    */
   retired?: boolean;
-  /** This filter replaced the one covered at approval and inherited its place. */
+  /** This filter replaced the one covered when the request opened and inherited its place. */
   replacedFromId?: string | null;
   replacedFromName?: string | null;
 }
@@ -42,8 +43,13 @@ export interface FcrTask {
   requestId: string;
   requestNumber: string;
   requestedByName: string | null;
+  /** When it was requested; since 2026-12-05 also when it opened (no acknowledgement). */
+  requestedAt?: string | null;
   requestRemarks: string | null;
-  /** Who acknowledged the request, and when (2026-12-03; approvedBy* is the older name of the same). */
+  /**
+   * Who acknowledged the request, and when: only a request from before
+   * 2026-12-05 has these (approvedBy* is the older name of the same).
+   */
   acknowledgedByName?: string | null;
   acknowledgedAt?: string | null;
   approvedByName: string | null;
@@ -58,6 +64,20 @@ export interface FcrTask {
 /** The task's title: the filter for a FILTER item, the AHU for an AHU item. */
 export const fcrTaskTitle = (t: Pick<FcrTask, 'itemType' | 'filterName' | 'ahuName'>) =>
   (t.itemType === 'FILTER' ? (t.filterName ?? 'Filter') : (t.ahuName ?? 'AHU'));
+
+/**
+ * Where the WEB cleans an FCR task (D3): Filter Operations on its AHU (and the
+ * filter, for a filter task) with the reason FCR chosen. The one builder: My
+ * Tasks and the FCR page's Requests list both use it (the tablet opens its own
+ * operations screen instead).
+ */
+export function fcrCleanPath(t: { ahuId?: string | null; itemType?: string | null; filterId?: string | null }): string {
+  const qs = new URLSearchParams();
+  if (t.ahuId) qs.set('ahuId', t.ahuId);
+  if (t.itemType === 'FILTER' && t.filterId) qs.set('filterId', t.filterId);
+  qs.set('reason', 'FCR');
+  return `/filters?${qs.toString()}`;
+}
 
 export function FcrTaskCard({ task, onClean, canClean = true, defaultExpanded = false }: {
   task: FcrTask;
@@ -102,9 +122,11 @@ export function FcrTaskCard({ task, onClean, canClean = true, defaultExpanded = 
             </div>
             <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="font-mono text-slate-600">{task.requestNumber}</span>
-              {(task.acknowledgedAt ?? task.approvedAt) && (
+              {(task.acknowledgedAt ?? task.approvedAt) ? (
                 <span>Acknowledged{(task.acknowledgedByName ?? task.approvedByName) ? ` by ${task.acknowledgedByName ?? task.approvedByName}` : ''} on {formatDate((task.acknowledgedAt ?? task.approvedAt)!)}</span>
-              )}
+              ) : task.requestedAt ? (
+                <span>Requested on {formatDate(task.requestedAt)}</span>
+              ) : null}
               <span data-testid="fcr-task-progress">{task.progress.done} of {task.progress.total} filter{task.progress.total === 1 ? '' : 's'} cleaned</span>
               {done && task.completedAt && <span>Completed {formatDateTime(task.completedAt)}</span>}
             </div>

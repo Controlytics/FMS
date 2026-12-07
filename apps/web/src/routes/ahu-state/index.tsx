@@ -1,21 +1,26 @@
 /**
  * AHU ON / OFF (operator 2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
  *
- * One role REQUESTS an AHU (or many) to go ON or OFF, another APPROVES; only an
- * approval changes the AHU's state. While an AHU is ON, no activity on its
- * filters is allowed (the server refuses with AHU_RUNNING).
+ * One role REQUESTS an AHU (or many) to go ON or OFF; a user of the switch role
+ * receives the request, opens it and SWITCHES the AHU as asked (or rejects it).
+ * There is no approval step (operator 2026-12-05: "i dont need like approve").
+ * While an AHU is ON, no activity on its filters is allowed (the server refuses
+ * with AHU_RUNNING).
  *
  *  - AHUs tab: Block -> Area -> AHU dropdowns, each AHU's state (ON / OFF, last
- *    changed by / at) and any request under review; single or bulk select, then
+ *    changed by / at) and any request waiting to be switched; single or bulk select, then
  *    "Request ON" / "Request OFF" with mandatory remarks (re-auth REQUEST_AHU_STATE).
- *  - Requests tab (the history too): status filter (Under review / Approved /
- *    Rejected / All), a time period, approve / reject single and bulk with
- *    mandatory remarks (re-auth APPROVE_ / REJECT_AHU_STATE, approvers only),
- *    PDF / Excel export.
+ *  - Requests tab (the history too): status filter (Waiting / Done / Rejected /
+ *    All), a time period, "Switch ON" / "Switch OFF" (as the request asks) or
+ *    Reject, single and bulk, with mandatory remarks (re-auth APPROVE_ /
+ *    REJECT_AHU_STATE, keys kept; switch roles only), PDF / Excel export. The
+ *    stored status of a switched request stays APPROVED; it reads "Done".
+ *  - `?tab=requests` (or `initialTab`, the tablet) opens on the Requests tab: a
+ *    request notification opens it there.
  *
  * Who may act: the page permission (useCan on the tree node) AND the role set on
  * Config -> Role Assignments (`ahu-state-approval`); empty = Super Admin only.
- * Nobody decides their own request (the server refuses it too).
+ * Nobody switches or rejects their own request (the server refuses it too).
  *
  * The Block / Area dropdowns are built from GET /api/ahu-state/ahus itself, so
  * the page needs AHU_STATE_VIEW only, never the hierarchy's ASSET_VIEW.
@@ -77,6 +82,15 @@ export interface AhuStateRequest {
   superAdminExempt?: boolean;
 }
 
+/** A request's status in this page's words: the stored APPROVED reads "Done" (no approval step since 2026-12-05). */
+const AHU_REQUEST_STATUS_LABEL: Record<string, string> = { PENDING: 'Waiting', APPROVED: 'Done', REJECTED: 'Rejected' };
+export function ahuRequestStatusLabel(status: string | null | undefined): string {
+  return (status && AHU_REQUEST_STATUS_LABEL[status]) || requestStatusLabel(status);
+}
+
+/** `lib/notification-links.ts` AHU_REQUESTS_PATH opens the Requests tab. */
+export type AhuStateTab = 'ahus' | 'requests';
+
 /** The server's report-export name (shared REPORT_EXPORT_ACTIONS -> EXPORT_AHU_STATE_REQUESTS). */
 const REPORT_NAME: ReportExportName = 'AHU State Requests';
 const REPORT_KEY = 'ahu-state-requests';
@@ -95,7 +109,7 @@ export function ahuRequestReportRows(items: AhuStateRequest[], formatDateTime: (
     r.ahuName ?? '-',
     locationOf(r) || '-',
     r.targetState,
-    requestStatusLabel(r.status),
+    ahuRequestStatusLabel(r.status),
     r.requestedByName ?? '-',
     r.requestedAt ? formatDateTime(r.requestedAt) : '-',
     r.requestRemarks?.trim() || '-',
@@ -127,9 +141,17 @@ const refreshAll = () => globalMutate((key) => typeof key === 'string' && key.st
 export interface AhuStatePageProps {
   /** Tablet only: the /m wrapper's Android-back hook (see usePublishBack). */
   overlayBackRef?: OverlayBackRef;
+  /** The tab to open on (the tablet's notification); the web reads `?tab=requests`. */
+  initialTab?: AhuStateTab;
 }
 
-export function AhuStatePage({ overlayBackRef }: AhuStatePageProps = {}) {
+/** `?tab=requests` in the address → the Requests tab (read once, at mount). */
+function tabFromAddress(): AhuStateTab {
+  if (typeof window === 'undefined') return 'ahus';
+  return new URLSearchParams(window.location.search).get('tab') === 'requests' ? 'requests' : 'ahus';
+}
+
+export function AhuStatePage({ overlayBackRef, initialTab }: AhuStatePageProps = {}) {
   const { user } = useAuth();
   const can = useCan();
   const reauth = useReauth();
@@ -137,8 +159,8 @@ export function AhuStatePage({ overlayBackRef }: AhuStatePageProps = {}) {
   const { formatDateTime, formatInputDate } = useDatetimeFormat();
   const { data: cfg } = useSWR<{ requestRoles?: string[]; approveRoles?: string[] }>('/api/config/ahu-state-approval/current');
   const canRequest = can('ahu_state.request') && workflowRoleAllows(user?.role, cfg?.requestRoles);
-  const canApprove = can('ahu_state.approve') && workflowRoleAllows(user?.role, cfg?.approveRoles);
-  const [tab, setTab] = useState<'ahus' | 'requests'>('ahus');
+  const canSwitch = can('ahu_state.approve') && workflowRoleAllows(user?.role, cfg?.approveRoles);
+  const [tab, setTab] = useState<AhuStateTab>(() => initialTab ?? tabFromAddress());
   // Tablet: Android back closes the password prompt, then the open view's dialog.
   const viewBack = useRef<(() => boolean) | null>(null);
   usePublishBack(overlayBackRef, () => {
@@ -151,13 +173,13 @@ export function AhuStatePage({ overlayBackRef }: AhuStatePageProps = {}) {
       <ReauthPrompt reauth={reauth} actionLabel="Confirm" />
       <PageHeader
         title="AHU"
-        subtitle="Switch AHUs ON or OFF through a request and an approval. While an AHU is ON, its filters cannot be worked on."
+        subtitle="Request an AHU ON or OFF; the user who receives the request switches it. While an AHU is ON, its filters cannot be worked on."
         icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M5.636 5.636a9 9 0 1012.728 0M12 3v9" />}
       />
       <TabBar label="AHU views" value={tab} onChange={setTab} tabs={[['ahus', 'AHUs'], ['requests', 'Requests']]} />
       {tab === 'ahus'
         ? <AhusView backRef={viewBack} canRequest={canRequest} isSuperAdmin={user?.role === 'SUPER_ADMIN'} reauth={reauth} toast={toast} formatDateTime={formatDateTime} />
-        : <RequestsView backRef={viewBack} canApprove={canApprove} me={user} reauth={reauth} toast={toast} formatDateTime={formatDateTime} formatInputDate={formatInputDate} />}
+        : <RequestsView backRef={viewBack} canSwitch={canSwitch} me={user} reauth={reauth} toast={toast} formatDateTime={formatDateTime} formatInputDate={formatInputDate} />}
     </div>
   );
 }
@@ -213,7 +235,7 @@ function AhusView({ backRef, canRequest, isSuperAdmin, reauth, toast, formatDate
       const applied = res?.appliedAtOnce ?? ((res?.requests ?? []).length > 0 && (res?.requests ?? []).every((r) => r.status === 'APPROVED'));
       const what = `${ids.length} AHU${ids.length === 1 ? '' : 's'}`;
       if (applied) toast.success('Applied', `${what} switched ${target} at once (Super Admin's own request).`);
-      else toast.success('Request sent', `${what} requested ${target}. The state changes when the request is approved.`);
+      else toast.success('Request sent', `${what} requested ${target}. The AHU switches when the request is carried out.`);
     }, {
       onSuccess: () => {
         setBusy(false);
@@ -263,7 +285,7 @@ function AhusView({ backRef, canRequest, isSuperAdmin, reauth, toast, formatDate
                 <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">AHU</th>
                 <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">State</th>
                 <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Last changed</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Request under review</th>
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Request waiting</th>
               </tr>
             </thead>
             <tbody>
@@ -287,7 +309,7 @@ function AhusView({ backRef, canRequest, isSuperAdmin, reauth, toast, formatDate
                   <td className="px-4 py-2.5 text-[13px]">
                     {r.pendingRequest ? (
                       <div className="flex flex-wrap items-center gap-2">
-                        <RequestStatusChip status="PENDING" labelOverride={`Under review: ${r.pendingRequest.targetState}`} />
+                        <RequestStatusChip status="PENDING" labelOverride={`Waiting: ${r.pendingRequest.targetState}`} />
                         <span className="text-[11px] text-slate-500">
                           {r.pendingRequest.requestedByName ?? ''}{r.pendingRequest.requestedAt ? ` · ${formatDateTime(r.pendingRequest.requestedAt)}` : ''}
                         </span>
@@ -315,7 +337,7 @@ function AhusView({ backRef, canRequest, isSuperAdmin, reauth, toast, formatDate
           {eligible(dialog).length > 0 ? (
             <>
               <p>
-                {eligible(dialog).length === 1 ? 'This AHU changes' : `These ${eligible(dialog).length} AHUs change`} to <strong>{dialog}</strong> {isSuperAdmin ? 'at once: your own request is applied without waiting for approval.' : 'only when the request is approved.'}
+                {eligible(dialog).length === 1 ? 'This AHU changes' : `These ${eligible(dialog).length} AHUs change`} to <strong>{dialog}</strong> {isSuperAdmin ? 'at once: your own request is switched without waiting for anyone.' : 'when the user who receives the request switches it.'}
               </p>
               <ul className="max-h-40 list-disc overflow-y-auto pl-5" aria-label="AHUs to request">
                 {eligible(dialog).map((r) => <li key={r.id}>{r.name}</li>)}
@@ -326,7 +348,7 @@ function AhusView({ backRef, canRequest, isSuperAdmin, reauth, toast, formatDate
           )}
           {skipped(dialog).length > 0 && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-800">
-              Left out: {skipped(dialog).map((r) => `${r.name} (${r.pendingRequest ? 'a request is already under review' : `already ${dialog}`})`).join('; ')}.
+              Left out: {skipped(dialog).map((r) => `${r.name} (${r.pendingRequest ? 'a request is already waiting' : `already ${dialog}`})`).join('; ')}.
             </p>
           )}
         </RemarksActionDialog>
@@ -336,10 +358,10 @@ function AhusView({ backRef, canRequest, isSuperAdmin, reauth, toast, formatDate
 }
 
 // ── Requests (and their history) ────────────────────────────────────────────
-const STATUS_OPTIONS = [['PENDING', 'Under review'], ['APPROVED', 'Approved'], ['REJECTED', 'Rejected'], ['', 'All']] as const;
+const STATUS_OPTIONS = [['PENDING', 'Waiting'], ['APPROVED', 'Done'], ['REJECTED', 'Rejected'], ['', 'All']] as const;
 
-function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, formatInputDate }: {
-  backRef: OverlayBackRef; canApprove: boolean; me: Me; reauth: Reauth; toast: Toast; formatDateTime: (s: string) => string; formatInputDate: (d: string) => string;
+function RequestsView({ backRef, canSwitch, me, reauth, toast, formatDateTime, formatInputDate }: {
+  backRef: OverlayBackRef; canSwitch: boolean; me: Me; reauth: Reauth; toast: Toast; formatDateTime: (s: string) => string; formatInputDate: (d: string) => string;
 }) {
   const exportLimit = useExportLimit();
   const { labelsFor } = useReportLabels();
@@ -352,7 +374,7 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
   // A configured page size above the list's maximum would be refused (400).
   const pageSize = Math.min(pickedPageSize, LIST_LIMIT_MAX);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [decision, setDecision] = useState<{ action: 'APPROVE' | 'REJECT'; ids: string[] } | null>(null);
+  const [decision, setDecision] = useState<{ action: 'SWITCH' | 'REJECT'; ids: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   usePublishBack(backRef, () => { if (busy) return true; if (decision) { setDecision(null); return true; } return false; });
 
@@ -360,29 +382,32 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
   const items = useMemo(() => rowsOf<AhuStateRequest>(data), [data]);
   const total = data?.total ?? items.length;
 
-  const decidable = (r: AhuStateRequest) => canApprove && r.status === 'PENDING' && !isOwnRequest(r.requestedBy, me);
+  const decidable = (r: AhuStateRequest) => canSwitch && r.status === 'PENDING' && !isOwnRequest(r.requestedBy, me);
   const shownDecidable = items.filter(decidable);
   const allSelected = shownDecidable.length > 0 && shownDecidable.every((r) => selected.has(r.id));
   const reset = () => { setPage(1); setSelected(new Set()); };
 
-  const decide = (action: 'APPROVE' | 'REJECT', ids: string[], remarks: string) => {
+  const decide = (action: 'SWITCH' | 'REJECT', ids: string[], remarks: string) => {
     setBusy(true);
     const body = { requestIds: ids, action, remarks };
     // Partial success (CLEANING's decide): each request is decided on its own; one
     // the server could not decide comes back in `skipped` with its reason.
     type Decided = { processed?: number; skipped?: Array<{ id: string; ahuName?: string; code?: string; message?: string }> };
-    reauth.execute(action === 'APPROVE' ? 'APPROVE_AHU_STATE' : 'REJECT_AHU_STATE', async (password?: string) => {
+    // Re-auth keys kept (stored policy rows): APPROVE_AHU_STATE is labelled "Switch AHU ON / OFF on a Request".
+    reauth.execute(action === 'SWITCH' ? 'APPROVE_AHU_STATE' : 'REJECT_AHU_STATE', async (password?: string) => {
       const res = password
         ? await api.postWithReauth<Decided>('/api/ahu-state/requests/decide', body, password)
         : await api.post<Decided>('/api/ahu-state/requests/decide', body);
       const skipped = res?.skipped ?? [];
       const done = res?.processed ?? ids.length - skipped.length;
       if (done > 0) {
-        toast.success(action === 'APPROVE' ? 'Approved' : 'Rejected',
-          `${done} request${done === 1 ? '' : 's'} ${action === 'APPROVE' ? 'approved. The AHU state has changed.' : 'rejected. Nothing was changed.'}`);
+        toast.success(action === 'SWITCH' ? 'Switched' : 'Rejected',
+          action === 'SWITCH'
+            ? `${done} AHU${done === 1 ? '' : 's'} switched as requested.`
+            : `${done} request${done === 1 ? '' : 's'} rejected. Nothing was changed.`);
       }
       if (skipped.length > 0) {
-        toast.warning(`${skipped.length} not decided`, skipped.map((s) => `${s.ahuName ?? s.id}: ${s.message ?? s.code ?? 'refused'}`).join('; '));
+        toast.warning(`${skipped.length} not done`, skipped.map((s) => `${s.ahuName ?? s.id}: ${s.message ?? s.code ?? 'refused'}`).join('; '));
       }
     }, {
       onSuccess: () => {
@@ -391,12 +416,12 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
         setSelected(new Set());
         void refreshAll();
       },
-      onError: (e: unknown) => { setBusy(false); toast.error('Decision refused', refusalText(e, 'Nothing was changed.')); },
+      onError: (e: unknown) => { setBusy(false); toast.error(action === 'SWITCH' ? 'Not switched' : 'Not rejected', refusalText(e, 'Nothing was changed.')); },
       onCancel: () => setBusy(false),
     });
   };
 
-  const statusText = status ? requestStatusLabel(status) : 'All';
+  const statusText = status ? ahuRequestStatusLabel(status) : 'All';
   const period = from || to ? `${from ? formatInputDate(from) : 'Start'} to ${to ? formatInputDate(to) : 'Now'}` : 'All Time';
   const { exporting, exportPdf, exportExcel } = useRequestHistoryExport<AhuStateRequest>({
     reportName: REPORT_NAME,
@@ -425,9 +450,9 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
           onFromChange={(v) => { setFrom(v); reset(); }} onToChange={(v) => { setTo(v); reset(); }}
           fromAriaLabel="Requests from date" toAriaLabel="Requests to date" />
         <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
-          {canApprove && selected.size > 0 && (
+          {canSwitch && selected.size > 0 && (
             <>
-              <Button variant="success" onClick={() => setDecision({ action: 'APPROVE', ids: [...selected] })}>Approve ({selected.size})</Button>
+              <Button variant="success" onClick={() => setDecision({ action: 'SWITCH', ids: [...selected] })}>Switch selected ({selected.size})</Button>
               <Button variant="destructive" onClick={() => setDecision({ action: 'REJECT', ids: [...selected] })}>Reject ({selected.size})</Button>
             </>
           )}
@@ -448,9 +473,9 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
           <table className="w-full text-sm">
             <thead className="bg-slate-50">
               <tr>
-                {canApprove && (
+                {canSwitch && (
                   <th className="w-12 px-4 py-2 text-left">
-                    <input type="checkbox" className={CHECKBOX_CLS} aria-label="Select all requests you can decide" disabled={shownDecidable.length === 0}
+                    <input type="checkbox" className={CHECKBOX_CLS} aria-label="Select all requests you can switch or reject" disabled={shownDecidable.length === 0}
                       checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(shownDecidable.map((r) => r.id)))} />
                   </th>
                 )}
@@ -459,14 +484,14 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
                 <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Status</th>
                 <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Requested by</th>
                 <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Remarks</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Decision</th>
-                {canApprove && <th className="px-4 py-2 text-right text-xs font-semibold text-slate-600">Action</th>}
+                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">Switched / rejected by</th>
+                {canSwitch && <th className="px-4 py-2 text-right text-xs font-semibold text-slate-600">Action</th>}
               </tr>
             </thead>
             <tbody>
               {items.map((r) => (
                 <tr key={r.id} className={selected.has(r.id) ? 'bg-brand-50/40' : 'hover:bg-slate-50'}>
-                  {canApprove && (
+                  {canSwitch && (
                     <td className="px-4 py-2.5 align-top">
                       {decidable(r) && (
                         <input type="checkbox" className={CHECKBOX_CLS} aria-label={`Select the request for ${r.ahuName ?? 'this AHU'}`} checked={selected.has(r.id)}
@@ -480,8 +505,8 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
                   </td>
                   <td className="px-4 py-2.5 align-top"><StateChip state={r.targetState} /></td>
                   <td className="px-4 py-2.5 align-top">
-                    <RequestStatusChip status={r.status} />
-                    {r.superAdminExempt && <div className="mt-1 text-[11px] text-slate-400">Applied at once (Super Admin)</div>}
+                    <RequestStatusChip status={r.status} labelOverride={ahuRequestStatusLabel(r.status)} />
+                    {r.superAdminExempt && <div className="mt-1 text-[11px] text-slate-400">Switched at once (Super Admin)</div>}
                   </td>
                   <td className="px-4 py-2.5 align-top text-[13px] text-slate-600">
                     {r.requestedByName ?? '-'}
@@ -494,17 +519,17 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
                         <div>{r.decidedByName}{r.decidedAt ? <span className="text-[11px] text-slate-400"> · {formatDateTime(r.decidedAt)}</span> : null}</div>
                         {r.decisionRemarks && <div className="whitespace-pre-wrap break-words text-slate-700">{r.decisionRemarks}</div>}
                       </>
-                    ) : <span className="text-slate-400">Not decided</span>}
+                    ) : <span className="text-slate-400">Not done yet</span>}
                   </td>
-                  {canApprove && (
+                  {canSwitch && (
                     <td className="px-4 py-2.5 text-right align-top">
                       {decidable(r) ? (
                         <div className="flex justify-end gap-1.5">
-                          <Button size="sm" variant="success" onClick={() => setDecision({ action: 'APPROVE', ids: [r.id] })}>Approve</Button>
+                          <Button size="sm" variant={r.targetState === 'ON' ? 'success' : 'default'} onClick={() => setDecision({ action: 'SWITCH', ids: [r.id] })}>Switch {r.targetState}</Button>
                           <Button size="sm" variant="destructive" onClick={() => setDecision({ action: 'REJECT', ids: [r.id] })}>Reject</Button>
                         </div>
                       ) : r.status === 'PENDING' && isOwnRequest(r.requestedBy, me) ? (
-                        <span className="text-[11px] text-slate-500">Your request. Another approver decides it.</span>
+                        <span className="text-[11px] text-slate-500">Your request. Another user switches it.</span>
                       ) : null}
                     </td>
                   )}
@@ -520,22 +545,31 @@ function RequestsView({ backRef, canApprove, me, reauth, toast, formatDateTime, 
       {decision && (
         <RemarksActionDialog
           open
-          title={`${decision.action === 'APPROVE' ? 'Approve' : 'Reject'} ${decision.ids.length} request${decision.ids.length === 1 ? '' : 's'}`}
-          remarksLabel={decision.action === 'APPROVE' ? 'Approval remarks' : 'Rejection reason'}
-          confirmLabel={decision.action === 'APPROVE' ? 'Approve' : 'Reject'}
-          confirmVariant={decision.action === 'APPROVE' ? 'success' : 'destructive'}
+          title={decision.action === 'SWITCH' ? switchTitle(decisionItems) : `Reject ${decision.ids.length} request${decision.ids.length === 1 ? '' : 's'}`}
+          remarksLabel={decision.action === 'SWITCH' ? 'Remarks' : 'Rejection reason'}
+          confirmLabel={decision.action === 'SWITCH' ? switchLabel(decisionItems) : 'Reject'}
+          confirmVariant={decision.action === 'SWITCH' ? 'success' : 'destructive'}
           busy={busy}
           onConfirm={(remarks) => decide(decision.action, decision.ids, remarks)}
           onClose={() => setDecision(null)}
         >
-          <p>{decision.action === 'APPROVE' ? 'Approving switches each AHU to the requested state now.' : 'Rejecting changes nothing.'}</p>
-          <ul className="max-h-40 list-disc overflow-y-auto pl-5" aria-label="Requests to decide">
-            {decisionItems.map((r) => <li key={r.id}>{r.ahuName ?? r.ahuId}: {r.targetState} (requested by {r.requestedByName ?? '-'})</li>)}
+          <p>{decision.action === 'SWITCH' ? 'Each AHU switches to the requested state now.' : 'Rejecting changes nothing.'}</p>
+          <ul className="max-h-40 list-disc overflow-y-auto pl-5" aria-label={decision.action === 'SWITCH' ? 'AHUs to switch' : 'Requests to reject'}>
+            {decisionItems.map((r) => <li key={r.id}>{r.ahuName ?? r.ahuId}: {decision.action === 'SWITCH' ? `switch ${r.targetState}` : r.targetState} (requested by {r.requestedByName ?? '-'})</li>)}
           </ul>
         </RemarksActionDialog>
       )}
     </div>
   );
+}
+
+/** "Switch ON" / "Switch OFF" when every chosen request asks the same; "Switch" for a mix. */
+function switchLabel(items: AhuStateRequest[]): string {
+  const states = new Set(items.map((r) => r.targetState));
+  return states.size === 1 ? `Switch ${[...states][0]}` : 'Switch';
+}
+function switchTitle(items: AhuStateRequest[]): string {
+  return `${switchLabel(items)}: ${items.length} AHU${items.length === 1 ? '' : 's'}`;
 }
 
 export default AhuStatePage;

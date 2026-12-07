@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
+import { useLocation } from 'react-router-dom';
 import { mockApi, renderPage, type MockRequest, type MockRoute, type MockApi } from '@/test-utils/page-harness';
 import { unlabeledControls, captureConsole, reauthActions, commonConfigRoutes, type ConsoleCapture } from '@/routes/users/__tests__/support/page-findings';
 import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
@@ -752,5 +753,73 @@ describe('Notifications — accessibility + console', () => {
     expect(con.errors).toEqual([]);
     expect(con.warnings).toEqual([]);
     expect(api.unmatched).toEqual([]);
+  });
+});
+
+describe('Notifications — an AHU ON/OFF request opens the request (2026-12-05)', () => {
+  /** Shows where the router is, next to the page (renderPage's route is "*"). */
+  const Where = () => { const l = useLocation(); return <output data-testid="where">{l.pathname + l.search}</output>; };
+  const AHU_REQ = N({ id: 'a1', type: 'AHU_STATE_REQUESTED', title: 'AHU ON request to switch (1 AHU)', message: 'op1 requested AHU-01 to be switched ON. Open AHU → Requests to switch it. Reason: start', targetUserId: null });
+  const AHU_DONE = N({ id: 'a2', type: 'AHU_STATE_APPROVED', title: 'AHU ON/OFF request done (1 AHU)', message: 'qa1 switched: AHU-01 → ON.', targetUserId: null, isRead: true });
+  const SWITCHER = { role: 'QA', permissions: ['NOTIFICATION_VIEW', 'AHU_STATE_VIEW', 'AHU_STATE_APPROVE'] };
+  const render = (user: Record<string, unknown>, routes: MockRoute[] = []) => {
+    const api = mockApi([
+      ...routes, ...commonConfigRoutes(), reauthActions([]),
+      { path: '/api/notifications', body: { data: [AHU_REQ, AHU_DONE, LIST[0]], total: 3, unreadCount: 2 } },
+    ]);
+    renderPage(<><NotificationsPage /><Where /></>, { route: '/notifications', api, user: user as { role: string } });
+    return api;
+  };
+
+  it('"Open request" takes the switch role to AHU → Requests and marks the notice read; the types read as AHU ON/OFF, not approved', async () => {
+    const api = render(SWITCHER, [{ method: 'PUT', path: '/api/notifications/a1/read', body: {} }]);
+    await screen.findByText('AHU ON request to switch (1 AHU)');
+    expect(row('AHU ON request to switch (1 AHU)')).toHaveTextContent('AHU ON/OFF REQUEST');
+    expect(row('AHU ON/OFF request done (1 AHU)')).toHaveTextContent('AHU ON/OFF DONE');
+    expect(row('AHU ON/OFF request done (1 AHU)')).not.toHaveTextContent(/approv/i);
+    // Only the request has the button.
+    expect(within(row('AHU ON/OFF request done (1 AHU)')).queryByRole('button', { name: 'Open request' })).toBeNull();
+    expect(within(row('Account locked')).queryByRole('button', { name: 'Open request' })).toBeNull();
+    fireEvent.click(within(row('AHU ON request to switch (1 AHU)')).getByRole('button', { name: 'Open request' }));
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/ahu-state?tab=requests'));
+    await waitFor(() => expect(api.calls('PUT', '/api/notifications/a1/read')).toHaveLength(1));
+  });
+
+  it('a user who cannot open the AHU page gets no "Open request" button', async () => {
+    render(VIEWER);
+    await screen.findByText('AHU ON request to switch (1 AHU)');
+    expect(screen.queryByRole('button', { name: 'Open request' })).toBeNull();
+  });
+});
+
+describe('Notifications — a filter cleaning request (FCR) opens the request (2026-12-05)', () => {
+  const Where = () => { const l = useLocation(); return <output data-testid="where">{l.pathname + l.search}</output>; };
+  const FCR_REQ = N({ id: 'f1', type: 'FCR_REQUESTED', title: 'FCR-000001: filter cleaning requested', message: 'op1 requested cleaning of AHU-01. Open FCR → Requests and clean it with the reason FCR (also in My Tasks). Reason: dust', targetUserId: null });
+  const FCR_REJ = N({ id: 'f2', type: 'FCR_REJECTED', title: 'FCR-000002: filter cleaning request rejected', message: 'qa1 rejected your filter cleaning request. Its cleaning is no longer in My Tasks.', isRead: true });
+  const RECEIVER = { role: 'QA', permissions: ['NOTIFICATION_VIEW', 'FCR_VIEW', 'FCR_APPROVE'] };
+  const render = (user: Record<string, unknown>, routes: MockRoute[] = []) => {
+    const api = mockApi([
+      ...routes, ...commonConfigRoutes(), reauthActions([]),
+      { path: '/api/notifications', body: { data: [FCR_REQ, FCR_REJ, LIST[0]], total: 3, unreadCount: 2 } },
+    ]);
+    renderPage(<><NotificationsPage /><Where /></>, { route: '/notifications', api, user: user as { role: string } });
+    return api;
+  };
+
+  it('"Open request" takes the receiving role to FCR → Requests and marks the notice read; the types read as FCR', async () => {
+    const api = render(RECEIVER, [{ method: 'PUT', path: '/api/notifications/f1/read', body: {} }]);
+    await screen.findByText('FCR-000001: filter cleaning requested');
+    expect(row('FCR-000001: filter cleaning requested')).toHaveTextContent('FCR REQUEST');
+    expect(row('FCR-000002: filter cleaning request rejected')).toHaveTextContent('FCR REJECTED');
+    expect(within(row('FCR-000002: filter cleaning request rejected')).queryByRole('button', { name: 'Open request' })).toBeNull();
+    fireEvent.click(within(row('FCR-000001: filter cleaning requested')).getByRole('button', { name: 'Open request' }));
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/fcr?tab=requests'));
+    await waitFor(() => expect(api.calls('PUT', '/api/notifications/f1/read')).toHaveLength(1));
+  });
+
+  it('an AHU permission does not open the FCR page: no "Open request" without an FCR privilege', async () => {
+    render({ role: 'QA', permissions: ['NOTIFICATION_VIEW', 'AHU_STATE_VIEW', 'AHU_STATE_APPROVE'] });
+    await screen.findByText('FCR-000001: filter cleaning requested');
+    expect(screen.queryByRole('button', { name: 'Open request' })).toBeNull();
   });
 });

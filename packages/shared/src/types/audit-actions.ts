@@ -211,7 +211,8 @@ export const AUDIT_ACTIONS = {
   // are in the audit row's `reason` column; afterValue carries `name` (the AHU)
   // and, for AHU_STATE_CHANGED, `status` = the new running state ('ON' | 'OFF').
   AHU_STATE_REQUESTED: 'AHU_STATE_REQUESTED',
-  AHU_STATE_APPROVED: 'AHU_STATE_APPROVED',
+  AHU_STATE_APPROVED: 'AHU_STATE_APPROVED', // written until 2026-12-05; kept for those rows (21 CFR §11)
+  AHU_STATE_REQUEST_DONE: 'AHU_STATE_REQUEST_DONE', // 2026-12-05: the receiver switches the AHU, no approval
   AHU_STATE_REJECTED: 'AHU_STATE_REJECTED',
   AHU_STATE_CHANGED: 'AHU_STATE_CHANGED',
 
@@ -219,7 +220,7 @@ export const AUDIT_ACTIONS = {
   // request number (FCR-000001).
   FCR_REQUESTED: 'FCR_REQUESTED',
   FCR_APPROVED: 'FCR_APPROVED', // written until 2026-12-03; kept for those rows (21 CFR §11)
-  FCR_ACKNOWLEDGED: 'FCR_ACKNOWLEDGED', // 2026-12-03: an FCR is acknowledged, not approved
+  FCR_ACKNOWLEDGED: 'FCR_ACKNOWLEDGED', // 2026-12-03: an FCR is acknowledged, not approved; since 2026-12-05 only a request from before that day
   FCR_REJECTED: 'FCR_REJECTED',
   FCR_TASK_COMPLETED: 'FCR_TASK_COMPLETED',
 

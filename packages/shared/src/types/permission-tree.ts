@@ -888,7 +888,8 @@ export const PERMISSION_TREE: SidebarGroup[] = [
         icon: 'refresh', category: 'Filter Management', permissions: ['AHU_STATE_REQUEST', 'AHU_STATE_VIEW'],
         reauthAction: 'REQUEST_AHU_STATE', enforce: 'a',
         gate: ['AHU_STATE_REQUEST'], configurable: true },
-      { id: 'ahu_state.approve', label: 'Approve / Reject AHU ON/OFF', sidebarId: 'ahu-state', page: 'AHU', action: 'Approve',
+      // Id + permission keys kept (stored grants); since 2026-12-05 the receiver SWITCHES the AHU, no approval.
+      { id: 'ahu_state.approve', label: 'Switch AHU ON/OFF on Requests / Reject', sidebarId: 'ahu-state', page: 'AHU', action: 'Switch',
         icon: 'check-circle', category: 'Filter Management', permissions: ['AHU_STATE_APPROVE', 'AHU_STATE_VIEW'],
         reauthAction: 'APPROVE_AHU_STATE', enforce: 'a',
         gate: ['AHU_STATE_APPROVE'], configurable: true },
@@ -909,9 +910,13 @@ export const PERMISSION_TREE: SidebarGroup[] = [
         icon: 'refresh', category: 'Filter Management', permissions: ['FCR_REQUEST', 'FCR_VIEW'],
         reauthAction: 'REQUEST_FCR', enforce: 'a',
         gate: ['FCR_REQUEST'], configurable: true },
-      { id: 'fcr.approve', label: 'Acknowledge / Reject Filter Cleaning Requests', sidebarId: 'fcr', page: 'FCR', action: 'Acknowledge',
+      // Since 2026-12-05 an FCR is open at once (no acknowledge step): this
+      // permission receives requests (notified, with the receiving roles of
+      // fcr-approval) and rejects one before its cleaning starts. The key and the
+      // id predate the words; APPROVE_FCR stays for a request from before that day.
+      { id: 'fcr.approve', label: 'Receive / Reject Filter Cleaning Requests', sidebarId: 'fcr', page: 'FCR', action: 'Reject',
         icon: 'check-circle', category: 'Filter Management', permissions: ['FCR_APPROVE', 'FCR_VIEW'],
-        reauthAction: 'APPROVE_FCR', enforce: 'a',
+        reauthAction: 'REJECT_FCR', enforce: 'a',
         gate: ['FCR_APPROVE'], configurable: true },
     ],
   },

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import useSWR, { mutate } from 'swr';
 import { useCan } from '@/hooks/use-can';
 import { useAuth } from '@/hooks/use-auth';
-import { FcrTaskCard, fcrTaskTitle, type FcrTask } from '@/components/fcr-task-card';
+import { FcrTaskCard, fcrTaskTitle, fcrCleanPath, type FcrTask } from '@/components/fcr-task-card';
 import { usePageSize } from '@/hooks/use-pagination-config';
 import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { Pagination } from '@/components/ui/pagination';
@@ -257,13 +257,7 @@ export function MyTasksPage() {
   };
   // An FCR task is cleaned with the FCR reason (D3): the operations page opens on
   // the AHU (and the filter, for a filter task) with that reason chosen.
-  const cleanFcr = (t: FcrTask) => {
-    const qs = new URLSearchParams();
-    if (t.ahuId) qs.set('ahuId', t.ahuId);
-    if (t.itemType === 'FILTER' && t.filterId) qs.set('filterId', t.filterId);
-    qs.set('reason', 'FCR');
-    navigate(`/filters?${qs.toString()}`);
-  };
+  const cleanFcr = (t: FcrTask) => navigate(fcrCleanPath(t));
 
   const onPerform = (task: TaskRow) => {
     // Overdue + a still-unacknowledged deviation → require password confirmation
@@ -281,7 +275,7 @@ export function MyTasksPage() {
       {/* ─── Header ─── */}
       <PageHeader
         title="My Tasks"
-        subtitle="AHUs due for cleaning per PM schedules, and acknowledged filter cleaning requests (FCR) — pick a period and status, or leave blank for what's due now"
+        subtitle="AHUs due for cleaning per PM schedules, and open filter cleaning requests (FCR) — pick a period and status, or leave blank for what's due now"
         icon={<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />}
       />
 
@@ -479,7 +473,7 @@ export function MyTasksPage() {
         </div>
       )}
 
-      {/* ─── FCR: acknowledged filter cleaning requests (2026-12-01; acknowledge since 12-03) ─── */}
+      {/* ─── FCR: open filter cleaning requests (2026-12-01; open the moment they are raised since 12-05) ─── */}
       {showFcr && filteredFcr.length > 0 && (
         <section className="space-y-3" aria-labelledby="my-tasks-fcr-heading" data-testid="my-tasks-fcr">
           <div className="flex items-center gap-2 mt-8 flex-wrap">

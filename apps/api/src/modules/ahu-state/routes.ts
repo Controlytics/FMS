@@ -3,7 +3,8 @@
  *
  * Permissions open the routes (AHU_STATE_VIEW / AHU_STATE_REQUEST /
  * AHU_STATE_APPROVE); the `ahu-state-approval` config decides which ROLES may
- * request and approve (ahu-state.service.ts). Every refusal runs before the
+ * request and which switch the AHU on a request (ahu-state.service.ts; no separate
+ * approval since 2026-12-05). Every refusal runs before the
  * re-auth gate (validate before sign), so a refused request costs no password
  * and writes no REAUTH_* row. The running map is open to every signed-in user:
  * the tablet's offline gate needs it whatever the role.
@@ -22,7 +23,7 @@ const REMARKS_PROP = remarkSchemaProp('Why (required, at least 3 characters once
 const OPEN_OBJECT = { type: 'object', additionalProperties: true } as const;
 const DATE_PARAM = { type: 'string', description: 'yyyy-mm-dd (server-local day) or an ISO instant' } as const;
 const UUID = { type: 'string', format: 'uuid' } as const;
-// The page itself: any of the three (request and approve also grant VIEW on Roles & Access).
+// The page itself: any of the three (request and switch also grant VIEW on Roles & Access).
 const PAGE_PERMS = ['AHU_STATE_VIEW', 'AHU_STATE_REQUEST', 'AHU_STATE_APPROVE'] as const;
 
 export default async function ahuStateRoutes(app: FastifyInstance) {
@@ -87,16 +88,17 @@ export default async function ahuStateRoutes(app: FastifyInstance) {
   app.post('/requests/decide', {
     preHandler: [app.requirePermission('AHU_STATE_APPROVE')],
     schema: {
-      tags: ['AHU ON/OFF'], summary: 'Approve or reject AHU ON/OFF requests (single or bulk)',
-      description: 'Needs a configured approve role (403 FORBIDDEN_ROLE). Nobody decides their own request (403 SELF_APPROVAL_FORBIDDEN). Only PENDING requests '
-        + '(409 INVALID_STATUS). Remarks required. Approving ON re-checks the policy (409 AHU_CLEANING_IN_PROGRESS under REFUSE). All refused before the re-auth gate '
-        + '(APPROVE_AHU_STATE / REJECT_AHU_STATE). Approve switches the AHU; reject changes nothing. In a bulk decision a request whose AHU changed meanwhile is '
-        + 'skipped and listed in `skipped`; the others are decided.',
+      tags: ['AHU ON/OFF'], summary: 'Switch the AHUs of ON/OFF requests, or reject the requests (single or bulk)',
+      description: 'SWITCH carries the request out: the AHU switches to the requested state (no separate approval, operator 2026-12-05). APPROVE is '
+        + 'the same action, still accepted from APKs built before then. REJECT changes nothing. Needs a configured switch role ("approveRoles"; 403 '
+        + 'FORBIDDEN_ROLE). Nobody switches or rejects their own request (403 SELF_APPROVAL_FORBIDDEN). Only PENDING requests (409 INVALID_STATUS). '
+        + 'Remarks required. Switching ON re-checks the policy (409 AHU_CLEANING_IN_PROGRESS under REFUSE). All refused before the re-auth gate '
+        + '(APPROVE_AHU_STATE / REJECT_AHU_STATE). In a bulk call a request whose AHU changed meanwhile is skipped and listed in `skipped`; the others are done.',
       body: {
         type: 'object', required: ['requestIds', 'action'],
         properties: {
           requestIds: { type: 'array', minItems: 1, maxItems: AHU_STATE_MAX_ITEMS, items: UUID },
-          action: { type: 'string', enum: ['APPROVE', 'REJECT'] },
+          action: { type: 'string', enum: ['SWITCH', 'APPROVE', 'REJECT'] },
           remarks: REMARKS_PROP,
         },
       },
@@ -106,7 +108,7 @@ export default async function ahuStateRoutes(app: FastifyInstance) {
     const ctx = buildContext(req);
     const body = req.body as AhuStateDecideInput;
     await assertCanDecide(ctx, body);
-    const { ok } = await enforceReauth(body.action === 'APPROVE' ? 'APPROVE_AHU_STATE' : 'REJECT_AHU_STATE', req, reply); if (!ok) return;
+    const { ok } = await enforceReauth(body.action === 'REJECT' ? 'REJECT_AHU_STATE' : 'APPROVE_AHU_STATE', req, reply); if (!ok) return;
     return decideRequests(ctx, body);
   });
 }

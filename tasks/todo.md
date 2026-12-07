@@ -1,3 +1,44 @@
+# FCR: no acknowledge step - a request goes straight to My Tasks (operator 2026-12-05, "for fcr also same process")
+
+Operator chose "No step: straight to My Tasks": a raised request is OPEN at once (stored status APPROVED = open),
+its AHU coverage frozen at request time, cleaning appears in My Tasks, the receiving roles (`fcr-approval.approveRoles`)
+are notified; the notification opens FCR -> Requests; each open item has "Clean" (reason FCR). Reject stays (reason
+required; requester may reject own, as 12-03) but only before any cleaning of the request has been done or started
+(409 FCR_CLEANING_STARTED). Progress counts from `decidedAt ?? requestedAt` (one helper; never write decidedBy at create).
+Legacy PENDING rows (0 in any local DB; only from a restored backup) show "Open for cleaning" (old ACKNOWLEDGE path,
+APPROVE_FCR) + Reject - no boot step (a restore would bypass it anyway).
+
+- [x] API: helper for the start time; createRequest opens at once (coverage frozen + re-checked in tx); notification
+      to receiving roles always; Reject on open requests + refusal when cleaning started; messages; route docs
+- [x] fcr-cycle: openItemsFor / evaluate maps through the helper; FCR_TASK_REQUIRED message
+- [x] Shared labels: fcr.approve node, APPROVE_FCR / REJECT_FCR labels, snapshot; config def + Role Assignments "Receiving"
+- [x] Web FCR page: statuses Open / Done / Rejected (+ legacy Waiting), per-item Clean, ?tab=requests / initialTab,
+      decision column, export labels; My Tasks + task card wording; tablet-access wording
+- [x] Notification links: FCR_REQUESTED opens FCR -> Requests (web + tablet), per-link privileges; type labels
+- [x] Reject vs start race closed (advisor): request row FOR UPDATE (Reject) / FOR SHARE (start); 2 race tests, both
+      fail with the locks removed; fcr e2e + start paths + page contract 54/54 after the change
+- [x] Tests: fcr e2e 19/19, related API e2e 99/99, fcr page 28/28, wrapper 14/14, notifications 46/46, card + My Tasks +
+      role assignments + AHU page 87/87, shared 439/439; API + web tsc clean
+- [x] Docs (CLAUDE.md, CHANGELOG, DECISIONS #53) + memory
+- [ ] Full API + web suites and the browser check on the clone: waiting for the operator's OK (low RAM, one at a time)
+- [ ] APK rebuild (older tablets show Acknowledge, refused on open requests) - not done; OQ / SOP wording - not done
+
+# AHU ON/OFF: the receiver SWITCHES the AHU on the request, no "approve" (operator 2026-12-05)
+
+Operator: "i dont need like approve, once request is received user will open that request and proceed with action".
+Defaults taken (operator said "go" without answering): Reject stays (reason required); buttons "Switch ON" / "Switch OFF".
+Kept: stored keys (status APPROVED, approveRoles, AHU_STATE_APPROVE, APPROVE_AHU_STATE, AHU_STATE_APPROVED notification
+type), separation of duties (requester never switches own request), REFUSE / already-in-state refusals, signatures.
+
+- [x] API: decide takes SWITCH (APPROVE kept for older APKs); new audit action AHU_STATE_REQUEST_DONE for new rows;
+      messages + notifications say switched / done
+- [x] Shared: audit action + template, re-auth + permission labels, snapshot
+- [x] Config def + Role Assignments card: "Switch Roles"
+- [x] Web + tablet page: Switch ON / Switch OFF, Waiting / Done, export labels, opens on Requests via ?tab=requests
+- [x] Notification of a request opens AHU -> Requests (web notifications page + tablet notification list)
+- [ ] Tests updated + AHU suites + full api / web / shared suites + browser check
+- [x] Docs: CLAUDE.md, CHANGELOG, DECISIONS, plan file; memory
+
 # SETUP 1.1.0 (rebuilt) + SERVICES PAGE (operator 2026-12-04) - clean install on a new laptop
 
 Operator answers (2026-12-04): Setup asks the DB admin (superuser) name + password AND the app account password;

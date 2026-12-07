@@ -29,7 +29,7 @@ const CROSS_BLOCK_MODES = [
 
 // ahu-state-approval.midCleaningOnPolicy (D2). REFUSE is the default when unset.
 const MID_CLEANING_ON_POLICIES = [
-  { v: 'REFUSE', label: 'Refuse ON', hint: 'An ON request, and its approval, is refused while any filter of the AHU is being cleaned.' },
+  { v: 'REFUSE', label: 'Refuse ON', hint: 'An ON request, and switching it ON, is refused while any filter of the AHU is being cleaned.' },
   { v: 'FREEZE', label: 'Allow ON, cleaning waits', hint: 'The AHU goes ON; that cleaning cannot continue until the AHU is OFF again.' },
 ] as const;
 
@@ -225,16 +225,24 @@ const RoleChips = ({ cfg, roles, toggleArr, k, field }: {
   );
 };
 
-/** "Request" / "Approve" role chips for the AHU ON/OFF card. Empty = Super Admin only. */
+/**
+ * "Request" / "Switch" role chips for the AHU ON/OFF card. Empty = Super Admin only.
+ * 2026-12-05 (operator: "i dont need like approve"): the receiving role opens the
+ * request and SWITCHES the AHU as asked, or rejects it. Key stays approveRoles.
+ */
 const REQUEST_APPROVE_FIELDS = [
   { field: 'requestRoles', title: 'Request', hint: (noun: string) => `Roles that may raise ${noun}.` },
-  { field: 'approveRoles', title: 'Approve', hint: (noun: string) => `Roles that may approve or reject ${noun}. Nobody decides their own request.` },
+  { field: 'approveRoles', title: 'Switch', hint: (noun: string) => `Roles that receive ${noun} and switch the AHU ON or OFF as asked, or reject the request. Nobody switches their own request.` },
 ] as const;
 
-/** The FCR card (2026-12-03): requests are ACKNOWLEDGED, and the requester may acknowledge their own. Key stays approveRoles. */
-const REQUEST_ACKNOWLEDGE_FIELDS = [
+/**
+ * The FCR card. Since 2026-12-05 (operator: "for fcr also same process") a request
+ * is open for cleaning at once: the receiving roles are notified and may reject it
+ * before its cleaning starts (the requester may reject their own). Key stays approveRoles.
+ */
+const REQUEST_RECEIVE_FIELDS = [
   { field: 'requestRoles', title: 'Request', hint: (noun: string) => `Roles that may raise ${noun}.` },
-  { field: 'approveRoles', title: 'Acknowledge', hint: (noun: string) => `Roles that may acknowledge or reject ${noun}. A requester in one of these roles may acknowledge their own request.` },
+  { field: 'approveRoles', title: 'Receive', hint: (noun: string) => `Roles notified of ${noun}; they may reject one before its cleaning starts. The cleaning goes to My Tasks at once, for every role that cleans filters.` },
 ] as const;
 
 const RequestApproveRoles = ({ cfg, roles, toggleArr, k, noun, fields = REQUEST_APPROVE_FIELDS }: {
@@ -242,7 +250,7 @@ const RequestApproveRoles = ({ cfg, roles, toggleArr, k, noun, fields = REQUEST_
   roles: { name: string; label: string }[];
   toggleArr: (key: CfgKey, field: string, role: string) => void;
   k: CfgKey; noun: string;
-  fields?: typeof REQUEST_APPROVE_FIELDS | typeof REQUEST_ACKNOWLEDGE_FIELDS;
+  fields?: typeof REQUEST_APPROVE_FIELDS | typeof REQUEST_RECEIVE_FIELDS;
 }) => (
   <div className="space-y-4">
     {fields.map(({ field, title, hint }) => {
@@ -457,14 +465,14 @@ export function RoleAssignmentsPage() {
         </Card>
 
         {/* FCR + AHU ON/OFF (2026-12-01). The role chips decide WHO may request /
-            acknowledge (FCR) or approve (AHU); the user also needs the matching permission on Roles & Access. */}
+            receive (FCR) or switch (AHU), both since 2026-12-05; the user also needs the matching permission on Roles & Access. */}
         <Card icon={Icons.fcr} tint="cyan" title="Filter Cleaning Requests (FCR)" loadError={loadErrors['fcr-approval']}
-          desc="Who may request cleaning of filters or AHUs, and who acknowledges those requests.">
-          <RequestApproveRoles cfg={cfg} roles={roles} toggleArr={toggleArr} k="fcr-approval" noun="filter cleaning requests" fields={REQUEST_ACKNOWLEDGE_FIELDS} />
+          desc="Who may request cleaning of filters or AHUs, and who receives those requests.">
+          <RequestApproveRoles cfg={cfg} roles={roles} toggleArr={toggleArr} k="fcr-approval" noun="filter cleaning requests" fields={REQUEST_RECEIVE_FIELDS} />
         </Card>
 
         <Card icon={Icons.ahuState} tint="cyan" wide title="AHU ON/OFF Requests" loadError={loadErrors['ahu-state-approval']}
-          desc="Who may request an AHU to go ON or OFF, who approves, and what happens when ON is asked while a filter of the AHU is being cleaned.">
+          desc="Who may request an AHU to go ON or OFF, who receives the request and switches the AHU, and what happens when ON is asked while a filter of the AHU is being cleaned.">
           {(() => {
             const ak: CfgKey = 'ahu-state-approval';
             const policy = cfg[ak]?.midCleaningOnPolicy === 'FREEZE' ? 'FREEZE' : 'REFUSE';

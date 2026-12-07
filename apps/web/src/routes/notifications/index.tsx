@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import useSWR, { useSWRConfig } from 'swr';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -17,6 +18,7 @@ import { usePaginationConfig, usePageSize } from '@/hooks/use-pagination-config'
 import { Pagination } from '@/components/ui/pagination';
 import { PageHeader } from '@/components/ui/page-header';
 import { ALL_ROWS } from '@/lib/page-size';
+import { notificationLink, notificationTypeLabel } from '@/lib/notification-links';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import { LoadError, loadFailure } from '@/components/ui/load-error';
@@ -122,6 +124,10 @@ const typeIcons: Record<string, React.ReactNode> = {
 
 export function NotificationsPage() {
   const can = useCan();
+  const navigate = useNavigate();
+  // A request notification opens its page (2026-12-05: the AHU ON/OFF and FCR
+  // requests), for a reader who may open that page (notification-links.ts).
+  const canOpenLink = (privileges: readonly string[]) => privileges.some((p) => can(p));
   const { formatDate: fmtDate } = useDatetimeFormat();
   const paginationOptions = usePaginationConfig();
   const [page, setPage] = useState(1);
@@ -708,7 +714,7 @@ export function NotificationsPage() {
                     </p>
                     <div className="flex items-center gap-4 mt-3">
                       <Badge variant="outline" className="text-xs">
-                        {notification.type.replace(/_/g, ' ')}
+                        {notificationTypeLabel(notification.type)}
                       </Badge>
                       {notification.targetUserId && (
                         <span className="text-xs text-slate-400 font-mono">
@@ -720,6 +726,23 @@ export function NotificationsPage() {
                   <div className="flex flex-col items-end gap-2 shrink-0">
                     <span className="text-xs text-slate-400">{formatDate(notification.createdAt)}</span>
                     <div className="flex items-center gap-1">
+                      {(() => {
+                        const link = notificationLink(notification.type);
+                        if (!link || !canOpenLink(link.privileges)) return null;
+                        return (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              if (!notification.isRead && can('notifications.mark')) void markAsRead(notification.id);
+                              navigate(link.path);
+                            }}
+                            className="text-xs"
+                          >
+                            {link.label}
+                          </Button>
+                        );
+                      })()}
                       {can('notifications.mark') && (!notification.isRead ? (
                         <Button
                           variant="ghost"

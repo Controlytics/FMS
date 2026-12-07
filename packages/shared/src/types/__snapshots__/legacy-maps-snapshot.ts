@@ -92,10 +92,10 @@ export const FEATURE_PRIVILEGES_SNAPSHOT: FeaturePrivilegeSnapshot[] = [
   // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md) — six new toggles.
   { id: 'ahu_state.view', label: 'View AHU ON/OFF', category: 'Filter Management', icon: 'eye' },
   { id: 'ahu_state.request', label: 'Request AHU ON/OFF', category: 'Filter Management', icon: 'refresh' },
-  { id: 'ahu_state.approve', label: 'Approve / Reject AHU ON/OFF', category: 'Filter Management', icon: 'check-circle' },
+  { id: 'ahu_state.approve', label: 'Switch AHU ON/OFF on Requests / Reject', category: 'Filter Management', icon: 'check-circle' },
   { id: 'fcr.view', label: 'View Filter Cleaning Requests', category: 'Filter Management', icon: 'eye' },
   { id: 'fcr.request', label: 'Request Filter Cleaning (FCR)', category: 'Filter Management', icon: 'refresh' },
-  { id: 'fcr.approve', label: 'Acknowledge / Reject Filter Cleaning Requests', category: 'Filter Management', icon: 'check-circle' },
+  { id: 'fcr.approve', label: 'Receive / Reject Filter Cleaning Requests', category: 'Filter Management', icon: 'check-circle' },
   { id: 'cleaning_profiles.view', label: 'View Cleaning Profiles', category: 'Cleaning Profiles', icon: 'eye' },
   { id: 'cleaning_profiles.create', label: 'Create Cleaning Profiles', category: 'Cleaning Profile Page Controls', icon: 'plus' },
   { id: 'cleaning_profiles.edit', label: 'Edit Cleaning Profiles', category: 'Cleaning Profile Page Controls', icon: 'edit' },

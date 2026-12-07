@@ -201,13 +201,13 @@ export const PERMISSIONS = {
   // approve is the `ahu-state-approval` workflow config (as block change).
   AHU_STATE_VIEW: 'AHU_STATE_VIEW',       // the AHU page: states, requests, history
   AHU_STATE_REQUEST: 'AHU_STATE_REQUEST', // ask for an AHU to go ON / OFF
-  AHU_STATE_APPROVE: 'AHU_STATE_APPROVE', // approve / reject an ON / OFF request
+  AHU_STATE_APPROVE: 'AHU_STATE_APPROVE', // switch the AHU on an ON / OFF request, or reject it (key kept, 2026-12-05)
 
   // FCR — Filter Cleaning Request (2026-12-01). Same split; roles in the
   // `fcr-approval` workflow config.
   FCR_VIEW: 'FCR_VIEW',       // the FCR page: requests, progress, history
   FCR_REQUEST: 'FCR_REQUEST', // request cleaning of filters / AHUs
-  FCR_APPROVE: 'FCR_APPROVE', // approve / reject a cleaning request
+  FCR_APPROVE: 'FCR_APPROVE', // receive / reject a cleaning request (open at once since 2026-12-05; acknowledged 12-03..12-04, approved before)
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

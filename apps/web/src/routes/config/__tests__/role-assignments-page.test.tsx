@@ -119,6 +119,10 @@ describe('Role Assignments page', () => {
     const ahu = section('AHU ON/OFF Requests');
     const fcr = section('Filter Cleaning Requests (FCR)');
     const [ahuRequest, ahuApprove] = within(ahu).getAllByRole('group', { name: /roles$/ });
+    // 2026-12-05: the second group is the SWITCH role (no approval step; key still approveRoles).
+    expect(ahuApprove).toHaveAccessibleName('Switch roles');
+    expect(within(ahuApprove).getByText(/switch the AHU ON or OFF as asked, or reject the request\. Nobody switches their own request\./)).toBeInTheDocument();
+    expect(ahu).not.toHaveTextContent(/approv/i);
     await waitFor(() => expect(chip(ahuRequest, 'OPERATOR')).toHaveAttribute('aria-pressed', 'true'));
     expect(chip(ahuApprove, 'OPERATOR')).toHaveAttribute('aria-pressed', 'false');
     // Stored: request = [OPERATOR], approve = [] ; FCR row empty.
@@ -134,6 +138,10 @@ describe('Role Assignments page', () => {
     fireEvent.click(within(ahu).getByRole('button', { name: 'Allow ON, cleaning waits' }));
     expect(within(ahu).getByText(/that cleaning cannot continue until the AHU is OFF again/)).toBeInTheDocument();
     const [fcrRequest, fcrApprove] = within(fcr).getAllByRole('group', { name: /roles$/ });
+    // 2026-12-05: an FCR is open at once; the second group RECEIVES requests (key still approveRoles).
+    expect(fcrApprove).toHaveAccessibleName('Receive roles');
+    expect(within(fcrApprove).getByText(/may reject one before its cleaning starts\. The cleaning goes to My Tasks at once/)).toBeInTheDocument();
+    expect(fcr).not.toHaveTextContent(/approv|acknowledg/i);
     fireEvent.click(chip(fcrRequest, 'SUPERVISOR'));
     fireEvent.click(chip(fcrApprove, 'MANAGER'));
 

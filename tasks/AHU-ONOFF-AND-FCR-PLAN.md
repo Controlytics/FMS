@@ -70,6 +70,13 @@ Operator, 2026-12-01 (verbatim, abridged):
 
 ### B. FCR: Filter Cleaning Request
 
+> **2026-12-05 (operator: "for fcr also same process", then "No step: straight to My Tasks"):** there is no approve /
+> acknowledge step any more. A raised request is open at once (stored `APPROVED`), its AHU coverage frozen at request
+> time, its cleaning in My Tasks, the receiving roles notified (the notice opens FCR -> Requests, each open item has
+> Clean). Cleanings count from `fcrOpenedAt` (`decidedAt ?? requestedAt`). Reject stays until the cleaning starts
+> (409 `FCR_CLEANING_STARTED`). A PENDING request from before that day is opened with "Open for cleaning"
+> (ACKNOWLEDGE / APPROVE). Keys unchanged. See apps/api/DECISIONS.md #53. The text below is the 2026-12-01 design.
+
 - **Tables:** `fcr_requests` (requester, remarks, status, decider, decision remarks, times) and `fcr_items`.
   - One `fcr_items` row per selected filter or AHU.
   - For an AHU item, the filters it covers are frozen at approval: the AHU's counted filters at that time.
@@ -205,6 +212,10 @@ blockName, runningState, changedAt, changedByName, pendingRequest }`. `pendingRe
 - A Super Admin's own request is applied at once.
 
 `GET /requests?status&from&to&ahuId&page&limit` (AHU_STATE_VIEW). Returns `{ items, total }`.
+
+> **2026-12-05 (operator: "i dont need like approve"):** the second step is now SWITCH, not approve: the user who
+> receives the request opens it and clicks Switch ON / Switch OFF; the AHU switches at once. Body `action: 'SWITCH'`
+> (`'APPROVE'` still accepted from older APKs); audit `AHU_STATE_REQUEST_DONE`; keys unchanged. See apps/api/DECISIONS.md #52.
 
 `POST /requests/decide { requestIds: uuid[], action: 'APPROVE'|'REJECT', remarks }`:
 - Needs AHU_STATE_APPROVE and a configured approve role; reauth APPROVE_AHU_STATE / REJECT_AHU_STATE.
