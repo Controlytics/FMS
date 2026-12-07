@@ -20,6 +20,8 @@ export const SETTINGS_ALLOWLIST = [
   'filter-approval', 'pm-schedule-approval', 'replacement-schedule-approval', 'stage-interlock',
   'block-change-approval', 'pm-schedule-settings', 'qnn-notifications',
   'ahu-completion-process', 'ahu-state-approval', 'fcr-approval',
+  // 2026-12-07 (DECISIONS #58): editing approved records, default REAPPROVE.
+  'approved-record-edit',
   // Display / reports
   'branding', 'datetime', 'pagination', 'export-limit', 'backup-format', 'offline-cache',
   'report-page-titles', 'report-settings', 'report-signatories',

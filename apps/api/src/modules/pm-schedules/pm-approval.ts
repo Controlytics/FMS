@@ -22,6 +22,8 @@ import { pmReviewSkippedBySuperAdmin } from './pm-submission.js';
 import { superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
 import { qnnDay, qnnReason, qnnRemarks, qnnNextStep } from './qnn-message.js';
 import { syncDeviationWithVisit } from './pm-deviations.js';
+import { settlePmVisits, resolvePmReasonKeys } from './pm-shared.js';
+import { getApprovedRecordEditMode, assertApprovedRecordEditable, approvedRecordWorkDoneError } from '../../lib/approved-record-edit.js';
 
 const MS_DAY = 86400000;
 function windowsFor(planned: Date, tol: number) {
@@ -132,6 +134,8 @@ export async function listEntries(
     skippedAt: e.skippedAt,
     skippedByName: e.skippedByName,
     skipReason: e.skipReason,
+    // 2026-12-07 (#58): an approved visit edited under REAPPROVE and waiting again ("changed by" = submittedByName).
+    editedAfterApproval: e.editedAfterApproval,
   }));
 
   return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
@@ -345,6 +349,7 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
           approvalRemarks: comment,
           approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(),
           rejectionStage: null, rejectedBy: null, rejectedByName: null, rejectedAt: null,
+          editedAfterApproval: false,
           ...(hasPendingEdit ? {
             plannedDate: newPlannedDate, toleranceDays: newTolerance, windowStart, windowEnd,
             pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
@@ -361,7 +366,8 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
       qnnBatchTag(batchRef, qnns.length + 1, batchTotal, batchAhus)));
     // The approved date change is live: the visit's deviation follows it
     // (syncDeviationWithVisit, 2026-10-24).
-    if (hasPendingEdit) {
+    // An approved record edited under REAPPROVE (2026-12-07) is in force again from now: same follow-up.
+    if (hasPendingEdit || entry.editedAfterApproval) {
       await syncDeviationWithVisit({ id: entry.id, plannedDate: newPlannedDate, windowStart, windowEnd }, ctx, { movedBy: ctx.userId });
     }
     results.push(`${entry.id}: approved`);
@@ -485,31 +491,53 @@ export async function resubmitEntry(
   return { ...updated, qnn };
 }
 
-/** Edit an approved entry — stages proposed values and sends it back through the flow. */
-// D03-09 / F-42 (2026-10-22): the route runs this BEFORE the re-auth gate (a
-// refused request costs no password and leaves no REAUTH_* row); the write
-// runs it again.
-export async function assertCanEditApproved(entryId: string, data: PmEntryChange) {
+/**
+ * Edit an APPROVED visit (operator 2026-12-07, DECISIONS #58: the "editing approved records" setting).
+ *  - NOT_EDITABLE: refused (409 APPROVED_RECORD_NOT_EDITABLE);
+ *  - REAPPROVE (default): the visit takes the new date / tolerance and goes back through the steps a
+ *    NEW visit goes through (workflow on: PENDING_REVIEW, off: PENDING), flagged edited_after_approval;
+ *    until approved again it is not in force (PM_ENTRY_IN_FORCE needs APPROVED);
+ *  - DIRECT: the approved visit takes the new values at once and stays APPROVED.
+ * A Super Admin's own change goes live at once in both editable modes (2026-10-24, recorded PM_REVIEW).
+ * Editors are the configured UPLOAD roles. A visit with work done (written off, PM work recorded, any of
+ * its filters PM-cleaned for it) cannot be edited (409 APPROVED_RECORD_WORK_DONE).
+ * Before 2026-12-07 a change was staged in pending_planned_date for QA alone, the old date staying in
+ * force; changes still staged that way are finished by approveEntries / rejectEntries as before.
+ * D03-09 / F-42: the route runs this BEFORE the re-auth gate (a refused request costs no password); the
+ * write runs it again.
+ */
+export async function assertCanEditApproved(ctx: RequestContext, entryId: string, data: PmEntryChange) {
   await checkPmEnabled();
+  const mode = await getApprovedRecordEditMode();
+  assertApprovedRecordEditable(mode);
   const cfg = await getPmWorkflowConfig();
+  assertPmRole(ctx.userRole, cfg.uploadRole, 'edit');
   const entry = await prisma.pmScheduleEntry.findUnique({ where: { id: entryId }, include: { schedule: true } });
   if (!entry) throw new AppError(404, 'NOT_FOUND', 'Entry not found');
   if (entry.approvalStatus !== 'APPROVED') {
     throw new AppError(400, 'INVALID_STATUS', 'Only approved entries can be edited (pending changes require approval)');
   }
+  if (entry.skippedAt) throw approvedRecordWorkDoneError('the visit was recorded as not performed');
+  if (await prisma.pmExecution.count({ where: { scheduleEntryId: entryId } }) > 0) {
+    throw approvedRecordWorkDoneError('PM work was recorded for the visit');
+  }
+  const progress = (await settlePmVisits(
+    [{ id: entry.id, ahuId: entry.schedule.entityId, windowStart: entry.windowStart, windowEnd: entry.windowEnd }],
+    await resolvePmReasonKeys(),
+  )).get(entry.id);
+  if (progress && (progress.completedAt || progress.members.some((m) => m.doneAt))) {
+    throw approvedRecordWorkDoneError('filters of the visit were already cleaned for it');
+  }
 
   const planned = new Date(data.plannedDate);
   if (isNaN(planned.getTime())) throw new AppError(400, 'INVALID_DATE', 'Invalid date');
-  // Checked here AND again when the pending value goes live: entries can be
-  // added or moved between the request and the approval, so a date that was
-  // clear when proposed may not be clear when applied.
   await assertSeparation(
     entry.scheduleId,
     { plannedDate: planned, toleranceDays: data.toleranceDays ?? entry.toleranceDays, entryId },
     'This visit',
   );
   const reason = requirePmReason(data.reason);
-  return { cfg, entry, planned, reason };
+  return { mode, cfg, entry, planned, reason };
 }
 
 export async function editApprovedEntry(
@@ -517,63 +545,53 @@ export async function editApprovedEntry(
   entryId: string,
   data: PmEntryChange,
 ) {
-  const { cfg, entry, planned, reason } = await assertCanEditApproved(entryId, data);
-  // A Super Admin's own change is not held (2026-10-24): it goes live at once —
-  // the same write approveEntries() makes when a staged change is approved, with
-  // the separation rule already checked by assertCanEditApproved — recorded
-  // PM_REVIEW. Everyone else's change is staged and goes through the flow.
-  if (pmReviewSkippedBySuperAdmin(ctx)) {
-    const tol = data.toleranceDays ?? entry.toleranceDays;
-    const { windowStart, windowEnd } = windowsFor(planned, tol);
-    // The change and its audit row commit together (2026-12-03); the QNN and
-    // the deviation follow-up after the commit.
-    const applied = await prisma.$transaction(async (tx) => {
-      const u = await tx.pmScheduleEntry.update({
-        where: { id: entryId },
-        data: {
-          plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
-          pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
-          approvalStatus: 'APPROVED',
-          approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(),
-          reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
-          submittedBy: ctx.userSub, submittedByName: ctx.userId,
-        },
-      });
-      await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { plannedDate: data.plannedDate, toleranceDays: tol, appliedAtOnce: true, ...superAdminExemptionFields(['PM_REVIEW']) }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
-      return u;
-    });
-    const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
-    const qnn = await mintQnn('EDIT', entry, ahuName, ctx,
-      `PM visit for ${ahuName} moved from ${await qnnDay(entry.plannedDate)} to ${await qnnDay(planned)}. Applied at once (Super Admin).`);
-    // Live at once, so the visit's deviation follows the new date now.
-    await syncDeviationWithVisit(applied, ctx, { movedBy: ctx.userId });
-    return { ...applied, qnn };
-  }
-  const nextStatus = cfg.workflowEnabled ? 'PENDING_REVIEW' : 'PENDING';
+  const { mode, cfg, entry, planned, reason } = await assertCanEditApproved(ctx, entryId, data);
+  const tol = data.toleranceDays ?? entry.toleranceDays;
+  const { windowStart, windowEnd } = windowsFor(planned, tol);
+  const saOwn = pmReviewSkippedBySuperAdmin(ctx);
+  // DIRECT, or a Super Admin's own change: the approved visit takes the new values at once.
+  const direct = mode === 'DIRECT' || saOwn;
+  const nextStatus = direct ? 'APPROVED' : cfg.workflowEnabled ? 'PENDING_REVIEW' : 'PENDING';
+  const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
+  const now = new Date();
 
-  // The change and its audit row commit together (2026-12-03); the QNN after.
+  // The change and its audit row commit together (2026-12-03); the QNN and the deviation follow-up after.
   const updated = await prisma.$transaction(async (tx) => {
     const u = await tx.pmScheduleEntry.update({
       where: { id: entryId },
       data: {
-        pendingPlannedDate: planned,
-        pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays,
-        pendingEditBy: ctx.userSub, pendingEditAt: new Date(),
-        // The status tracks the CHANGE through review/approval. The visit itself
-        // stays in force on its approved date (PM_ENTRY_IN_FORCE, D2), so the
-        // approval attribution of that date is kept; approving the change
-        // overwrites it, rejecting the change leaves it standing.
-        approvalStatus: nextStatus,
-        reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
-        submittedBy: ctx.userSub, submittedByName: ctx.userId,
+        plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
+        pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
+        ...(direct
+          ? (saOwn ? { approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: now } : {})
+          : {
+            approvalStatus: nextStatus, approvalRemarks: null,
+            reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
+            approvedBy: null, approvedByName: null, approvedAt: null,
+            rejectedBy: null, rejectedByName: null, rejectedAt: null, rejectionStage: null,
+            submittedBy: ctx.userSub, submittedByName: ctx.userId,
+            editedAfterApproval: true,
+          }),
       },
     });
-    await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'PM_SCHEDULE_EDIT_REQUESTED', targetType: 'pm_schedule_entry', targetId: entryId, beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays }, afterValue: { pendingPlannedDate: data.plannedDate, pendingToleranceDays: data.toleranceDays ?? entry.toleranceDays }, reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'APPROVED_RECORD_CHANGED',
+      targetType: 'pm_schedule_entry', targetId: entryId,
+      beforeValue: { plannedDate: entry.plannedDate, toleranceDays: entry.toleranceDays, approvalStatus: 'APPROVED' },
+      afterValue: {
+        recordType: 'PM visit', name: `${ahuName} PM visit`, ahuName, mode, plannedDate: data.plannedDate, toleranceDays: tol,
+        approvalStatus: nextStatus, ...superAdminExemptionFields(saOwn && mode === 'REAPPROVE' ? ['PM_REVIEW'] : []),
+      },
+      reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+    }, tx);
     return u;
   });
-  const ahuName = (await ahuNameByEntry([entry as any])).get(entry.id) ?? '?';
-  const qnn = await mintQnn('EDIT', entry, ahuName, ctx,
-    `Date change requested for ${ahuName} PM visit: ${await qnnDay(entry.plannedDate)} to ${await qnnDay(planned)}.${qnnNextStep(nextStatus, ctx.userRole)}`);
+  const moved = `${await qnnDay(entry.plannedDate)} to ${await qnnDay(planned)}`;
+  const qnn = await mintQnn('EDIT', entry, ahuName, ctx, direct
+    ? `Approved PM visit for ${ahuName} changed by ${ctx.userId}: ${moved}. Updated directly.`
+    : `Approved PM visit for ${ahuName} changed by ${ctx.userId}: ${moved}.${qnnNextStep(nextStatus, ctx.userRole)}`);
+  // Live at once: the visit's deviation follows the new date now (REAPPROVE: when it is approved again).
+  if (direct) await syncDeviationWithVisit(updated, ctx, { movedBy: ctx.userId });
   return { ...updated, qnn };
 }
 

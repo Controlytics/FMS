@@ -1,5 +1,6 @@
 import { type FastifyInstance } from 'fastify';
 import { getAhuStateApprovalConfig, getFcrApprovalConfig } from '../request-approval-config.js';
+import { getApprovedRecordEditMode } from '../../../lib/approved-record-edit.js';
 
 /**
  * AHU ON/OFF + FCR role configs — runtime reads for every signed-in user
@@ -49,4 +50,15 @@ export async function requestApprovalConfigRoutes(app: FastifyInstance) {
       },
     },
   }, async () => getFcrApprovalConfig());
+
+  // 2026-12-07 (DECISIONS #58): the filter, PM and replacement pages decide whether an approved record
+  // offers Edit, and whether to confirm "already approved" first, from this.
+  app.get('/approved-record-edit/current', {
+    schema: {
+      tags: ['Config'],
+      summary: 'Get the editing-approved-records mode (all signed-in users)',
+      description: 'NOT_EDITABLE | REAPPROVE (default: the edit goes back for review and approval) | DIRECT.',
+      response: { 200: { type: 'object', properties: { mode: { type: 'string', enum: ['NOT_EDITABLE', 'REAPPROVE', 'DIRECT'] } } } },
+    },
+  }, async () => ({ mode: await getApprovedRecordEditMode() }));
 }

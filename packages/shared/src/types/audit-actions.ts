@@ -207,6 +207,10 @@ export const AUDIT_ACTIONS = {
   // in this file, not a signal that they are unaudited.
   DEVIATION_OPEN_BLOCKED: 'DEVIATION_OPEN_BLOCKED',
 
+  // 2026-12-07 (DECISIONS #58): an APPROVED filter / PM visit / replacement row edited under the
+  // approved-record-edit setting. afterValue: recordType, mode (REAPPROVE | DIRECT), approvalStatus, the changes.
+  APPROVED_RECORD_CHANGED: 'APPROVED_RECORD_CHANGED',
+
   // AHU ON/OFF (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md). The typed remarks
   // are in the audit row's `reason` column; afterValue carries `name` (the AHU)
   // and, for AHU_STATE_CHANGED, `status` = the new running state ('ON' | 'OFF').

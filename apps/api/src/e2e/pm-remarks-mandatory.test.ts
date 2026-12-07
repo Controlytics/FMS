@@ -141,7 +141,8 @@ describe('edit an approved visit', () => {
 
     const res = await call('PUT', `/api/pm-schedules/entries/${e.id}/edit`, 'ops', { plannedDate: date, reason: 'plant shutdown moved' }, fx.password);
     expect(res.statusCode, res.body).toBe(200);
-    expect((await lastAudit('PM_SCHEDULE_EDIT_REQUESTED', e.id))?.reason).toBe('plant shutdown moved');
+    // 2026-12-07 (#58): an approved visit's edit is audited APPROVED_RECORD_CHANGED (it was PM_SCHEDULE_EDIT_REQUESTED).
+    expect((await lastAudit('APPROVED_RECORD_CHANGED', e.id))?.reason).toBe('plant shutdown moved');
   });
 });
 

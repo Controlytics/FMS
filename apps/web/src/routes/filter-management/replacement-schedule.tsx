@@ -24,6 +24,7 @@ import { downloadName } from '@/lib/download-name';
 import { PageHeader } from '@/components/ui/page-header';
 import { usePageSize } from '@/hooks/use-pagination-config';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { useApprovedRecordEditMode, canEditApprovedRecord, ApprovedRecordEditConfirm, EditedAfterApprovalNote } from '@/components/approved-record-edit';
 import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 // Show "NA" when a value wasn't entered (null/empty/whitespace) or was a stray
@@ -207,6 +208,11 @@ export function ReplacementSchedulePage() {
   const [rejectRemarks, setRejectRemarks] = useState('');
   // Resubmit a REJECTED entry (2026-12-01: the API had it, the page did not).
   const [resubmitFor, setResubmitFor] = useState<any | null>(null);
+  // 2026-12-07 (#58): the same dialog edits an APPROVED row (PUT /entries/:id/edit, EDIT_REPLACEMENT_ENTRY)
+  // when the approved-record-edit setting allows it; under REAPPROVE the user confirms "already approved" first.
+  const [rsIsEdit, setRsIsEdit] = useState(false);
+  const [confirmEditRow, setConfirmEditRow] = useState<any | null>(null);
+  const approvedEditMode = useApprovedRecordEditMode();
   const [rsDate, setRsDate] = useState('');
   const [rsTolerance, setRsTolerance] = useState('');
   const [rsQty, setRsQty] = useState('');
@@ -300,7 +306,8 @@ export function ReplacementSchedulePage() {
   // so slice(0, 10) of the stored value is the row's own day. Qty is the UPLOADED
   // qty, never currentQty (the live "Qty follows the AHU" count): the server writes
   // the uploaded column, and today's count would quietly replace the approved one.
-  const openResubmit = (e: any) => {
+  const openResubmit = (e: any, isEdit = false) => {
+    setRsIsEdit(isEdit);
     setResubmitFor(e);
     setRsDate(String(e.scheduleDate ?? '').slice(0, 10));
     setRsTolerance(String(e.toleranceDays ?? 0));
@@ -316,18 +323,24 @@ export function ReplacementSchedulePage() {
   const resubmitReady = !!resubmitFor && rsDateOk && rsToleranceOk && rsQtyOk && isRemarkValid(rsReason);
   const submitResubmit = () => {
     if (!resubmitFor || !resubmitReady) return;
-    const url = `/api/replacement-schedules/entries/${resubmitFor.id}/resubmit`;
+    const url = `/api/replacement-schedules/entries/${resubmitFor.id}/${rsIsEdit ? 'edit' : 'resubmit'}`;
     // Captured before execute: the callback can run twice (prompt, then retry).
     const body = { scheduleDate: rsDate, toleranceDays: Number(rsTolerance), qty: Number(rsQty), reason: rsReason.trim() };
     setBusy(true);
     let status: string | undefined;
     // The route signs this with RESUBMIT_REPLACEMENT_ENTRY (replacement-schedule/routes.ts; own row since 2026-12-03).
-    reauth.execute('RESUBMIT_REPLACEMENT_ENTRY', async (pw?: string) => {
-      const res: any = pw ? await apiClient.postWithReauth(url, body, pw) : await apiClient.post(url, body);
+    reauth.execute(rsIsEdit ? 'EDIT_REPLACEMENT_ENTRY' : 'RESUBMIT_REPLACEMENT_ENTRY', async (pw?: string) => {
+      const res: any = rsIsEdit
+        ? (pw ? await apiClient.putWithReauth(url, body, pw) : await apiClient.put(url, body))
+        : (pw ? await apiClient.postWithReauth(url, body, pw) : await apiClient.post(url, body));
       status = res?.approvalStatus;
     }, {
-      // A Super Admin's own resubmit, or one with the workflow off, comes back APPROVED.
-      onSuccess: () => { setResubmitFor(null); done('Re-submitted', status === 'APPROVED' ? 'Entry approved' : 'Entry sent for review'); },
+      // A Super Admin's own change, DIRECT, or the workflow off: stays / comes back APPROVED.
+      onSuccess: () => {
+        setResubmitFor(null);
+        if (rsIsEdit) done('Saved', status === 'APPROVED' ? 'The row was updated.' : 'The row was sent for review. It is not in force until it is approved again.');
+        else done('Re-submitted', status === 'APPROVED' ? 'Entry approved' : 'Entry sent for review');
+      },
       onError: onActionError, onCancel: onActionCancel,
     });
   };
@@ -618,7 +631,8 @@ export function ReplacementSchedulePage() {
                     <td className="text-slate-600">{formatDateColumn(e.scheduleDate)}</td>
                     <td className="text-center text-slate-600">{e.toleranceDays}</td>
                     <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${STATUS_CHIP[e.computedStatus] ?? STATUS_CHIP.PENDING}`}>{(e.computedStatus ?? 'PENDING').replace(/_/g, ' ')}</span></td>
-                    <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).cls}`}>{(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).label}</span></td>
+                    <td><span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).cls}`}>{(APPROVAL_CHIP[e.approvalStatus] ?? APPROVAL_CHIP.APPROVED).label}</span>
+                      {e.editedAfterApproval && e.approvalStatus !== 'APPROVED' && <EditedAfterApprovalNote by={e.submittedByName} className="mt-1" />}</td>
                     <td data-testid="replacement-reviewed-by"><SignedBy name={e.reviewedByName} at={e.reviewedAt} formatDateTime={formatDateTime} /></td>
                     <td data-testid="replacement-approved-by"><SignedBy name={e.approvedByName} at={e.approvedAt} formatDateTime={formatDateTime} /></td>
                     {(() => {
@@ -662,6 +676,12 @@ export function ReplacementSchedulePage() {
                           </>
                         )}
                         {/* Same permission the route requires (replacement_schedule.upload). */}
+                        {/* 2026-12-07 (#58): an APPROVED row with no filter replaced against it yet (the server's rule:
+                            qtyReplaced 0 and no execution), when the setting allows it. */}
+                        {canUpload && canEditApprovedRecord(approvedEditMode) && e.approvalStatus === 'APPROVED' && !(e.qtyReplaced > 0) && !(e.executions?.length) && (
+                          <button onClick={() => (approvedEditMode === 'REAPPROVE' && !isSuperAdmin ? setConfirmEditRow(e) : openResubmit(e, true))} disabled={busy}
+                            className="px-2.5 py-1 bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold rounded-md hover:bg-slate-50 disabled:opacity-50">Edit</button>
+                        )}
                         {canUpload && e.approvalStatus === 'REJECTED' && (
                           <button onClick={() => openResubmit(e)} disabled={busy} className="px-2.5 py-1 bg-brand-600 text-white text-[11px] font-semibold rounded-md hover:bg-brand-700 disabled:opacity-50">Resubmit</button>
                         )}
@@ -805,6 +825,10 @@ export function ReplacementSchedulePage() {
         </div>
       )}
 
+      <ApprovedRecordEditConfirm open={!!confirmEditRow} what="This replacement schedule row"
+        outOfService="Until then it is not on the tablet's Replacement Tasks and no replacement counts for it"
+        onContinue={() => { if (confirmEditRow) openResubmit(confirmEditRow, true); setConfirmEditRow(null); }}
+        onCancel={() => setConfirmEditRow(null)} />
       {/* Resubmit a rejected entry: corrected date / tolerance / qty + a reason. A
           dialog, not the PM page's inline row edit: this table merges the AHU and
           micron cells across rows. */}
@@ -814,7 +838,7 @@ export function ReplacementSchedulePage() {
         return (
           <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[56] p-4">
             <div role="dialog" aria-modal="true" aria-labelledby="replacement-resubmit-title" className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-5 shadow-2xl">
-              <h3 id="replacement-resubmit-title" className="text-lg font-bold text-slate-800 mb-1">Resubmit Entry</h3>
+              <h3 id="replacement-resubmit-title" className="text-lg font-bold text-slate-800 mb-1">{rsIsEdit ? 'Edit Approved Entry' : 'Resubmit Entry'}</h3>
               <p className="text-xs text-slate-500 mb-3">{resubmitFor.ahuName ?? '-'} · Micron {naText(resubmitFor.filterMicron)} · {naText(resubmitFor.filterSize)}</p>
               {r.rejection && (
                 <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700 mb-3" data-testid="replacement-resubmit-rejection">
@@ -848,7 +872,7 @@ export function ReplacementSchedulePage() {
               <div className="flex gap-2 mt-3">
                 <button onClick={() => setResubmitFor(null)} className="flex-1 py-2 bg-slate-100 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-200">Cancel</button>
                 <button onClick={submitResubmit} disabled={busy || !resubmitReady}
-                  className="flex-1 py-2 bg-brand-600 text-white rounded-lg text-sm font-semibold hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed">Save &amp; resubmit</button>
+                  className="flex-1 py-2 bg-brand-600 text-white rounded-lg text-sm font-semibold hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed">{rsIsEdit ? 'Save' : 'Save & resubmit'}</button>
               </div>
             </div>
           </div>

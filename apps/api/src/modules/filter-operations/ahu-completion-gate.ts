@@ -51,6 +51,8 @@ export type CountedFilter = {
   name: string;
   currentCycleId: string | null;
   currentLifecycleState: string | null;
+  /** 2026-12-07 (#58): a filter edited after approval is counted while it waits (never operable then). */
+  approvalStatus?: string;
 };
 
 /**
@@ -183,12 +185,16 @@ export async function loadCountedFilters(ahuId: string, set?: FilterSetChoice): 
       // un-completable — and this function feeds loadLocalContext(), which
       // THROWS on a non-approved filter, so leaving it in would fail the whole
       // AHU rather than skip one row.
+      // 2026-12-07 (operator, DECISIONS #58): an APPROVED filter EDITED and waiting
+      // for approval again IS counted (it is still in the AHU; the AHU waits for it).
+      // computeAhuCompletionStatus never hands such a filter to loadLocalContext.
       ...COUNTED_FILTER_WHERE,
       ...filterSetWhere(set),
     },
     select: {
       id: true,
       name: true,
+      approvalStatus: true,
       filterDetails: {
         select: { currentCycleId: true, currentLifecycleState: true },
       },
@@ -199,6 +205,7 @@ export async function loadCountedFilters(ahuId: string, set?: FilterSetChoice): 
     name: r.name,
     currentCycleId: r.filterDetails?.currentCycleId ?? null,
     currentLifecycleState: r.filterDetails?.currentLifecycleState ?? null,
+    approvalStatus: r.approvalStatus,
   }));
 }
 
@@ -230,6 +237,10 @@ export async function computeAhuCompletionStatus(
   const readyStagesByFilter = new Map<string, Set<string>>();
   for (const f of all) {
     if (!f.currentCycleId) continue;
+    // A filter edited after approval and waiting again (#58) cannot be in a cleaning; a stale cycle id must
+    // not reach loadLocalContext, which throws on a non-approved filter and would fail the whole AHU. It is
+    // simply not ready (isReadyForFinalStage finds no ready stages for it).
+    if (f.approvalStatus && f.approvalStatus !== 'APPROVED') continue;
     const loaded = await loadLocalContext(f.id, SYSTEM_CTX);
     readyStagesByFilter.set(f.id, computeReadyStageKeys(loaded.ctx.profile));
   }

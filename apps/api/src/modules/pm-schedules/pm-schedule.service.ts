@@ -50,7 +50,7 @@ export class PmScheduleService {
   /** `reason` is required (2026-12-01): the import's audit row records it. */
   assertCanImport(ctx: RequestContext, reason: unknown) { return importer.assertCanImport(ctx, reason); }
   assertCanResubmit(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) { return approval.assertCanResubmit(ctx, entryId, data); }
-  assertCanEditApproved(entryId: string, data: approval.PmEntryChange) { return approval.assertCanEditApproved(entryId, data); }
+  assertCanEditApproved(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) { return approval.assertCanEditApproved(ctx, entryId, data); }
   assertCanModifyReview(ctx: RequestContext, entryId: string, data: approval.PmEntryChange) { return approval.assertCanModifyReview(ctx, entryId, data); }
   assertCanUpdateAhuFilterSetMode(ahuId: string) { return ahuConfig.assertCanUpdateAhuFilterSetMode(ahuId); }
   assertCanStartExecution(data: any) { return executions.assertCanStartExecution(data); }

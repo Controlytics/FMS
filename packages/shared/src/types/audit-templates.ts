@@ -852,6 +852,14 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     placeholders: ['actor', 'targetName', 'reason'],
   },
 
+  // 2026-12-07 (DECISIONS #58)
+  APPROVED_RECORD_CHANGED: {
+    label: 'Approved Record Changed',
+    category: 'Filter Management',
+    template: 'Approved record "{targetName}" details changed by {actor} — reason: "{reason}"',
+    placeholders: ['actor', 'targetName', 'reason'],
+  },
+
   // Data & Approvals
   // (GUEST_CLEANING_REQUEST_SUBMITTED removed 2026-12-03 with the feature; its records are deleted too.)
   REPORT_REVIEW_SUBMITTED: {

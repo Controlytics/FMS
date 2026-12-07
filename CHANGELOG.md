@@ -6,6 +6,84 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-07 (evening) - Editing approved records: Not editable / Editable with re-approval / Editable directly (migration, baseline)
+
+- **Operator: "approved records should not be editable, this should give as configuration like options … if editable …
+  it should send request again like 'Approved record details changed by <user id>', and manager review or reject and
+  next QA approve or reject … first show like this is already approved and confirm … reason for change … if none then
+  … directly updated" (DECISIONS #58, plan + answers `tasks/EDIT-APPROVED-RECORDS-PLAN.md`).**
+- **One setting** `approved-record-edit` (`mode`: `NOT_EDITABLE` | `REAPPROVE` default | `DIRECT`) for approved
+  filters, PM schedule visits and replacement schedule rows. Card "Editing Approved Records" on Configuration → Role
+  Assignments; `GET /api/config/approved-record-edit/current` for every signed-in user. Config defs 38 → 39.
+- **Re-approval (default):** "Already approved … Continue to edit?" (web, every non-Super-Admin edit of an approved
+  record), the edit form with its mandatory reason, the password; the record takes the new values, goes back to the first
+  step of its workflow and is NOT in force until reviewed and approved again by other people. Lists show "Approved record
+  details changed by <user id>" under the status (`edited_after_approval`, cleared by the approval). Audit action
+  `APPROVED_RECORD_CHANGED` + template (audit actions 116 → 117, templates 181 → 182). Reviewers get the "EDIT" quality
+  notification.
+- **Refused before the password:** `NOT_EDITABLE` (409 `APPROVED_RECORD_NOT_EDITABLE`); work already done (409
+  `APPROVED_RECORD_WORK_DONE`): a filter being cleaned, a PM visit done / written off / partly cleaned, a replacement row
+  with a filter replaced; an editor outside the workflow's upload roles.
+- **An edited filter keeps counting for its AHU (review finding, operator decision "Keep counting it").** The
+  counted-filter rule took APPROVED filters only, and a filter's place in its AHU started at its latest approval: while
+  an edited filter waited, cleaning the OTHER filters completed its AHU's PM visit / replacement row / FCR item (a visit
+  recorded as done although one filter was never cleaned), and after re-approval it counted as a filter added later.
+  Now `COUNTED_FILTER_WHERE` = approved OR edited after approval; migration `20261207140000_filter_in_service_since`
+  keeps its first time in service for the slot rule; the AHU completion check never loads a waiting filter's cycle
+  (it would throw for the whole AHU). Consequence (accepted): that AHU's open work waits for the re-approval.
+- **Every change to an approved record writes `APPROVED_RECORD_CHANGED`**, in every mode (filters wrote it only under
+  re-approval), and a Super Admin's own edit records the skipped review (`superAdminExemptGates`: `FILTER_REVIEW`,
+  `REPLACEMENT_REVIEW`, `PM_REVIEW`).
+- **PM Schedules: "Submitted by <user>"** under Approved By for a visit not approved yet (was a bare "by <user>" that
+  read as an approval).
+- **API:** filters through `PUT /api/hierarchy/filters/:id` (`editFilter`, `filter-approval.service.ts`); PM visits
+  through `PUT /api/pm-schedules/entries/:id/edit` (now re-queues the visit instead of staging a date for QA; changes
+  staged before keep finishing the old way); replacement rows through NEW `PUT /api/replacement-schedules/entries/:id/edit`
+  (permission `REPLACEMENT_SCHEDULE_UPLOAD`, password row NEW `EDIT_REPLACEMENT_ENTRY`, re-auth 140 → 141). The PM list,
+  the hierarchy tree / filter list and the replacement list carry `editedAfterApproval` (+ `submittedByName`).
+- **Web:** Edit on approved rows of the PM Schedules page and (new) the Replacement Schedule page, the Filters page Edit;
+  hidden under `NOT_EDITABLE`; no confirmation under `DIRECT` or for a Super Admin's own edit. One component,
+  `components/approved-record-edit.tsx`.
+- **Migration `20261207130000_edit_approved_records`** (+ install baseline): the three `edited_after_approval` columns;
+  the setting (REAPPROVE, only where missing); `pm.edit_entry` + `PM_EDIT_ENTRY` for SUPERVISOR and SHIFTOFFICER;
+  `EDIT_PM_SCHEDULE` and `EDIT_REPLACEMENT_ENTRY` asked of SUPERVISOR and SHIFTOFFICER (existing roles only). Models /
+  enums unchanged (65 / 24).
+- **Tests:** API `pm-schedules/__tests__/approved-record-edit.e2e.test.ts` (22: each type × mode, SoD, workflow off, work
+  done, Super Admin own edits, the change record, the routes and lists) and `edited-filter-still-counted.e2e.test.ts` (4;
+  3 fail on the old rule); `config-discovery` count 38 → 39; the PM / deviation / remarks / audit-atomic suites updated for the new flow; web: PM list,
+  Replacement Schedule, Filters CRUD and Role Assignments page tests (+17), and the shared kit answers the new setting.
+
+### 2026-12-07 (afternoon) - Role privileges and e-signatures set feature by feature from the SOP table (migration, baseline)
+
+- **Operator: "refer to the Role Privileges table in the SOP and ask me which permissions are required for each feature
+  for each role ... and for each feature ask whether reauthentication is required" (DECISIONS #57).** Every SOP row (web
+  + tablet) and every privilege the table does not list was asked: roles, then password ("every role that has it").
+  Applied everywhere: data migration `20261207120000_role_privileges_from_sop_table` + `install-baseline.json`, both
+  GENERATED from one target (scratch `cfg1207/target.py` -> `gen_role_matrix.py`, which rebuilds `roles.permissions` the
+  way a Roles & Access save does). Applied to digilog_db + digilog_test_db (dry run twice in a rolled-back transaction:
+  76 rows, then 0); drift guard PASS; the dev DB equals the target for all six roles.
+- **Roles:** Audit Trail view + export for every role but the Operator; Supervisor + Edit Filters / Block / Area / AHU,
+  + Retirement / Replacement list export, - checklists / cleaning / filter profiles (and its leftover FCP_CREATE /
+  FCP_UPDATE); Manager + Update Filter Status, + Filter / Retirement / Replacement list export; QA + RFID Track Record
+  (menu), + Filter list export, - hidden equipment-group view; Operator - hidden Retirement List view (Access Denied by
+  address now), - report exports (keeps View Cleaning Cycles for the tablet Filter Cleaning Record tile). Admin
+  dashboard: Total Users only. Quality Notifications: Supervisor, Manager, QA, Shift Officer (Admin removed). Exports:
+  PDF only for every role (Excel = Super Admin).
+- **Passwords:** asked for user management, backup download, filter review / approve / reject, PM review / approve /
+  reject, replacement upload / resubmit / review / approve / reject, replace (Supervisor, Shift Officer, Operator),
+  retire, equipment groups, edit filters / hierarchy, terminate / bypass, AHU / FCR, every report and list export. Not
+  asked: filter create / bulk upload / resubmit, PM upload / New Schedule / resubmit, RFID assign / remove, cleaning
+  start + stage scans, PM task start. Always-on signatures unchanged.
+- **Checks:** `install-baseline.test.ts` +6 tests (the whole matrix; they fail on the previous baseline); browser check on
+  a migrated copy of the SOP demo data 27/27 (`/my-actions` per role, menus, Admin dashboard, Operator Access Denied,
+  export asks the password first); a Manager status update through the API.
+- **Corrections to two of my questions:** editing an APPROVED PM visit's date is `pm.edit_entry`, which no role had
+  (not the Shift Officer's `pm.edit`); and no web or tablet screen offers "terminate a cleaning cycle" (Super Admin
+  console / API only), so that answer has no visible effect. The operator then asked for a new feature, "edit approved
+  records" (plan approved: `tasks/EDIT-APPROVED-RECORDS-PLAN.md`); `pm.edit_entry` + its password come with it.
+- **Not asked, left as they were:** the configuration-page access list, configuration / help / block-change password
+  rows, `filters.events`, deletes (Super Admin only).
+
 ### 2026-12-07 - SOP privilege table checked against the OQ scripts; Supervisor replaces filters (migration, baseline); SOP AHU / FCR screenshots
 
 - **Check (operator: "as per the user privileges table in sop all the oq documents are updated or not").** Every Y cell

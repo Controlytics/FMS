@@ -56,6 +56,8 @@ export async function discoverAndRegisterConfigs(): Promise<void> {
     // AHU ON/OFF + FCR role configs (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
     import('../modules/config/defs/ahu-state-approval.def.js'),
     import('../modules/config/defs/fcr-approval.def.js'),
+    // Editing approved records (2026-12-07, DECISIONS #58).
+    import('../modules/config/defs/approved-record-edit.def.js'),
     // ─── Add new module configs below this line ───
   ]);
 

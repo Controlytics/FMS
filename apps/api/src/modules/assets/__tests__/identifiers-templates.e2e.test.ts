@@ -34,6 +34,8 @@ beforeAll(async () => {
   const rfRole = await own.role('RF', ['ASSET_VIEW', 'FILTER_RFID_MANAGE']);
   rf = await own.user(app, 'rf', rfRole);
   viewer = await own.user(app, 'vw', await own.role('VW', ['ASSET_VIEW']));
+  // The installed ADMIN holds no asset privilege since 2026-12-07 (#57); the Admin scoping bypass is still tested.
+  await own.grant('ADMIN', ['ASSET_VIEW', 'ASSET_READ']);
   adm = await own.user(app, 'adm', 'ADMIN');
   await own.reauth(['CREATE_ASSET_IDENTIFIER', 'DELETE_ASSET_IDENTIFIER'], rfRole);
   await own.template('FILTER', { isActive: true });

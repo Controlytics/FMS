@@ -179,4 +179,145 @@ describe('install baseline (fresh-install starting setup)', () => {
       expect(new Set(Object.values(eo[role])), role).toEqual(new Set(['PDF']));
     }
   });
+
+  // 2026-12-07 (operator, DECISIONS #57): every row of the SOP privilege table, and every privilege it does not list,
+  // answered feature by feature: which roles, and whether the password is asked ("every role that has it").
+  // Migration 20261207120000_role_privileges_from_sop_table sets exactly this on upgrade.
+  describe('role privileges and e-signatures as answered feature by feature (2026-12-07)', () => {
+    const ON: Record<string, string[]> = {
+      ADMIN: ['admin_requests.approve', 'admin_requests.reject', 'audit.export', 'audit.view', 'backup.export', 'backup.restore', 'config.edit', 'config.view', 'dashboard.view', 'notifications.view', 'users.create', 'users.edit', 'users.enable_disable', 'users.reset_password', 'users.unlock', 'users.view'],
+      SUPERVISOR: ['assets.view', 'audit.export', 'audit.view', 'cleaning_record.export', 'cycles.view', 'dashboard.view', 'equipment_groups.create', 'equipment_groups.edit', 'equipment_groups.view', 'filters.bulk_upload', 'filters.bypass', 'filters.create', 'filters.edit', 'filters.events', 'filters.export', 'filters.hierarchy_create', 'filters.hierarchy_edit', 'filters.operate', 'filters.replace', 'filters.retire', 'filters.rfid_manage', 'filters.status_update', 'lifecycle.export', 'notifications.view', 'pm.create', 'pm.download_template', 'pm.edit_entry', 'pm.execute', 'pm.resubmit', 'pm.upload', 'pm.view', 'replacement.view', 'replacement_list.export', 'replacement_schedule.upload', 'replacement_schedule.view', 'retirement.view', 'retirement_list.export'],
+      MANAGER: ['assets.view', 'audit.export', 'audit.view', 'cleaning_record.export', 'cycles.view', 'dashboard.view', 'equipment_groups.create', 'equipment_groups.edit', 'equipment_groups.view', 'filters.export', 'filters.retire', 'filters.review', 'filters.status_update', 'lifecycle.export', 'notifications.view', 'pm.review', 'pm.view', 'replacement.view', 'replacement_list.export', 'replacement_schedule.review', 'replacement_schedule.view', 'retirement.view', 'retirement_list.export'],
+      QA: ['assets.view', 'audit.export', 'audit.view', 'cleaning_record.export', 'cycles.view', 'dashboard.view', 'filters.approve', 'filters.events', 'filters.export', 'lifecycle.export', 'notifications.view', 'pm.approve', 'pm.view', 'replacement.view', 'replacement_schedule.approve', 'replacement_schedule.view'],
+      SHIFTOFFICER: ['ahu_state.approve', 'ahu_state.view', 'assets.view', 'audit.export', 'audit.view', 'cleaning_record.export', 'cycles.view', 'dashboard.view', 'equipment_groups.create', 'equipment_groups.edit', 'equipment_groups.view', 'fcr.approve', 'fcr.view', 'filters.bulk_upload', 'filters.bypass', 'filters.create', 'filters.edit', 'filters.export', 'filters.hierarchy_create', 'filters.hierarchy_edit', 'filters.operate', 'filters.replace', 'filters.retire', 'filters.rfid_manage', 'lifecycle.export', 'notifications.view', 'pm.create', 'pm.download_template', 'pm.edit', 'pm.edit_entry', 'pm.execute', 'pm.resubmit', 'pm.upload', 'pm.view', 'replacement.view', 'replacement_list.export', 'replacement_schedule.upload', 'replacement_schedule.view', 'retirement.view', 'retirement_list.export', 'stage_approvals.decide', 'stage_approvals.view'],
+      OPERATOR: ['ahu_state.request', 'ahu_state.view', 'assets.view', 'cycles.view', 'dashboard.view', 'fcr.request', 'fcr.view', 'filters.bypass', 'filters.events', 'filters.operate', 'filters.replace', 'filters.rfid_manage', 'notifications.view', 'pm.execute', 'pm.view', 'replacement.view', 'replacement_schedule.view'],
+    };
+    const SIDEBAR: Record<string, string[]> = {
+      ADMIN: ['admin-requests', 'audit', 'configuration', 'dashboard', 'notifications', 'users'],
+      SUPERVISOR: ['audit', 'cleaning-cycles', 'dashboard', 'deviations', 'equipment-groups', 'filter-lifecycle-report', 'filter-list', 'filter-replacements', 'filter-retirements', 'my-tasks', 'notifications', 'pm-schedules', 'quality-notifications', 'rfid-track-record'],
+      MANAGER: ['audit', 'cleaning-cycles', 'dashboard', 'deviations', 'equipment-groups', 'filter-lifecycle-report', 'filter-list', 'filter-replacements', 'filter-retirements', 'notifications', 'pm-schedules', 'quality-notifications', 'rfid-track-record'],
+      QA: ['audit', 'cleaning-cycles', 'dashboard', 'deviations', 'filter-lifecycle-report', 'filter-list', 'filter-replacements', 'notifications', 'pm-schedules', 'quality-notifications', 'rfid-track-record'],
+      SHIFTOFFICER: ['ahu-state', 'audit', 'cleaning-cycles', 'dashboard', 'deviations', 'equipment-groups', 'fcr', 'filter-lifecycle-report', 'filter-list', 'filter-replacements', 'filter-retirements', 'my-tasks', 'notifications', 'pm-schedules', 'quality-notifications', 'rfid-track-record', 'stage-approvals'],
+      OPERATOR: ['ahu-state', 'dashboard', 'fcr', 'filter-list', 'filter-replacements', 'my-tasks', 'notifications', 'pm-schedules', 'rfid-track-record'],
+    };
+    const SIGNS: Record<string, string[]> = {
+      CREATE_USER: ['ADMIN'],
+      ENABLE_USER: ['ADMIN'],
+      DISABLE_USER: ['ADMIN'],
+      UNLOCK_USER: ['ADMIN'],
+      LOCK_USER: ['ADMIN'],
+      RESET_PASSWORD: ['ADMIN'],
+      PROCESS_RESET_REQUEST: ['ADMIN'],
+      APPROVE_ADMIN_REQUEST: ['ADMIN'],
+      EXPORT_BACKUP: ['ADMIN'],
+      CREATE_FILTER: [],
+      BULK_UPLOAD_FILTERS: [],
+      RESUBMIT_FILTER: [],
+      CREATE_ASSET: [],
+      EDIT_FILTER: ['SHIFTOFFICER', 'SUPERVISOR'],
+      EDIT_HIERARCHY_NODE: ['SHIFTOFFICER', 'SUPERVISOR'],
+      UPDATE_ASSET: ['SHIFTOFFICER', 'SUPERVISOR'],
+      REVIEW_FILTER: ['MANAGER'],
+      APPROVE_FILTER: ['QA'],
+      REJECT_FILTER: ['MANAGER', 'QA'],
+      START_PM_TASK: [],
+      UPLOAD_PM_SCHEDULES: [],
+      CREATE_PM_SCHEDULE: [],
+      UPDATE_PM_SCHEDULE: [],
+      RESUBMIT_PM_ENTRY: [],
+      REVIEW_PM_SCHEDULE: ['MANAGER'],
+      APPROVE_PM_SCHEDULE: ['QA'],
+      REJECT_PM_SCHEDULE: ['MANAGER', 'QA'],
+      UPLOAD_REPLACEMENT_SCHEDULE: ['SHIFTOFFICER', 'SUPERVISOR'],
+      RESUBMIT_REPLACEMENT_ENTRY: ['SHIFTOFFICER', 'SUPERVISOR'],
+      REVIEW_REPLACEMENT_SCHEDULE: ['MANAGER'],
+      APPROVE_REPLACEMENT_SCHEDULE: ['QA'],
+      REJECT_REPLACEMENT_SCHEDULE: ['MANAGER', 'QA'],
+      REPLACE_FILTER: ['OPERATOR', 'SHIFTOFFICER', 'SUPERVISOR'],
+      RETIRE_FILTER: ['MANAGER', 'SHIFTOFFICER', 'SUPERVISOR'],
+      CREATE_EQUIPMENT_GROUP: ['MANAGER', 'SHIFTOFFICER', 'SUPERVISOR'],
+      UPDATE_EQUIPMENT_GROUP: ['MANAGER', 'SHIFTOFFICER', 'SUPERVISOR'],
+      START_CLEANING_CYCLE: [],
+      ADVANCE_FILTER_STAGE: [],
+      STAGE_WASH_IN: [],
+      STAGE_WASH_OUT: [],
+      STAGE_DRY_IN: [],
+      STAGE_DRY_OUT: [],
+      STAGE_STORAGE_IN: [],
+      STAGE_STORAGE_OUT: [],
+      TERMINATE_CLEANING_CYCLE: ['OPERATOR', 'SHIFTOFFICER', 'SUPERVISOR'],
+      BYPASS_FILTER_STAGE: ['OPERATOR', 'SHIFTOFFICER', 'SUPERVISOR'],
+      CREATE_ASSET_IDENTIFIER: [],
+      DELETE_ASSET_IDENTIFIER: [],
+      CREATE_CHECKLIST_PROFILE: [],
+      UPDATE_CHECKLIST_PROFILE: [],
+      CREATE_CLEANING_PROFILE: [],
+      UPDATE_CLEANING_PROFILE: [],
+      CREATE_FILTER_PROFILE: [],
+      UPDATE_FILTER_PROFILE: [],
+      ASSIGN_FILTER_PROFILE: [],
+      REQUEST_AHU_STATE: ['OPERATOR'],
+      APPROVE_AHU_STATE: ['SHIFTOFFICER'],
+      REJECT_AHU_STATE: ['SHIFTOFFICER'],
+      REQUEST_FCR: ['OPERATOR'],
+      APPROVE_FCR: ['SHIFTOFFICER'],
+      REJECT_FCR: ['SHIFTOFFICER'],
+      EXPORT_AUDIT_TRAIL: ['ADMIN', 'MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_CLEANING_RECORD: ['MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_CLEANING_CYCLE_DETAIL: ['MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_CLEANING_LIFECYCLE: ['MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_QUALITY_NOTIFICATIONS: ['MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_DEVIATIONS: ['MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_RFID_TRACK_RECORD: ['MANAGER', 'OPERATOR', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_FILTERS: ['MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_PM_SCHEDULE: ['MANAGER', 'OPERATOR', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_REPLACEMENT_SCHEDULE: ['MANAGER', 'OPERATOR', 'QA', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_REPLACEMENT_LIST: ['MANAGER', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_RETIREMENT_LIST: ['MANAGER', 'SHIFTOFFICER', 'SUPERVISOR'],
+      EXPORT_AHU_STATE_REQUESTS: ['OPERATOR', 'SHIFTOFFICER'],
+      EXPORT_FCR_REQUESTS: ['OPERATOR', 'SHIFTOFFICER'],
+      EDIT_PM_SCHEDULE: ['SHIFTOFFICER', 'SUPERVISOR'],
+      EDIT_REPLACEMENT_ENTRY: ['SHIFTOFFICER', 'SUPERVISOR'],
+    };
+    it('each role has exactly its feature toggles on', () => {
+      for (const [role, on] of Object.entries(ON)) {
+        const rc = baseline.roleConfigs.find((x) => x.role === role)!;
+        const actual = Object.entries(rc.permissions).filter(([, v]) => v === true).map(([k]) => k).sort();
+        expect(actual, role).toEqual(on);
+      }
+    });
+    it('each role has exactly its menu items', () => {
+      for (const [role, items] of Object.entries(SIDEBAR)) {
+        expect([...baseline.roleConfigs.find((x) => x.role === role)!.sidebarItems].sort(), role).toEqual(items);
+      }
+    });
+    it('roles.permissions follow the toggles (no toggle-granted permission without its toggle)', () => {
+      const r = (name: string) => baseline.roles.find((x) => x.name === name)!.permissions;
+      expect(r('OPERATOR')).not.toContain('RETIREMENT_LIST_VIEW');
+      expect(r('OPERATOR')).not.toContain('REPORT_EXPORT');
+      expect(r('OPERATOR')).toContain('CYCLE_READ'); // the tablet Filter Cleaning Record tile
+      expect(r('QA')).not.toContain('EG_VIEW');
+      for (const p of ['CHECKLIST_CREATE', 'FCP_CREATE', 'FCP_UPDATE', 'FCP_READ', 'FP_CREATE', 'FP_UPDATE']) expect(r('SUPERVISOR'), p).not.toContain(p);
+      for (const role of ['ADMIN', 'SUPERVISOR', 'MANAGER', 'QA', 'SHIFTOFFICER']) expect(r(role), role).toContain('AUDIT_EXPORT');
+      expect(r('MANAGER')).toContain('FILTER_STATUS_UPDATE');
+    });
+    it('the password is asked of exactly the roles answered, per action', () => {
+      const ar = setting('action-reauth') as Record<string, string[]>;
+      for (const [action, roles] of Object.entries(SIGNS)) {
+        expect((ar[action] ?? []).filter((x) => x !== 'SUPER_ADMIN').sort(), action).toEqual(roles);
+      }
+    });
+    it('editing approved records starts as REAPPROVE (DECISIONS #58)', () => {
+      expect(setting('approved-record-edit')).toEqual({ mode: 'REAPPROVE' });
+    });
+    it('Admin dashboard: Total Users only; Quality Notifications seen by Supervisor, Manager, QA, Shift Officer', () => {
+      expect(setting('dashboard-cards').roles.ADMIN).toEqual(['total_users']);
+      expect([...setting('qnn-notifications').visibleRoles].sort()).toEqual(['MANAGER', 'QA', 'SHIFTOFFICER', 'SUPERVISOR']);
+    });
+    it('Excel export is for the Super Admin only: every other role is PDF on every surface', () => {
+      const eo = setting('export-options') as Record<string, Record<string, string>>;
+      for (const role of Object.keys(ON)) for (const [surface, fmt] of Object.entries(eo[role])) expect(fmt, `${role} ${surface}`).toBe('PDF');
+    });
+  });
+
 });

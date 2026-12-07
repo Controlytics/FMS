@@ -12,7 +12,7 @@ import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { AhuRunningDialog } from '@/components/ahu-running-dialog';
 import { AHU_RUNNING_MESSAGE } from '@/lib/ahu-running-events';
-import { usePageTestLifecycle, role } from './fm-test-kit';
+import { usePageTestLifecycle, role, continueApprovedEdit } from './fm-test-kit';
 import { setupApi, renderFilters, openFiltersTab, row, field, panel, card, giveReason } from './filter-list-fixtures';
 import type { MockApi, TestUser } from '@/test-utils/page-harness';
 
@@ -80,6 +80,7 @@ describe('Filters page — a write refused with AHU_RUNNING shows the one popup,
     renderWithPopup(ROLE, api);
     await openFiltersTab();
     fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    await continueApprovedEdit();
     const dlg = card('Edit Filter');
     giveReason('label misprinted', dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));

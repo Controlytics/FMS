@@ -421,38 +421,43 @@ describe('editing an APPROVED entry (staged change → approval applies it)', ()
     expect(await get(approved.id)).toMatchObject({ approvalStatus: 'APPROVED', pendingPlannedDate: null });
   });
 
-  it('stages the new date (live date untouched), goes through review, and the approval applies it', async () => {
+  // 2026-12-07 (DECISIONS #58, approved-record-edit = REAPPROVE, the default): the visit itself takes the new
+  // date and goes back through review + approval, flagged edited_after_approval; nothing is staged.
+  it('REAPPROVE: the visit takes the new date, goes back to review flagged, and is approved again', async () => {
     const e = await entry(s2, 'APPROVED', { approvedBy: u.apr.id, approvedByName: u.apr.username }, 1);
     const target = new Date(e.plannedDate.getTime() + 2 * DAY);
     const res = await call('PUT', `/entries/${e.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(target), toleranceDays: 2 });
     expect(res.statusCode).toBe(200);
     let row = await get(e.id);
-    expect(row).toMatchObject({ approvalStatus: 'PENDING_REVIEW', pendingToleranceDays: 2, pendingEditBy: u.edt.id, approvedBy: u.apr.id, submittedBy: u.edt.id }); // D2: the approval of the date in force stands
-    expect(iso(row.pendingPlannedDate!)).toBe(iso(target));
-    expect(iso(row.plannedDate)).toBe(iso(e.plannedDate));
-    const [editAudit] = await audits('PM_SCHEDULE_EDIT_REQUESTED', e.id);
-    expect(editAudit.afterValue).toEqual({ pendingPlannedDate: iso(target), pendingToleranceDays: 2 });
+    expect(row).toMatchObject({ approvalStatus: 'PENDING_REVIEW', toleranceDays: 2, pendingPlannedDate: null, editedAfterApproval: true, approvedBy: null, submittedBy: u.edt.id });
+    expect(iso(row.plannedDate)).toBe(iso(target));
+    const [editAudit] = await audits('APPROVED_RECORD_CHANGED', e.id);
+    expect(editAudit.afterValue).toMatchObject({ plannedDate: iso(target), toleranceDays: 2, approvalStatus: 'PENDING_REVIEW', mode: 'REAPPROVE' });
     expect((await qnnsFor(e.id))[0]).toMatchObject({ action: 'EDIT' });
 
     await call('POST', '/entries/review', 'rev', { entryIds: [e.id], action: 'approve', remarks: 'dates checked' });
     await call('POST', '/entries/approve', 'apr', { entryIds: [e.id], comment: 'approved' });
     row = await get(e.id);
-    expect(row).toMatchObject({ approvalStatus: 'APPROVED', toleranceDays: 2, pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null });
+    expect(row).toMatchObject({ approvalStatus: 'APPROVED', toleranceDays: 2, pendingPlannedDate: null, editedAfterApproval: false });
     expect(iso(row.plannedDate)).toBe(iso(target));
     expect(iso(row.windowStart)).toBe(iso(new Date(target.getTime() - 2 * DAY)));
     expect(iso(row.windowEnd)).toBe(iso(new Date(target.getTime() + 2 * DAY)));
-    const approvedAudit = (await audits('PM_SCHEDULE_APPROVED', e.id)).at(-1);
-    expect(approvedAudit?.afterValue).toMatchObject({ hasPendingEdit: true });
   });
 
-  it('keeps the old tolerance when the edit names none (workflow OFF → PENDING)', async () => {
+  it('keeps the old tolerance when the edit names none (workflow OFF -> PENDING, as a new visit)', async () => {
     wfOff();
     const e = await entry(s2, 'APPROVED', {}, 1);
     await call('PUT', `/entries/${e.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(new Date(e.plannedDate.getTime() + DAY)) });
-    expect(await get(e.id)).toMatchObject({ approvalStatus: 'PENDING', pendingToleranceDays: 1 });
+    expect(await get(e.id)).toMatchObject({ approvalStatus: 'PENDING', toleranceDays: 1, editedAfterApproval: true });
   });
 
-  it('re-checks separation when the staged date goes live: two edits fine alone, colliding together → 409, second left staged', async () => {
+  /** A date change staged the pre-2026-12-07 way (only that flow ever wrote pending_planned_date). */
+  const stageLegacyChange = (id: string, target: Date, status: 'PENDING' | 'PENDING_REVIEW') => prisma.pmScheduleEntry.update({
+    where: { id },
+    data: { pendingPlannedDate: target, pendingEditBy: u.edt.id, pendingEditAt: new Date(), approvalStatus: status, submittedBy: u.edt.id, submittedByName: u.edt.username },
+  });
+
+  it('a change staged before 2026-12-07: separation re-checked when it goes live; two fine alone, colliding together → 409, second left staged', async () => {
     wfOff();
     const a = await entry(s1, 'APPROVED', {}, 2);
     dayCursor += 2; // leave a gap of three weeks
@@ -460,8 +465,9 @@ describe('editing an APPROVED entry (staged change → approval applies it)', ()
     // Each target is clear of the other's LIVE window, so both edits are accepted…
     const aTarget = new Date(b.plannedDate.getTime() - 9 * DAY); // window b-11 .. b-7
     const bTarget = new Date(b.plannedDate.getTime() - 5 * DAY); // window b-7 .. b-3  → touches aTarget's window
-    expect((await call('PUT', `/entries/${a.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(aTarget) })).statusCode).toBe(200);
-    expect((await call('PUT', `/entries/${b.id}/edit`, 'edt', { reason: 'date moved', plannedDate: iso(bTarget) })).statusCode).toBe(200);
+    // Staged the old way (changes waiting from before 2026-12-07 are still finished by the approval).
+    await stageLegacyChange(a.id, aTarget, 'PENDING');
+    await stageLegacyChange(b.id, bTarget, 'PENDING');
     // …approving A moves it; approving B would now overlap A's new live window.
     expect((await call('POST', '/entries/approve', 'apr', { entryIds: [a.id], comment: 'approved' })).statusCode).toBe(200);
     expect(iso((await get(a.id)).plannedDate)).toBe(iso(aTarget));
@@ -702,8 +708,9 @@ describe('a Super Admin\'s own PM change is not held for review', () => {
     expect(row).toMatchObject({ approvalStatus: 'APPROVED', approvedBy: u.sa.id, pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null });
     expect(iso(row.plannedDate)).toBe(iso(target));
     expect(iso(row.windowStart)).toBe(iso(new Date(target.getTime() - DAY)));
-    const [editAudit] = await audits('PM_SCHEDULE_EDIT_REQUESTED', e.id);
-    expect(editAudit.afterValue).toEqual({ plannedDate: iso(target), toleranceDays: 1, appliedAtOnce: true, superAdminExemptGates: ['PM_REVIEW'] });
+    // 2026-12-07 (#58): audited APPROVED_RECORD_CHANGED (was PM_SCHEDULE_EDIT_REQUESTED); a Super Admin's own change goes live.
+    const [editAudit] = await audits('APPROVED_RECORD_CHANGED', e.id);
+    expect(editAudit.afterValue).toMatchObject({ plannedDate: iso(target), toleranceDays: 1, approvalStatus: 'APPROVED', superAdminExemptGates: ['PM_REVIEW'] });
     expect((await qnnsFor(e.id)).at(-1)).toMatchObject({ action: 'EDIT' });
   });
 });

@@ -148,7 +148,7 @@ export async function evaluateFcrItems(
   const counted = ahuIds.length
     ? await db.assetInstance.findMany({
       where: { parentId: { in: ahuIds }, ...COUNTED_FILTER_WHERE },
-      select: { id: true, parentId: true, createdAt: true, approvedAt: true },
+      select: { id: true, parentId: true, createdAt: true, approvedAt: true, inServiceSince: true },
     })
     : [];
   const since = new Date(Math.min(...live.map((i) => openedAt.get(i.requestId)!.getTime())));

@@ -17,6 +17,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { buildApp } from '../../../e2e/test-helper.js';
 import { prisma } from '../../../lib/prisma.js';
+import { invalidateRolePermsCache } from '../../../plugins/rbac.js';
 import {
   addReauth, removeReauth, createRole, createUser, deleteRoles, deleteUsers, login, cleanupAll,
   type ReauthGrant,
@@ -88,6 +89,7 @@ export class SliceOwner {
   readonly checklistProfileIds: string[] = [];
   readonly cycleIds: string[] = [];
   private reauthAdded: ReauthGrant = [];
+  private roleGrants: Array<{ role: string; permissions: string[] }> = [];
 
   constructor(tag: string) { this.tag = tag; }
 
@@ -107,6 +109,23 @@ export class SliceOwner {
     this.userIds.push(id);
     const token = await login(app, username, PASSWORD);
     return { id, username, role, token, call: caller(app, token) };
+  }
+
+  /**
+   * Give an EXISTING (shared) role extra permissions for this file only; cleanup() takes back exactly
+   * what was added. 2026-12-07 (DECISIONS #57): the installed ADMIN holds no asset privilege any more, so a
+   * file that exercises "an Admin bypasses scoping" grants it ASSET_VIEW itself instead of relying on the
+   * dev seed's ADMIN permissions.
+   */
+  async grant(role: string, permissions: string[]): Promise<void> {
+    const row = await prisma.role.findUnique({ where: { name: role }, select: { permissions: true } });
+    if (!row) throw new Error(`grant: role ${role} does not exist`);
+    const have = new Set((row.permissions as string[]) ?? []);
+    const added = permissions.filter((p) => !have.has(p));
+    if (added.length === 0) return;
+    await prisma.role.update({ where: { name: role }, data: { permissions: [...have, ...added] } });
+    invalidateRolePermsCache(role);
+    this.roleGrants.push({ role, permissions: added });
   }
 
   async reauth(actions: string[], role: string): Promise<void> {
@@ -198,6 +217,14 @@ export class SliceOwner {
     const instRows = () => prisma.assetInstance.findMany({ where: { name: like }, select: { id: true, parentId: true } });
     await cleanupAll([
       ['reauth', () => removeReauth(this.reauthAdded)],
+      ['role grants', async () => {
+        for (const g of this.roleGrants) {
+          const row = await prisma.role.findUnique({ where: { name: g.role }, select: { permissions: true } });
+          if (!row) continue;
+          await prisma.role.update({ where: { name: g.role }, data: { permissions: ((row.permissions as string[]) ?? []).filter((p) => !g.permissions.includes(p)) } });
+          invalidateRolePermsCache(g.role);
+        }
+      }],
       ['assignments', async () => {
         await prisma.entityAssignment.deleteMany({ where: { OR: [{ userId: { in: this.userIds } }, { entity: { name: like } }] } });
         await prisma.templateAssignment.deleteMany({ where: { OR: [{ userId: { in: this.userIds } }, { templateId: { in: this.templateIds } }] } });

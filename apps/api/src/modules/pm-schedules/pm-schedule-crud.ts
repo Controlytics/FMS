@@ -212,6 +212,8 @@ export async function update(ctx: RequestContext, id: string, data: any) {
     skippedAt: e.skippedAt, skippedBy: e.skippedBy, skippedByName: e.skippedByName, skipReason: e.skipReason,
     lateReason: e.lateReason, lateReasonBy: e.lateReasonBy, lateReasonAt: e.lateReasonAt,
     manualEntry: e.manualEntry,
+    // 2026-12-07 (#58): an approved visit edited under REAPPROVE keeps its "changed by" marker.
+    editedAfterApproval: e.editedAfterApproval,
   } : {};
 
   // Archive + recreate atomically — a failure must not strand the schedule

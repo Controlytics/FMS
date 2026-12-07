@@ -31,6 +31,7 @@ import { Input } from '@/components/ui/input';
 import { DateInput } from '@/components/ui/date-input';
 import { Select } from '@/components/ui/select';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import { useApprovedRecordEditMode, canEditApprovedRecord, ApprovedRecordEditConfirm, EditedAfterApprovalNote } from '@/components/approved-record-edit';
 
 interface UploadResult {
   imported: number;
@@ -52,6 +53,8 @@ interface ScheduleEntry {
   reviewedByName?: string | null; reviewedAt?: string | null; reviewRemarks?: string | null;
   rejectedByName?: string | null; rejectedAt?: string | null; rejectionStage?: string | null;
   pendingPlannedDate: string | null; pendingToleranceDays: number | null;
+  /** 2026-12-07 (#58): an approved visit edited under approved-record-edit = REAPPROVE, waiting again. */
+  editedAfterApproval?: boolean;
   /** Written off as "Not Performed" at a cleaning start (missed-PM gate). */
   skippedAt?: string | null; skippedByName?: string | null; skipReason?: string | null;
 }
@@ -340,6 +343,14 @@ export function PmScheduleListPage() {
   const [editReason, setEditReason] = useState('');
   const openEdit = (id: string, date: string, tolerance: number) => {
     setEditingId(id); setEditDate(date.slice(0, 10)); setEditTolerance(String(tolerance)); setEditReason('');
+  };
+  // Editing an APPROVED visit (2026-12-07, #58): hidden when the setting is NOT_EDITABLE; under REAPPROVE
+  // the user first confirms "already approved" (a Super Admin's own change goes live, so no confirm).
+  const approvedEditMode = useApprovedRecordEditMode();
+  const [confirmEdit, setConfirmEdit] = useState<{ id: string; date: string; tolerance: number } | null>(null);
+  const startApprovedEdit = (id: string, date: string, tolerance: number) => {
+    if (approvedEditMode === 'REAPPROVE' && !isSuperAdmin) setConfirmEdit({ id, date, tolerance });
+    else openEdit(id, date, tolerance);
   };
 
   // Data fetching — filter by date range. The endpoint is per year; which years
@@ -788,9 +799,10 @@ export function PmScheduleListPage() {
       else await apiClient.put(`/api/pm-schedules/entries/${id}/edit`, body);
     }, {
       onSuccess: () => {
-        // A Super Admin's own change is live at once (2026-10-24); anyone else's is staged.
-        if (isSuperAdmin) toast.success('Edit applied', 'The new date is in force now (a Super Admin change needs no review).');
-        else toast.success('Edit Submitted', `Change ${submission.phrase}. The current date stays active until the change is approved.`);
+        // 2026-12-07 (#58): DIRECT, or a Super Admin's own change, is live at once; under REAPPROVE the visit
+        // itself goes back for review / approval and is not in force until approved again.
+        if (isSuperAdmin || approvedEditMode === 'DIRECT') toast.success('Edit applied', 'The new date is in force now.');
+        else toast.success('Edit Submitted', `The visit was ${submission.phrase}. It is not in force until it is approved again.`);
         setEditingId(null); refreshAll(); setProcessing(false);
       },
       onError: (e: any) => { toast.error('Error', e?.message ?? 'Failed'); setProcessing(false); },
@@ -1184,6 +1196,7 @@ export function PmScheduleListPage() {
                               <span className={`w-1.5 h-1.5 rounded-full ${sc.dot}`} />
                               {sc.label}
                             </span>
+                            {entry.editedAfterApproval && entry.approvalStatus !== 'APPROVED' && <EditedAfterApprovalNote by={entry.submittedByName} className="mt-1" />}
                             {/* OQ-10: the rejection reason used to appear only in the
                                 PDF export. Whoever must fix and re-submit needs it here. */}
                             {entry.approvalStatus === 'REJECTED' && <RejectionDetails entry={entry} formatDateTime={formatDateTime} />}
@@ -1217,7 +1230,9 @@ export function PmScheduleListPage() {
                                 </div>
                               </div>
                             ) : entry.submittedByName ? (
-                              <span className="text-xs text-slate-400">by {entry.submittedByName}</span>
+                              // Not approved yet: who submitted it, labelled as such (2026-12-07; a bare "by X" under
+                              // Approved By read as an approval).
+                              <span className="text-xs text-slate-400">Submitted by {entry.submittedByName}</span>
                             ) : (
                               <span className="text-xs text-slate-300">--</span>
                             )}
@@ -1296,8 +1311,8 @@ export function PmScheduleListPage() {
                                       </button>
                                     </>
                                   )}
-                                  {canEditEntry && entry.approvalStatus === 'APPROVED' && !hasPendingEdit && (
-                                    <button onClick={() => openEdit(entry.id, entry.plannedDate, entry.toleranceDays)}
+                                  {canEditEntry && canEditApprovedRecord(approvedEditMode) && entry.approvalStatus === 'APPROVED' && !hasPendingEdit && (
+                                    <button onClick={() => startApprovedEdit(entry.id, entry.plannedDate, entry.toleranceDays)}
                                       className="whitespace-nowrap px-3 py-1.5 bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold rounded-lg hover:bg-slate-50 hover:border-slate-300 transition-all">
                                       Edit
                                     </button>
@@ -1455,6 +1470,10 @@ export function PmScheduleListPage() {
         </div>
       )}
 
+      <ApprovedRecordEditConfirm open={!!confirmEdit} what="This PM visit"
+        outOfService="Until then it is not in My Tasks and no PM cleaning counts for it"
+        onContinue={() => { if (confirmEdit) openEdit(confirmEdit.id, confirmEdit.date, confirmEdit.tolerance); setConfirmEdit(null); }}
+        onCancel={() => setConfirmEdit(null)} />
       <ReauthDialog open={reauth.isOpen} password={reauth.password} error={reauth.error} isVerifying={reauth.isVerifying}
         onPasswordChange={reauth.setPassword}
         onConfirm={reauth.confirm}

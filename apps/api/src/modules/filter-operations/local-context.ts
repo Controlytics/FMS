@@ -134,9 +134,10 @@ export async function loadLocalContext(
   // because 6 of that function's 9 callers are reads that must keep working on
   // a pending filter (its own event/cycle lists, getCycleById's owner check).
   //
-  // ahu-completion-gate.ts also calls this loader. It EXCLUDES pending filters
-  // from its candidate set before getting here, so readiness is computed over
-  // operable filters rather than throwing on the whole AHU.
+  // ahu-completion-gate.ts also calls this loader. It never hands it a filter
+  // that is not APPROVED (a new pending filter is not counted; one edited after
+  // approval is counted but skipped here, #58), so readiness never throws on
+  // the whole AHU.
   assertFilterOperable(inst.approvalStatus, inst.name);
   // Audit 2026-09-24 (C-F2): a Retired filter kept APPROVED and passed the gate
   // above, so the API (not the UI, which hides retired rows) accepted cycle

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { mockApi, renderPage, clearGlobalSwrCache, forgetSignedInUser, type MockRoute } from '@/test-utils/page-harness';
-import { baseRoutes, usePageTestLifecycle, SA, passReauth, expectSigned, type BaseRouteOpts } from './fm-test-kit';
+import { baseRoutes, usePageTestLifecycle, SA, passReauth, expectSigned, continueApprovedEdit, settle, type BaseRouteOpts } from './fm-test-kit';
 
 const pdf = { addTable: vi.fn(), save: vi.fn(), getSnapshot: vi.fn() };
 vi.mock('@/lib/pdf-report', () => ({ createReport: vi.fn(async () => pdf) }));
@@ -1129,5 +1129,108 @@ describe('Replacement Schedule page — resubmit a rejected entry', () => {
     expect(calls).toHaveLength(1);
     expectSigned(calls[0]);
     expect(calls[0].json).toMatchObject({ scheduleDate: '2026-11-04', toleranceDays: 2, qty: 3, reason: 'date moved' });
+  });
+});
+
+// ─── Editing approved records (2026-12-07, DECISIONS #58) ───
+describe('Replacement Schedule page — edit an approved row (#58)', () => {
+  const UPLOADER = { role: 'SUPERVISOR', username: 'sup1', permissions: ['REPLACEMENT_SCHEDULE_VIEW', 'REPLACEMENT_SCHEDULE_UPLOAD'] };
+  const EDIT = '/api/replacement-schedules/entries/a1/edit';
+  const ROWS = { data: [{ id: 's1', uploadedByName: 'uploader', createdAt: '2026-10-01T10:00:00Z', entries: [
+    { id: 'a1', ahuName: 'AHU-1', ahuId: 'x1', filterMicron: '10', filterSize: '610x610', qty: 4, currentQty: 4, scheduleDate: '2026-11-04T00:00:00Z', toleranceDays: 2,
+      computedStatus: 'PENDING', approvalStatus: 'APPROVED', submittedByName: 'uploader', approvedByName: 'qa1', qtyReplaced: 0, executions: [] },
+    { id: 'a2', ahuName: 'AHU-2', ahuId: 'x2', filterMicron: '5', filterSize: '305x610', qty: 2, currentQty: 2, scheduleDate: '2026-11-05T00:00:00Z', toleranceDays: 2,
+      computedStatus: 'IN_PROGRESS', approvalStatus: 'APPROVED', submittedByName: 'uploader', approvedByName: 'qa1', qtyReplaced: 1,
+      executions: [{ oldFilterName: 'FLT-OLD', performedByName: 'opr1', performedAt: '2026-11-05T06:00:00Z', remarks: 'bent frame' }] },
+    { id: 'a3', ahuName: 'AHU-3', ahuId: 'x3', filterMicron: '3', filterSize: '592x592', qty: 1, currentQty: 1, scheduleDate: '2026-11-06T00:00:00Z', toleranceDays: 1,
+      computedStatus: 'PENDING', approvalStatus: 'PENDING_REVIEW', submittedByName: '100501', editedAfterApproval: true, qtyReplaced: 0, executions: [] },
+  ] }] };
+  const editDialog = () => screen.getByRole('dialog', { name: 'Edit Approved Entry' });
+
+  it('offered only on an approved row with nothing replaced, to the upload role; never under NOT_EDITABLE', async () => {
+    const api = setup([], {}, ROWS);
+    const r = renderPage(<ReplacementSchedulePage />, { user: UPLOADER, api });
+    await screen.findByText('610x610');
+    expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(1);
+    expect(within(rowOf('610x610')).getByRole('button', { name: 'Edit' })).toBeEnabled();
+    r.unmount();
+    for (const [user, base] of [[QA, {}], [UPLOADER, { approvedRecordEdit: 'NOT_EDITABLE' as const }]] as const) {
+      forgetSignedInUser();
+      const api2 = setup([], base, ROWS);
+      const v = renderPage(<ReplacementSchedulePage />, { user, api: api2 });
+      await screen.findByText('610x610');
+      await waitFor(() => expect(api2.calls('GET', '/api/config/approved-record-edit/current').length).toBeGreaterThan(0));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull());
+      v.unmount();
+    }
+  });
+
+  it('a row edited after approval and waiting again says who changed it', async () => {
+    renderPage(<ReplacementSchedulePage />, { user: UPLOADER, api: setup([], {}, ROWS) });
+    await screen.findByText('592x592');
+    const notes = screen.getAllByTestId('edited-after-approval');
+    expect(notes).toHaveLength(1);
+    expect(within(rowOf('592x592')).getByTestId('edited-after-approval')).toHaveTextContent('Approved record details changed by 100501');
+  });
+
+  it('"Already approved" first; Cancel sends nothing; Continue opens the dialog pre-filled and PUTs /edit signed as its own row', async () => {
+    const api = setup([{ method: 'PUT', path: EDIT, body: { id: 'a1', approvalStatus: 'PENDING_REVIEW' } }], { reauthActions: ['EDIT_REPLACEMENT_ENTRY'] }, ROWS);
+    renderPage(<ReplacementSchedulePage />, { user: UPLOADER, api });
+    await screen.findByText('610x610');
+    await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
+    fireEvent.click(within(rowOf('610x610')).getByRole('button', { name: 'Edit' }));
+    const confirm = (await screen.findByTestId('approved-record-edit-confirm')).closest('[role="dialog"]') as HTMLElement;
+    expect(confirm).toHaveTextContent('This replacement schedule row is already approved.');
+    expect(confirm).toHaveTextContent("Until then it is not on the tablet's Replacement Tasks and no replacement counts for it.");
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull());
+    expect(screen.queryByRole('dialog', { name: 'Edit Approved Entry' })).toBeNull();
+
+    fireEvent.click(within(rowOf('610x610')).getByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
+    const dlg = editDialog();
+    expect(within(dlg).getByLabelText(/Schedule date/)).toHaveAttribute('data-value', '2026-11-04');
+    expect(within(dlg).getByLabelText(/^Qty/)).toHaveValue(4);
+    const save = within(dlg).getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled(); // no reason yet
+    fireEvent.change(within(dlg).getByLabelText(/^Qty/), { target: { value: '5' } });
+    fireEvent.change(within(dlg).getByLabelText(/Reason/), { target: { value: '  one more filter fitted  ' } });
+    fireEvent.click(save);
+    expect(await screen.findByText(/Performing "Edit Approved Replacement Entry" requires identity verification/)).toBeInTheDocument();
+    await passReauth();
+    expect(await screen.findByText('The row was sent for review. It is not in force until it is approved again.')).toBeInTheDocument();
+    const calls = api.calls('PUT', EDIT);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].json).toMatchObject({ scheduleDate: '2026-11-04', toleranceDays: 2, qty: 5, reason: 'one more filter fitted' });
+    expectSigned(calls[0]);
+    expect(api.calls('POST', /\/resubmit$/)).toHaveLength(0);
+  });
+
+  it('a Super Admin edits with no confirmation; an answer that stays APPROVED says the row was updated', async () => {
+    const api = setup([{ method: 'PUT', path: EDIT, body: { id: 'a1', approvalStatus: 'APPROVED' } }], {}, ROWS);
+    renderPage(<ReplacementSchedulePage />, { user: SA, api });
+    await screen.findByText('610x610');
+    fireEvent.click(within(rowOf('610x610')).getByRole('button', { name: 'Edit' }));
+    expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull();
+    const dlg = editDialog();
+    fireEvent.change(within(dlg).getByLabelText(/Reason/), { target: { value: 'date moved' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('The row was updated.')).toBeInTheDocument();
+    expect(api.calls('PUT', EDIT)).toHaveLength(1);
+  });
+
+  it('a refusal (work done meanwhile) is shown and the dialog stays for the operator', async () => {
+    const api = setup([{ method: 'PUT', path: EDIT, status: 409, body: { error: 'APPROVED_RECORD_WORK_DONE', message: 'This record cannot be edited: work has already been done on it (1 filter replaced).' } }], { approvedRecordEdit: 'DIRECT' }, ROWS);
+    renderPage(<ReplacementSchedulePage />, { user: UPLOADER, api });
+    await screen.findByText('610x610');
+    await waitFor(() => expect(api.calls('GET', '/api/config/approved-record-edit/current').length).toBeGreaterThan(0));
+    await settle();
+    fireEvent.click(within(rowOf('610x610')).getByRole('button', { name: 'Edit' }));
+    expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull(); // DIRECT: no confirmation
+    const dlg = editDialog();
+    fireEvent.change(within(dlg).getByLabelText(/Reason/), { target: { value: 'date moved' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/work has already been done on it \(1 filter replaced\)/)).toBeInTheDocument();
+    expect(editDialog()).toBeInTheDocument();
   });
 });

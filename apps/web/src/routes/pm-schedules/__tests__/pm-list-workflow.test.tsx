@@ -17,7 +17,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import { renderPage, clearGlobalSwrCache } from '@/test-utils/page-harness';
-import { usePageTestLifecycle, passReauth, expectSigned, reauthOnce, allowConsoleError } from '../../filter-management/__tests__/fm-test-kit';
+import { usePageTestLifecycle, passReauth, expectSigned, reauthOnce, allowConsoleError, continueApprovedEdit, settle } from '../../filter-management/__tests__/fm-test-kit';
 import { LocationProbe } from '../../cleaning-cycles/__tests__/cycles-fixtures';
 import { PmScheduleListPage } from '../index';
 import {
@@ -77,7 +77,7 @@ describe('PM list — what is shown', () => {
     expect(approved).toHaveTextContent(`${shown(10)} — ${shown(20)}`);
     expect(approved).toHaveTextContent('Approved');
     expect(approved).toHaveTextContent('qa9');
-    expect(rowWith(shown(12))).toHaveTextContent('by uploader');
+    expect(rowWith(shown(12))).toHaveTextContent('Submitted by uploader');
     // A rejection with no name / time / remarks still says what is known.
     const rejected = rowWith('AHU-02');
     expect(rejected).toHaveTextContent('Rejected at qa_check');
@@ -488,12 +488,14 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
   it('Edit stages a change: PUT edit with the new date + tolerance; the toast names the review route', async () => {
     const api = open(EDITOR, { entries: [entry('e1')], extra: [{ method: 'PUT', path: '/api/pm-schedules/entries/e1/edit', body: { ok: true } }] });
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
     const row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
     fireEvent.change(row.querySelector(PLANNED_DATE)!, { target: { value: shown(16) } });
     fireEvent.change(within(row).getByPlaceholderText('5'), { target: { value: '7' } });
     giveEditReason();
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
-    await okDialog('Edit Submitted', 'Change sent for review by MANAGER. The current date stays active until the change is approved.');
+    // 2026-12-07 (#58): under REAPPROVE the visit itself goes back for review and is not in force meanwhile.
+    await okDialog('Edit Submitted', 'The visit was sent for review by MANAGER. It is not in force until it is approved again.');
     // 2026-12-01: the body carries the reason.
     expect(api.calls('PUT', '/api/pm-schedules/entries/e1/edit')[0].json).toEqual({ plannedDate: shown(16), toleranceDays: 7, reason: EDIT_REASON });
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
@@ -502,6 +504,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
   it('2026-12-01: Save stays disabled until the reason has 3+ characters after trimming; reopening starts empty', async () => {
     const api = open(EDITOR, { entries: [entry('e1')], extra: [{ method: 'PUT', path: '/api/pm-schedules/entries/e1/edit', body: { ok: true } }] });
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
     let row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
     const reason = within(row).getByTestId('pm-edit-reason');
     expect(reason).toHaveValue('');
@@ -516,6 +519,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     // Cancel and Edit again: the reason box starts empty, Save disabled.
     fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
     row = screen.getByRole('button', { name: 'Save' }).closest('tr') as HTMLElement;
     expect(within(row).getByTestId('pm-edit-reason')).toHaveValue('');
     expect(within(row).getByRole('button', { name: 'Save' })).toBeDisabled();
@@ -532,6 +536,55 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
   });
 
+  // ─── Editing approved records (2026-12-07, DECISIONS #58) ───
+  it('#58: "Already approved" names the visit and what being out of force means; Cancel opens nothing and sends nothing', async () => {
+    const api = open(EDITOR, { entries: [entry('e1')] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const dlg = (await screen.findByTestId('approved-record-edit-confirm')).closest('[role="dialog"]') as HTMLElement;
+    expect(dlg).toHaveTextContent('Already approved');
+    expect(dlg).toHaveTextContent('This PM visit is already approved.');
+    expect(dlg).toHaveTextContent('it goes back for review and approval, and it is not in force until it is approved again. Until then it is not in My Tasks and no PM cleaning counts for it.');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull());
+    expect(screen.queryByTestId('pm-edit-reason')).toBeNull();
+    expect(api.requests.filter((r) => r.method !== 'GET')).toHaveLength(0);
+  });
+
+  it('#58: NOT_EDITABLE offers no Edit on an approved visit; a rejected one still offers Resubmit', async () => {
+    open(EDITOR, { approvedRecordEdit: 'NOT_EDITABLE', entries: [entry('e1'), entry('x1', { approvalStatus: 'REJECTED', plannedDate: day(25), windowStart: day(20), windowEnd: day(28) })] });
+    expect(await screen.findByRole('button', { name: 'Resubmit' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+  });
+
+  it('#58: DIRECT edits with no confirmation and says the new date is in force', async () => {
+    const api = open(EDITOR, { approvedRecordEdit: 'DIRECT', entries: [entry('e1')], extra: [{ method: 'PUT', path: '/api/pm-schedules/entries/e1/edit', body: { ok: true } }] });
+    await waitFor(() => expect(api.calls('GET', '/api/config/approved-record-edit/current').length).toBeGreaterThan(0));
+    await settle();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull();
+    giveEditReason();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await okDialog('Edit applied', 'The new date is in force now.');
+    expect(api.calls('PUT', '/api/pm-schedules/entries/e1/edit')).toHaveLength(1);
+  });
+
+  it('#58: a Super Admin edits an approved visit with no confirmation (its own change is live at once)', async () => {
+    open(SA, { entries: [entry('e1')], extra: [{ method: 'PUT', path: '/api/pm-schedules/entries/e1/edit', body: { ok: true } }] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull();
+    expect(screen.getByTestId('pm-edit-reason')).toBeInTheDocument();
+  });
+
+  it('#58: a visit edited after approval and waiting again says who changed it; an approved one does not', async () => {
+    open(REVIEWER, { entries: [
+      entry('e1', { approvalStatus: 'PENDING_REVIEW', editedAfterApproval: true, submittedByName: '100501' }),
+      entry('e2', { plannedDate: day(25), windowStart: day(20), windowEnd: day(28), editedAfterApproval: true }),
+    ] });
+    const notes = await screen.findAllByTestId('edited-after-approval');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toHaveTextContent('Approved record details changed by 100501');
+  });
+
   it('an edit refused by the server is reported; with the row on the edit is signed', async () => {
     const api = open(EDITOR, {
       entries: [entry('e1')], reauthActions: ['EDIT_PM_SCHEDULE'],
@@ -542,6 +595,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
     giveEditReason(); // kept through the refusal for the retry
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await passReauth();
@@ -594,6 +648,7 @@ describe('PM list — edit an approved entry / resubmit a rejected one', () => {
     const api = open(EDITOR, { entries: [entry('e1')], reauthActions: ['EDIT_PM_SCHEDULE'] });
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
     giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByPlaceholderText('Enter your password');
@@ -675,9 +730,10 @@ describe('PM list — wording when the workflow names no role', () => {
     expect(screen.getByText(/CSV or XLSX • max 5 MB • entries go to review, then approval$/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
     giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await okDialog('Edit Submitted', 'Change sent for review. The current date stays active until the change is approved.');
+    await okDialog('Edit Submitted', 'The visit was sent for review. It is not in force until it is approved again.');
   });
 
   it('workflow config unreadable: the upload hint makes no specific claim', async () => {

@@ -188,3 +188,17 @@ Operator decision (DECISIONS #56), after the SOP privilege table was checked aga
 Specification split (tablet yes, web no for Supervisor and Shift Officer) cannot be configured; Supervisor, Shift Officer
 and Operator now replace on both. QA keeps `replacement.view` (it approves schedule rows on that page); the SOP table
 was changed instead. Migration `20261207090000_supervisor_replace_filters` + install baseline.
+
+## 2026-12-07 (afternoon) — Every SOP-table row and every other privilege answered by the operator (#57, #58)
+Operator decision (DECISIONS #57): asked feature by feature, role by role, with the password question for each. The
+target, the generator and the answers are in `tasks/role-privileges-baseline/2026-12-07/` (`target.py` →
+`gen_role_matrix.py` → migration `20261207120000_role_privileges_from_sop_table` + `prisma/install-baseline.json`;
+`answers.md` holds every answer in order). The migration SETS the six roles' toggles, menu items, the answered
+e-signature rows, the Admin dashboard cards, the QNN roles and PDF-only exports (not add-only);
+`install-baseline.test.ts` holds the whole matrix. Change a role's access by changing `target.py` and regenerating, not
+by hand.
+
+Then DECISIONS #58 (migration `20261207130000_edit_approved_records`): SUPERVISOR and SHIFTOFFICER get Edit PM Entries
+(`pm.edit_entry`) and are asked the password on `EDIT_PM_SCHEDULE` and the new `EDIT_REPLACEMENT_ENTRY`, for editing
+approved PM visits and replacement rows under the new `approved-record-edit` setting. `target.py` already carries these
+(marked `# 20261207130000`), so a regenerated #57 migration would include them: regenerate only for a NEW migration.

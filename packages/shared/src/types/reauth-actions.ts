@@ -263,6 +263,8 @@ export const REAUTH_ACTIONS = {
   // the reviewer's row - so it could not be switched on for the upload role alone.
   // Migration 20261203140000 copies the review row's roles here (unchanged behaviour).
   RESUBMIT_REPLACEMENT_ENTRY: { label: 'Resubmit Rejected Replacement Entry', category: 'Filter Management' },
+  // 2026-12-07 (DECISIONS #58): edit an APPROVED replacement schedule row (approved-record-edit setting).
+  EDIT_REPLACEMENT_ENTRY: { label: 'Edit Approved Replacement Entry', category: 'Filter Management' },
   // (No row for POST /api/admin-requests: it is the PUBLIC "contact admin"
   // form on the login page — no session, so nothing to re-authenticate.)
   MANAGE_USER_GROUPS: { label: 'Create / Edit / Delete User Group', category: 'User Management' },

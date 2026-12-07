@@ -113,15 +113,17 @@ describe('OQ-08 / OQ-09 — messages follow the configured flow, never "QA appro
     expect(pmSubmissionText(undefined).phrase).not.toMatch(/QA|review by|approval by/);
   });
 
-  it('editing an approved entry toasts the review route and that the current date stays active', async () => {
+  it('editing an approved entry confirms first, then toasts the review route and that the visit is not in force meanwhile', async () => {
     st.entries = { data: { data: [entry({ approvalStatus: 'APPROVED' })] } };
     render(<PmScheduleListPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    // 2026-12-07 (#58): approved-record-edit unread here = REAPPROVE, so "Already approved" is asked first.
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to edit' }));
     giveEditReason();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
     const [, msg] = toast.success.mock.calls[0];
-    expect(msg).toBe('Change sent for review by MANAGER. The current date stays active until the change is approved.');
+    expect(msg).toBe('The visit was sent for review by MANAGER. It is not in force until it is approved again.');
     expect(msg).not.toMatch(/QA approval/);
     expect(put.mock.calls[0][1]).toMatchObject({ reason: EDIT_REASON });
   });

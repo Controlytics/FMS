@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { useReauth, isReauthCancelled } from '@/hooks/use-reauth';
 import { ReauthPrompt } from '@/components/reauth-prompt';
-import useSWR from 'swr';
+import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient } from '@/lib/api-client';
 import { useToast } from '@/hooks/use-toast';
 import { themeButton } from '@/lib/theme-styles';
@@ -18,7 +18,9 @@ import { Select } from '@/components/ui/select';
 
 const CONFIG_KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications', 'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
   // AHU ON/OFF + FCR (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md).
-  'ahu-state-approval', 'fcr-approval'] as const;
+  'ahu-state-approval', 'fcr-approval',
+  // Editing approved records (2026-12-07, DECISIONS #58).
+  'approved-record-edit'] as const;
 type CfgKey = (typeof CONFIG_KEYS)[number];
 
 const CROSS_BLOCK_MODES = [
@@ -31,6 +33,13 @@ const CROSS_BLOCK_MODES = [
 const MID_CLEANING_ON_POLICIES = [
   { v: 'REFUSE', label: 'Refuse ON', hint: 'An ON request, and switching it ON, is refused while any filter of the AHU is being cleaned.' },
   { v: 'FREEZE', label: 'Allow ON, cleaning waits', hint: 'The AHU goes ON; that cleaning cannot continue until the AHU is OFF again.' },
+] as const;
+
+// Editing approved records (2026-12-07, #58): one setting for filters, PM visits and replacement rows.
+const APPROVED_RECORD_EDIT_MODES = [
+  { v: 'NOT_EDITABLE', label: 'Not editable', hint: 'An approved filter, PM visit or replacement row cannot be edited.' },
+  { v: 'REAPPROVE', label: 'Editable, approved again', hint: 'The user confirms the record is already approved and gives a reason; the record goes back for review and approval and is not in force until approved again.' },
+  { v: 'DIRECT', label: 'Editable, updated directly', hint: 'The approved record is updated at once, without a confirmation or a request (still signed and recorded in the audit trail).' },
 ] as const;
 
 function useRoleOptions(): { name: string; label: string }[] {
@@ -101,7 +110,7 @@ const Icons = {
 
 const EMPTY_CFG: Record<CfgKey, Record<string, any>> = {
   'pm-schedule-approval': {}, 'replacement-schedule-approval': {}, 'filter-approval': {}, 'qnn-notifications': {}, 'block-change-approval': {}, 'stage-interlock': {}, 'pm-schedule-settings': {},
-  'ahu-state-approval': {}, 'fcr-approval': {},
+  'ahu-state-approval': {}, 'fcr-approval': {}, 'approved-record-edit': {},
 };
 
 // Stable deep-equality for plain JSON config values (object keys order-insensitive).
@@ -370,6 +379,8 @@ export function RoleAssignmentsPage() {
         : apiClient.put(`/api/config/dynamic/${k}`, cfg[k]))));
       // Advance the baseline for just the keys we saved.
       setBaseline((b) => ({ ...b, ...Object.fromEntries(changedKeys.map((k) => [k, JSON.parse(JSON.stringify(cfg[k]))])) }));
+      // The filter / PM / replacement pages read this mode (30 s cache): show the new one at once.
+      if (changedKeys.includes('approved-record-edit')) void globalMutate('/api/config/approved-record-edit/current');
       toast.success('Saved', changedKeys.length === 1 ? '1 section updated.' : `${changedKeys.length} sections updated.`);
     } catch (e: any) {
       if (!isReauthCancelled(e)) toast.error('Save failed', e?.message ?? 'Could not save role assignments.');
@@ -494,6 +505,30 @@ export function RoleAssignmentsPage() {
                   </div>
                   <p className="mt-2 text-xs text-slate-500">{active.hint}</p>
                 </div>
+              </div>
+            );
+          })()}
+        </Card>
+
+        <Card icon={Icons.filter} tint="cyan" wide title="Editing Approved Records" loadError={loadErrors['approved-record-edit']}
+          desc="Whether an approved filter, PM schedule visit or replacement schedule row can be edited. A record with work already done on it (a filter being cleaned, a PM visit done, a replacement row with a filter replaced) can never be edited.">
+          {(() => {
+            const ek: CfgKey = 'approved-record-edit';
+            const mode = cfg[ek]?.mode === 'NOT_EDITABLE' || cfg[ek]?.mode === 'DIRECT' ? cfg[ek].mode : 'REAPPROVE';
+            const active = APPROVED_RECORD_EDIT_MODES.find((m) => m.v === mode)!;
+            return (
+              <div role="group" aria-label="Editing approved records">
+                <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1">
+                  {APPROVED_RECORD_EDIT_MODES.map((m) => (
+                    <button type="button" key={m.v} onClick={() => patch(ek, 'mode', m.v)} aria-pressed={mode === m.v}
+                      className={`px-3.5 py-1.5 rounded-lg text-[13px] font-semibold transition-all focus:outline-none focus-visible:ring-3 focus-visible:ring-brand-600/15 ${
+                        mode === m.v ? 'bg-white text-cyan-700 shadow-sm border border-slate-200' : 'text-slate-500 hover:text-slate-700'
+                      }`}>
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-slate-500">{active.hint}</p>
               </div>
             );
           })()}

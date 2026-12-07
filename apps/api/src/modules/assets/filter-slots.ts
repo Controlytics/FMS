@@ -6,7 +6,9 @@
  * filters, once filters come and go, is ONE rule for both:
  *
  *  - a filter ADDED to the AHU (created, moved in, restored) joins it then, and
- *    counts only once APPROVED — the later of the two;
+ *    counts only once APPROVED — the later of the two; an approved filter edited
+ *    and approved AGAIN keeps its first time in service (`inServiceSince`,
+ *    2026-12-07, DECISIONS #58): re-approval never makes it a filter added later;
  *  - a filter made by a REPLACEMENT takes the old filter's place: it inherits the
  *    old filter's join time, so a replacement never changes a row's Qty or
  *    reopens a visit (the FILTER_REPLACED audit rows hold the old → new links,
@@ -28,7 +30,7 @@ import { prisma } from '../../lib/prisma.js';
 const MOVED_IN_AFTER_MS = 60_000;
 const MAX_LINEAGE_DEPTH = 100;
 
-export interface SlotFilter { id: string; parentId: string | null; createdAt: Date; approvedAt: Date | null }
+export interface SlotFilter { id: string; parentId: string | null; createdAt: Date; approvedAt: Date | null; inServiceSince: Date | null }
 
 export interface FilterSlot {
   /** When this filter's place in the AHU began (see the module comment). */
@@ -94,7 +96,7 @@ export async function loadFilterSlots(filters: SlotFilter[], since: Date): Promi
     if (found.length === 0) break;
     const olds = await prisma.assetInstance.findMany({
       where: { id: { in: found } },
-      select: { id: true, parentId: true, createdAt: true, approvedAt: true },
+      select: { id: true, parentId: true, createdAt: true, approvedAt: true, inServiceSince: true },
     });
     for (const o of olds) rows.set(o.id, o);
     frontier = olds.filter((o) => o.createdAt >= since).map((o) => o.id);
@@ -108,7 +110,8 @@ export async function loadFilterSlots(filters: SlotFilter[], since: Date): Promi
     const moved = movedInAt(f);
     const before = pred.get(id);
     const base = moved ?? (before && rows.has(before) && depth < MAX_LINEAGE_DEPTH ? joinedAt(before, depth + 1) : f.createdAt);
-    const at = later(base, f.approvedAt);
+    // An approved filter edited and approved again counts from its FIRST time in service (#58).
+    const at = later(base, f.inServiceSince ?? f.approvedAt);
     joined.set(id, at);
     return at;
   };

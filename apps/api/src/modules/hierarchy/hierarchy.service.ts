@@ -32,6 +32,7 @@ import { zipLastCleaned } from '../../lib/last-cleaned.js';
 import { filterService } from '../assets/services/filter.service.js';
 import type { FilterFieldInput } from '../assets/services/filter-fields.service.js';
 import { requireMasterDataReason } from '../assets/master-data-reason.js';
+import { editFilter } from '../assets/filter-approval.service.js';
 import type { RequestContext } from '../../types/context.js';
 
 // 2026-07-03: record lists are uncapped per user request. An OMITTED limit means
@@ -148,6 +149,8 @@ async function zipFilterDetails<T extends { id: string }>(rows: T[]): Promise<Ar
         reviewedByName: true, reviewRemarks: true,
         approvedByName: true, approvalRemarks: true,
         rejectedByName: true, rejectionRemarks: true,
+        // 2026-12-07 (#58): an approved filter edited under REAPPROVE, and who edited it.
+        editedAfterApproval: true, submittedByName: true,
       },
     }),
   ]);
@@ -171,6 +174,8 @@ async function zipFilterDetails<T extends { id: string }>(rows: T[]): Promise<Ar
       approvalRemarks: a?.approvalRemarks ?? null,
       rejectedByName: a?.rejectedByName ?? null,
       rejectionRemarks: a?.rejectionRemarks ?? null,
+      editedAfterApproval: a?.editedAfterApproval ?? false,
+      submittedByName: a?.submittedByName ?? null,
     };
   });
 }
@@ -180,6 +185,7 @@ type FilterWorkflowRemarks = {
   reviewedByName: string | null; reviewRemarks: string | null;
   approvedByName: string | null; approvalRemarks: string | null;
   rejectedByName: string | null; rejectionRemarks: string | null;
+  editedAfterApproval: boolean; submittedByName: string | null;
 };
 
 // Filter-event types that count as cleaning-stage activity. "Last Cleaned"
@@ -412,7 +418,8 @@ export const hierarchyService = {
   // since 2026-12-01 (D2): at least 5 characters once trimmed — the route
   // refused a short one before the signature; this is the same rule again.
   async updateFilter(id: string, input: FilterFieldInput & { name?: string; filterSet?: 'A' | 'B' }, ctx: RequestContext, opts: { reason: unknown }) {
-    return filterService.update(id, input, ctx, { reason: requireMasterDataReason(opts.reason) });
+    // 2026-12-07 (DECISIONS #58): an APPROVED filter follows the approved-record-edit setting.
+    return editFilter(ctx, id, input as any, requireMasterDataReason(opts.reason));
   },
 
   async deleteFilter(id: string, ctx: RequestContext, opts: { reason: unknown }) {

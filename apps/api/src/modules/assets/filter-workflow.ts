@@ -109,10 +109,17 @@ export const OPERABLE_FILTER_WHERE = { approvalStatus: 'APPROVED' as const };
  * cannot be cleaned (BR-002), so counting it kept the AHU's PM visit from ever
  * completing. Spread it into a `where` next to the parent clause; the AHU's
  * filter-set mode is applied on top by each caller.
+ *
+ * 2026-12-07 (operator, "Keep counting it"; DECISIONS #58): an APPROVED filter EDITED under
+ * approved-record-edit = REAPPROVE waits for review / approval again (`editedAfterApproval`) and cannot be
+ * cleaned meanwhile, but it is still in the AHU: it keeps counting, so the OTHER filters' work can never
+ * complete a PM visit, replacement row, FCR item or the AHU check without it. A filter that was never approved
+ * (new, waiting) still does not count. Written as `AND: [{ OR }]` because a caller may add its own `OR`
+ * (ahu-completion-gate filterSetWhere): a bare `OR` here would be overwritten by the spread.
  */
 export const COUNTED_FILTER_WHERE = {
   isActive: true,
   status: { not: 'Retired' },
   template: { templateKind: 'FILTER' },
-  ...OPERABLE_FILTER_WHERE,
+  AND: [{ OR: [OPERABLE_FILTER_WHERE, { editedAfterApproval: true }] }],
 } satisfies Prisma.AssetInstanceWhereInput;

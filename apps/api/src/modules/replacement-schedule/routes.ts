@@ -202,6 +202,18 @@ export default async function replacementScheduleRoutes(app: FastifyInstance) {
     return wf.resubmitEntry(buildContext(req), id, body);
   });
 
+  // 2026-12-07 (DECISIONS #58): edit an APPROVED row under the approved-record-edit setting.
+  app.put('/entries/:id/edit', {
+    preHandler: [app.requirePermission('REPLACEMENT_SCHEDULE_UPLOAD')],
+    schema: { tags: ['Replacement Schedule'], summary: 'Edit an approved entry (approved-record-edit setting: refused, back to review + approval, or directly)', description: 'Only the configured upload role. 409 APPROVED_RECORD_NOT_EDITABLE when the setting is NOT_EDITABLE; 409 APPROVED_RECORD_WORK_DONE when a filter was already replaced for the row; `reason` required. All refused before the re-auth gate (EDIT_REPLACEMENT_ENTRY).', params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', required: ['scheduleDate'], properties: { scheduleDate: { type: 'string' }, toleranceDays: { type: 'integer', minimum: 0, maximum: 365 }, qty: QTY_PROP, reason: REASON_PROP } }, response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses } },
+  }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as wf.ReplacementEntryChange;
+    await wf.assertCanEditApproved(buildContext(req), id, body);
+    const { ok } = await enforceReauth('EDIT_REPLACEMENT_ENTRY', req, reply); if (!ok) return;
+    return wf.editApprovedEntry(buildContext(req), id, body);
+  });
+
   app.put('/entries/:id/review-edit', {
     preHandler: [app.requirePermission('REPLACEMENT_SCHEDULE_REVIEW')],
     schema: { tags: ['Replacement Schedule'], summary: 'Reviewer modifies an entry awaiting review', description: '`reason` is required (400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.', params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } }, body: { type: 'object', required: ['scheduleDate'], properties: { scheduleDate: { type: 'string' }, toleranceDays: { type: 'integer', minimum: 0, maximum: 365 }, qty: QTY_PROP, reason: REASON_PROP } }, response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses } },

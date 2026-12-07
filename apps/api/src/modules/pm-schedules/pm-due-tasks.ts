@@ -179,7 +179,7 @@ export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; 
     where: { parentId: { in: ahus.map(a => a.id) }, ...COUNTED_FILTER_WHERE },
     // createdAt / approvedAt: the filter's slot (when its place in the AHU began),
     // handed to settlePmVisits below so it does not read these filters again.
-    select: { id: true, name: true, parentId: true, createdAt: true, approvedAt: true, filterDetails: { select: { filterSet: true, currentLifecycleState: true } } },
+    select: { id: true, name: true, parentId: true, createdAt: true, approvedAt: true, inServiceSince: true, filterDetails: { select: { filterSet: true, currentLifecycleState: true } } },
   });
   const allChildFilters = allChildFiltersRaw.map(f => ({
     id: f.id, name: f.name, parentId: f.parentId,
@@ -238,7 +238,7 @@ export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; 
     now,
     {
       counted: new Map(ahus.map(a => [a.id, countedAhuFrom(a, filtersByAhu.get(a.id) ?? [])])),
-      filterRows: allChildFiltersRaw.map(f => ({ id: f.id, parentId: f.parentId, createdAt: f.createdAt, approvedAt: f.approvedAt })),
+      filterRows: allChildFiltersRaw.map(f => ({ id: f.id, parentId: f.parentId, createdAt: f.createdAt, approvedAt: f.approvedAt, inServiceSince: f.inServiceSince })),
       cycles: recentCycles,
       cycleFilterIds: filterIds,
     },

@@ -161,7 +161,9 @@ describe("a visit's deviation follows its date", () => {
     expect(due.overdue.find((r: any) => r.ahuId === ahu.SAME)).toBeDefined();
   });
 
-  it('a staged change leaves it OPEN until the change is approved, then closes it', async () => {
+  // 2026-12-07 (#58): the edit sends the visit back for approval (approved-record-edit = REAPPROVE); its
+  // deviation is untouched until the approval makes the new date live, then follows it.
+  it('an edit waiting for approval leaves it OPEN until approved, then closes it', async () => {
     const edit = await call('PUT', `/entries/${entryOf.STAGED}/edit`, 'ed', { reason: 'date moved', plannedDate: iso(day(12)) });
     expect(edit.statusCode, edit.body).toBe(200);
     expect((await deviationOf('STAGED'))?.status).toBe('OPEN'); // the visit is still owed on its old date
@@ -222,8 +224,9 @@ describe("a visit's deviation follows its date", () => {
     const done = await deviationOf('DONE');
     expect(done).toMatchObject({ status: 'CLOSED', closureKind: null });
     expect(done!.completedAt).not.toBeNull();
+    // 2026-12-07 (#58): a visit whose filters were cleaned for it cannot be edited at all (work done).
     const res = await call('PUT', `/entries/${entryOf.DONE}/edit`, 'sa', { reason: 'date moved', plannedDate: iso(day(-7)) });
-    expect(res.statusCode, res.body).toBe(200);
+    expect([res.statusCode, res.json().error], res.body).toEqual([409, 'APPROVED_RECORD_WORK_DONE']);
     const after = await deviationOf('DONE');
     expect(after).toMatchObject({ status: 'CLOSED', closureKind: null, scheduledDate: done!.scheduledDate });
     expect(await prisma.auditTrail.count({ where: { action: 'DEVIATION_UPDATED', targetId: done!.id } })).toBe(0);

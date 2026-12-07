@@ -15,6 +15,7 @@ import { requireRemark } from '../../lib/remarks.js';
 import { getReplacementWorkflowConfig, assertPmRole, generateQnn, newQnnBatchRef, qnnBatchTag, type QnnAction } from '../pm-schedules/pm-workflow.js';
 import { qnnDay, qnnReason, qnnRemarks, qnnNextStep, qnnCount } from '../pm-schedules/qnn-message.js';
 import { isSuperAdminOwnWork, superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
+import { getApprovedRecordEditMode, assertApprovedRecordEditable, approvedRecordWorkDoneError } from '../../lib/approved-record-edit.js';
 
 const MS_DAY = 86400000;
 const windowsFor = (planned: Date, tol: number) => ({
@@ -151,7 +152,7 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
     await prisma.$transaction(async (tx) => {
       await tx.replacementScheduleEntry.update({
         where: { id: entry.id },
-        data: { approvalStatus: 'APPROVED', approvalRemarks: comment, approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(), rejectionStage: null, rejectedBy: null, rejectedByName: null, rejectedAt: null },
+        data: { approvalStatus: 'APPROVED', approvalRemarks: comment, approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: new Date(), rejectionStage: null, rejectedBy: null, rejectedByName: null, rejectedAt: null, editedAfterApproval: false },
       });
       await auditLog({ userId: ctx.userId, userRole: ctx.userRole, action: 'REPLACEMENT_SCHEDULE_APPROVED', targetType: 'replacement_schedule_entry', targetId: entry.id, afterValue: { ...entryDetail(entry), comment }, reason: comment, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent }, tx);
     });
@@ -237,6 +238,72 @@ export async function resubmitEntry(ctx: RequestContext, entryId: string, data: 
     return u;
   });
   const qnn = await mintQnn('RESUBMIT', updated, ctx, `resubmitted.${qnnNextStep(updated.approvalStatus, ctx.userRole)}`);
+  return { ...updated, qnn };
+}
+
+/**
+ * Edit an APPROVED row (operator 2026-12-07, DECISIONS #58: the "editing approved records" setting).
+ * NOT_EDITABLE: refused. REAPPROVE (default): the row takes the new date / tolerance / qty and goes back
+ * through the steps a NEW row goes through (workflow on: PENDING_REVIEW; off: approved at once), flagged
+ * edited_after_approval, and is not in force (tasks, credit, cleaning block) until approved again. DIRECT:
+ * updated at once, stays APPROVED. A Super Admin's own change is not held. Editors are the configured
+ * UPLOAD roles. A row with a filter already replaced for it cannot be edited (409 APPROVED_RECORD_WORK_DONE).
+ * The route runs this before the re-auth gate (D03-09); the write runs it again.
+ */
+export async function assertCanEditApproved(ctx: RequestContext, entryId: string, data: ReplacementEntryChange) {
+  const mode = await getApprovedRecordEditMode();
+  assertApprovedRecordEditable(mode);
+  const cfg = await getReplacementWorkflowConfig();
+  assertPmRole(ctx.userRole, cfg.uploadRole, 'edit', 'replacement schedules');
+  const entry = await prisma.replacementScheduleEntry.findUnique({ where: { id: entryId } });
+  if (!entry) throw new AppError(404, 'NOT_FOUND', 'Entry not found');
+  if (entry.approvalStatus !== 'APPROVED') throw new AppError(400, 'INVALID_STATUS', 'Only approved entries can be edited');
+  if (entry.qtyReplaced > 0 || await prisma.replacementExecution.count({ where: { entryId } }) > 0) {
+    throw approvedRecordWorkDoneError('filters were already replaced for this row');
+  }
+  const planned = new Date(`${data.scheduleDate}T00:00:00Z`);
+  if (isNaN(planned.getTime())) throw new AppError(400, 'INVALID_DATE', 'Invalid date');
+  return { mode, cfg, entry, planned, reason: requireReason(data.reason) };
+}
+
+export async function editApprovedEntry(ctx: RequestContext, entryId: string, data: ReplacementEntryChange) {
+  const { mode, cfg, entry, planned, reason } = await assertCanEditApproved(ctx, entryId, data);
+  const tol = data.toleranceDays ?? entry.toleranceDays;
+  const { windowStart, windowEnd } = windowsFor(planned, tol);
+  const saOwn = isSuperAdminOwnWork(ctx);
+  // DIRECT, a Super Admin's own change, or the workflow off (a new row is approved at once then).
+  const direct = mode === 'DIRECT' || saOwn || !cfg.workflowEnabled;
+  const updated = await prisma.$transaction(async (tx) => {
+    const u = await tx.replacementScheduleEntry.update({
+      where: { id: entryId },
+      data: {
+        scheduleDate: planned, toleranceDays: tol, windowStart, windowEnd, ...(data.qty != null ? { qty: data.qty } : {}),
+        ...(direct ? {} : {
+          approvalStatus: 'PENDING_REVIEW', approvalRemarks: null,
+          reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
+          approvedBy: null, approvedByName: null, approvedAt: null,
+          rejectedBy: null, rejectedByName: null, rejectedAt: null, rejectionStage: null,
+          submittedBy: ctx.userSub, submittedByName: ctx.userId,
+          editedAfterApproval: true,
+        }),
+      },
+    });
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'APPROVED_RECORD_CHANGED',
+      targetType: 'replacement_schedule_entry', targetId: entryId,
+      beforeValue: { ...entryDetail(entry), scheduleDate: entry.scheduleDate, toleranceDays: entry.toleranceDays, qty: entry.qty, approvalStatus: 'APPROVED' },
+      afterValue: {
+        ...entryDetail(entry), recordType: 'Replacement schedule row', mode, scheduleDate: data.scheduleDate, toleranceDays: tol,
+        qty: data.qty ?? entry.qty, approvalStatus: u.approvalStatus,
+        ...superAdminExemptionFields(saOwn && mode === 'REAPPROVE' && cfg.workflowEnabled ? ['REPLACEMENT_REVIEW'] : []),
+      },
+      reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent,
+    }, tx);
+    return u;
+  });
+  const qnn = await mintQnn('EDIT', updated, ctx, direct
+    ? `approved row changed by ${ctx.userId}: updated directly.`
+    : `approved row changed by ${ctx.userId}.${qnnNextStep(updated.approvalStatus, ctx.userRole)}`);
   return { ...updated, qnn };
 }
 

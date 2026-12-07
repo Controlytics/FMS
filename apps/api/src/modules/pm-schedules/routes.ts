@@ -545,7 +545,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     preHandler: [app.requirePermission('PM_EDIT_ENTRY')],
     schema: {
       tags: ['PM Schedules'],
-      summary: 'Edit an approved entry (creates pending change for QA review)',
+      summary: 'Edit an approved visit (approved-record-edit setting: refused, back to review + approval, or directly)',
       description: '`reason` is required (400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
@@ -564,7 +564,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const body = req.body as { plannedDate: string; toleranceDays?: number; reason?: string };
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
-    await service.assertCanEditApproved(id, body);
+    await service.assertCanEditApproved(ctx, id, body);
     const { ok } = await enforceReauth('EDIT_PM_SCHEDULE', req, reply);
     if (!ok) return;
     return service.editApprovedEntry(ctx, id, body);

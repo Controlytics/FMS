@@ -48,7 +48,7 @@ async function seedAllRowsPresent() {
   return reg;
 }
 
-// The first import transforms all 38 defs and their dependency trees.
+// The first import transforms all 39 defs and their dependency trees.
 beforeAll(async () => {
   const quiet = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
   try { await discover(); } finally { quiet.mockRestore(); }
@@ -68,11 +68,12 @@ describe('discoverAndRegisterConfigs', () => {
     const keys = reg.getAll().map((d) => d.moduleKey);
     // 38 + ahu-state-approval + fcr-approval (2026-12-01) - login-security (2026-12-02)
     // - guest-cleaning-requests (2026-12-03, the guest filter cleaning request feature was removed)
-    expect(reg.size).toBe(38);
+    // + approved-record-edit (2026-12-07, DECISIONS #58)
+    expect(reg.size).toBe(39);
     expect(keys).not.toContain('guest-cleaning-requests');
     expect(keys).toEqual(expect.arrayContaining([
       'password-policy', 'session', 'action-reauth', 'filter-approval', 'ahu-completion-process', 'export-limit', 'backup-format',
-      'ahu-state-approval', 'fcr-approval',
+      'ahu-state-approval', 'fcr-approval', 'approved-record-edit',
     ]));
     // Removed defs stay removed.
     expect(keys).not.toContain('uns');
@@ -80,12 +81,12 @@ describe('discoverAndRegisterConfigs', () => {
     // 2026-12-02: a lock lasts until an admin unlocks the account; no setting may say otherwise.
     expect(keys).not.toContain('login-security');
     // Empty table: one create per def, typed with the def's category.
-    expect(db.create).toHaveBeenCalledTimes(38);
+    expect(db.create).toHaveBeenCalledTimes(39);
     expect(db.create.mock.calls.map((c) => c[0].data.configKey)).not.toContain('login-security');
     expect(db.create.mock.calls.map((c) => c[0].data.configKey)).not.toContain('guest-cleaning-requests');
     const pagination = db.create.mock.calls.map((c) => c[0].data).find((d) => d.configKey === 'pagination') as any;
     expect(pagination.configType).toBe(reg.get('pagination')!.category);
-    expect(printed()).toContain('38 config modules registered');
+    expect(printed()).toContain('39 config modules registered');
   });
 
   it('writes nothing when every row exists, and asks to delete exactly the dead keys', async () => {

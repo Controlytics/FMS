@@ -22,7 +22,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import { mockApi, renderPage } from '@/test-utils/page-harness';
-import { baseRoutes, usePageTestLifecycle, role, passReauth } from '../../filter-management/__tests__/fm-test-kit';
+import { baseRoutes, usePageTestLifecycle, role, passReauth, continueApprovedEdit } from '../../filter-management/__tests__/fm-test-kit';
 import { DT_UTC } from '../../cleaning-cycles/__tests__/cycles-fixtures';
 import { PmScheduleListPage, pmImportedLabel } from '../index';
 import { PmScheduleDetailPage } from '../detail';
@@ -202,6 +202,7 @@ describe('D-OPS-8 — cancelling the password prompt is silent', () => {
     const api = openList(EDITOR, { entries: [entry('e1')], reauthActions: ['EDIT_PM_SCHEDULE'] });
     await reauthReady(api);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await continueApprovedEdit();
     giveReason('pm-edit-reason', 'date moved');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await cancelPrompt();

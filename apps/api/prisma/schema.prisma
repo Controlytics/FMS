@@ -812,6 +812,8 @@ model AssetInstance {
   rejectedByName   String?   @map("rejected_by_name") @db.VarChar(255)
   rejectedAt       DateTime? @map("rejected_at") @db.Timestamptz
   rejectionRemarks String?   @map("rejection_remarks")
+  editedAfterApproval Boolean @default(false) @map("edited_after_approval") // 2026-12-07 (DECISIONS #58): an APPROVED record edited under approved-record-edit = REAPPROVE; cleared when approved again
+  inServiceSince   DateTime? @map("in_service_since") @db.Timestamptz // 2026-12-07 (operator, DECISIONS #58): when the filter first went into service; set when an approved filter is first edited under REAPPROVE, never changed after, so re-approval never moves its place in the AHU (assets/filter-slots.ts)
 
   template          AssetTemplate       @relation(fields: [templateId], references: [id])
   // Wave 5 (2026-05-20) / May 16 H8 fix: was onDelete: SetNull. That meant
@@ -1309,6 +1311,7 @@ model PmScheduleEntry {
   rejectedByName  String?   @map("rejected_by_name") @db.VarChar(255)
   rejectedAt      DateTime? @map("rejected_at") @db.Timestamptz
   rejectionStage  String?   @map("rejection_stage") @db.VarChar(20) // REVIEW | APPROVAL
+  editedAfterApproval Boolean @default(false) @map("edited_after_approval") // 2026-12-07 (DECISIONS #58): an APPROVED record edited under approved-record-edit = REAPPROVE; cleared when approved again
 
   // Pending edit (approved value stays active while edit awaits QA)
   pendingPlannedDate   DateTime? @map("pending_planned_date") @db.Date
@@ -1468,6 +1471,7 @@ model ReplacementScheduleEntry {
   rejectedByName  String?               @map("rejected_by_name") @db.VarChar(255)
   rejectedAt      DateTime?             @map("rejected_at") @db.Timestamptz
   rejectionStage  String?               @map("rejection_stage") @db.VarChar(20)
+  editedAfterApproval Boolean @default(false) @map("edited_after_approval") // 2026-12-07 (DECISIONS #58): an APPROVED record edited under approved-record-edit = REAPPROVE; cleared when approved again
 
   schedule      ReplacementSchedule    @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
   executions    ReplacementExecution[]

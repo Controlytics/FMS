@@ -31,6 +31,8 @@ const mineIds = (rows: Array<{ id: string; name: string }>) => rows.filter((r) =
 beforeAll(async () => {
   app = await buildSliceApp();
   sa = await own.user(app, 'sa', 'SUPER_ADMIN');
+  // The installed ADMIN holds no asset privilege since 2026-12-07 (#57); the Admin scoping bypass is still tested.
+  await own.grant('ADMIN', ['ASSET_VIEW', 'ASSET_READ']);
   adm = await own.user(app, 'adm', 'ADMIN');
   const edRole = await own.role('ED', ['ASSET_VIEW', 'ASSET_CREATE', 'ASSET_UPDATE', 'ASSET_DELETE']);
   ed = await own.user(app, 'ed', edRole);

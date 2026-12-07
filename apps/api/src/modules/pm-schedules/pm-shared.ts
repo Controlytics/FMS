@@ -267,7 +267,7 @@ export async function settlePmVisits(
   if (unreadRows.length) {
     rows = rows.concat(await prisma.assetInstance.findMany({
       where: { id: { in: unreadRows } },
-      select: { id: true, parentId: true, createdAt: true, approvedAt: true },
+      select: { id: true, parentId: true, createdAt: true, approvedAt: true, inServiceSince: true },
     }));
   }
   const slots = await loadFilterSlots(rows, since);

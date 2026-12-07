@@ -22,6 +22,8 @@ export interface BaseRouteOpts {
   exportLimit?: { maxRecords?: number; message?: string };
   exportOptions?: Record<string, string>;
   pagination?: { limit: number; options: number[] };
+  /** approved-record-edit mode (2026-12-07, #58); default REAPPROVE, the shipped default. */
+  approvedRecordEdit?: 'NOT_EDITABLE' | 'REAPPROVE' | 'DIRECT';
 }
 
 /** Config reads made by shared hooks. Pass to mockApi() AFTER page routes. */
@@ -38,6 +40,8 @@ export function baseRoutes(o: BaseRouteOpts = {}): MockRoute[] {
     { path: '/api/config/branding', body: {} },
     { path: '/api/config/pm-schedule-filters/current', body: { enabled: true } },
     { path: '/api/config/replacement-schedule-filters/current', body: { enabled: true } },
+    // Editing approved records (2026-12-07, #58): read by the filter, PM and replacement pages.
+    { path: '/api/config/approved-record-edit/current', body: { mode: o.approvedRecordEdit ?? 'REAPPROVE' } },
     // Role display names (useRoleColors) for the interlock / approval wording; public on the server.
     { path: '/api/roles/active', body: [] },
   ];
@@ -96,6 +100,16 @@ export async function passReauth(password = 'Secret@123') {
 export function expectSigned(req: { headers: Record<string, string>; json: any }, password = 'Secret@123') {
   expect(req.headers['x-reauth-password']).toBe(password);
   if (req.json !== undefined) expect(req.json._currentPassword).toBe(password);
+}
+
+/**
+ * Editing an APPROVED record as anyone but a Super Admin, with approved-record-edit = REAPPROVE (the default,
+ * 2026-12-07, #58): the page first asks "Already approved"; this answers Continue to edit.
+ */
+export async function continueApprovedEdit() {
+  const dlg = await screen.findByTestId('approved-record-edit-confirm');
+  expect(dlg).toHaveTextContent('is already approved.');
+  fireEvent.click(screen.getByRole('button', { name: 'Continue to edit' }));
 }
 
 /** A route that answers 401 REAUTH_REQUIRED once, so the real retry path runs. */

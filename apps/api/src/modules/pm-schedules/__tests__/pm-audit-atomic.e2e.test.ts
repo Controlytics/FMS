@@ -172,15 +172,17 @@ describe('PM workflow decisions and their audit rows commit together', () => {
     await expectCommitted(entryId, 'PM_SCHEDULE_RESUBMITTED');
   });
 
-  it('edit an approved visit (staged for review)', async () => {
+  // 2026-12-07 (#58): an approved visit's edit is APPROVED_RECORD_CHANGED and, under REAPPROVE, sends the
+  // visit itself back for review (it used to stage the date as PM_SCHEDULE_EDIT_REQUESTED).
+  it('edit an approved visit (back to review)', async () => {
     const { entryId } = await visit('EDS');
     const change = { plannedDate: iso(day(30)), reason: REASON };
-    await expectNothingChanges(entryId, 'PM_SCHEDULE_EDIT_REQUESTED', () => editApprovedEntry(qa, entryId, change));
+    await expectNothingChanges(entryId, 'APPROVED_RECORD_CHANGED', () => editApprovedEntry(qa, entryId, change));
     await editApprovedEntry(qa, entryId, change);
     const { entry } = await snapshot(entryId);
-    expect(entry.approvalStatus).toBe('PENDING_REVIEW');
-    expect(iso(entry.pendingPlannedDate!)).toBe(iso(day(30)));
-    await expectCommitted(entryId, 'PM_SCHEDULE_EDIT_REQUESTED');
+    expect(entry).toMatchObject({ approvalStatus: 'PENDING_REVIEW', editedAfterApproval: true, pendingPlannedDate: null });
+    expect(iso(entry.plannedDate)).toBe(iso(day(30)));
+    await expectCommitted(entryId, 'APPROVED_RECORD_CHANGED');
   });
 
   it("a Super Admin's edit goes live at once; its deviation follows only after the commit", async () => {
@@ -194,13 +196,13 @@ describe('PM workflow decisions and their audit rows commit together', () => {
     });
     const change = { plannedDate: iso(day(20)), reason: REASON };
     // The failed edit wrote nothing — the deviation (part of the snapshot) is still OPEN.
-    await expectNothingChanges(entryId, 'PM_SCHEDULE_EDIT_REQUESTED', () => editApprovedEntry(sa, entryId, change));
+    await expectNothingChanges(entryId, 'APPROVED_RECORD_CHANGED', () => editApprovedEntry(sa, entryId, change));
     await editApprovedEntry(sa, entryId, change);
     const after = await snapshot(entryId);
     expect(after.entry.approvalStatus).toBe('APPROVED');
     expect(iso(after.entry.plannedDate)).toBe(iso(day(20)));
     expect(after.deviation).toMatchObject({ status: 'CLOSED', closureKind: 'RESCHEDULED' });
-    await expectCommitted(entryId, 'PM_SCHEDULE_EDIT_REQUESTED');
+    await expectCommitted(entryId, 'APPROVED_RECORD_CHANGED');
     expect(await prisma.auditTrail.count({ where: { action: 'DEVIATION_CLOSED', targetId: dev.id } })).toBe(1);
   });
 

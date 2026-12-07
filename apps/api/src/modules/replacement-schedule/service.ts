@@ -150,12 +150,12 @@ async function countedFiltersByAhu(ahuIds?: string[]): Promise<Map<string, Count
   if (ahuIds && ahuIds.length === 0) return byAhu;
   const rows = await prisma.assetInstance.findMany({
     where: { ...(ahuIds ? { parentId: { in: ahuIds } } : { parentId: { not: null } }), ...COUNTED_FILTER_WHERE },
-    select: { id: true, parentId: true, attributes: true, createdAt: true, approvedAt: true },
+    select: { id: true, parentId: true, attributes: true, createdAt: true, approvedAt: true, inServiceSince: true },
   });
   for (const r of rows) {
     if (!r.parentId) continue;
     const list = byAhu.get(r.parentId) ?? [];
-    list.push({ id: r.id, parentId: r.parentId, createdAt: r.createdAt, approvedAt: r.approvedAt, micron: normMicron((r.attributes as any)?.micronSize) });
+    list.push({ id: r.id, parentId: r.parentId, createdAt: r.createdAt, approvedAt: r.approvedAt, inServiceSince: r.inServiceSince, micron: normMicron((r.attributes as any)?.micronSize) });
     byAhu.set(r.parentId, list);
   }
   return byAhu;

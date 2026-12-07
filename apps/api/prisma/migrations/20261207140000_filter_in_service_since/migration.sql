@@ -1,0 +1,13 @@
+-- 2026-12-07 -- A filter edited after approval keeps its place in its AHU (operator decision 2026-12-07,
+-- "Keep counting it"; DECISIONS #58).
+--
+-- When an APPROVED filter is edited under approved-record-edit = REAPPROVE it waits for review and approval
+-- again. It still belongs to its AHU meanwhile: PM visits, replacement rows, FCR and the AHU completion check
+-- keep counting it (filter-workflow.ts COUNTED_FILTER_WHERE). A filter's place in its AHU starts at the later of
+-- its arrival and its approval (assets/filter-slots.ts); re-approval writes a new approved_at, which would make
+-- it a filter "added" at that moment. in_service_since keeps the time it first went into service: set by the
+-- first REAPPROVE edit (approved_at, else created_at), never changed after; the slot rule uses it before
+-- approved_at.
+--
+-- Additive, nullable; existing rows: NULL (no filter has been edited under REAPPROVE before this release).
+ALTER TABLE "asset_instances" ADD COLUMN IF NOT EXISTS "in_service_since" TIMESTAMPTZ;

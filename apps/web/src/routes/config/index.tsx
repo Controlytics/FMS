@@ -348,6 +348,8 @@ export function ConfigIndexPage() {
     'stage-interlock', 'pm-schedule-settings',
     // AHU ON/OFF + FCR role configs (2026-12-01).
     'ahu-state-approval', 'fcr-approval',
+    // Editing approved records (2026-12-07).
+    'approved-record-edit',
     // Hosted in the consolidated "Filter Setup" page (hasCustomPage:false defs,
     // so they'd otherwise auto-render here once their standalone cards were removed).
     'filter-cleaning-reasons', 'filter-field-options',

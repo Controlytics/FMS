@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { screen, fireEvent, within, waitFor } from '@testing-library/react';
-import { usePageTestLifecycle, SA, role, passReauth, expectSigned, reauthOnce } from './fm-test-kit';
+import { usePageTestLifecycle, SA, role, passReauth, expectSigned, reauthOnce, continueApprovedEdit } from './fm-test-kit';
 import {
   setupApi, renderFilters, openBlock, openFiltersTab, row, field, card, cancelReauth, waitForReauthConfig, ADMIN_ALL, makeTree, F,
   giveReason, REASON,
@@ -134,6 +134,7 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     renderFilters(EDITOR, api);
     await openFiltersTab();
     fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    await continueApprovedEdit();
     const dlg = card('Edit Filter');
     expect(within(dlg).getByDisplayValue('PF-001')).toBeInTheDocument();
     expect((field('AHU Type', dlg) as HTMLSelectElement).value).toBe('Process');
@@ -166,6 +167,7 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     renderFilters(EDITOR, api);
     await openFiltersTab();
     fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    await continueApprovedEdit();
     const dlg = card('Edit Filter');
     const box = field('Last Cleaning Date', dlg) as HTMLInputElement;
     await waitFor(() => expect(box).toHaveValue('09/01/2026'));
@@ -183,6 +185,7 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     renderFilters(EDITOR, api);
     await openFiltersTab();
     fireEvent.click(within(row('HF-007')).getByTitle('Edit Filter'));
+    await continueApprovedEdit();
     const dlg = card('Edit Filter');
     const name = within(dlg).getByDisplayValue('HF-007');
     fireEvent.change(name, { target: { value: '  ' } });
@@ -206,6 +209,7 @@ describe('Filters page — Edit Filter (FILTER_EDIT)', () => {
     await waitForReauthConfig(api);
     await openFiltersTab();
     fireEvent.click(within(row('PF-002')).getByTitle('Edit Filter'));
+    await continueApprovedEdit();
     let dlg = card('Edit Filter');
     giveReason(REASON, dlg);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
@@ -469,6 +473,7 @@ describe('Filters page — success toasts name the saved (trimmed) filter', () =
     renderFilters(EDITOR, api);
     await openFiltersTab();
     fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    await continueApprovedEdit();
     const dlg = card('Edit Filter');
     fireEvent.change(within(dlg).getByDisplayValue('PF-001'), { target: { value: '  PF-001X ' } });
     giveReason(REASON, dlg);
@@ -488,5 +493,63 @@ describe('Filters page — success toasts name the saved (trimmed) filter', () =
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText('"PF-001Y" saved and recorded in the audit trail')).toBeInTheDocument();
     expect(api.calls('PUT', '/api/super-admin/filter-data/filters/f1')[0].json.name).toBe('PF-001Y');
+  });
+});
+
+// ─── Editing approved records (2026-12-07, DECISIONS #58) ───
+describe('Filters page — editing an APPROVED filter follows the approved-record-edit setting (#58)', () => {
+  it('"Already approved" names the filter and what it cannot do meanwhile; Cancel opens nothing', async () => {
+    const api = setupApi();
+    renderFilters(EDITOR, api);
+    await openFiltersTab();
+    fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    const confirm = (await screen.findByTestId('approved-record-edit-confirm')).closest('[role="dialog"]') as HTMLElement;
+    expect(confirm).toHaveTextContent('This filter is already approved.');
+    expect(confirm).toHaveTextContent('Until then it cannot be cleaned, tagged, retired or replaced.');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull());
+    expect(screen.queryByRole('heading', { name: 'Edit Filter' })).toBeNull();
+    expect(api.requests.filter((r) => r.method !== 'GET')).toHaveLength(0);
+  });
+
+  it('a saved edit that went back for approval says so', async () => {
+    const api = setupApi({ extra: [{ method: 'PUT', path: '/api/hierarchy/filters/f1', body: { success: true, data: { id: 'f1', approvalStatus: 'PENDING_REVIEW' } } }] });
+    renderFilters(EDITOR, api);
+    await openFiltersTab();
+    fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    await continueApprovedEdit();
+    const dlg = card('Edit Filter');
+    giveReason(REASON, dlg);
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save Changes' }));
+    expect(await screen.findByText('"PF-001" saved and sent for review. It cannot be cleaned, tagged, retired or replaced until it is approved again.')).toBeInTheDocument();
+  });
+
+  it('NOT_EDITABLE: no Edit on an approved filter; a rejected one keeps its Correct (a pending one never had Edit)', async () => {
+    const api = setupApi({ base: { approvedRecordEdit: 'NOT_EDITABLE' } });
+    renderFilters(EDITOR, api);
+    await openFiltersTab();
+    await waitFor(() => expect(api.calls('GET', '/api/config/approved-record-edit/current').length).toBeGreaterThan(0));
+    await waitFor(() => expect(within(row('PF-001')).queryByTitle('Edit Filter')).toBeNull());
+    expect(within(row('PF-002')).queryByTitle('Edit Filter')).toBeNull();
+    expect(within(row('PF-005')).getByTitle('Correct this rejected filter')).toBeInTheDocument();
+  });
+
+  it('DIRECT: Edit opens the dialog at once, no confirmation', async () => {
+    const api = setupApi({ base: { approvedRecordEdit: 'DIRECT' } });
+    renderFilters(EDITOR, api);
+    await openFiltersTab();
+    await waitFor(() => expect(api.calls('GET', '/api/config/approved-record-edit/current').length).toBeGreaterThan(0));
+    await waitFor(() => {});
+    fireEvent.click(within(row('PF-001')).getByTitle('Edit Filter'));
+    expect(screen.queryByTestId('approved-record-edit-confirm')).toBeNull();
+    expect(card('Edit Filter')).toBeInTheDocument();
+  });
+
+  it('a filter edited after approval and waiting again says who changed it, beside its status', async () => {
+    const tree = makeTree({ ahu1Filters: [F.pf1, { ...F.pf3, editedAfterApproval: true, submittedByName: '100501' }] });
+    renderFilters(EDITOR, setupApi({ tree }));
+    await openFiltersTab();
+    expect(within(row('PF-003')).getByTestId('edited-after-approval')).toHaveTextContent('Approved record details changed by 100501');
+    expect(within(row('PF-001')).queryByTestId('edited-after-approval')).toBeNull();
   });
 });

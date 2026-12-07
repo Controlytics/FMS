@@ -26,6 +26,7 @@ import { sendReferenceList, canonicalCacheKey } from '../../lib/reference-list-c
 import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchema } from '../assets/master-data-reason.js';
 import { filterEditBodyProperties } from '../assets/filter-edit-fields.js';
 import { assertAhuIdsNotRunning, ahuIdsOfFilters } from '../assets/ahu-gate-targets.js';
+import { assertCanEditApprovedFilter } from '../assets/filter-approval.service.js';
 import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 
 // Shared building blocks for response schemas. Block/Area/Ahu share most
@@ -74,6 +75,9 @@ const filterExtraProps = {
   approvalRemarks: { type: ['string', 'null'], nullable: true },
   rejectedByName: { type: ['string', 'null'], nullable: true },
   rejectionRemarks: { type: ['string', 'null'], nullable: true },
+  // 2026-12-07 (#58): an approved filter edited under REAPPROVE, and who edited it.
+  editedAfterApproval: { type: 'boolean' },
+  submittedByName: { type: ['string', 'null'], nullable: true },
 } as const;
 
 const filterSchema = {
@@ -420,6 +424,9 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     // D03-09 / F-42: the reason, then missing, retired, bad name / field values — before the signature.
     const reason = requireMasterDataReason(rawReason);
     await filterService.assertCanUpdate(id, input as any);
+    // 2026-12-07 (DECISIONS #58): an APPROVED filter: setting NOT_EDITABLE, a non-editor role or a cleaning in
+    // progress is refused here, before the signature.
+    await assertCanEditApprovedFilter(buildContext(req), id);
     // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
     await assertAhuIdsNotRunning(await ahuIdsOfFilters([id]));
     const { ok } = await enforceReauth(['UPDATE_ASSET', 'EDIT_FILTER'], req, reply);

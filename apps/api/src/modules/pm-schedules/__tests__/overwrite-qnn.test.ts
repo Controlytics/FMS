@@ -3,9 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 /**
  * "Test the overwrite and QNN" (2026-07-16).
  *
- * Overwriting a PM schedule routes through `editApprovedEntry` (the pending-edit
- * flow): it stages the new date as a pending change, sends the entry back to
- * review (PENDING_REVIEW when the workflow is on), and raises a QNN. The QNN's
+ * Overwriting a PM schedule routes through `editApprovedEntry`. Since 2026-12-07 (DECISIONS #58, setting
+ * approved-record-edit, default REAPPROVE) the visit takes the new date and goes back to review
+ * (PENDING_REVIEW when the workflow is on), flagged edited_after_approval, and a QNN is raised. Before
+ * that the new date was staged as a pending change and the old one stayed in force. The QNN's
  * notification must reach the REVIEW role — the fix this run made in
  * generateQnn (EDIT/RESUBMIT were previously unrouted).
  *
@@ -19,6 +20,8 @@ const { mockPrisma } = vi.hoisted(() => {
     // findMany backs the 2026-08-27 separation guard, which reads the entry's
     // siblings before allowing a date change.
     pmScheduleEntry: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
+    // 2026-12-07: "work done" check of an approved visit's edit.
+    pmExecution: { count: vi.fn(async () => 0) },
     qualityNotification: { create: vi.fn() },
     assetInstance: { findMany: vi.fn() },
     $queryRaw: vi.fn(),
@@ -33,6 +36,9 @@ vi.mock('../pm-shared.js', async (importOriginal) => ({
   checkPmEnabled: vi.fn(async () => {}),
   // The real reason rule (2026-12-01): an edit of an approved visit says why.
   requirePmReason: (await importOriginal<typeof import('../pm-shared.js')>()).requirePmReason,
+  // 2026-12-07: no filter of the visit has been PM-cleaned for it (the edit is allowed).
+  settlePmVisits: vi.fn(async () => new Map()),
+  resolvePmReasonKeys: vi.fn(async () => null),
 }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn(async () => {}) }));
 vi.mock('../../../lib/format-datetime.js', async (importOriginal) => ({
@@ -74,19 +80,20 @@ beforeEach(() => {
   P.$queryRaw.mockResolvedValue([{ seq: 42n }]);
 });
 
-describe('overwrite = editApprovedEntry (pending edit + QNN)', () => {
-  it('stages the new date as a pending change and sends the entry to PENDING_REVIEW', async () => {
+describe('overwrite = editApprovedEntry (back to review + QNN)', () => {
+  it('moves the visit to the new date and sends it back to PENDING_REVIEW, flagged (REAPPROVE)', async () => {
     await editApprovedEntry(ctx, 'entry-1', { reason: 'shutdown moved', plannedDate: '2026-07-20', toleranceDays: 3 });
 
     expect(P.pmScheduleEntry.update).toHaveBeenCalledTimes(1);
     const data = P.pmScheduleEntry.update.mock.calls[0][0].data;
-    // The current date is NOT changed — the new date rides as a pending edit.
-    expect(data.pendingPlannedDate).toBeInstanceOf(Date);
-    expect(data.pendingPlannedDate.toISOString().slice(0, 10)).toBe('2026-07-20');
-    expect(data.pendingToleranceDays).toBe(3);
+    // The visit itself takes the new date; nothing is staged; it is out of force until approved again.
+    expect(data.plannedDate).toBeInstanceOf(Date);
+    expect(data.plannedDate.toISOString().slice(0, 10)).toBe('2026-07-20');
+    expect(data.toleranceDays).toBe(3);
+    expect(data.pendingPlannedDate).toBeNull();
     expect(data.approvalStatus).toBe('PENDING_REVIEW');
-    // The live plannedDate stays untouched (stays active until approved).
-    expect(data.plannedDate).toBeUndefined();
+    expect(data.editedAfterApproval).toBe(true);
+    expect(data.approvedBy).toBeNull();
   });
 
   it('raises a QNN (action EDIT) for the entry', async () => {

@@ -55,6 +55,7 @@ import { downloadName } from '@/lib/download-name';
 import { PageHeader } from '@/components/ui/page-header';
 import { Input } from '@/components/ui/input';
 import { LoadError, loadFailure } from '@/components/ui/load-error';
+import { useApprovedRecordEditMode, canEditApprovedRecord, ApprovedRecordEditConfirm, EditedAfterApprovalNote } from '@/components/approved-record-edit';
 import { useHierarchy } from '@/hooks/use-hierarchy';
 
 // Filter creation workflow (2026-09-04). A filter that has not been APPROVED
@@ -116,6 +117,10 @@ export function FilterListPage() {
   const canApproveFilters = can('filters.approve');
   const canCreateFilter = can('filters.create');
   const canEditFilter = can('filters.edit');
+  // Editing an APPROVED filter (2026-12-07, #58): hidden when the setting is NOT_EDITABLE; under REAPPROVE the
+  // user first confirms "already approved" (the filter then waits for review + approval and cannot be cleaned).
+  const approvedEditMode = useApprovedRecordEditMode();
+  const [confirmEditFilter, setConfirmEditFilter] = useState<any | null>(null);
   const canDeleteFilter = can('filters.delete');
   const canEditHierarchy = can('filters.hierarchy_edit');
   const canDeleteHierarchy = can('filters.hierarchy_delete');
@@ -540,6 +545,9 @@ export function FilterListPage() {
         approvalRemarks: (f.approvalRemarks as string | null) ?? null,
         rejectedByName: (f.rejectedByName as string | null) ?? null,
         rejectionRemarks: (f.rejectionRemarks as string | null) ?? null,
+        // 2026-12-07 (#58): an approved filter edited under REAPPROVE, waiting for approval again.
+        editedAfterApproval: f.editedAfterApproval === true,
+        submittedByName: (f.submittedByName as string | null) ?? null,
         _rawAttributes: f.attributes ?? {},
       };
     });
@@ -1384,6 +1392,7 @@ export function FilterListPage() {
       return;
     }
     const reason = editFilterReason.trim();
+    let savedStatus: string | undefined;
     await reauth.execute('EDIT_FILTER', async (password?: string) => {
       // Typed-direct update (A-01 T2.3) — concrete fields only. No templateId /
       // generic attributes. filter.service.ts overlays onto the stored
@@ -1404,11 +1413,13 @@ export function FilterListPage() {
         lastCleaningDate: encodeLastCleaningDate(editFilterLastCleaning) ?? '',
         reason,
       };
-      if (password) await api.putWithReauth(`/api/hierarchy/filters/${id}`, body, password);
-      else await api.put(`/api/hierarchy/filters/${id}`, body);
+      const res: any = password ? await api.putWithReauth(`/api/hierarchy/filters/${id}`, body, password) : await api.put(`/api/hierarchy/filters/${id}`, body);
+      savedStatus = res?.data?.approvalStatus;
     }, {
       onSuccess: () => {
-        toast.success('Filter Updated', `"${editFilterName.trim()}" saved`);
+        // 2026-12-07 (#58): an approved filter edited under REAPPROVE waits for review + approval again.
+        if (savedStatus && savedStatus !== 'APPROVED') toast.success('Filter Updated', `"${editFilterName.trim()}" saved and sent for review. It cannot be cleaned, tagged, retired or replaced until it is approved again.`);
+        else toast.success('Filter Updated', `"${editFilterName.trim()}" saved`);
         setEditFilterDialog(null);
         setEditFilterReason('');
         mutate('/api/hierarchy/tree');
@@ -2242,6 +2253,7 @@ export function FilterListPage() {
                                   className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-semibold border ${APPROVAL_BADGE[f.approvalStatus].cls}`}>
                                   {APPROVAL_BADGE[f.approvalStatus].label}
                                 </span>
+                                {f.editedAfterApproval && <EditedAfterApprovalNote by={f.submittedByName} />}
                                 {/* The viewer's workflow step sits right beside the
                                     badge, in the Filter column, so it is on screen
                                     without scrolling the wide table to the Actions
@@ -2356,8 +2368,8 @@ export function FilterListPage() {
                               )}
                               {wf.operable && !isRetired && (
                                 <>
-                                  {canEditFilter && (
-                                    <button onClick={() => openEditFilter(editRefOf(f))}
+                                  {canEditFilter && (f.approvalStatus !== 'APPROVED' || canEditApprovedRecord(approvedEditMode)) && (
+                                    <button onClick={() => (f.approvalStatus === 'APPROVED' && approvedEditMode === 'REAPPROVE' && !isSuperAdmin ? setConfirmEditFilter(f) : openEditFilter(editRefOf(f)))}
                                       className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors" title={isSuperAdmin ? 'Edit Filter (Super Admin)' : 'Edit Filter'}>
                                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -2639,6 +2651,10 @@ export function FilterListPage() {
       )}
 
       {/* Edit Filter Dialog */}
+      <ApprovedRecordEditConfirm open={!!confirmEditFilter} what="This filter"
+        outOfService="Until then it cannot be cleaned, tagged, retired or replaced"
+        onContinue={() => { if (confirmEditFilter) openEditFilter(editRefOf(confirmEditFilter)); setConfirmEditFilter(null); }}
+        onCancel={() => setConfirmEditFilter(null)} />
       {editFilterDialog && (
         <EditFilterDialog
           name={editFilterName}

@@ -14,7 +14,7 @@ afterEach(resetEnv);
 
 const KEYS = ['pm-schedule-approval', 'replacement-schedule-approval', 'filter-approval', 'qnn-notifications',
   'block-change-approval', 'stage-interlock', 'pm-schedule-settings',
-  'ahu-state-approval', 'fcr-approval'];
+  'ahu-state-approval', 'fcr-approval', 'approved-record-edit'];
 const dyn = (k: string) => `/api/config/dynamic/${k}`;
 
 // The roles feed in every shape the hook accepts; the nameless entry is dropped.
@@ -36,6 +36,7 @@ const BASE: Record<string, any> = {
   'pm-schedule-settings': { enabled: false },
   'ahu-state-approval': { requestRoles: ['OPERATOR'], approveRoles: [] },
   'fcr-approval': {},
+  'approved-record-edit': {},
 };
 
 function setup(opts: { cfg?: Record<string, any>; extra?: MockRoute[]; reauth?: string[]; roles?: unknown; failKey?: string } = {}) {
@@ -62,7 +63,7 @@ const saveBtn = () => screen.getByRole('button', { name: /Save All|Saving/ });
 const loaded = () => screen.findByRole('heading', { name: 'Role Assignments' });
 
 describe('Role Assignments page', () => {
-  it('shows a skeleton until all ten sections load, then renders each one from its config key', async () => {
+  it('shows a skeleton until all eleven sections load, then renders each one from its config key', async () => {
     const api = setup();
     expect(screen.queryByRole('heading', { name: 'Role Assignments' })).toBeNull();
     await loaded();
@@ -151,6 +152,32 @@ describe('Role Assignments page', () => {
     expect(api.calls('PUT', dyn('fcr-approval'))[0].json).toEqual({ requestRoles: ['SUPERVISOR'], approveRoles: ['MANAGER'] });
     expect(api.requests.filter((r) => r.method === 'PUT')).toHaveLength(2);
     expect(await ackMessage('Saved')).toContain('2 sections updated.');
+  });
+
+  it('Editing Approved Records: no stored mode reads REAPPROVE; picking one saves only that key (2026-12-07, #58)', async () => {
+    const api = setup({ extra: [{ method: 'PUT', path: dyn('approved-record-edit'), body: { ok: true } }] });
+    await loaded();
+    const card = section('Editing Approved Records');
+    expect(card).toHaveTextContent(/A record with work already done on it .* can never be edited/);
+    const btn = (name: string) => within(card).getByRole('button', { name });
+    expect(btn('Editable, approved again')).toHaveAttribute('aria-pressed', 'true');
+    expect(btn('Not editable')).toHaveAttribute('aria-pressed', 'false');
+    expect(btn('Editable, updated directly')).toHaveAttribute('aria-pressed', 'false');
+    expect(within(card).getByText(/goes back for review and approval and is not in force until approved again/)).toBeInTheDocument();
+    fireEvent.click(btn('Not editable'));
+    expect(within(card).getByText('An approved filter, PM visit or replacement row cannot be edited.')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(saveBtn()); });
+    await waitFor(() => expect(api.calls('PUT', dyn('approved-record-edit'))).toHaveLength(1));
+    expect(api.calls('PUT', dyn('approved-record-edit'))[0].json).toEqual({ mode: 'NOT_EDITABLE' });
+    expect(api.requests.filter((r) => r.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('a stored DIRECT mode is shown as the active choice', async () => {
+    setup({ cfg: { 'approved-record-edit': { mode: 'DIRECT' } } });
+    await loaded();
+    const card = section('Editing Approved Records');
+    expect(within(card).getByRole('button', { name: 'Editable, updated directly' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(card).getByText(/updated at once, without a confirmation or a request/)).toBeInTheDocument();
   });
 
   it('edits across several sections save each changed key and report the count', async () => {

@@ -28,6 +28,7 @@ import { requireRemark } from '../../lib/remarks.js';
 import { filterService } from './services/filter.service.js';
 import { lockFilterAndAssertAhuOffTx } from './ahu-gate-targets.js';
 import type { FilterEditFields } from './filter-edit-fields.js';
+import { getApprovedRecordEditMode, assertApprovedRecordEditable, approvedRecordWorkDoneError } from '../../lib/approved-record-edit.js';
 
 const approvalLog = getLogger('filter-approval');
 
@@ -248,6 +249,7 @@ export async function approveFilters(ctx: RequestContext, filterIds: string[], r
     approvalStatus: 'APPROVED',
     approvedBy: ctx.userSub ?? null, approvedByName: ctx.userId ?? null,
     approvedAt: new Date(), approvalRemarks: why,
+    editedAfterApproval: false, // 2026-12-07: an edited approved filter is approved again
   }, ctx, 'FILTER_APPROVED', { approvalRemarks: why }, why);
   const qnns = await mintFilterQnns('APPROVE', rows, ctx, 'approved. It can now be cleaned.');
   return { approved: rows.length, filters: rows.map(r => r.name), qnns };
@@ -370,6 +372,87 @@ export async function resubmitFilter(ctx: RequestContext, filterId: string, reas
   // The QNN is a notification, not the record: minted after the commit, as before.
   const [qnn] = await mintFilterQnns('RESUBMIT', [{ ...rows[0], name }], ctx, filterSubmissionNote('resubmitted', nextStatus));
   return { resubmitted: name, approvalStatus: nextStatus, qnn, changedFields };
+}
+
+/**
+ * Edit an APPROVED filter (operator 2026-12-07, DECISIONS #58: the "editing approved records" setting),
+ * PUT /api/hierarchy/filters/:id. NOT_EDITABLE: refused (409 APPROVED_RECORD_NOT_EDITABLE). REAPPROVE
+ * (default): the edit is applied and the filter goes back through the steps a NEW filter goes through
+ * (workflow on: PENDING_REVIEW, so it cannot be cleaned, tagged, retired or replaced until approved
+ * again; workflow off or a Super Admin's own edit: stays APPROVED), flagged edited_after_approval. DIRECT:
+ * applied, stays APPROVED (the edit as it was before 2026-12-07). Editors are the configured create /
+ * upload roles. A filter with a cleaning cycle in progress cannot be edited (409 APPROVED_RECORD_WORK_DONE).
+ * Returns null for a filter that is not APPROVED: its edit is unchanged. Runs before the signature
+ * (D03-09) and again in the write.
+ */
+export async function assertCanEditApprovedFilter(ctx: RequestContext, filterId: string) {
+  const row = await prisma.assetInstance.findUnique({
+    where: { id: filterId },
+    select: { id: true, name: true, approvalStatus: true, approvedAt: true, createdAt: true, inServiceSince: true },
+  });
+  if (!row || row.approvalStatus !== 'APPROVED') return null;
+  const mode = await getApprovedRecordEditMode();
+  assertApprovedRecordEditable(mode);
+  const cfg = await getFilterWorkflowConfig();
+  assertPmRole(ctx.userRole, cfg.uploadRole, 'edit', 'filters');
+  const details = await prisma.filterDetails.findUnique({ where: { assetInstanceId: filterId }, select: { currentCycleId: true } });
+  if (details?.currentCycleId) {
+    const active = await prisma.cleaningCycle.findFirst({ where: { id: details.currentCycleId, status: 'IN_PROGRESS' }, select: { cycleCode: true } });
+    if (active) throw approvedRecordWorkDoneError(`cleaning cycle ${active.cycleCode} is in progress`);
+  }
+  return { mode, cfg, row };
+}
+
+/** The filter edit of PUT /api/hierarchy/filters/:id, with the approved-record rule above. */
+export async function editFilter(ctx: RequestContext, filterId: string, input: FilterEditFields, reason: string) {
+  const approved = await assertCanEditApprovedFilter(ctx, filterId);
+  const prepared = await filterService.prepareUpdate(filterId, input);
+  const nextStatus = approved?.mode === 'REAPPROVE' ? initialApprovalStatus(approved.cfg, ctx) : null;
+  const changed = prepared.changedFields.length > 0;
+  const reapprove = nextStatus != null && nextStatus !== 'APPROVED' && changed;
+  // Every change to an APPROVED filter is recorded as one, in every mode, like a PM visit and a replacement row;
+  // a Super Admin's own edit that skipped the review step says so (tier-1 own work, 2026-10-24).
+  const reviewSkipped = approved?.mode === 'REAPPROVE' && filterReviewSkippedBySuperAdmin(approved.cfg, ctx);
+  const name = (prepared.changedFields.includes('name') && prepared.name) || approved?.row.name || prepared.existing.name;
+  const updated = await prisma.$transaction(async (tx) => {
+    const f = await filterService.applyUpdateTx(tx, filterId, prepared, ctx, { reason });
+    if (reapprove) {
+      // Still APPROVED? A decision or another edit between the checks and this write must not be overwritten.
+      const flipped = await tx.assetInstance.updateMany({
+        where: { id: filterId, approvalStatus: 'APPROVED' },
+        data: {
+          approvalStatus: nextStatus,
+          submittedBy: ctx.userSub ?? null, submittedByName: ctx.userId ?? null, submittedAt: new Date(),
+          reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
+          approvedBy: null, approvedByName: null, approvedAt: null, approvalRemarks: null,
+          rejectedBy: null, rejectedByName: null, rejectedAt: null, rejectionRemarks: null,
+          editedAfterApproval: true,
+          // Its place in the AHU keeps its first time in service: re-approval must not make it a filter added
+          // later (assets/filter-slots.ts; operator 2026-12-07 "Keep counting it"). Set once, never moved.
+          inServiceSince: approved!.row.inServiceSince ?? approved!.row.approvedAt ?? approved!.row.createdAt,
+        },
+      });
+      if (flipped.count !== 1) throw new AppError(409, 'INVALID_STATUS', `Cannot edit: "${name}" is no longer approved.`);
+    }
+    if (approved && changed) {
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole, action: 'APPROVED_RECORD_CHANGED',
+        targetType: 'asset_instance', targetId: filterId,
+        beforeValue: { approvalStatus: 'APPROVED' },
+        afterValue: {
+          recordType: 'Filter', filterName: name, name, mode: approved.mode, changedFields: prepared.changedFields,
+          approvalStatus: reapprove ? nextStatus : 'APPROVED',
+          ...superAdminExemptionFields(reviewSkipped ? ['FILTER_REVIEW'] : []),
+        },
+        reason, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+    }
+    return f;
+  });
+  const qnn = reapprove
+    ? (await mintFilterQnns('EDIT', [{ id: filterId, name }], ctx, `approved details changed by ${ctx.userId}. Waiting for review; it cannot be cleaned until approved again.`))[0]
+    : undefined;
+  return { ...updated, approvalStatus: reapprove ? nextStatus : (approved ? 'APPROVED' : undefined), qnn };
 }
 
 /** Counts for the Filters page badges. */
