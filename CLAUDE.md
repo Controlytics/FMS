@@ -468,7 +468,9 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
 - **Live role↔permission matrix** (applied from the operator's `Role privileges.docx`,
   2026-09-04): [`tasks/ROLE-PRIVILEGES-DOC-ALIGNMENT.md`](tasks/ROLE-PRIVILEGES-DOC-ALIGNMENT.md)
   + `tasks/role-privileges-baseline/` (target matrix, before/after, per-role delta).
-  Change a role's access there, not ad hoc.
+  Change a role's access there, not ad hoc. **2026-12-07 (DECISIONS #56, migration `20261207090000`):** SUPERVISOR
+  replaces filters too (web + tablet): ONE `filters.replace` privilege covers both, so the SOP / DS split "tablet yes,
+  web no" cannot be configured; the SOP privilege table and OQ TS-10 were changed instead (QA's Replacement List View too).
 - RBAC redesign analysis + phase plans: `tasks/RBAC-SIDEBAR-REDESIGN-ANALYSIS.md`, `docs/superpowers/plans/2026-06-30-rbac-sidebar-phase-{1..5}.md`. Phases 1–3 + 5 done; Phase 4 (per-page View) optional/not executed.
 - New config defs must be imported in `config-discovery.ts` AND registered as a card in `config/index.tsx`
 - 🔴 **Every remarks / reason field is mandatory, web AND tablet (operator 2026-12-01)** — including the cleaning

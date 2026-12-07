@@ -6,6 +6,38 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-07 - SOP privilege table checked against the OQ scripts; Supervisor replaces filters (migration, baseline); SOP AHU / FCR screenshots
+
+- **Check (operator: "as per the user privileges table in sop all the oq documents are updated or not").** Every Y cell
+  of the SOP table (web + tablet) has its section in the matching OQ script (e.g. equipment groups: TS-02 §14, TS-04 §12,
+  TS-06 §19; tablet replacement: TS-03, TS-07, TS-09). Nothing was missing; three cells CONFLICTED with the installed
+  setup, and the matching TS-10 rows would have failed at site: web "Filter Replacement Activity" (Shift Officer replaced
+  on the web, Supervisor nowhere), tablet "Replacement Filters" (Supervisor), "Replacement List View" (QA sees it).
+- **Supervisor gets "Replace Filters", web + tablet (operator, DECISIONS #56).** Data migration
+  `20261207090000_supervisor_replace_filters` (FILTER_REPLACE + ASSET_READ, toggle `filters.replace`; add-only, idempotent,
+  dry-run twice in a rolled-back transaction: 1 + 1 rows, then 0 + 0) applied with `migrate deploy` to digilog_db and
+  digilog_test_db; drift guard PASS (300 objects). `install-baseline.json` edited to match (script, round-trip
+  byte-identical); `install-baseline.test.ts` +1 test (Supervisor / Shift Officer / Operator replace; Admin / Manager / QA
+  do not; Supervisor signs REPLACE_FILTER). Checked on a migrated copy of the SOP demo data: the Supervisor's tablet shows
+  the Replace Filter tile and a Supervisor replacement through the API succeeded (GR02-PRE-A1 → GR02-PRE-A1-01).
+  No web or APK change: the tile and the web panel already follow FILTER_REPLACE.
+- **SOP (`~/fms-docs-source/sop`).** Table: Filter Replacement Activity = Supervisor, Shift Officer, Operator; Replacement
+  List View + QA; the privileges text names the three cells that differ from the Design Specification. Section 5.15 got
+  12 new figures (`chapters/sop/ahu-fcr.js`, ids `s15-*`): AHU list / Request ON (Operator), Requests + Switch ON
+  (Shift Officer), FCR Request cleaning / send (Operator), FCR Requests received (Shift Officer), FCR in My Tasks, and
+  the AHU and FCR pages on the tablet for each role. The Shift Officer and Operator menu figures were recaptured (they
+  predated the AHU / FCR menu items; the Shift Officer one 880 px tall). Captured from a migrated copy of
+  `fms_manual_sop_snap` on a throwaway API (:3911) serving the current web build; sample requests raised by operator2.
+  Menu lists put FCR before AHU, as the menu shows. Rendered 145 pages, no "Super Admin" text, copied to the repo root
+  (guards: `backup-2026-12-07`, then `backup-2026-12-07b` for the reworded "three cells" note).
+- **OQ (`oq_updated/Updated_02-12-2026`).** TS-10 row 18 QA = "Should be able to view the Replacement List"; row 22
+  Supervisor + Shift Officer = "Should be able to replace a filter". TS-02: new step 6.4 "Filter Replacement" (web
+  replace, password asked), 6.4–6.10 renumbered 6.5–6.11, the Replace Filters precondition removed (6.2); TS-03: the same
+  precondition removed from 5.2, 17.1, 18.2. Placed with lock + hash checks; TS-02 88 pages, TS-03 43, TS-10 12; page
+  checks unchanged. Previous versions: `C:\Users\hello\fms-docs-source\oq-backups\2026-12-07-before-supervisor-replace`.
+- **Left as found (reported):** the Operator can open the Retirement List by typing its address (no menu item;
+  `retirement.view` on), which the SOP / TS-10 row 23 say it cannot. The SOP table has no Stage Approvals row.
+
 ### 2026-12-06 - Operator requests AHU ON/OFF + FCR, Shift Officer acts (migration, baseline); APK; OQ TS-06..TS-10 and the SOP
 
 - **Configuration: the Operator raises AHU ON/OFF and FCR requests, the Shift Officer acts (operator, DECISIONS #54).**

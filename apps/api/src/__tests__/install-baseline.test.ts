@@ -141,6 +141,22 @@ describe('install baseline (fresh-install starting setup)', () => {
     expect(setting('fcr-approval')).toEqual({ requestRoles: ['OPERATOR'], approveRoles: ['SHIFTOFFICER'] });
   });
 
+  // 2026-12-07 (operator, DECISIONS #56): one "Replace Filters" privilege covers web AND tablet, so
+  // the SOP table's "tablet yes, web no" for Supervisor / Shift Officer cannot be configured; the
+  // operator chose that both replace on both. Supervisor added by migration 20261207090000.
+  it('Supervisor, Shift Officer and Operator replace filters, as migration 20261207090000 (2026-12-07)', () => {
+    for (const role of ['SUPERVISOR', 'SHIFTOFFICER', 'OPERATOR']) {
+      const r = baseline.roles.find((x) => x.name === role)!;
+      expect(r.permissions, role).toEqual(expect.arrayContaining(['FILTER_REPLACE', 'ASSET_READ']));
+      expect(baseline.roleConfigs.find((x) => x.role === role)!.permissions['filters.replace'], role).toBe(true);
+    }
+    for (const role of ['ADMIN', 'MANAGER', 'QA']) {
+      expect(baseline.roles.find((x) => x.name === role)!.permissions, role).not.toContain('FILTER_REPLACE');
+    }
+    // The Supervisor signs a replacement with the password (unchanged by the migration).
+    expect(setting('action-reauth').REPLACE_FILTER).toContain('SUPERVISOR');
+  });
+
   // 2026-12-06: fcr-approval was hand-added to the baseline on 2026-12-03 but was not on
   // the export allowlist, so the next documented re-export would have dropped it silently.
   it('ships only settings the export script copies (prisma/install-baseline-allowlist.ts)', () => {

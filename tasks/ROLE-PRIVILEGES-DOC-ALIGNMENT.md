@@ -181,3 +181,10 @@ A signed-in user sees the change after signing in again.
 
 ## 2026-12-03 — FCR for Operator and Shift Officer
 Operator decision: OPERATOR and SHIFTOFFICER may request AND acknowledge filter cleaning requests (`fcr.view`, `fcr.request`, `fcr.approve` = acknowledge; FCR menu and tablet tile; `fcr-approval` lists; FCR re-auth rows). Migration `20261203160000_fcr_operator_shiftofficer_request_acknowledge` + install baseline.
+
+## 2026-12-07 — Supervisor replaces filters (web + tablet); QA keeps the Replacement List
+Operator decision (DECISIONS #56), after the SOP privilege table was checked against the OQ scripts: SUPERVISOR gets
+`filters.replace` (`FILTER_REPLACE` + `ASSET_READ`). One privilege covers web and tablet, so the SOP / Design
+Specification split (tablet yes, web no for Supervisor and Shift Officer) cannot be configured; Supervisor, Shift Officer
+and Operator now replace on both. QA keeps `replacement.view` (it approves schedule rows on that page); the SOP table
+was changed instead. Migration `20261207090000_supervisor_replace_filters` + install baseline.
