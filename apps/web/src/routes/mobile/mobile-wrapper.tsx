@@ -1272,6 +1272,9 @@ function MobileShell() {
     // ONE shared reauth+network path with the web filter-list panel
     // (filter-lifecycle-actions.ts) so the two can never drift. The new filter
     // keeps the same RFID tag — replace() moves the identifier old → new.
+    // The tablet's one password dialog names the action from this state: set it, or it shows the last action's name
+    // (e.g. "Remove RFID Tag") now that Replace asks the password of every replacing role (2026-12-07, #57).
+    setReauthLabel('Replace Filter');
     retireOrReplaceFilter(reauth, 'replace', target.id, replaceRemarks, {
       onSuccess: async (result) => {
         const newName = result?.newFilterName ?? 'new filter';

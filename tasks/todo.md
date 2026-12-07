@@ -1,3 +1,15 @@
+# SOP + OQ for the 2026-12-07 role matrix (#57) and editing approved records (#58)
+
+Operator 2026-12-07: "update sop and oq documents". Work folder: scratchpad `oq1207b/` (BRIEF.md, role-diff.txt,
+password-table.md, in/ = folder copies + in.md5, dump/, specs/, notes/). Build with `oq1206/scripts/build_role.py`.
+
+- [x] Per-role before/after diff (install baseline 7eb9dd2 vs 2060b6d) + password table + brief with exact UI texts
+- [x] Specs per document (TS-01..TS-09 step specs, TS-10 matrix cells + 7 rows), reviewed against code + brief
+- [x] Build, strip lists, header borders, validate; rules check (no step-number refs, no Super Admin, no tags)
+- [x] Render PDFs (Word closed), pagecheck; placed with md5 check; backups in fms-docs-source/oq-backups
+- [x] SOP: privilege table + password text (#57); new section 5.17 + screenshots (#58); 153 p; copied to repo root
+- [ ] APK rebuild (web changed since 764d116c)
+
 # FCR: no acknowledge step - a request goes straight to My Tasks (operator 2026-12-05, "for fcr also same process")
 
 Operator chose "No step: straight to My Tasks": a raised request is OPEN at once (stored status APPROVED = open),

@@ -395,6 +395,8 @@ describe('Replace Filter — single', () => {
     fireEvent.click(screen.getByText('F-301', { selector: 'div.font-display' }));
     fireEvent.change(screen.getByPlaceholderText('Reason for replacement…'), { target: { value: 'End of life' } });
     fireEvent.click(screen.getByRole('button', { name: 'Replace Filter' }));
+    // 2026-12-07: the prompt names THIS action (it showed the previous one, e.g. "Remove RFID Tag").
+    expect(await screen.findByText(/Performing "Replace Filter" requires identity verification/)).toBeInTheDocument();
     await cancelReauth();
     expect(await screen.findByRole('button', { name: 'Replace Filter' })).toBeEnabled();
     expect(screen.queryByText(/Cancelled/)).toBeNull();

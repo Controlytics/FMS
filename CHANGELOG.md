@@ -6,6 +6,18 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-07 (late) - Tablet Replace Filter password dialog named the wrong action; SOP + OQ updated
+
+- **Fix (found while rewriting the OQ scripts):** on the tablet, Replace Filter for ONE filter never set the action name
+  of the password dialog (`mobile-wrapper.tsx` `handleReplaceSubmit`), so "Confirm Your Identity" read the previous
+  action (e.g. "Performing "Remove RFID Tag" requires identity verification."). Since #57 Replace asks the password of
+  every replacing role, so every tablet replace showed it. Now "Replace Filter", like the batch and Replacement Tasks.
+  Test: `wrapper-rfid-replace.test.tsx` asserts the dialog names "Replace Filter".
+- **Documents (outside git):** the SOP (repo root, 153 pages: new 5.17 editing approved records, signed-actions table,
+  menus, privilege table, IoT gateway panel in 5.11) and the OQ scripts in `oq_updated/Updated_02-12-2026/` (TS-01..TS-10
+  for #57 / #58; NEW TS-11 IoT gateway panel and sensor integration; TS-10 standard Post Approval table) and the OQ
+  protocol (TS-11 row, titles and numbers OQ/FMS/TS-nn/00 as in the scripts, IoT text, abbreviations).
+
 ### 2026-12-07 (evening) - Editing approved records: Not editable / Editable with re-approval / Editable directly (migration, baseline)
 
 - **Operator: "approved records should not be editable, this should give as configuration like options … if editable …
