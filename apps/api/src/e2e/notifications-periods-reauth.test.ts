@@ -121,4 +121,44 @@ describe('isVisible', () => {
     expect(isVisible({ type: 'USER_LOGIN', forUserId: 'someone' }, 'OPERATOR', undefined, [])).toBe(false);
     expect(isVisible({ type: 'USER_LOGIN', forUserId: 'someone' }, 'OPERATOR', 'someone', [])).toBe(true);
   });
+
+  // 2026-12-06: a row addressed to a ROLE reaches that role's users (AHU / FCR requests, stage
+  // interlock, PM overdue, report review ... all write forRole). Fail closed without a username.
+  it('a role-addressed row is visible to that role only, and never without a username', () => {
+    const row = { type: 'AHU_STATE_REQUESTED', forRole: 'SHIFTOFFICER', forUserId: null };
+    expect(isVisible(row, 'SHIFTOFFICER', 'so1', [])).toBe(true);
+    expect(isVisible(row, 'OPERATOR', 'op1', [])).toBe(false);
+    expect(isVisible(row, 'SHIFTOFFICER', undefined, [])).toBe(false);
+    expect(isVisible({ type: 'SYSTEM_ERROR', forRole: 'SUPER_ADMIN', forUserId: null }, 'SHIFTOFFICER', 'so1', [])).toBe(false);
+  });
+});
+
+describe('a notice addressed to a role reaches the users of that role (2026-12-06)', () => {
+  const U2 = `covnp_v_${TAG}`;
+  const ROLE2 = `CNQ_${TAG}`.slice(0, 20);
+  let roleNoticeId = '';
+  let token2 = '';
+  beforeAll(async () => {
+    await ensureRole(ROLE2, []);
+    await ensureUser({ username: U2, password: PW, role: ROLE2 });
+    token2 = await login(app, U2, PW);
+    roleNoticeId = (await prisma.notification.create({
+      data: { type: 'AHU_STATE_REQUESTED', title: `cov role ${TAG}`, message: `cov role notice ${TAG}`, forRole: ROLE },
+    })).id;
+  }, 60_000);
+  afterAll(async () => {
+    await prisma.notification.deleteMany({ where: { forRole: { in: [ROLE, ROLE2] } } });
+    await deleteUsersAndRoles([U2], [ROLE2]);
+  }, 60_000);
+
+  it('lists it for a user of the role, who can mark it read; a user of another role never sees it', async () => {
+    const mine = await list('period=all');
+    expect(mine.data.map((n: any) => n.id)).toContain(roleNoticeId);
+    const read = await app.inject({ method: 'PUT', url: `/api/notifications/${roleNoticeId}/read`, headers: { authorization: `Bearer ${token}` }, payload: {} });
+    expect(read.statusCode).toBe(200);
+    const other = (await app.inject({ method: 'GET', url: '/api/notifications?period=all', headers: { authorization: `Bearer ${token2}` } })).json();
+    expect(other.data.map((n: any) => n.id)).not.toContain(roleNoticeId);
+    const otherRead = await app.inject({ method: 'PUT', url: `/api/notifications/${roleNoticeId}/read`, headers: { authorization: `Bearer ${token2}` }, payload: {} });
+    expect(otherRead.statusCode).toBe(404);
+  });
 });

@@ -100,8 +100,9 @@ describe('notificationService', () => {
       await notificationService.list({ page: 1, limit: 20, search: 'locked' }, 'OPERATOR', 'op-7');
       const where = mockNotifRepo.findMany.mock.calls[0][0] as any;
 
-      // The visibility OR is untouched, and still scopes to this user alone.
-      expect(where.OR[0].AND[1]).toEqual({ forUserId: 'op-7' });
+      // The visibility OR is untouched, and still scopes to this user and their role
+      // (role-addressed rows reach the role's users since 2026-12-06).
+      expect(where.OR[0].AND[1]).toEqual({ OR: [{ forUserId: 'op-7' }, { forRole: 'OPERATOR' }] });
       // The search lives under AND.
       expect(where.AND).toEqual([
         {

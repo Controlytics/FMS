@@ -17,7 +17,16 @@
  *    is allowed for that type (`visibleGated`), whoever they are addressed to;
  *  - otherwise SUPER_ADMIN sees everything; ADMIN sees what is addressed to
  *    them, to the ADMIN role, or to nobody (system-wide), never what is
- *    addressed to SUPER_ADMIN; everyone else sees only what is addressed to them.
+ *    addressed to SUPER_ADMIN; everyone else sees what is addressed to them or
+ *    to their ROLE.
+ *
+ * Role-addressed rows (2026-12-06): every workflow that tells "the approver
+ * role" writes ONE row with `forRole` — AHU ON/OFF and FCR requests
+ * (lib/request-notify.ts), the stage interlock, PM overdue / review, report
+ * review, block change. Until 2026-12-06 only ADMIN and SUPER_ADMIN could see a
+ * role row, so a Shift Officer never saw an AHU request addressed to
+ * SHIFTOFFICER (found by the browser check of DECISIONS #54). A missing
+ * username still matches nothing (fail closed), role or not.
  */
 
 /** Notification types whose visibility is config-driven (a role list). */
@@ -39,8 +48,9 @@ export function addressedToWhere(userRole: string | undefined, username: string 
       AND: [{ OR: [{ forRole: null }, { forRole: { not: 'SUPER_ADMIN' } }] }],
     };
   }
-  // A missing username must match nothing, never everything.
-  return { forUserId: username ?? '\u0000no-user\u0000' };
+  // A missing username must match nothing, never everything (not even its role's rows).
+  if (!username) return { forUserId: '\u0000no-user\u0000' };
+  return userRole ? { OR: [{ forUserId: username }, { forRole: userRole }] } : { forUserId: username };
 }
 
 /** Full where-fragment: gated types by config, everything else by addressing. */
@@ -65,5 +75,6 @@ export function isVisible(
     if (n.forRole === 'SUPER_ADMIN') return false;
     return n.forUserId === username || n.forRole === 'ADMIN' || (n.forRole == null && n.forUserId == null);
   }
-  return !!username && n.forUserId === username;
+  if (!username) return false;
+  return n.forUserId === username || (!!userRole && n.forRole === userRole);
 }

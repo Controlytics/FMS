@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PERMISSIONS, REAUTH_ACTIONS, SIDEBAR_ITEMS, FEATURE_PRIVILEGES } from '@digilog/shared';
+import { SETTINGS_ALLOWLIST } from '../../prisma/install-baseline-allowlist.js';
 
 const baseline = JSON.parse(
   readFileSync(join(__dirname, '..', '..', 'prisma', 'install-baseline.json'), 'utf8'),
@@ -107,18 +108,44 @@ describe('install baseline (fresh-install starting setup)', () => {
     expect(reasons.filter((r) => r.sortOrder === fcr[0].sortOrder)).toHaveLength(1);
   });
 
-  it('FCR: Operator and Shift Officer request and acknowledge, as migration 20261203160000 (2026-12-03)', () => {
-    for (const role of ['OPERATOR', 'SHIFTOFFICER']) {
+  // 2026-12-06 (operator, DECISIONS #54; migration 20261206090000, which replaced the
+  // 2026-12-03 "both roles request and acknowledge"): the OPERATOR raises AHU ON/OFF and
+  // FCR requests; the SHIFTOFFICER switches the AHU / receives the FCR (or rejects).
+  // Each role holds only its own side - privilege, toggle, role list and signature.
+  it('AHU ON/OFF + FCR: Operator requests, Shift Officer acts, as migration 20261206090000 (2026-12-06)', () => {
+    const SIDES = {
+      OPERATOR: {
+        has: ['AHU_STATE_VIEW', 'AHU_STATE_REQUEST', 'FCR_VIEW', 'FCR_REQUEST'], lacks: ['AHU_STATE_APPROVE', 'FCR_APPROVE'],
+        on: ['ahu_state.view', 'ahu_state.request', 'fcr.view', 'fcr.request'], off: ['ahu_state.approve', 'fcr.approve'],
+        signs: ['REQUEST_AHU_STATE', 'REQUEST_FCR'], signsNot: ['APPROVE_AHU_STATE', 'REJECT_AHU_STATE', 'APPROVE_FCR', 'REJECT_FCR'],
+      },
+      SHIFTOFFICER: {
+        has: ['AHU_STATE_VIEW', 'AHU_STATE_APPROVE', 'FCR_VIEW', 'FCR_APPROVE'], lacks: ['AHU_STATE_REQUEST', 'FCR_REQUEST'],
+        on: ['ahu_state.view', 'ahu_state.approve', 'fcr.view', 'fcr.approve'], off: ['ahu_state.request', 'fcr.request'],
+        signs: ['APPROVE_AHU_STATE', 'REJECT_AHU_STATE', 'APPROVE_FCR', 'REJECT_FCR'], signsNot: ['REQUEST_AHU_STATE', 'REQUEST_FCR'],
+      },
+    } as const;
+    for (const [role, s] of Object.entries(SIDES)) {
       const r = baseline.roles.find((x) => x.name === role)!;
-      expect(r.permissions, role).toEqual(expect.arrayContaining(['FCR_VIEW', 'FCR_REQUEST', 'FCR_APPROVE']));
-      const rc = (baseline as any).roleConfigs.find((x: any) => x.role === role);
-      expect(rc.permissions, role).toMatchObject({ 'fcr.view': true, 'fcr.request': true, 'fcr.approve': true });
-      expect(rc.sidebarItems, role).toContain('fcr');
-      expect(setting('tablet-access')[role], role).toContain('fcr');
-      expect(setting('fcr-approval').requestRoles, role).toContain(role);
-      expect(setting('fcr-approval').approveRoles, role).toContain(role);
-      for (const a of ['REQUEST_FCR', 'APPROVE_FCR', 'REJECT_FCR']) expect(setting('action-reauth')[a], `${role} ${a}`).toContain(role);
+      expect(r.permissions, role).toEqual(expect.arrayContaining([...s.has]));
+      for (const p of s.lacks) expect(r.permissions, `${role} ${p}`).not.toContain(p);
+      const rc = baseline.roleConfigs.find((x) => x.role === role)!;
+      for (const t of s.on) expect(rc.permissions[t], `${role} ${t}`).toBe(true);
+      for (const t of s.off) expect(rc.permissions[t], `${role} ${t}`).not.toBe(true);
+      expect(rc.sidebarItems, role).toEqual(expect.arrayContaining(['ahu-state', 'fcr']));
+      expect(setting('tablet-access')[role], role).toEqual(expect.arrayContaining(['ahu_state', 'fcr']));
+      for (const a of s.signs) expect(setting('action-reauth')[a], `${role} ${a}`).toContain(role);
+      for (const a of s.signsNot) expect(setting('action-reauth')[a] ?? [], `${role} ${a}`).not.toContain(role);
     }
+    expect(setting('ahu-state-approval')).toEqual({ requestRoles: ['OPERATOR'], approveRoles: ['SHIFTOFFICER'], midCleaningOnPolicy: 'REFUSE' });
+    expect(setting('fcr-approval')).toEqual({ requestRoles: ['OPERATOR'], approveRoles: ['SHIFTOFFICER'] });
+  });
+
+  // 2026-12-06: fcr-approval was hand-added to the baseline on 2026-12-03 but was not on
+  // the export allowlist, so the next documented re-export would have dropped it silently.
+  it('ships only settings the export script copies (prisma/install-baseline-allowlist.ts)', () => {
+    const allowed = new Set<string>(SETTINGS_ALLOWLIST);
+    for (const s of baseline.settings) expect(allowed.has(s.configKey), s.configKey).toBe(true);
   });
 
   it('Export Options name every role but SUPER_ADMIN and every export surface (2026-12-03, A16)', () => {

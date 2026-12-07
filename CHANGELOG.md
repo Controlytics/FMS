@@ -6,6 +6,88 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-06 - Operator requests AHU ON/OFF + FCR, Shift Officer acts (migration, baseline); APK; OQ TS-06..TS-10 and the SOP
+
+- **Configuration: the Operator raises AHU ON/OFF and FCR requests, the Shift Officer acts (operator, DECISIONS #54).**
+  Data migration `20261206090000_ahu_fcr_operator_requests_shiftofficer_acts` + `install-baseline.json` (edited to
+  match, 23 changes, not re-exported): AHU Request = OPERATOR, Switch = SHIFTOFFICER; FCR Request = OPERATOR, Receive
+  = SHIFTOFFICER; privileges, toggles, menu items (`ahu-state`, `fcr`) and tablet tiles (`ahu_state`, `fcr`) for both;
+  Operator loses FCR receive/reject, Shift Officer loses FCR request; the password is asked on REQUEST_AHU_STATE /
+  REQUEST_FCR (Operator) and APPROVE_/REJECT_AHU_STATE / APPROVE_/REJECT_FCR (Shift Officer). Idempotent (a second run
+  changes nothing; dry-run in a rolled-back transaction first); applied to digilog_db + digilog_test_db with `migrate
+  deploy`; drift guard PASS (300 catalog objects). **Not add-only:** installed servers get it at upgrade, replacing their
+  AHU/FCR choices; no audit row (a migration has no actor).
+- **Fix: a notification addressed to a ROLE never reached that role (DECISIONS #55; found by the browser check).**
+  `notifications/visibility.ts` showed a user other than ADMIN / SUPER_ADMIN only rows addressed to their username,
+  but every "tell the approver role" notice is ONE row with `forRole`: AHU ON/OFF + FCR requests (`lib/request-notify`),
+  the stage interlock, PM overdue / review, report review, block change. So a Shift Officer never saw an AHU or FCR
+  request (and no role ever saw its stage-approval / PM-overdue notices) — the 2026-12-05 "notification → Open
+  request" flow could not work. The one rule (list, unread count, bulk read/delete, row check) now adds `forRole =
+  the user's role`; a missing username still matches nothing. Effect: users see older role notices that were hidden
+  (the demo Shift Officer went from 27 to 47 unread); a role row has ONE read flag, so marking it read marks it read
+  for that role's other users too (as ADMIN role rows always did). Tests: `notifications-periods-reauth.test.ts` (rule
+  + an API round trip: the role's user lists and marks it read, another role's user gets neither), service test
+  updated; notifications / AHU / FCR files 115/115.
+- **Browser check (throwaway API :3911 on a copy of the 1.1.0 demo DB + every migration):** 45/45 — Operator: refused
+  ON while cleaning (password asked first, then the "Refuse ON" message), Request ON, Requests tab without Switch /
+  Reject, FCR request, Requests tab without Reject / check boxes, My Tasks card "Requested on"; Shift Officer: both
+  notifications + Open request, Switch ON, AHU ON, no Request ON / Request cleaning, FCR Reject; tablet: AHU ("ON ·
+  OFF requests") + FCR tiles for both, AHU page on the tablet. Only the deliberate 409 refusal was logged.
+- **Fix: the install-baseline export would have dropped `fcr-approval`.** It was hand-added to the baseline on
+  2026-12-03 but not on `SETTINGS_ALLOWLIST`. The list moved to `prisma/install-baseline-allowlist.ts` (+
+  `ahu-state-approval`, `fcr-approval`; − the removed `guest-cleaning-requests`); `export-install-baseline.ts --out
+  <file>` writes elsewhere for a comparison; `install-baseline.test.ts` fails when the baseline ships a setting the export
+  would drop, and checks each role holds only its own AHU/FCR side (verified failing on the old baseline).
+- **Test fix (size-dependent):** `e2e/backup-routes.test.ts` "sql: a replayable script" uploaded the FULL SQL export of
+  the shared test DB to `/validate`; with audit_trail at 110,466 immutable rows (197 MB) the script passed the 100 MB
+  upload limit and the round trip answered FILE_TOO_LARGE (2nd full run of the day; the 1st passed). It now validates
+  the same export with the audit_trail section cut after 200 INSERTs (`trimAuditSection`, cut at the next section
+  header, never at a blank line), so every other table's real rows still go through the parser and the result no
+  longer depends on the DB's size; the over-limit refusal keeps its own test. File 35/35.
+- **Labels:** Tablet Access "AHU" read "Request an AHU ON or OFF, and approve requests" (missed on 2026-12-05) → "…, or
+  switch it on a request"; the tablet AHU tile subtitle "request ON · OFF" → "ON · OFF requests" (the switching role
+  uses the same tile).
+- **Full suites on the AHU (#52) + FCR (#53) work (not yet committed):** shared 439/439; API 5534 pass / 0 fail /
+  20 skip (`lib/__tests__/server-id.test.ts` needs `openssl` on PATH: from PowerShell prepend
+  `C:\Program Files\Git\usr\bin`, else the file fails to collect with `spawnSync openssl ENOENT`); web 5839/5839;
+  `tsc --noEmit` API + web clean.
+- **APK rebuilt** (`DigiLog-FilterOps.apk`, sha256 `764d116c22dbce2c3229c5385f5de257253efb350d39e38af2be6b6bf30ccbe5`,
+  10,658,405 bytes; an earlier build of the day, `d3a9dea6…`, predates the two label fixes) from the working tree: web dist with `VITE_API_URL` blank, `cap copy`, Gradle with the build dir
+  outside OneDrive. Verified: zip intact; the 231 `apps/web/dist` files in `assets/public` byte-identical (+ Capacitor's
+  two); no LAN address but the `192.168.1.55` placeholder; `res/raw/rootca.pem` = the tracked placeholder; signed with
+  this PC's debug key (5d3f9c76…, updates the installed app in place); the bundle has "Open for cleaning", the FCR Reject
+  wording, the Switch role hint and both new labels, and no longer reads `acknowledgedAtOnce`.
+- **Suites after the configuration round:** API 5534 pass + `backup-routes.test.ts` 35/35 after its fix (the full run's
+  only failure), web 5839/5839, `tsc --noEmit` API + web clean, baseline + tablet-access tests 19/19. **Final full API
+  run after the notification fix: 433/433 files, 5537 pass / 0 fail / 15 skip.** Tablets with it show Switch ON / OFF
+  (AHU) and Reject on open FCRs; "Acknowledged at once (Super Admin)" stays only on FCR rows a Super Admin raised
+  2026-12-03..04 (`superAdminExempt`).
+- **Fix (wording, since 2026-12-01):** `AHU_CLEANING_IN_PROGRESS` named its setting "Refuse ON while a filter is being
+  cleaned", a label that appears nowhere on screen; it now reads `… AHU ON/OFF Requests → ON while a filter is being
+  cleaned: "Refuse ON"`, as the Role Assignments card shows it. Pinned in `ahu-state.e2e.test.ts` (the web test pins
+  the "Refuse ON" button).
+- **OQ documents** (`oq_updated/Updated_02-12-2026/`, not in git; every quoted text taken from the current source; the
+  password is asked on every AHU / FCR action, prompted before the call, a refusal shown after Verify & Continue):
+  - TS-06 (Shift Officer web): 16 "Verification of switching AHUs ON/OFF on requests" (9 steps); 17 "Verification of
+    filter cleaning requests (FCR) received" (6 steps: notification + Open request, Requests tab, My Tasks, Reject
+    refused once the cleaning started, Reject, and "Request cleaning" not offered to the Shift Officer).
+  - TS-08 (Operator web): 11 AHU request (10 steps); 12 FCR (8 steps: no Reject / select boxes for the Operator, no
+    acknowledgement step or notice).
+  - TS-07 / TS-09 (tablet): Home tile list + "AHU" ("ON · OFF requests"); new section "Verification of AHU ON/OFF
+    requests and filter cleaning requests (FCR) on the tablet" (TS-07: switch from the notification, FCR Reject, no
+    Request cleaning; TS-09: Request ON, FCR request, My Tasks card, Clean).
+  - TS-10 (privileges grid): web rows 34-37 (AHU Request, AHU Switch / Reject, FCR, FCR Receive / Reject) and tablet
+    rows 45-46 (AHU ON/OFF, FCR), each block closed by its Check By row; tablet rows renumbered 38-44. Not in the
+    Design Specification (as the SOP's rows).
+  - Previous versions: `C:\Users\hello\fms-docs-source\oq-backups\2026-12-06-before-ahu-switch-fcr-open` and
+    `…\2026-12-06b-before-operator-requests-shiftofficer-acts`.
+- **SOP** (`~/fms-docs-source/sop/sop-content.js`, backup `backup-2026-12-06`): 3.1 / 3.2 roles, glossary, 5.5.1,
+  My Tasks, Wash In, offline list (+ AHU, FCR), 5.15 (the Operator raises, the Shift Officer switches / receives /
+  rejects, open at once, signed, Open request) and both privilege tables split into AHU Request / AHU Switch / Reject /
+  FCR / FCR Receive / Reject (web and tablet); rebuilt. The tablet home figure (`u07-home`, Figure 65) was recaptured
+  on the current code from a migrated copy of the SOP demo DB (`fms_manual_sop_snap`), with a new callout 10 "AHU /
+  FCR" and an 80 px taller window (Logout otherwise sat under the bottom bar); SOP 134 pages, in the repo root.
+
 ### 2026-12-05 - FCR: no acknowledge step; a request goes straight to My Tasks
 
 Operator (2026-12-05): "for fcr also same process", then chose "No step: straight to My Tasks". DECISIONS #53.

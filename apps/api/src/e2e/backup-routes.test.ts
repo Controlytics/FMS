@@ -71,6 +71,28 @@ function guardedRestore(token: string, file: Buffer | string, pw: string | null 
   const mp = multipart(file, filename);
   return app.inject({ method: 'POST', url: '/api/backup/restore', headers: { ...H(token, pw ?? undefined), ...mp.headers }, payload: mp.payload });
 }
+/**
+ * The SQL export of the SHARED test DB grows with every suite run: audit_trail is
+ * immutable (110,466 rows, 197 MB on 2026-12-06), and the full script crossed the
+ * 100 MB /validate upload limit, so the round trip answered FILE_TOO_LARGE. Validate
+ * the same script with the audit_trail section cut after its first `keep` INSERTs:
+ * every other table's real rows still go through the SQL parser, and the result no
+ * longer depends on how big the shared DB has grown. (The over-limit refusal has its
+ * own test: FILE_TOO_LARGE below.) A section boundary is the next table header or the
+ * closing blocks, never a blank line (a value may hold one).
+ */
+function trimAuditSection(sql: string, keep = 200): string {
+  const head = sql.indexOf('-- Table: audit_trail (');
+  if (head < 0) return sql;
+  const stmt = '\nINSERT INTO "audit_trail" ';
+  let cut = sql.indexOf(stmt, head);
+  for (let n = 0; n < keep && cut >= 0; n++) cut = sql.indexOf(stmt, cut + 1);
+  if (cut < 0) return sql; // the section holds `keep` rows or fewer: nothing to cut
+  const ends = ['\n-- Table: ', '\n-- Self-referencing FKs', '\n-- Restore the trigger state']
+    .map((m) => sql.indexOf(m, cut)).filter((i) => i >= 0);
+  const end = Math.min(...ends);
+  return sql.slice(0, cut) + '\n' + sql.slice(end);
+}
 function validate(token: string, file: Buffer | string, filename = 'x.json') {
   const mp = multipart(file, filename);
   return app.inject({ method: 'POST', url: '/api/backup/validate', headers: { ...H(token), ...mp.headers }, payload: mp.payload });
@@ -196,7 +218,11 @@ describe('exports (read-only: they only SELECT, and write a BACKUP_CREATED row)'
     expect(sql).toMatch(/TRUNCATE TABLE "audit_trail" CASCADE;/);
     expect(sql).toMatch(/-- Table: \w+ \(0 rows\)/);
     expect(sql.trimEnd().endsWith('COMMIT;')).toBe(true);
-    const v = await validate(sa, sql, 'x.sql');
+    // Round trip through /validate, independent of the shared DB's size (trimAuditSection).
+    const trimmed = trimAuditSection(sql);
+    expect(Buffer.byteLength(trimmed)).toBeLessThan(100 * 1024 * 1024);
+    expect(trimmed.trimEnd().endsWith('COMMIT;')).toBe(true);
+    const v = await validate(sa, trimmed, 'x.sql');
     expect(v.json()).toMatchObject({ valid: true, checksumSupported: false, metadata: { format: 'sql', generatedBy: SA } });
     expect((await lastCreated())!.afterValue).toMatchObject({ format: 'sql' });
   });

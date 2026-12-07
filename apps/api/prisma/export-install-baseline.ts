@@ -32,25 +32,15 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PERMISSIONS, REAUTH_ACTIONS, SIDEBAR_ITEMS, FEATURE_PRIVILEGES } from '@digilog/shared';
 import { defaultRoles } from './default-roles.js';
+// Settings copied into a new install (shared with the baseline test, 2026-12-06).
+import { SETTINGS_ALLOWLIST } from './install-baseline-allowlist.js';
 
-/** Settings copied into a new install. Everything else stays at the app default. */
-const SETTINGS_ALLOWLIST = [
-  // Access + e-signature (what the OQ scripts verify)
-  'access-matrix', 'action-reauth', 'tablet-access', 'dashboard-cards', 'export-options',
-  'super-admin-api-access',
-  // Security ('login-security' dropped 2026-12-02: the setting no longer exists —
-  // a lock lasts until an administrator unlocks the account.)
-  'password-policy', 'session', 'user-id',
-  // Workflows
-  'filter-approval', 'pm-schedule-approval', 'replacement-schedule-approval', 'stage-interlock',
-  'block-change-approval', 'pm-schedule-settings', 'qnn-notifications', 'guest-cleaning-requests',
-  'ahu-completion-process',
-  // Display / reports
-  'branding', 'datetime', 'pagination', 'export-limit', 'backup-format', 'offline-cache',
-  'report-page-titles', 'report-settings', 'report-signatories',
-  // Dropdown lists
-  'filter-cleaning-reasons', 'filter-field-options',
-] as const;
+/**
+ * `--out <file>` writes the baseline there instead of prisma/install-baseline.json,
+ * to compare a source DB with the committed baseline before replacing it.
+ */
+const outArg = process.argv.indexOf('--out');
+const OUT_FILE = outArg > 0 && process.argv[outArg + 1] ? process.argv[outArg + 1] : null;
 
 /**
  * Values on the source PC that are test leftovers, not configuration. Removed
@@ -180,7 +170,7 @@ async function main() {
       generatedAt: new Date().toISOString(),
       roles, roleConfigs, settings,
     };
-    const out = join(process.cwd(), 'prisma', 'install-baseline.json');
+    const out = OUT_FILE ?? join(process.cwd(), 'prisma', 'install-baseline.json');
     // branding.version is whatever the source DB holds; the installer build
     // replaces it in its staged copy with -AppVersion (scripts/stamp-install-version.mjs).
     // Keep this formatting: that script writes the same JSON.stringify(x, null, 2).

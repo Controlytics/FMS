@@ -230,6 +230,8 @@
       "description": "",
       "hierarchyLevel": 1,
       "permissions": [
+        "AHU_STATE_APPROVE",
+        "AHU_STATE_VIEW",
         "ASSET_IDENTIFIER_CREATE",
         "ASSET_IDENTIFIER_DELETE",
         "ASSET_READ",
@@ -239,6 +241,8 @@
         "EG_CREATE",
         "EG_EDIT",
         "EG_VIEW",
+        "FCR_APPROVE",
+        "FCR_VIEW",
         "FILTER_BULK_UPLOAD",
         "FILTER_BYPASS",
         "FILTER_CREATE",
@@ -267,10 +271,7 @@
         "RETIREMENT_LIST_EXPORT",
         "RETIREMENT_LIST_VIEW",
         "STAGE_APPROVAL_DECIDE",
-        "STAGE_APPROVAL_VIEW",
-        "FCR_VIEW",
-        "FCR_REQUEST",
-        "FCR_APPROVE"
+        "STAGE_APPROVAL_VIEW"
       ],
       "color": "bg-gradient-to-r from-red-500 to-pink-500",
       "isSystem": false
@@ -281,6 +282,8 @@
       "description": "",
       "hierarchyLevel": 1,
       "permissions": [
+        "AHU_STATE_REQUEST",
+        "AHU_STATE_VIEW",
         "ASSET_IDENTIFIER_CREATE",
         "ASSET_IDENTIFIER_DELETE",
         "ASSET_READ",
@@ -288,6 +291,8 @@
         "CYCLE_READ",
         "DASHBOARD_VIEW",
         "EVENT_READ",
+        "FCR_REQUEST",
+        "FCR_VIEW",
         "FILTER_BYPASS",
         "FILTER_OPERATE",
         "FILTER_REPLACE",
@@ -299,10 +304,7 @@
         "REPLACEMENT_SCHEDULE_VIEW",
         "REPORT_EXPORT",
         "REPORT_GENERATE",
-        "RETIREMENT_LIST_VIEW",
-        "FCR_VIEW",
-        "FCR_REQUEST",
-        "FCR_APPROVE"
+        "RETIREMENT_LIST_VIEW"
       ],
       "color": "bg-gradient-to-r from-teal-500 to-cyan-500",
       "isSystem": false
@@ -528,7 +530,8 @@
         "pm-schedules",
         "filter-replacements",
         "rfid-track-record",
-        "fcr"
+        "fcr",
+        "ahu-state"
       ],
       "homeWidgets": [],
       "permissions": {
@@ -621,7 +624,10 @@
         "replacement_schedule.approve": false,
         "fcr.view": true,
         "fcr.request": true,
-        "fcr.approve": true
+        "fcr.approve": false,
+        "ahu_state.view": true,
+        "ahu_state.request": true,
+        "ahu_state.approve": false
       }
     },
     {
@@ -746,7 +752,8 @@
         "rfid-track-record",
         "deviations",
         "stage-approvals",
-        "fcr"
+        "fcr",
+        "ahu-state"
       ],
       "homeWidgets": [],
       "permissions": {
@@ -838,8 +845,11 @@
         "replacement_schedule.upload": true,
         "replacement_schedule.approve": false,
         "fcr.view": true,
-        "fcr.request": true,
-        "fcr.approve": true
+        "fcr.request": false,
+        "fcr.approve": true,
+        "ahu_state.view": true,
+        "ahu_state.request": false,
+        "ahu_state.approve": true
       }
     },
     {
@@ -1255,15 +1265,21 @@
         ],
         "SUBMIT_CHECKLIST_WITH_SIGNATURE": [],
         "REQUEST_FCR": [
-          "OPERATOR",
-          "SHIFTOFFICER"
+          "OPERATOR"
         ],
         "APPROVE_FCR": [
-          "OPERATOR",
           "SHIFTOFFICER"
         ],
         "REJECT_FCR": [
-          "OPERATOR",
+          "SHIFTOFFICER"
+        ],
+        "REQUEST_AHU_STATE": [
+          "OPERATOR"
+        ],
+        "APPROVE_AHU_STATE": [
+          "SHIFTOFFICER"
+        ],
+        "REJECT_AHU_STATE": [
           "SHIFTOFFICER"
         ]
       },
@@ -1277,6 +1293,20 @@
       },
       "configType": "filter-management",
       "requiresReauth": false
+    },
+    {
+      "configKey": "ahu-state-approval",
+      "configValue": {
+        "requestRoles": [
+          "OPERATOR"
+        ],
+        "approveRoles": [
+          "SHIFTOFFICER"
+        ],
+        "midCleaningOnPolicy": "REFUSE"
+      },
+      "configType": "filter-management",
+      "requiresReauth": true
     },
     {
       "configKey": "backup-format",
@@ -1528,11 +1558,9 @@
       "configKey": "fcr-approval",
       "configValue": {
         "requestRoles": [
-          "OPERATOR",
-          "SHIFTOFFICER"
+          "OPERATOR"
         ],
         "approveRoles": [
-          "OPERATOR",
           "SHIFTOFFICER"
         ]
       },
@@ -1800,7 +1828,8 @@
           "rfid_assign",
           "logout",
           "stage_approvals",
-          "fcr"
+          "fcr",
+          "ahu_state"
         ],
         "SUPERVISOR": [
           "login",
@@ -1819,7 +1848,8 @@
           "rfid_assign",
           "logout",
           "stage_approvals",
-          "fcr"
+          "fcr",
+          "ahu_state"
         ]
       },
       "configType": "security",
