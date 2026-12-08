@@ -18,6 +18,49 @@ clean-machine install, Super Admin probe session and the performance / endurance
   "FMS Granules CA"; the server certificate it signed names `glsfms.granulesindia.com` and `172.28.32.1-254`. Only
   `res/raw/rootca.pem` and the signature differ from `DigiLog-FilterOps.apk` (57e06182); same signing key.
 
+### 2026-12-07 (late night) - Equipment groups: operating limits on whole least-count steps; site gateway keys pre-filled
+
+- **Operating limits must be whole steps of the Least Count (operator: "fix the open things").** The list an operator
+  picks a reading from (tablet, desktop Filter Operations, the page's "Dropdown values" preview) starts at Operating
+  Min and goes up in steps of the Least Count, so an off-step limit (1.96 at 0.1, from converting 2.0 kg/cm² to bar)
+  listed 1.96, 2.06 … and 2.0 / 2.5 could never be picked, nor could a maximum of 2.94. Create and edit now refuse it,
+  with ONE rule in `@digilog/shared` (`instrument-steps.ts`, `operatingLimitStepProblem`):
+  - API `validateInstrument` → 400 `VALIDATION` "Instrument 1 (Compressed Air Pressure): Operating Min 1.96 must be a
+    whole step of the Least Count 0.1 (e.g. 1.9 or 2.0)", BEFORE the signature (no password, no `REAUTH_*` row);
+  - the Equipment Groups page on Save, the same text after the instrument name.
+  Delete never checks instruments. No local database (dev, both SOP snapshots) held an off-step limit; a site group
+  that does is refused at its next edit until the limits are made whole steps.
+- **A new group is pre-filled with the site IoT gateway keys** `ch2_pressure(bar)` (Compressed Air Pressure),
+  `ch1_pressure(bar)` (RO Water Pressure), `ch3_temp(degC)` (Dryer Temperature) instead of the example keys
+  `air_pressure` / `ro_water_pressure` / `dryer_temperature`; each key box's placeholder names its own key, and the hint
+  under the Readings URL shows those keys (and that the `reading` wrapper is optional, as `fetchReadingObject` reads
+  top-level keys too). Stored groups keep their keys.
+- Tests: `packages/shared/src/instrument-steps.test.ts` (16), `equipment-groups/__tests__/operating-limit-steps.e2e.test.ts`
+  (refused before the signature on create and edit, nothing written, 0.01 steps accepted), the page test (refusal
+  messages, the new defaults and placeholders, Get Latest Values with the new keys). Documents (outside git): SOP 5.11
+  and OQ TS-02 / TS-04 / TS-06 follow.
+- **Fix (found by a full-suite run): the missed-PM question could wipe the first reason typed.** `PmPendingTasksDialog`
+  cleared its reasons in an effect keyed on the set of visits, and that effect also ran after the FIRST render; a
+  keystroke handled before it (a loaded machine) was wiped and "Save reasons & start cleaning" stayed disabled
+  (`ops-start-and-equipment.test.tsx` "batch: a start refused for a missed PM asks ONCE" failed once under the full
+  web suite, passed alone). The reasons are now held per set of visits and a different set starts empty while
+  rendering, with no effect. Same rule as before: a reason typed for one AHU never moves to another.
+- **Not fixed, reported:** `e2e/backup-routes.test.ts` "bak … checksum verifies on validate" and
+  `e2e/phase5-decision-tape-backup.test.ts` "round-trips the export bytes" time out at 30 s in the full API suite and
+  alone: they export the WHOLE `digilog_test_db`, whose immutable audit trail has grown to 145,517 rows over the
+  suite runs. With a longer limit both pass (41 s / 44 s, checksums verify). Not caused by this change. In the
+  2026-12-08 full run both passed, at 24.7 s and 25.1 s: under the limit, but how busy the machine is decides it.
+- **2026-12-08, found by the browser check: the dialog's error was out of sight.** The error banner is the last thing
+  in the scrolling dialog body, so a refused Save (the step refusal included) showed only the banner's top edge above
+  the Save button and read as a dead button. The banner now scrolls into view when an error appears and is a
+  `role="alert"` (read out by a screen reader). Page test: the step refusal is the alert and is scrolled into view
+  (fails without the fix).
+- Verified 2026-12-08: shared / API / web typecheck clean, lint 0 errors; full web suite 402 files / 5,860 tests and
+  full API suite 436 files / 5,577 tests (15 skipped) all passed; browser check on a throwaway copy of the demo
+  database (API :3911, own web build): the new keys, placeholders and hint, the refusal on Save with no request sent,
+  the API's own 400 before any signature and a whole-step group created (201, `EQUIPMENT_GROUP_CREATED`), no console
+  error, no failed request.
+
 ### 2026-12-07 (night) - Site password values; automatic logout from 2 minutes
 
 - **Operator: "password min length 4, max 24, prevent password use 5, auto logout 2 mins, warning 1 min, password lock

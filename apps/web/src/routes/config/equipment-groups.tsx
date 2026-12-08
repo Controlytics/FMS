@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { readAllPages } from '@/lib/filter-lifecycle-reads';
 import { useNavigate } from 'react-router-dom';
 import useSWR, { mutate } from 'swr';
 import { apiClient, api } from '../../lib/api-client';
 import { useCan } from '@/hooks/use-can';
 import { useAuth } from '@/hooks/use-auth';
-import { PERMISSIONS } from '@digilog/shared';
+import { PERMISSIONS, operatingLimitStepProblem } from '@digilog/shared';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { formatByLeastCount } from '@/lib/format-by-least-count';
@@ -30,7 +30,7 @@ interface Instrument {
   operatingMax: number;
   leastCount: number;
   // Auto-fetch (2026-06-13): the JSON key for this instrument inside the group's
-  // single reading endpoint (e.g. "air_pressure"). autoFetchEnabled is derived
+  // single reading endpoint (e.g. "ch2_pressure(bar)"). autoFetchEnabled is derived
   // server-side (group has readingUrl AND this has responseKey).
   responseKey?: string;
   autoFetchEnabled?: boolean;
@@ -49,10 +49,12 @@ interface EquipmentGroup {
 /** Page size of the in-progress-cycle check before an edit (well under the API's 5,000-row answer cap). */
 const ACTIVE_CYCLES_PAGE_SIZE = 1000;
 
+// The response keys are the site IoT gateway's (operator 2026-12-07): ch1 = RO water pressure, ch2 = compressed
+// air pressure (both in bar), ch3 = dryer temperature (in degC). One gateway panel per equipment group.
 const DEFAULT_INSTRUMENTS: Instrument[] = [
-  { description: 'Compressed Air Pressure', stageKey: 'WASH_IN', serialNumber: '', instrumentId: '', uom: 'bar', instrumentMin: 0, instrumentMax: 10, operatingMin: 0, operatingMax: 10, leastCount: 0.1, responseKey: 'air_pressure' },
-  { description: 'RO Water Pressure', stageKey: 'WASH_IN', serialNumber: '', instrumentId: '', uom: 'bar', instrumentMin: 0, instrumentMax: 10, operatingMin: 0, operatingMax: 10, leastCount: 0.1, responseKey: 'ro_water_pressure' },
-  { description: 'Dryer Temperature', stageKey: 'DRY_IN', serialNumber: '', instrumentId: '', uom: '\u00b0C', instrumentMin: 0, instrumentMax: 100, operatingMin: 0, operatingMax: 100, leastCount: 0.5, responseKey: 'dryer_temperature' },
+  { description: 'Compressed Air Pressure', stageKey: 'WASH_IN', serialNumber: '', instrumentId: '', uom: 'bar', instrumentMin: 0, instrumentMax: 10, operatingMin: 0, operatingMax: 10, leastCount: 0.1, responseKey: 'ch2_pressure(bar)' },
+  { description: 'RO Water Pressure', stageKey: 'WASH_IN', serialNumber: '', instrumentId: '', uom: 'bar', instrumentMin: 0, instrumentMax: 10, operatingMin: 0, operatingMax: 10, leastCount: 0.1, responseKey: 'ch1_pressure(bar)' },
+  { description: 'Dryer Temperature', stageKey: 'DRY_IN', serialNumber: '', instrumentId: '', uom: '\u00b0C', instrumentMin: 0, instrumentMax: 100, operatingMin: 0, operatingMax: 100, leastCount: 0.5, responseKey: 'ch3_temp(degC)' },
 ];
 
 function generateValues(opMin: number, opMax: number, leastCount: number): number[] {
@@ -115,6 +117,10 @@ export function EquipmentGroupsConfigPage() {
   const [fetchingLatest, setFetchingLatest] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // The dialog body scrolls and its error banner is the last thing in it: bring a new error into view, or a refused
+  // Save looks like a dead button (2026-12-08 browser check: the step refusal showed only its top edge).
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [error]);
   const [savedToast, setSavedToast] = useState('');
   // Clears itself; the timer is cancelled when the message changes or the page closes (2026-12-04).
   useEffect(() => { if (!savedToast) return; const t = setTimeout(() => setSavedToast(''), 3000); return () => clearTimeout(t); }, [savedToast]);
@@ -279,6 +285,9 @@ export function EquipmentGroupsConfigPage() {
       if (inst.operatingMin < inst.instrumentMin || inst.operatingMin > inst.instrumentMax) { setError(`Operating Min must be within instrument range for ${inst.description}`); return; }
       if (inst.operatingMax < inst.instrumentMin || inst.operatingMax > inst.instrumentMax) { setError(`Operating Max must be within instrument range for ${inst.description}`); return; }
       if (inst.operatingMin >= inst.operatingMax) { setError(`Operating Min must be less than Operating Max for ${inst.description}`); return; }
+      // The operator's reading list starts at Operating Min and steps by the Least Count (2026-12-07; same rule as the API).
+      const stepProblem = operatingLimitStepProblem(inst);
+      if (stepProblem) { setError(`${inst.description}: ${stepProblem}`); return; }
     }
     // Auto-fetch on → one valid reading URL + at least one instrument key.
     if (autoFetchOn) {
@@ -536,7 +545,7 @@ export function EquipmentGroupsConfigPage() {
                   <div className="text-sm font-semibold text-slate-700">Auto-fetch instrument readings</div>
                   <div className="text-xs text-slate-400 mt-0.5">Pull readings from instrument APIs during cleaning. Turn on to enter URLs below; off keeps manual entry.</div>
                 </div>
-                <button type="button" onClick={() => setAutoFetchOn(v => !v)} aria-pressed={autoFetchOn}
+                <button type="button" onClick={() => setAutoFetchOn(v => !v)} aria-pressed={autoFetchOn} aria-label="Auto-fetch instrument readings"
                   className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${autoFetchOn ? 'bg-cyan-500' : 'bg-slate-300'}`}>
                   <span className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow transition-transform ${autoFetchOn ? 'translate-x-5' : ''}`} />
                 </button>
@@ -644,7 +653,7 @@ export function EquipmentGroupsConfigPage() {
                       <Input type="url" placeholder="http://192.168.1.x:port/readings"
                         className="font-mono"
                         value={editing.group.readingUrl ?? ''} onChange={e => setEditing({ ...editing, group: { ...editing.group, readingUrl: e.target.value } })} />
-                      <p className="text-[11px] text-slate-400 mt-1">Must return JSON like <code className="font-mono text-slate-500">{'{ "reading": { "air_pressure": 6.2, ... } }'}</code>. Each instrument reads its own value via the key below.</p>
+                      <p className="text-[11px] text-slate-400 mt-1">Must return JSON like <code className="font-mono text-slate-500">{'{ "reading": { "ch1_pressure(bar)": 0.9, "ch2_pressure(bar)": 2.4, "ch3_temp(degC)": 52 } }'}</code> (or the same keys without the <code className="font-mono text-slate-500">reading</code> wrapper). Each instrument reads its own value via the key below.</p>
                     </div>
                     {(editing.group.instruments ?? []).map((inst, idx) => {
                       const lv = latestValues[String(idx)];
@@ -652,7 +661,7 @@ export function EquipmentGroupsConfigPage() {
                         <div key={idx} className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-2 items-end">
                           <div>
                             <label className="text-[11px] font-semibold text-slate-500 mb-1 block">{inst.description} — response key</label>
-                            <Input type="text" placeholder="e.g. air_pressure"
+                            <Input type="text" placeholder={`e.g. ${DEFAULT_INSTRUMENTS[idx]?.responseKey ?? ''}`}
                               className="font-mono"
                               value={inst.responseKey ?? ''} onChange={e => updateInstrument(idx, 'responseKey', e.target.value)} />
                           </div>
@@ -674,7 +683,7 @@ export function EquipmentGroupsConfigPage() {
                 testId="eg-save-reason" className="mt-0" />
 
               {error && (
-                <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center justify-between">
+                <div ref={errorRef} role="alert" className="px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center justify-between">
                   <span>{error}</span>
                   <button onClick={() => setError('')} className="text-red-400 hover:text-red-600 ml-4">&times;</button>
                 </div>

@@ -26,7 +26,7 @@ const MAX_BYTES = 64 * 1024; // 64 KiB — a reading payload is tiny; anything b
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export type ReadingObjectResult =
-  /** The flat reading object, e.g. { air_pressure: 6.2, ro_water_pressure: 4.1 }. */
+  /** The flat reading object, e.g. { 'ch2_pressure(bar)': 2.4, 'ch1_pressure(bar)': 0.9 } (the site gateway's keys). */
   | { ok: true; reading: Record<string, number>; fetchedAt: string }
   | { ok: false; error: string };
 
@@ -103,7 +103,7 @@ async function fetchJsonHardened(rawUrl: string | null | undefined): Promise<{ o
 /**
  * Fetch the group's reading endpoint and return its flat reading object. The
  * instrument values live under a `reading` object, e.g.
- *   { "reading": { "air_pressure": 6.2, "ro_water_pressure": 4.1 } }
+ *   { "reading": { "ch2_pressure(bar)": 2.4, "ch1_pressure(bar)": 0.9, "ch3_temp(degC)": 52 } }
  * Falls back to top-level keys when there's no `reading` wrapper. Only finite
  * numeric values are kept. Never throws.
  */

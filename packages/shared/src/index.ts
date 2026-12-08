@@ -105,3 +105,6 @@ export * from './pipeline-executor/index.js';
 // The one remarks / reason rule (operator 2026-12-01): mandatory everywhere, trimmed.
 export { REMARK_MIN, CHANGE_REASON_MIN, JUSTIFICATION_MIN, REMARK_MAX, REMARK_MIN_BY_KIND, trimRemark, remarkShortfall, isRemarkValid, remarkRequiredMessage } from './remarks.js';
 export type { RemarkKind } from './remarks.js';
+// The one operating-limit rule of an equipment-group instrument (operator 2026-12-07): both limits are whole
+// steps of the least count, because the operator's reading list starts at Operating Min and steps by it.
+export { leastCountDecimals, isWholeStepOfLeastCount, operatingLimitStepProblem } from './instrument-steps.js';

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { useDateColumnFormat } from '@/lib/date-column';
 
 /**
@@ -51,15 +51,17 @@ export function PmPendingTasksDialog({
   onCancel,
   onConfirm,
 }: PmPendingTasksDialogProps) {
-  const [reasons, setReasons] = useState<Record<string, string>>({});
   const titleId = useId();
   const { formatDateColumn } = useDateColumnFormat();
 
-  // Reset when a different set of tasks arrives, so a reason typed for one AHU
-  // can never be submitted against another.
-  useEffect(() => {
-    setReasons({});
-  }, [tasks.map((t) => t.entryId).join('|')]);
+  // The reasons belong to ONE set of tasks: a different set starts empty, so a reason typed for one AHU can never
+  // be submitted against another. Derived while rendering, not reset in an effect (2026-12-07): the effect also ran
+  // after the FIRST render, and a keystroke that landed before it (a busy machine) was wiped, leaving Save disabled.
+  const taskKey = tasks.map((t) => t.entryId).join('|');
+  const [typed, setTyped] = useState<{ key: string; reasons: Record<string, string> }>({ key: taskKey, reasons: {} });
+  const reasons = typed.key === taskKey ? typed.reasons : {};
+  const setReason = (entryId: string, value: string) =>
+    setTyped((prev) => ({ key: taskKey, reasons: { ...(prev.key === taskKey ? prev.reasons : {}), [entryId]: value } }));
 
   const ok = (v: string | undefined) => (v ?? '').trim().length >= minReasonLength;
   const allAnswered = tasks.every((t) => ok(reasons[t.entryId]));
@@ -121,7 +123,7 @@ export function PmPendingTasksDialog({
                 <textarea
                   id={`${titleId}-${t.entryId}`}
                   value={value}
-                  onChange={(e) => setReasons((p) => ({ ...p, [t.entryId]: e.target.value }))}
+                  onChange={(e) => setReason(t.entryId, e.target.value)}
                   rows={2}
                   placeholder="Why was this scheduled cleaning not done?"
                   aria-label={`Reason the ${formatDateColumn(t.plannedDate)} PM was not performed`}

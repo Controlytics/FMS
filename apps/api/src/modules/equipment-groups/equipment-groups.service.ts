@@ -18,6 +18,7 @@ import type { RequestContext } from '../../types/context.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
+import { operatingLimitStepProblem } from '@digilog/shared';
 import { AppError } from '../../lib/errors.js';
 import { sanitizeStrings } from '../../lib/sanitize.js';
 import { fetchReadingObject, type ReadingObjectResult } from './instrument-fetch.js';
@@ -114,6 +115,12 @@ function validateInstrument(inst: any, idx: number) {
   }
   if (inst.operatingMin >= inst.operatingMax) {
     throw new AppError(400, 'VALIDATION', `${prefix}: Operating Min must be less than Operating Max`);
+  }
+  // Operator 2026-12-07: the operator's reading list starts at Operating Min and steps by the Least Count, so an
+  // off-step limit (1.96 at 0.1) makes 2.0 / 2.5 unpickable and hides the maximum. One rule with the page.
+  const stepProblem = operatingLimitStepProblem(inst);
+  if (stepProblem) {
+    throw new AppError(400, 'VALIDATION', `${prefix}: ${stepProblem}`);
   }
 }
 

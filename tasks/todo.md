@@ -1,3 +1,17 @@
+# Gateway keys + whole-step operating limits + old SOP pictures (operator 2026-12-07 "fix the open things")
+
+- [x] Shared rule `instrument-steps.ts` (limit = whole step of the least count) + test (16); build shared
+- [x] API `validateInstrument` uses it (400 before the signature) + e2e test (400, no REAUTH row); 62/62 EG tests
+- [x] Web `handleSave` uses it; defaults = ch2_pressure(bar) / ch1_pressure(bar) / ch3_temp(degC); hint + placeholder; page 33/33, tsc web+api clean
+- [x] Page tests updated + client refusal test; full API (436 files / 5,577) + web (402 / 5,860) suites green 2026-12-08, typecheck, lint 0 errors
+- [x] Browser check on throwaway clone (fresh --mode browsercheck web build): defaults, refusal, console clean; found + fixed: dialog error out of sight (scrolls into view, role=alert)
+- [x] Committed + pushed 2026-12-08 (RFID and main)
+- [ ] SOP + TS-02/04/06/11 wording (keys pre-filled; FMS refuses off-step limits); CHANGELOG
+- [ ] SOP pictures still showing the old browser date box: 14 found by contact sheet (u05-create-filter, u05-edit, u07-record,
+  u11-deviations/pm-list/pm-new/pm-review/tasks/tasks-range, u13-audit/lifecycle/qnn/rfid, r-pm-qa) + u09-t-task (remarks
+  "optional") + u12-page (removed guest request); capture scripts moved to `input[data-format]` + `typeDate` (lib/capture.js)
+- [ ] Rebuild SOP, page check, guarded copy; Setup rebuild (heavy, alone); APK decision; memory; ask about commit
+
 # SOP + OQ for the 2026-12-07 role matrix (#57) and editing approved records (#58)
 
 Operator 2026-12-07: "update sop and oq documents". Work folder: scratchpad `oq1207b/` (BRIEF.md, role-diff.txt,

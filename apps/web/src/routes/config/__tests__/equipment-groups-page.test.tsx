@@ -67,7 +67,8 @@ function fields(desc: string) {
 }
 const set = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } });
 const errorText = () => within(dialog()).getByText((_, el) => !!el && el.tagName === 'SPAN' && !!el.parentElement?.className.includes('bg-red-50')).textContent;
-const autoSwitch = () => within(dialog()).getAllByRole('button').find((b) => b.hasAttribute('aria-pressed'))!;
+// Named after its visible label (2026-12-07: it had no accessible name).
+const autoSwitch = () => within(dialog()).getByRole('button', { name: 'Auto-fetch instrument readings', pressed: undefined });
 const saveBtn = () => screen.getByRole('button', { name: /Save Equipment Group|Saving/ });
 const save = async () => { await act(async () => { fireEvent.click(saveBtn()); }); };
 const groupCard = (name: string) => screen.getByRole('heading', { name, level: 3 }).closest('div.bg-white') as HTMLElement;
@@ -320,6 +321,27 @@ describe('Equipment Groups page - create', () => {
     set(f.oMax, '2');
     await save();
     expect(errorText()).toBe('Operating Min must be less than Operating Max for Compressed Air Pressure');
+    // Both limits must be whole steps of the Least Count (2026-12-07): the operator's reading list starts at
+    // Operating Min and steps by it, so 1.96 at 0.1 would list 1.96, 2.06 … and never 2.0.
+    set(f.oMin, '1.96');
+    set(f.oMax, '2.9');
+    // The banner is the last thing in the scrolling dialog body: a new error is brought into view (2026-12-08).
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    await save();
+    expect(errorText()).toBe('Compressed Air Pressure: Operating Min 1.96 must be a whole step of the Least Count 0.1 (e.g. 1.9 or 2.0)');
+    expect(within(dialog()).getByRole('alert')).toHaveTextContent('must be a whole step of the Least Count');
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' });
+    expect(scrolled.mock.contexts.at(-1)).toBe(within(dialog()).getByRole('alert'));
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    set(f.oMin, '2');
+    set(f.oMax, '2.94');
+    await save();
+    expect(errorText()).toBe('Compressed Air Pressure: Operating Max 2.94 must be a whole step of the Least Count 0.1 (e.g. 2.9 or 3.0)');
+    set(f.lc, '0.01');
+    set(f.oMax, '2');
+    await save();
+    expect(errorText()).toBe('Operating Min must be less than Operating Max for Compressed Air Pressure');
     // The error banner can be dismissed.
     fireEvent.click(within(dialog()).getByRole('button', { name: '×' }));
     expect(within(dialog()).queryByText(/Operating Min must be less/)).toBeNull();
@@ -389,8 +411,10 @@ describe('Equipment Groups page - create', () => {
     await save();
     expect(errorText()).toBe('Readings URL must be a valid http(s) URL.');
     set(url, ' http://10.0.0.9/r ');
-    const keys = within(dialog()).getAllByPlaceholderText('e.g. air_pressure');
-    expect(keys.map((k) => (k as HTMLInputElement).value)).toEqual(['air_pressure', 'ro_water_pressure', 'dryer_temperature']);
+    // A new group starts with the site IoT gateway's keys (2026-12-07); each box's placeholder names its own.
+    const keys = within(dialog()).getAllByPlaceholderText(/^e\.g\. ch\d_/);
+    expect(keys.map((k) => (k as HTMLInputElement).placeholder)).toEqual(['e.g. ch2_pressure(bar)', 'e.g. ch1_pressure(bar)', 'e.g. ch3_temp(degC)']);
+    expect(keys.map((k) => (k as HTMLInputElement).value)).toEqual(['ch2_pressure(bar)', 'ch1_pressure(bar)', 'ch3_temp(degC)']);
     keys.forEach((k) => set(k, ' '));
     await save();
     expect(errorText()).toBe('Auto-fetch is on — set a response key for at least one instrument.');
@@ -406,7 +430,7 @@ describe('Equipment Groups page - create', () => {
     const TEST = '/api/equipment-groups/test-url';
     const api = await openCreate(setup({
       extra: [
-        { method: 'POST', path: TEST, times: 1, body: { ok: true, reading: { air_pressure: 6.2, ro_water_pressure: 'n/a' } } },
+        { method: 'POST', path: TEST, times: 1, body: { ok: true, reading: { 'ch2_pressure(bar)': 6.2, 'ch1_pressure(bar)': 'n/a' } } },
         { method: 'POST', path: TEST, times: 1, body: { ok: false, error: 'timeout after 5s' } },
         { method: 'POST', path: TEST, times: 1, body: { ok: false } },
         { method: 'POST', path: TEST, times: 1, status: 502, body: { error: 'BAD_GATEWAY', message: 'Instrument unreachable' } },
@@ -420,12 +444,12 @@ describe('Equipment Groups page - create', () => {
     expect(api.calls('POST', TEST)).toHaveLength(0);
 
     set(within(dialog()).getByPlaceholderText('http://192.168.1.x:port/readings'), 'http://10.0.0.9/r');
-    const keys = within(dialog()).getAllByPlaceholderText('e.g. air_pressure');
+    const keys = within(dialog()).getAllByPlaceholderText(/^e\.g\. ch\d_/);
     set(keys[2], '');
     await act(async () => { fireEvent.click(getLatest()); });
     await within(dialog()).findByText('6.2 bar');
     expect(api.calls('POST', TEST)[0].json).toEqual({ url: 'http://10.0.0.9/r' });
-    expect(within(dialog()).getByText('Key "ro_water_pressure" not in response')).toBeInTheDocument();
+    expect(within(dialog()).getByText('Key "ch1_pressure(bar)" not in response')).toBeInTheDocument();
     expect(within(dialog()).getByText('No key set')).toBeInTheDocument();
 
     await act(async () => { fireEvent.click(getLatest()); });
