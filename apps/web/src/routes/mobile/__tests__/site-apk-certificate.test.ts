@@ -61,4 +61,14 @@ describe('site APK certificate wiring', () => {
     // the proof that only the certificate + signature differ is still there
     expect(ps).toMatch(/\$k -eq \$rawEntry -or \$k -like 'META-INF\/\*'/);
   });
+
+  // 2026-12-08: the previous build leaves a .dex path of 265 characters under $buildRoot, which
+  // Remove-Item (Windows PowerShell 5.1) cannot delete, so every build after the first failed
+  // before Gradle ran. The folder is emptied with rd and the \\?\ long-path prefix.
+  it('the script empties its build folder with a long-path delete', () => {
+    const ps = readFileSync(scriptPath, 'utf8');
+    expect(ps).not.toMatch(/Remove-Item \$buildRoot/);
+    expect(ps).toContain('rd /s /q `"\\\\?\\$buildRoot`"');
+    expect(ps).toMatch(/if \(Test-Path \$buildRoot\) \{ Fail /);
+  });
 });

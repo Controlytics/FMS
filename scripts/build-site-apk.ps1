@@ -212,7 +212,14 @@ try {
     $env:JAVA_HOME = $JavaHome
     $env:ANDROID_HOME = $AndroidHome
     $env:PATH = "$JavaHome\bin;$env:PATH"
-    if (Test-Path $buildRoot) { Remove-Item $buildRoot -Recurse -Force }
+    if (Test-Path $buildRoot) {
+      # Gradle's transform output runs past 260 characters (a 265-character .dex path after one
+      # build), which Remove-Item in Windows PowerShell 5.1 cannot delete ("Could not find a part
+      # of the path"), so every build after the first failed here (2026-12-08). rd with the \\?\
+      # long-path prefix deletes paths of any length.
+      & cmd.exe /d /c "rd /s /q `"\\?\$buildRoot`""
+      if (Test-Path $buildRoot) { Fail "Could not empty $buildRoot (is Android Studio or a Gradle process using it?). Close it and run this again." }
+    }
     New-Item -ItemType Directory -Force -Path $buildRoot | Out-Null
     $outRoot = (Join-Path $buildRoot 'out') -replace '\\', '/'
     [System.IO.File]::WriteAllLines($initScript, @(

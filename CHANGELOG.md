@@ -6,6 +6,18 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-08 - Site APK builds failed on every run after the first (long build path)
+
+- **Fix: `scripts/build-site-apk.ps1` emptied its build folder with `Remove-Item`**, which in Windows PowerShell 5.1
+  cannot delete a path over 260 characters. Gradle's transform output leaves one (265 characters,
+  `…\bundleLibRuntimeToDirDebug_dex\com\getcapacitor\cordova\MockCordovaWebViewImpl$CapacitorEvalBridgeMode.dex`), so
+  every build after the first stopped before Gradle ran ("Could not find a part of the path"); the repo's built-in
+  certificate was restored each time. The folder is now emptied with `rd /s /q "\\?\<folder>"`, and the script stops
+  with a plain message if anything is left. Guard: `site-apk-certificate.test.ts` (no `Remove-Item $buildRoot`).
+- Built with it (outside git): `dist\site-apks\FMS-Granules.apk` for the Granules site, trusting its own authority
+  "FMS Granules CA"; the server certificate it signed names `glsfms.granulesindia.com` and `172.28.32.1-254`. Only
+  `res/raw/rootca.pem` and the signature differ from `DigiLog-FilterOps.apk` (57e06182); same signing key.
+
 ### 2026-12-07 (night) - Site password values; automatic logout from 2 minutes
 
 - **Operator: "password min length 4, max 24, prevent password use 5, auto logout 2 mins, warning 1 min, password lock
