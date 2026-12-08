@@ -22,7 +22,7 @@ import { Pagination, formatListTotal } from '@/components/ui/pagination';
 import { AuditDeleteDialog } from './components/audit-delete-dialog';
 import { createReport } from '../../lib/pdf-report';
 import { exportToExcel } from '@/lib/excel-export';
-import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
+import { requireExportReauth, isReauthCancelled, type ExportSignature } from '@/lib/report-export-log';
 import { useExportLimit } from '@/hooks/use-export-limit';
 import { ExportMenu } from '@/components/ExportMenu';
 import { SendForReviewButton } from '@/components/SendForReviewButton';
@@ -384,8 +384,9 @@ export function AuditTrailPage() {
   // failure so the caller can block the download (fail-closed, 21 CFR §11).
   // EXPORT_AUDIT_TRAIL is a configurable re-auth row (2026-09-24): when on for
   // this role, the password is asked here and the audit write is the signed act.
-  const logExport = async (format: 'PDF' | 'Excel', recordCount: number) => {
-    await requireExportReauth(reauth, {
+  // Returns the signature: the saved file's server copy rides on it (2026-12-08).
+  const logExport = (format: 'PDF' | 'Excel', recordCount: number): Promise<ExportSignature> =>
+    requireExportReauth(reauth, {
       reportType: 'Audit Trail', format, recordCount,
       period: currentPeriod(),
       search: debouncedSearch || undefined,
@@ -393,7 +394,6 @@ export function AuditTrailPage() {
       endDate: toDateTime ? new Date(toDateTime).toISOString() : undefined,
       filters: { Search: debouncedSearch, From: fromDateTime, To: toDateTime },
     }, toast.warning, { strict: true });
-  };
 
   const exportPdf = async () => {
     setDownloading(true);
@@ -412,14 +412,15 @@ export function AuditTrailPage() {
       });
       report.addTable({ head: auditHead, body: mapAuditRows(records), columnStyles: auditColumnStyles });
       // Fail-closed: if the export can't be recorded, cancel the download.
+      let signed: ExportSignature;
       try {
-        await logExport('PDF', records.length);
+        signed = await logExport('PDF', records.length);
       } catch (e: any) {
         if (isReauthCancelled(e)) return; // C-05: cancelled password prompt — no export, no error
         toast.error('Export blocked', `Could not record this download in the audit trail: ${e?.message ?? 'unknown error'}. Download cancelled.`);
         return;
       }
-      report.save(`${downloadName('audit-trail')}.pdf`);
+      await report.save(`${downloadName('audit-trail')}.pdf`, signed);
     } catch (e: any) {
       toast.error('Export failed', e?.message ?? 'Could not export the audit trail. Please try again.');
     } finally { setDownloading(false); }
@@ -450,8 +451,9 @@ export function AuditTrailPage() {
       }
       if (records.length === 0) { toast.error('Nothing to export', 'No audit records match the current filters.'); return; }
       // Fail-closed: if the export can't be recorded, cancel the download.
+      let signed: ExportSignature;
       try {
-        await logExport('Excel', records.length);
+        signed = await logExport('Excel', records.length);
       } catch (e: any) {
         if (isReauthCancelled(e)) return; // C-05: cancelled password prompt — no export, no error
         toast.error('Export blocked', `Could not record this download in the audit trail: ${e?.message ?? 'unknown error'}. Download cancelled.`);
@@ -459,7 +461,7 @@ export function AuditTrailPage() {
       }
       // The local-time stamp the PDF already uses (lib/download-name.ts): the UTC
       // date stamped files exported 00:00-05:30 IST with the previous day.
-      exportToExcel({ filename: downloadName('audit-trail'), sheetName: 'Audit Trail', head: auditHead, rows: mapAuditRows(records) });
+      await exportToExcel({ filename: downloadName('audit-trail'), sheetName: 'Audit Trail', head: auditHead, rows: mapAuditRows(records), copy: signed });
     } catch (e: any) {
       toast.error('Export failed', e?.message ?? 'Could not export the audit trail. Please try again.');
     } finally { setDownloading(false); }

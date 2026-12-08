@@ -37,6 +37,12 @@ import { AppError } from '../../lib/errors.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 import { cappedCount, cappedTotalPages, type CappedTotal } from '../../lib/capped-count.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
+import { detectReportFormat, readReportCopyUpload, saveReportCopy, REPORT_COPY_MAX_PARTS } from '../../lib/report-copy.js';
+
+/** An export id (a REPORT_GENERATED row id) is a uuid. */
+const EXPORT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** How long after signing an export its file may still be copied to the server. */
+const REPORT_COPY_TICKET_MS = 15 * 60 * 1000;
 import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
 
 /**
@@ -705,7 +711,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         },
       },
       response: {
-        200: { type: 'object', properties: { success: { type: 'boolean' } }, additionalProperties: false },
+        200: { type: 'object', properties: { success: { type: 'boolean' }, exportId: { type: 'string', description: 'The ticket for POST /api/audit/report-copy (the REPORT_GENERATED row id).' } }, additionalProperties: false },
         ...errorResponses,
       },
     },
@@ -738,7 +744,9 @@ export default async function auditRoutes(app: FastifyInstance) {
     const filterText = Object.entries(filterSet)
       .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
       .join('; ');
-    await auditLog({
+    // The row id is the ticket the browser sends back with the file it saved, so
+    // the server keeps a copy of exactly this download (POST /report-copy, 2026-12-08).
+    const exportId = await auditLog({
       userId: req.user.username, userRole: req.user.role,
       action: 'REPORT_GENERATED',
       // targetType carries the human report name so the audit template renders
@@ -756,7 +764,56 @@ export default async function auditRoutes(app: FastifyInstance) {
       signatureMeaning: `${req.user.username} generated the ${reportType} report (${recordCount} record(s)) as ${format}`,
       ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
     });
-    return { success: true };
+    return { success: true, exportId };
+  });
+
+  // POST /api/audit/report-copy — the server's copy of a report the user just
+  // downloaded (operator 2026-12-08). Reports are built in the browser, so it sends
+  // the bytes it saved, with the exportId report-export-log returned. The ticket
+  // proves this user, in this session, signed this export minutes ago; the file
+  // must be what that export was (PDF / Excel, by its bytes). Folder and name come
+  // from the audit row, never from the client (lib/report-copy.ts). A failure here
+  // never takes the file away from the user: the browser warns "Server copy not saved".
+  app.post('/report-copy', {
+    schema: {
+      tags: ['Audit'],
+      summary: 'Keep the server copy of a report download',
+      description: 'multipart/form-data: `exportId` (the id `POST /report-export-log` returned), optional `part` (1-20, the n-th file of one export) and then the file. Written to REPORT_COPY_DIR\\<report type>\\, never overwritten, never deleted by FMS. 404 EXPORT_NOT_FOUND unless the export is this user\'s, in this session, at most 15 minutes old.',
+      consumes: ['multipart/form-data'],
+      response: {
+        200: { type: 'object', properties: { saved: { type: 'boolean' }, file: { type: 'string' } }, additionalProperties: false },
+        ...errorResponses,
+      },
+    },
+  }, async (req) => {
+    const { bytes, fields } = await readReportCopyUpload(req);
+    const exportId = (fields.exportId ?? '').trim();
+    if (!EXPORT_ID_RE.test(exportId)) throw new AppError(400, 'VALIDATION', 'exportId is missing or not an export id.');
+    const part = fields.part ? Number(fields.part) : 1;
+    if (!Number.isInteger(part) || part < 1 || part > REPORT_COPY_MAX_PARTS) {
+      throw new AppError(400, 'VALIDATION', `part must be a whole number from 1 to ${REPORT_COPY_MAX_PARTS}.`);
+    }
+    const row = await prisma.auditTrail.findUnique({
+      where: { id: exportId },
+      select: { action: true, userId: true, sessionId: true, timestamp: true, targetType: true, afterValue: true },
+    });
+    // One answer for "no such row" and "not yours": the id names nobody else's export.
+    if (!row || row.action !== 'REPORT_GENERATED' || row.userId !== req.user.username || row.sessionId !== req.user.sessionId || !row.targetType) {
+      throw new AppError(404, 'EXPORT_NOT_FOUND', 'This download was not signed by you in this session.');
+    }
+    if (Date.now() - row.timestamp.getTime() > REPORT_COPY_TICKET_MS) {
+      throw new AppError(410, 'EXPORT_TICKET_EXPIRED', 'This download was signed more than 15 minutes ago.');
+    }
+    const signedFormat = (row.afterValue as { format?: unknown } | null)?.format;
+    const format = detectReportFormat(bytes);
+    if (!format || format !== signedFormat) {
+      throw new AppError(400, 'REPORT_COPY_FORMAT', `The file is not the ${String(signedFormat ?? 'report')} file this download signed.`);
+    }
+    const saved = await saveReportCopy({
+      reportType: row.targetType, format, username: req.user.username,
+      at: row.timestamp, key: exportId, part, bytes,
+    });
+    return { saved: true, file: saved.file };
   });
 
   // DELETE /api/audit/:id — delete single audit record (SUPER_ADMIN only)

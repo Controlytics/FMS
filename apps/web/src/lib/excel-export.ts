@@ -1,9 +1,13 @@
+import { downloadReportFile, type ServerCopy } from './report-copy';
+
 export interface ExcelExportOptions {
   /** File name WITHOUT the .xlsx extension. */
   filename: string;
   sheetName?: string;
   head: string[];
   rows: (string | number | null | undefined)[][];
+  /** The server's copy of the same file (2026-12-08): required, every report download is kept. */
+  copy: ServerCopy;
 }
 
 /**
@@ -41,7 +45,7 @@ function neutralizeCell(c: string | number | null | undefined): string | number 
  * prototype-pollution + ReDoS advisory on the npm registry (SheetJS ships fixed
  * builds only via its own CDN, so `npm audit fix` cannot resolve it).
  */
-export async function exportToExcel({ filename, sheetName = 'Report', head, rows }: ExcelExportOptions): Promise<void> {
+export async function exportToExcel({ filename, sheetName = 'Report', head, rows, copy }: ExcelExportOptions): Promise<void> {
   const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(sheetName.slice(0, 31));
@@ -67,12 +71,6 @@ export async function exportToExcel({ filename, sheetName = 'Report', head, rows
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${filename}.xlsx`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  // ONE blob for the user's file and the server's copy.
+  await downloadReportFile(blob, `${filename}.xlsx`, copy);
 }

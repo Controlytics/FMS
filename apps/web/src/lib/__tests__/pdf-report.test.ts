@@ -20,7 +20,13 @@ import { mockApi, type MockApi } from '@/test-utils/page-harness';
 interface TextCall { text: string; x: number; y: number; opts?: any; page: number; font: string }
 interface DocRecord { doc: any; texts: TextCall[]; images: any[]; saved: string[]; ctorArgs: any[] }
 
-const rec = vi.hoisted(() => ({ docs: [] as DocRecord[], failAddImage: false }));
+const rec = vi.hoisted(() => ({
+  docs: [] as DocRecord[],
+  failAddImage: false,
+  // Which document produced a Blob (doc.output('blob')), so a download is
+  // credited to the document whose bytes it carries.
+  blobDoc: new WeakMap<Blob, DocRecord>(),
+}));
 
 vi.mock('jspdf', async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -41,8 +47,16 @@ vi.mock('jspdf', async (importOriginal) => {
       if (rec.failAddImage) throw new Error('corrupt image');
       return origAddImage(...a);
     };
-    // Browser download boundary — FileSaver needs a real browser.
-    doc.save = (name: string) => { r.saved.push(name); return doc; };
+    // The report is saved as ONE Blob (2026-12-08): the user's download and the
+    // server's copy are the same bytes. Remember which document made each Blob.
+    const origOutput = doc.output.bind(doc);
+    doc.output = (type?: any, o?: any) => {
+      const out = origOutput(type, o);
+      if (type === 'blob') rec.blobDoc.set(out, r);
+      return out;
+    };
+    // FileSaver is no longer used; fail loudly if anything goes back to it.
+    doc.save = () => { throw new Error('doc.save() must not be used: report.save() downloads the Blob it also copies'); };
     rec.docs.push(r);
     return doc;
   }
@@ -98,6 +112,12 @@ function installFetch(routes: Parameters<typeof mockApi>[0] = []) {
 }
 
 const lastDoc = () => rec.docs[rec.docs.length - 1];
+
+/** The server copy every save is given; records what it was sent. */
+const copy = { keepCopy: vi.fn(async (_file: Blob, _part?: number) => undefined) };
+/** The browser download boundary: object URL -> Blob, anchor click -> the file name saved. */
+let urlBlob: Map<string, Blob>;
+let downloads: { name: string; file: Blob }[];
 /** jspdf-autotable stamps the last table onto the doc; jsPDF's type does not declare it. */
 const lastTable = (r: { doc: unknown }) => (r.doc as { lastAutoTable: any }).lastAutoTable;
 const texts = () => lastDoc().texts.map((t) => t.text);
@@ -110,8 +130,21 @@ beforeEach(() => {
   vi.stubGlobal('Image', FakeImage);
   sessionStorage.clear();
   localStorage.clear();
+  copy.keepCopy.mockClear();
+  urlBlob = new Map();
+  downloads = [];
+  let n = 0;
+  (URL as any).createObjectURL = vi.fn((b: Blob) => { const u = `blob:test/${++n}`; urlBlob.set(u, b); return u; });
+  (URL as any).revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    const file = urlBlob.get(this.getAttribute('href') ?? '');
+    if (!file) return;
+    downloads.push({ name: this.download, file });
+    rec.blobDoc.get(file)?.saved.push(this.download);
+  });
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+// The object URLs stay stubbed (not deleted): saveBlobAs revokes them on a timer.
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('createReport — header identity', () => {
   it('draws the branding company + app name and the title, with no logo when the logo 404s', async () => {
@@ -281,6 +314,38 @@ describe('createReport — header identity', () => {
   });
 });
 
+describe('createReport — save: the user\'s file and the server copy (2026-12-08)', () => {
+  it('downloads ONE PDF Blob and sends the server copy that same Blob', async () => {
+    installFetch();
+    const { createReport } = await load();
+    const r = await createReport({ title: 'T', formatDateTime: fmt });
+    await r.save('same.pdf', copy);
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0].name).toBe('same.pdf');
+    expect(downloads[0].file.type).toBe('application/pdf');
+    expect(rec.blobDoc.get(downloads[0].file)).toBe(lastDoc());
+    expect(copy.keepCopy).toHaveBeenCalledTimes(1);
+    expect(copy.keepCopy.mock.calls[0][0]).toBe(downloads[0].file);
+    // It is a real PDF (jsdom's Blob has no arrayBuffer(): read it with FileReader).
+    const head: string = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result as string);
+      fr.onerror = () => reject(fr.error);
+      fr.readAsText(downloads[0].file.slice(0, 5));
+    });
+    expect(head).toBe('%PDF-');
+  });
+
+  it('the user keeps the file when the server copy fails (the copy only warns)', async () => {
+    installFetch();
+    const { createReport } = await load();
+    const r = await createReport({ title: 'T', formatDateTime: fmt });
+    const failing = { keepCopy: vi.fn(async () => undefined) };
+    await expect(r.save('kept.pdf', failing)).resolves.toBeUndefined();
+    expect(downloads.map((d) => d.name)).toEqual(['kept.pdf']);
+  });
+});
+
 describe('createReport — the signed end block and footers', () => {
   it('stamps "Printed By: <username>" + the printed time, then "Page i of n" on every page', async () => {
     sessionStorage.setItem('access_token', 'tok-1');
@@ -288,7 +353,7 @@ describe('createReport — the signed end block and footers', () => {
     const { createReport } = await load();
     const r = await createReport({ title: 'T', formatDateTime: fmt });
     r.newPage();
-    r.save('out.pdf');
+    await r.save('out.pdf', copy);
     expect(lastDoc().saved).toEqual(['out.pdf']);
     const all = lastDoc().texts;
     const printed = all.find((t) => t.text === 'Printed By: op1')!;
@@ -321,7 +386,7 @@ describe('createReport — the signed end block and footers', () => {
     installFetch([{ path: '/api/auth/me', body: { user: { username: 'qa7', role: 'QA' } } }]);
     const { createReport } = await load();
     const r = await createReport({ title: 'T', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(texts()).toContain('Printed By: qa7');
   });
 
@@ -329,7 +394,7 @@ describe('createReport — the signed end block and footers', () => {
     installFetch([{ path: '/api/auth/me', status: 401, body: { error: 'UNAUTHORIZED' } }]);
     const { createReport } = await load();
     const r = await createReport({ title: 'T', reportKey: 'audit-trail', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(texts()).toContain('Printed By: -');
   });
 
@@ -337,7 +402,7 @@ describe('createReport — the signed end block and footers', () => {
     installFetch([{ path: '/api/auth/me', body: { username: '', role: '' } }]);
     const { createReport } = await load();
     const r = await createReport({ title: 'T', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(texts()).toContain('Printed By: -');
   });
 
@@ -350,7 +415,7 @@ describe('createReport — the signed end block and footers', () => {
     }));
     const { createReport } = await load();
     const r = await createReport({ title: 'T', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(texts()).toContain('Printed By: -');
   });
 
@@ -358,7 +423,7 @@ describe('createReport — the signed end block and footers', () => {
     installFetch([{ path: '/api/config/report-signatories/resolved', body: { OPERATOR: { 'audit-trail': '  Reviewed By  ' } } }]);
     const { createReport } = await load();
     const r = await createReport({ title: 'T', reportKey: 'audit-trail', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(texts()).toContain('Reviewed By: op1');
   });
 
@@ -367,13 +432,13 @@ describe('createReport — the signed end block and footers', () => {
     installFetch([{ path: '/api/config/report-signatories/resolved', body: sigs }]);
     const { createReport } = await load();
     const blank = await createReport({ title: 'T', reportKey: 'audit-trail', formatDateTime: fmt });
-    blank.save('a.pdf');
+    await blank.save('a.pdf', copy);
     expect(texts()).toContain('Printed By: op1');
     const other = await createReport({ title: 'T', reportKey: 'filters', formatDateTime: fmt });
-    other.save('b.pdf');
+    await other.save('b.pdf', copy);
     expect(texts()).toContain('Printed By: op1');
     const none = await createReport({ title: 'T', formatDateTime: fmt });
-    none.save('c.pdf');
+    await none.save('c.pdf', copy);
     expect(texts()).toContain('Printed By: op1');
   });
 
@@ -381,7 +446,7 @@ describe('createReport — the signed end block and footers', () => {
     installFetch([{ path: '/api/config/report-signatories/resolved', status: 403, body: { error: 'FORBIDDEN' } }]);
     const { createReport } = await load();
     const r = await createReport({ title: 'T', reportKey: 'audit-trail', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(texts()).toContain('Printed By: op1');
 
     const harness = globalThis.fetch;
@@ -390,7 +455,7 @@ describe('createReport — the signed end block and footers', () => {
       return (harness as any)(input, init);
     }));
     const r2 = await createReport({ title: 'T', reportKey: 'audit-trail', formatDateTime: fmt });
-    r2.save('y.pdf');
+    await r2.save('y.pdf', copy);
     expect(texts()).toContain('Printed By: op1');
   });
 
@@ -401,7 +466,7 @@ describe('createReport — the signed end block and footers', () => {
     ]);
     const { createReport } = await load();
     const r = await createReport({ title: 'T', reportKey: 'audit-trail', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(texts()).toContain('Printed By: norole');
   });
 
@@ -416,7 +481,7 @@ describe('createReport — the signed end block and footers', () => {
         { label: 'Approved By', value: 'mgr1' },
       ],
     });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     const lines = lastDoc().texts.filter((t) => / By: /.test(t.text));
     expect(lines.map((l) => l.text)).toEqual(['Printed By: op1', 'Reviewed By: qa1', 'Approved By: mgr1']);
     expect(lines[1].y - lines[0].y).toBeCloseTo(5.5);
@@ -427,7 +492,7 @@ describe('createReport — the signed end block and footers', () => {
     installFetch();
     const { createReport } = await load();
     const r = await createReport({ title: 'T', formatDateTime: fmt, legend: [{ abbr: 'NA', meaning: 'Not Applicable' }, { abbr: 'PM', meaning: 'Preventive Maintenance' }] });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     const legend = lastDoc().texts.find((t) => t.text.startsWith('Legend:'))!;
     expect(legend.text).toContain('NA = Not Applicable');
     expect(legend.text).toContain('PM = Preventive Maintenance');
@@ -435,7 +500,7 @@ describe('createReport — the signed end block and footers', () => {
     expect(legend.y).toBeLessThan(printed.y);
 
     const r2 = await createReport({ title: 'T', formatDateTime: fmt, legend: [] });
-    r2.save('y.pdf');
+    await r2.save('y.pdf', copy);
     expect(lastDoc().texts.some((t) => t.text.startsWith('Legend:'))).toBe(false);
   });
 
@@ -444,7 +509,7 @@ describe('createReport — the signed end block and footers', () => {
     const { createReport } = await load();
     const r = await createReport({ title: 'T', formatDateTime: fmt });
     r.y = r.ph - 30; // content ends close to the footer
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(r.doc.getNumberOfPages()).toBe(2);
     expect(lastDoc().texts.find((t) => t.text === 'Remarks:')!.page).toBe(2);
     expect(texts()).toEqual(expect.arrayContaining(['Page 1 of 2', 'Page 2 of 2']));
@@ -454,7 +519,7 @@ describe('createReport — the signed end block and footers', () => {
     installFetch();
     const { createReport } = await load();
     const r = await createReport({ title: 'T', formatDateTime: fmt });
-    r.save('x.pdf');
+    await r.save('x.pdf', copy);
     expect(r.doc.getNumberOfPages()).toBe(1);
     expect(texts()).toContain('Page 1 of 1');
   });
@@ -633,9 +698,13 @@ describe('renderSnapshotToPdf', () => {
       [{ label: 'Printed By', value: 'op1' }, { label: 'Approved By', value: 'qa9' }],
       fmt,
       'deviations.pdf',
+      copy,
     );
     const d = lastDoc();
     expect(d.saved).toEqual(['deviations.pdf']);
+    // The review copy gets the very file the user saved.
+    expect(copy.keepCopy).toHaveBeenCalledTimes(1);
+    expect(copy.keepCopy.mock.calls[0][0]).toBe(downloads[0].file);
     expect(d.ctorArgs[0].orientation).toBe('landscape');
     const order = ['Deviations', 'Jan 2026', 'Totals', 'Open', '2', 'Closed', 'ID', 'D-1', 'Missed PM', 'Detail', 'K', 'V', 'Printed By: op1', 'Approved By: qa9'];
     const idx = order.map((s) => d.texts.findIndex((t) => t.text === s));

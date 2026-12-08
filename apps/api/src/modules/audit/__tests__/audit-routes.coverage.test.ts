@@ -299,7 +299,7 @@ describe('POST /api/audit/report-export-log', () => {
   it('SUPER_ADMIN may log any report; defaults are recorded for absent filters', async () => {
     const res = await authPost(app, '/api/audit/report-export-log', saTok, body);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ success: true });
+    expect(res.json()).toEqual({ success: true, exportId: expect.any(String) });
     const row = await latestMeta('REPORT_GENERATED', saUser.username);
     expect(row).toMatchObject({
       targetType: 'Audit Trail', userRole: 'SUPER_ADMIN',

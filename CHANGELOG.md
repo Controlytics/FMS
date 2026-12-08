@@ -6,6 +6,56 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-08 (later) - Backups in D:\FMS-backups (7 days); a server copy of every downloaded report in D:\FMS-reports
+
+Operator request; DECISIONS #59. A **fresh install** needs a local fixed disk D:.
+
+- **Folders.**
+  - `BACKUP_DIR` = `D:\FMS-backups` and `REPORT_COPY_DIR` = `D:\FMS-reports` are written to `digilog.env` by
+    `install.ps1` (`scripts/data-folders.ps1`). Both folders are created and locked to SYSTEM + Administrators.
+  - Setup (`DigiLog.iss` `InitializeSetup`) and `install.ps1` step 0d stop a fresh install when D: is missing,
+    a network drive or removable.
+  - An upgrade adds the two keys, using D:\ when it can and otherwise `<DataRoot>\backups` / `<DataRoot>\reports`
+    with a WARN. It also locks the old `ProgramData\DigiLog\backups`.
+  - Uninstall keeps both folders.
+- **Nightly backup.**
+  - `backup-db.ps1` writes to `BACKUP_DIR` and keeps the newest **7 dates** that have a backup
+    (`backup-retention.ps1`, was 14 days). It prunes only after the new dump is written and checked.
+  - `LAST-BACKUP-STATUS.txt` ("FMS database backup", Result, Timestamp, File, Size, Detail) is rewritten on OK
+    and on FAIL.
+  - `restore-database.ps1`, `register-backup-task.ps1` and the Services page task description read the same
+    folder.
+- **Report copies.**
+  - Every PDF / Excel export on the web (13 pages, plus the PM Schedule and Replacement Schedule server .xlsx)
+    saves the file, then sends the SAME Blob to the new `POST /api/audit/report-copy`.
+  - Each copy is bound to the signed export: `/report-export-log` now returns `exportId`, the `REPORT_GENERATED`
+    row. The copy must come from the same user and session within 15 minutes, and its bytes must be the format
+    that row signed.
+  - The server names the folder and the file:
+    `<report type>\<yyyy-MM-dd_HH-mm-ss>_<type>_<user>_<id8>[_partN].<pdf|xlsx>`.
+  - Copies are write-once and never deleted.
+  - Report-review PDFs go to `Report Reviews\` through the new `POST /api/report-reviews/:id/copy`. This route is
+    not bound to a ticket; see #59.
+  - If a copy fails, the user keeps the file and sees "Server copy not saved". The reason goes to `logs\app\error`;
+    no server path is sent to the browser.
+  - A missing top folder is refused, never created.
+- **Checks.**
+  - In the browser (clone DB):
+    - Deviations PDF + Excel, Retirement List PDF, PM Schedule Excel and Audit Trail PDF each landed in their own
+      type folder, byte-identical to the download.
+    - With the folder gone, the download still happened and the warning showed.
+    - No console errors.
+  - Tests:
+    - `e2e/report-copy.test.ts` (15);
+    - the web `report-copy` / `report-export-log` / `pdf-report` / `excel-export` / `report-review` libraries;
+    - `report-server-copy-guard.test.ts`;
+    - `windows-scripts.test.ts` "Backup and report-copy folders";
+    - `backup-retention.test.ts`.
+- **Not covered.**
+  - Tablet APKs built before this change send no copy; a new APK is needed.
+  - An offline download never gets a copy.
+  - Both folders open for Windows administrators only.
+
 ### 2026-12-08 - Site APK builds failed on every run after the first (long build path)
 
 - **Fix: `scripts/build-site-apk.ps1` emptied its build folder with `Remove-Item`**, which in Windows PowerShell 5.1

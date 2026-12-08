@@ -45,11 +45,14 @@ database before it changes anything.
 
 ## 3. Which backup file?
 
-All backups are in **`C:\ProgramData\DigiLog\backups`**:
+All backups are in **`D:\FMS-backups`** on a server installed since 8 Dec 2026, and in
+**`C:\ProgramData\DigiLog\backups`** on an older one (`BACKUP_DIR` in
+`C:\ProgramData\DigiLog\config\digilog.env` names the folder). The folder opens for a Windows
+administrator only. The examples below use `D:\FMS-backups`.
 
 | File name | Made by | Notes |
 |---|---|---|
-| `nightly-<database>-<yyyyMMdd>-<HHmmss>.sql` | the nightly backup task (01:30) | The usual choice. Kept for 14 days. The date and time are in the name. `LAST-BACKUP-STATUS.txt` in the same folder says whether last night's backup worked. |
+| `nightly-<database>-<yyyyMMdd>-<HHmmss>.sql` | the nightly backup task (01:30) | The usual choice. The newest 7 days are kept (the 8th day's backup deletes the oldest day's). The date and time are in the name. `LAST-BACKUP-STATUS.txt` in the same folder says whether last night's backup worked. |
 | `pre-upgrade-v<version>-<yyyyMMdd>-<HHmmss>.sql` | the installer, just before an upgrade | Use it after a failed upgrade, together with the previous program version. |
 | `pre-restore-<database>-<yyyyMMddHHmmss>.dump` | this tool, just before a restore | Use it to **undo** a restore (§6). |
 | a `.dump` file you downloaded from **Configuration → Backup** in the app | the app | Copy it to the server first. |
@@ -67,7 +70,7 @@ JSON / BAK / CSV / SQL files exported from the app's Backup page are **not** for
 - If there is no such entry: right-click **Windows PowerShell** → *Run as administrator*, and type:
 
   ```
-  powershell -ExecutionPolicy Bypass -File "C:\Program Files\DigiLog\scripts\restore-database.ps1" -DumpFile "C:\ProgramData\DigiLog\backups\nightly-dfms-20261022-013000.sql"
+  powershell -ExecutionPolicy Bypass -File "C:\Program Files\DigiLog\scripts\restore-database.ps1" -DumpFile "D:\FMS-backups\nightly-dfms-20261022-013000.sql"
   ```
 
   Use your own file name after `-DumpFile`.
@@ -168,7 +171,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\DigiLog\scripts\resto
 ## 6. Undoing a restore
 
 The tool's last line names the safety backup, for example
-`C:\ProgramData\DigiLog\backups\pre-restore-dfms-20261022193653.dump`. To go back to the
+`D:\FMS-backups\pre-restore-dfms-20261022193653.dump`. To go back to the
 state before the restore, run the tool again **with that file**. The audit records written
 in between are carried over as usual.
 

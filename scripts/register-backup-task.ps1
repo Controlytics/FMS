@@ -33,7 +33,7 @@
 param(
   [string]$InstallDir = 'C:\Program Files\DigiLog',
   [string]$DataRoot   = 'C:\ProgramData\DigiLog',
-  [int]$RetainDays    = 14,
+  [int]$RetainDays    = 7,
   [string]$AtTime     = '01:30',
   [switch]$DryRun
 )
@@ -43,8 +43,17 @@ $taskName     = 'DigiLog Nightly Backup'
 $taskArgs     = "-NoProfile -ExecutionPolicy Bypass -File `"$backupScript`" " +
                 "-InstallDir `"$InstallDir`" -DataRoot `"$DataRoot`" -RetainDays $RetainDays"
 
+# For the messages only: backup-db.ps1 reads BACKUP_DIR itself at every run, so the
+# task definition never names the folder and a changed folder needs no new task.
+$backupDir = Join-Path $DataRoot 'backups'
+$envFile = Join-Path $DataRoot 'config\digilog.env'
+if (Test-Path $envFile) {
+  $bdLine = Get-Content $envFile | Where-Object { $_ -match '^\s*BACKUP_DIR\s*=' } | Select-Object -First 1
+  if ($bdLine -and ($bdLine -replace '^\s*BACKUP_DIR\s*=', '').Trim()) { $backupDir = ($bdLine -replace '^\s*BACKUP_DIR\s*=', '').Trim() }
+}
+
 if ($DryRun) {
-  Write-Host "[dry-run] register task '$taskName' (daily $AtTime, SYSTEM, retain $RetainDays days)" -ForegroundColor Yellow
+  Write-Host "[dry-run] register task '$taskName' (daily $AtTime, SYSTEM, keep the backups of the newest $RetainDays days in $backupDir)" -ForegroundColor Yellow
   Write-Host "[dry-run]   powershell.exe $taskArgs" -ForegroundColor Yellow
   exit 0
 }
@@ -70,7 +79,7 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
 # point of this script, so "assume it worked" is exactly the false confidence the
 # backup job is meant to eliminate.
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-  Write-Host "==> Registered '$taskName' (daily $AtTime -> $DataRoot\backups, keep $RetainDays days)" -ForegroundColor Cyan
+  Write-Host "==> Registered '$taskName' (daily $AtTime -> $backupDir, keep the backups of the newest $RetainDays days; status in $backupDir\LAST-BACKUP-STATUS.txt)" -ForegroundColor Cyan
   if ($wasStopped) {
     Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
     Write-Host "WARN: '$taskName' was stopped on the Services page and is kept STOPPED: no automatic backups until it is started there." -ForegroundColor Yellow

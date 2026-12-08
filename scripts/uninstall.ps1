@@ -29,7 +29,8 @@ if ($DryRun) { $unregArgs['DryRun'] = $true }
 # Nightly backup task cleanup (best-effort). Must go: it points at
 # {app}\scripts\backup-db.ps1, which the uninstaller is about to delete - a left
 # -behind task would fail every night into a status file nobody reads.
-# The DUMPS THEMSELVES are data and stay under $DataRoot\backups (see -PurgeData).
+# The DUMPS THEMSELVES are data and stay in the backups folder (BACKUP_DIR in
+# digilog.env: D:\FMS-backups since 2026-12-08, $DataRoot\backups before).
 if ($DryRun) { Write-Host "[dry-run] unregister scheduled task 'DigiLog Nightly Backup'" -ForegroundColor Yellow }
 else {
   Unregister-ScheduledTask -TaskName 'DigiLog Nightly Backup' -Confirm:$false -ErrorAction SilentlyContinue
@@ -60,4 +61,8 @@ if ($PurgeData) {
 } else {
   Write-Host "Data left intact at $DataRoot (database + uploads + audit records preserved)." -ForegroundColor Green
 }
+# Never deleted here, not even with -PurgeData (2026-12-08): the backups folder and
+# the report copies (BACKUP_DIR / REPORT_COPY_DIR, D:\FMS-backups + D:\FMS-reports
+# on an install from 2026-12-08). They are records; deleting them is a person's act.
+Write-Host "D:\FMS-backups (database backups) and D:\FMS-reports (report copies) are never removed by uninstall." -ForegroundColor Green
 exit 0

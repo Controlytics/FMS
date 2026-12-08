@@ -1,4 +1,5 @@
 import { apiClient } from './api-client';
+import { exportCopy, type ServerCopy } from './report-copy';
 import { REPORT_EXPORT_ACTIONS, type ReportExportName } from '@digilog/shared';
 import type { useReauth } from '@/hooks/use-reauth';
 
@@ -51,8 +52,11 @@ export function exportFilterSet(filters: ReportExportFilters | undefined): Recor
  * `password` is the re-auth password when the report's row (Config → Action
  * Re-auth → Reports) is switched on for the viewer's role; the server gate is
  * on this very endpoint, so the audit write IS the signed act.
+ *
+ * Returns the export's id (2026-12-08): the ticket the server copy of the file
+ * is sent with (lib/report-copy.ts).
  */
-export async function logReportExport(input: ReportExportLogInput, password?: string): Promise<void> {
+export async function logReportExport(input: ReportExportLogInput, password?: string): Promise<string | undefined> {
   const body = {
     reportType: input.reportType,
     format: input.format,
@@ -63,8 +67,10 @@ export async function logReportExport(input: ReportExportLogInput, password?: st
     endDate: input.endDate || undefined,
     filters: exportFilterSet(input.filters),
   };
-  if (password) await apiClient.postWithReauth('/api/audit/report-export-log', body, password);
-  else await apiClient.post('/api/audit/report-export-log', body);
+  const res = password
+    ? await apiClient.postWithReauth<{ exportId?: string }>('/api/audit/report-export-log', body, password)
+    : await apiClient.post<{ exportId?: string }>('/api/audit/report-export-log', body);
+  return typeof res?.exportId === 'string' ? res.exportId : undefined;
 }
 
 /** A re-auth outcome must never be swallowed by the fail-open path below. */
@@ -102,15 +108,16 @@ export async function logReportExportOrWarn(
   input: ReportExportLogInput,
   warn: (title: string, message: string) => void,
   password?: string,
-): Promise<void> {
+): Promise<string | undefined> {
   try {
-    await logReportExport(input, password);
+    return await logReportExport(input, password);
   } catch (e: any) {
     if (isReauthError(e) || !isServerUnreachable(e)) throw e;
     warn(
       'Not recorded in audit trail',
-      `This download couldn't be recorded in the audit trail (${e?.message ?? 'offline?'}), but the file was still generated.`,
+      `This download couldn't be recorded in the audit trail (${e?.message ?? 'offline?'}), but the file was still generated. The server keeps no copy of it.`,
     );
+    return undefined;
   }
 }
 
@@ -120,12 +127,21 @@ export function exportReauthAction(reportType: ReportExportName): string {
 }
 
 /**
+ * What signing an export gives the caller: the verified password (for the two
+ * server-built .xlsx GETs) and the server copy of the file it saves (2026-12-08).
+ */
+export interface ExportSignature extends ServerCopy {
+  password?: string;
+}
+
+/**
  * Sign-and-log a report export (2026-09-24). Prompts for the password when
  * the report's row is on for this role, writes the REPORT_GENERATED audit row
  * (the gated call), and only then returns so the caller produces the file.
  *
- *   await requireExportReauth(reauth, { reportType: 'Filters', format: 'PDF', recordCount: n }, toast.warning);
- *   …build and save the file…
+ *   const signed = await requireExportReauth(reauth, { reportType: 'Filters', format: 'PDF', recordCount: n }, toast.warning);
+ *   …build the file…
+ *   await report.save(name, signed);   // the user's file + the server's copy
  *
  * Throws `{ error: 'REAUTH_CANCELLED' }` when the operator dismisses the
  * dialog — the caller's catch should treat that as "no export", not an error
@@ -136,15 +152,16 @@ export async function requireExportReauth(
   input: ReportExportLogInput,
   warn: (title: string, message: string) => void,
   opts: { strict?: boolean } = {},
-): Promise<string | undefined> {
+): Promise<ExportSignature> {
   // Returns the verified password so a caller that also fetches a server-side
   // file (the PM / Replacement .xlsx GETs) can send it in x-reauth-password
-  // without prompting twice.
+  // without prompting twice, and the copy of the file the caller saves.
   try {
     return await reauth.executeWithResult(exportReauthAction(input.reportType), async (password?: string) => {
-      if (opts.strict) await logReportExport(input, password);
-      else await logReportExportOrWarn(input, warn, password);
-      return password;
+      const exportId = opts.strict
+        ? await logReportExport(input, password)
+        : await logReportExportOrWarn(input, warn, password);
+      return { password, ...exportCopy(exportId, warn) };
     });
   } catch (e: any) {
     // A dismissed dialog reaches callers as an ordinary error with an honest

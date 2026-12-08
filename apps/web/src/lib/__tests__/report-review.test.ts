@@ -97,24 +97,38 @@ describe('fetchReview / downloadReview', () => {
   it('re-renders the stored snapshot with the signature lines and a filesystem-safe name', async () => {
     mockApi([{ path: '/api/report-reviews/rr1', body: record }]);
     const fmt = (d: string) => d;
-    await downloadReview('rr1', fmt);
+    await downloadReview('rr1', fmt, () => undefined);
     expect(pdf.renderSnapshotToPdf).toHaveBeenCalledWith(
       { title: 'Snap', sections: [] },
       [{ label: 'Printed By', value: 'gen' }, { label: 'Reviewed By', value: 'rev' }, { label: 'Approved By', value: 'app' }],
       fmt,
       'Audit_Trail_Oct_2026.pdf',
+      expect.objectContaining({ keepCopy: expect.any(Function) }),
     );
   });
 
   it('falls back to report.pdf when the record has no title', async () => {
     mockApi([{ path: '/api/report-reviews/rr2', body: { ...record, title: '' } }]);
-    await downloadReview('rr2', (d) => d);
+    await downloadReview('rr2', (d) => d, () => undefined);
     expect((pdf.renderSnapshotToPdf.mock.calls[0] as unknown[])[3]).toBe('report.pdf');
+  });
+
+  it('the server copy of the review PDF goes to /api/report-reviews/:id/copy; a refusal only warns', async () => {
+    const m = mockApi([
+      { path: '/api/report-reviews/rr1', body: record },
+      { method: 'POST', path: '/api/report-reviews/rr1/copy', status: 503, body: { error: 'REPORT_COPY_FOLDER_MISSING', message: 'The report-copy folder D:\\FMS-reports does not exist on the server.' } },
+    ]);
+    const warn = vi.fn();
+    await downloadReview('rr1', (d) => d, warn);
+    const copyArg = (pdf.renderSnapshotToPdf.mock.calls[0] as unknown[])[4] as { keepCopy: (f: Blob) => Promise<void> };
+    await copyArg.keepCopy(new Blob(['%PDF-1.3'], { type: 'application/pdf' }));
+    expect(m.requests.some((r) => r.method === 'POST' && r.path === '/api/report-reviews/rr1/copy')).toBe(true);
+    expect(warn).toHaveBeenCalledWith('Server copy not saved', expect.stringContaining('FMS-reports does not exist'));
   });
 
   it('does not render anything when the record cannot be fetched', async () => {
     mockApi([{ path: '/api/report-reviews/gone', status: 403, body: { error: 'FORBIDDEN', message: 'Not a party' } }]);
-    await expect(downloadReview('gone', (d) => d)).rejects.toThrow('Not a party');
+    await expect(downloadReview('gone', (d) => d, () => undefined)).rejects.toThrow('Not a party');
     expect(pdf.renderSnapshotToPdf).not.toHaveBeenCalled();
   });
 });

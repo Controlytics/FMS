@@ -40,6 +40,13 @@
                           in FMS_SETUP_CERT_PASSWORD, never as a parameter. A certificate
                           that cannot be used does not fail the install (operator
                           decision 2026-12-04): FMS stays on its own certificate, WARN.
+.PARAMETER BackupDir      Where every database backup goes (operator 2026-12-08). Empty =
+                          D:\FMS-backups. Written as BACKUP_DIR into digilog.env.
+.PARAMETER ReportDir      Where a copy of every downloaded report goes, one folder per
+                          report type, kept for ever. Empty = D:\FMS-reports. Written as
+                          REPORT_COPY_DIR. Both must be on a LOCAL FIXED disk: a fresh
+                          install stops otherwise (data-folders.ps1 says why).
+.PARAMETER BackupRetainDays  Nightly backups kept: the newest N days that have one.
 .PARAMETER DryRun         Print the plan + commands without executing.
 #>
 [CmdletBinding()]
@@ -59,7 +66,9 @@ param(
   [string]$CertKeyFile,
   [string]$CertChainFile,
   [string]$CertRootCa,
-  [int]$BackupRetainDays = 14,
+  [string]$BackupDir,
+  [string]$ReportDir,
+  [int]$BackupRetainDays = 7,
   [switch]$Upgrade,
   [switch]$DryRun
 )
@@ -103,6 +112,10 @@ Remove-Item Env:FMS_SETUP_CERT_PASSWORD -ErrorAction SilentlyContinue
 
 . (Join-Path $PSScriptRoot 'secure-paths.ps1')
 . (Join-Path $PSScriptRoot 'address-config.ps1')
+. (Join-Path $PSScriptRoot 'data-folders.ps1')
+# Resolved here, not in param(): the defaults live once, in data-folders.ps1.
+if (-not $BackupDir) { $BackupDir = $script:DigilogDefaultBackupDir }
+if (-not $ReportDir) { $ReportDir = $script:DigilogDefaultReportDir }
 
 function NewSecret([int]$bytes) {
   $b = New-Object byte[] $bytes
@@ -179,6 +192,20 @@ if ($CertPfx -or $CertFile) {
   }
 }
 
+# 0d. The backups and report-copy folders of a FRESH install (operator 2026-12-08:
+#     D:\FMS-backups, D:\FMS-reports). Both must be on a local fixed disk, checked
+#     before anything is written: the backup task and FMS run as SYSTEM, which
+#     cannot see a mapped drive, so every backup would fail from the first night.
+#     Setup checks the same before it copies a file (DigiLog.iss InitializeSetup).
+#     A kept digilog.env keeps its own folders (step 2, Set-DigilogDataFolders).
+if (-not (Test-Path $envFile)) {
+  foreach ($f in @(@{ Path = $BackupDir; What = 'database backups' }, @{ Path = $ReportDir; What = 'report copies' })) {
+    $problem = Get-DigilogDriveProblem $f.Path
+    if ($problem) { Write-Host "FATAL: the folder for $($f.What) ($($f.Path)) cannot be used: $problem" -ForegroundColor Red; exit 1 }
+  }
+  Write-Host "==> Database backups: $BackupDir; report copies: $ReportDir" -ForegroundColor Cyan
+}
+
 # 1. Data directories (survive program upgrades)
 if ($DryRun) { Write-Host "[dry-run] create $dbDir, $uploadDir, $logDir, $configDir; lock $configDir to SYSTEM + Administrators" -ForegroundColor Yellow }
 else {
@@ -189,6 +216,12 @@ else {
   # existing install.
   if (Protect-DigilogPath -Path $configDir -Folder) { Write-Host "==> $configDir locked to SYSTEM + Administrators" -ForegroundColor Cyan }
   else { Write-Host "WARN: could not restrict access to $configDir (icacls failed). Every local user can read digilog.env; restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
+}
+# The two D:\ folders of a fresh install: created and locked before anything can
+# write into them (data-folders.ps1 says why they are locked).
+if (-not (Test-Path $envFile)) {
+  $null = Initialize-DigilogDataFolder -Path $BackupDir -What 'Database backups' -DryRun:$DryRun
+  $null = Initialize-DigilogDataFolder -Path $ReportDir -What 'Report copies' -DryRun:$DryRun
 }
 
 # 1a. First install on an empty data root: mark it unfinished until the database
@@ -294,6 +327,10 @@ if (Test-Path $envFile) {
     Set-DigilogEnvKey $envFile 'PORT' $ApiPort
     Set-DigilogEnvKey $envFile 'ALLOWED_ORIGINS' $allowedOrigins
   }
+  # BACKUP_DIR / REPORT_COPY_DIR a kept env file lacks (2026-12-08): added when
+  # missing, never changed; both folders created and locked (data-folders.ps1).
+  $folders = Set-DigilogDataFolders -EnvFile $envFile -DataRoot $DataRoot -DryRun:$DryRun
+  $BackupDir = $folders['BACKUP_DIR']; $ReportDir = $folders['REPORT_COPY_DIR']
   # Pool parameters a kept env file lacks (2026-12-02). Added only when missing:
   # a value the operator tuned is never changed, and nothing is added twice.
   $keptUrl = Get-DigilogEnvKey $envFile 'DATABASE_URL'
@@ -355,6 +392,14 @@ UPLOAD_DIR=$uploadDir
 # These are NOT the 21 CFR Part 11 audit trail (that lives in the database,
 # hash-chained and retained permanently) - they are rotated and deleted.
 LOG_DIR=$logDir
+# Every database backup: the nightly task, the one taken before an upgrade and the
+# one taken before a restore (backup-db.ps1, upgrade.ps1, restore-database.ps1).
+# The nightly task keeps the backups of the newest 7 days. Local disk only;
+# SYSTEM + Administrators only (scripts\data-folders.ps1).
+BACKUP_DIR=$BackupDir
+# A copy of every report a user downloads (PDF / Excel), in one folder per report
+# type, never deleted by FMS. Same rules as BACKUP_DIR.
+REPORT_COPY_DIR=$ReportDir
 # Browser origins allowed to call the API - generated from digilog-addresses.ini.
 # Change the addresses there and use Start menu > FMS > Apply server addresses.
 ALLOWED_ORIGINS=$allowedOrigins

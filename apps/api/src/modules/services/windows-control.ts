@@ -29,7 +29,8 @@ export const FMS_TASKS = {
   'nightly-backup': {
     name: 'DigiLog Nightly Backup',
     label: 'Nightly database backup',
-    description: 'Backs the database up to C:\\ProgramData\\DigiLog\\backups every night and deletes backups older than the kept days.',
+    // {folder} = BACKUP_DIR (taskDescription): D:\FMS-backups since 2026-12-08.
+    description: 'Backs the database up to {folder} every night and keeps the backups of the newest 7 days (the oldest day is deleted when the 8th is made). The result of the last run is in {folder}\\LAST-BACKUP-STATUS.txt.',
     stopWarning: 'While stopped, NO automatic backup is taken. Records added from now on cannot be restored if the server fails.',
   },
   'certificate-check': {
@@ -40,6 +41,19 @@ export const FMS_TASKS = {
   },
 } as const;
 export type FmsTaskKey = keyof typeof FMS_TASKS;
+
+/**
+ * The backups folder the nightly task writes to: BACKUP_DIR from digilog.env (the
+ * API reads the same file), else where an install from before 2026-12-08 keeps it.
+ */
+export function backupFolder(): string {
+  return process.env.BACKUP_DIR?.trim() || 'C:\\ProgramData\\DigiLog\\backups';
+}
+
+/** A task's description as the Services page shows it, with the real folder in it. */
+export function taskDescription(key: FmsTaskKey): string {
+  return FMS_TASKS[key].description.split('{folder}').join(backupFolder());
+}
 
 /** On-demand helper tasks that restart a service from outside the API process. */
 export const FMS_RESTART_TASKS: Record<FmsServiceKey, string> = {

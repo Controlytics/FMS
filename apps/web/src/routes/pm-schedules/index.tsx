@@ -20,6 +20,7 @@ import { ExportMenu } from '@/components/ExportMenu';
 import { SendForReviewButton } from '@/components/SendForReviewButton';
 import { UploadValidationResult } from '@/components/upload-validation-result';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
+import { downloadReportFile } from '@/lib/report-copy';
 import { useExportLimit } from '@/hooks/use-export-limit';
 import { startOfDayIso } from '@/lib/datetime-input';
 import { apiUrl } from '@/lib/url-utils';
@@ -490,8 +491,8 @@ export function PmScheduleListPage() {
     try {
       const built = await buildPmReport();
       if (!built) return;
-      await requireExportReauth(reauth, { reportType: 'PM Schedule', format: 'PDF', recordCount: built.count, filters: { Year: yearLabel } }, toast.warning);
-      built.report.save(`${downloadName('pm-schedule', String(yearLabel))}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'PM Schedule', format: 'PDF', recordCount: built.count, filters: { Year: yearLabel } }, toast.warning);
+      await built.report.save(`${downloadName('pm-schedule', String(yearLabel))}.pdf`, signed);
     } catch (e: any) {
       if (isReauthCancelled(e)) return; // operator dismissed the password dialog — no export
       toast.error('Export failed', e?.message ?? 'Could not generate PDF');
@@ -506,22 +507,20 @@ export function PmScheduleListPage() {
       if (allEntries.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(allEntries.length)); return; }
       // One signature covers the audit write AND the server-side workbook GET
       // (same EXPORT_PM_SCHEDULE row; the password rides in x-reauth-password).
-      const signedPw = await requireExportReauth(reauth, { reportType: 'PM Schedule', format: 'Excel', recordCount: allEntries.length, filters: { Year: yearLabel } }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'PM Schedule', format: 'Excel', recordCount: allEntries.length, filters: { Year: yearLabel } }, toast.warning);
       // The server builds one workbook per year, so a cross-year range
       // downloads one file per year. Exporting only `fromYear` would drop the
-      // rest without saying so.
-      for (const y of years) {
+      // rest without saying so. Each file is kept on the server as a part of
+      // this one signed export (2026-12-08).
+      for (const [i, y] of years.entries()) {
         const res = await fetch(apiUrl(`/api/pm-schedules/entries/export.xlsx?year=${y}`), {
           headers: {
             Authorization: `Bearer ${sessionStorage.getItem('access_token') ?? ''}`,
-            ...(signedPw ? { 'x-reauth-password': signedPw } : {}),
+            ...(signed.password ? { 'x-reauth-password': signed.password } : {}),
           },
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a'); a.href = url; a.download = `pm-schedule-${y}.xlsx`;
-        document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+        await downloadReportFile(await res.blob(), `pm-schedule-${y}.xlsx`, signed, i + 1);
       }
     } catch (e: any) {
       if (isReauthCancelled(e)) return; // operator dismissed the password dialog — no export

@@ -196,6 +196,12 @@ if ($TestMode) {
   if (-not $conn) { Write-Host "REFUSED: could not read DATABASE_URL from $envFile." -ForegroundColor Red; exit 2 }
   $logDir = Get-EnvValue $envFile 'LOG_DIR'
   if (-not $logDir) { $logDir = Join-Path $DataRoot 'logs' }
+  # The backups folder (operator 2026-12-08): BACKUP_DIR, D:\FMS-backups on a new
+  # install; the safety backup, the work folder and the resume state go there. A
+  # restore interrupted BEFORE the upgrade that added BACKUP_DIR left its state in
+  # the old folder: finish that one there, or it would not be found and resumed.
+  $configured = Get-EnvValue $envFile 'BACKUP_DIR'
+  if ($configured -and -not (Test-Path (Join-Path $backupDir 'restore-in-progress.json'))) { $backupDir = $configured }
 }
 $psql      = Join-Path $pgBin 'psql.exe'
 $pgDump    = Join-Path $pgBin 'pg_dump.exe'

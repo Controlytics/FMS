@@ -88,7 +88,7 @@ describe('Windows scripts', () => {
       if (s.endsWith('.mjs')) return false;
       let src = read(`scripts/${s}`);
       if (s.endsWith('.ps1')) src = withoutComments(src.replace(/<#[\s\S]*?#>/g, ''));
-      return /[^\x00-\x7f]/.test(src);
+      return Array.from(src).some((ch) => ch.charCodeAt(0) > 0x7f);
     });
     expect(bad).toEqual([]);
   });
@@ -235,5 +235,77 @@ describe('Database accounts typed in Setup', () => {
     const helper = withoutComments(read('scripts/secure-paths.ps1'));
     expect(helper).toContain("'/inheritance:r'");
     expect(helper).toMatch(/\*S-1-5-18:\$grant" "\*S-1-5-32-544:\$grant"/);
+  });
+});
+
+// Operator 2026-12-08: database backups in D:\FMS-backups (7 days), a copy of every
+// downloaded report in D:\FMS-reports (one folder per report type, never deleted).
+describe('Backup and report-copy folders (D:\\FMS-backups, D:\\FMS-reports)', () => {
+  it('the defaults live once, in data-folders.ps1, and both folders are shipped', () => {
+    const df = withoutComments(read('scripts/data-folders.ps1'));
+    expect(df).toContain("$script:DigilogDefaultBackupDir = 'D:\\FMS-backups'");
+    expect(df).toContain("$script:DigilogDefaultReportDir = 'D:\\FMS-reports'");
+    expect(stagedScripts()).toEqual(expect.arrayContaining(['data-folders.ps1', 'backup-retention.ps1']));
+    for (const s of ['install.ps1', 'upgrade.ps1']) {
+      expect(withoutComments(read(`scripts/${s}`)), `${s} must dot-source data-folders.ps1`).toContain("(Join-Path $PSScriptRoot 'data-folders.ps1')");
+    }
+    expect(withoutComments(read('scripts/backup-db.ps1'))).toContain("(Join-Path $PSScriptRoot 'backup-retention.ps1')");
+  });
+
+  it('both folders are LOCKED to SYSTEM + Administrators (D:\\ lets every user read)', () => {
+    const df = withoutComments(read('scripts/data-folders.ps1'));
+    expect(df).toMatch(/function Initialize-DigilogDataFolder[\s\S]*Protect-DigilogPath -Path \$Path -Folder/);
+    // Set-DigilogDataFolders (kept env, upgrade) initialises every folder it returns.
+    expect(df).toMatch(/function Set-DigilogDataFolders[\s\S]*Initialize-DigilogDataFolder -Path \$path/);
+    const install = withoutComments(read('scripts/install.ps1'));
+    expect(install).toContain("Initialize-DigilogDataFolder -Path $BackupDir -What 'Database backups'");
+    expect(install).toContain("Initialize-DigilogDataFolder -Path $ReportDir -What 'Report copies'");
+    expect(install).toContain('Set-DigilogDataFolders -EnvFile $envFile -DataRoot $DataRoot');
+    expect(withoutComments(read('scripts/upgrade.ps1'))).toContain('Set-DigilogDataFolders -EnvFile $envFile -DataRoot $DataRoot');
+  });
+
+  it('a fresh install stops when either folder is not on a local fixed disk (SYSTEM cannot see a mapped drive)', () => {
+    const install = withoutComments(read('scripts/install.ps1'));
+    const check = install.indexOf('Get-DigilogDriveProblem $f.Path');
+    expect(check).toBeGreaterThan(0);
+    // Before anything is written: no database, no env file, no service yet.
+    expect(check).toBeLessThan(install.indexOf('Set-Content -Path $envFile'));
+    expect(install.slice(check, check + 600)).toMatch(/exit 1/);
+    const df = withoutComments(read('scripts/data-folders.ps1'));
+    expect(df).toMatch(/'Fixed'\s*\{/);
+    expect(df).toMatch(/StartsWith\('\\\\'\)/); // a \\server\share path is refused
+    // Setup checks the drive before it copies a single file (fresh install only).
+    const iss = read('installer/DigiLog.iss');
+    expect(iss).toMatch(/function InitializeSetup: Boolean;[\s\S]{0,200}digilog\.env[\s\S]{0,80}DataDriveProblem/);
+    expect(iss).toMatch(/GetDriveTypeW/);
+    expect(iss).toMatch(/digilog\.env/);
+  });
+
+  it('the new env file names both folders; every backup writer reads BACKUP_DIR', () => {
+    const install = read('scripts/install.ps1');
+    expect(install).toMatch(/^BACKUP_DIR=\$BackupDir\r?$/m);
+    expect(install).toMatch(/^REPORT_COPY_DIR=\$ReportDir\r?$/m);
+    expect(withoutComments(read('scripts/backup-db.ps1'))).toMatch(/BACKUP_DIR/);
+    expect(withoutComments(read('scripts/restore-database.ps1'))).toMatch(/Get-EnvValue \$envFile 'BACKUP_DIR'/);
+    // The pre-upgrade dump goes to the same folder.
+    const up = withoutComments(read('scripts/upgrade.ps1'));
+    expect(up).toMatch(/\$backupDir = \$folders\['BACKUP_DIR'\]/);
+  });
+
+  it('the nightly backup keeps 7 days by default (backup-db, register, install, upgrade agree)', () => {
+    expect(withoutComments(read('scripts/backup-db.ps1'))).toMatch(/\[int\]\$RetainDays\s*=\s*7\b/);
+    expect(withoutComments(read('scripts/register-backup-task.ps1'))).toMatch(/\[int\]\$RetainDays\s*=\s*7\b/);
+    expect(withoutComments(read('scripts/install.ps1'))).toMatch(/\$BackupRetainDays\s*=\s*7\b/);
+    expect(withoutComments(read('scripts/upgrade.ps1'))).toMatch(/\$BackupRetainDays\s*=\s*7\b/);
+  });
+
+  it('the status file is rewritten on success AND failure, in the backups folder', () => {
+    const b = withoutComments(read('scripts/backup-db.ps1'));
+    expect(b).toContain("'LAST-BACKUP-STATUS.txt'");
+    expect(b).toContain('FMS database backup');
+    // $statusFile is placed in the resolved backups folder, before any step can fail.
+    expect(b.indexOf('$backupDir =')).toBeLessThan(b.indexOf('$statusFile'));
+    // Pruning happens only after the new dump was written and checked.
+    expect(b.indexOf('Select-DigilogStaleNightlyBackups')).toBeGreaterThan(b.search(/pg_dump/));
   });
 });

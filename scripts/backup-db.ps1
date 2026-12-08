@@ -13,7 +13,7 @@
   FAILURE MUST BE VISIBLE. A backup job that errors into the void is worse than
   no backup - it manufactures false confidence at inspection. Three signals, in
   the order an operator/auditor will actually find them:
-    1. backups\LAST-BACKUP-STATUS.txt - one file, always rewritten, carries
+    1. <backups folder>\LAST-BACKUP-STATUS.txt - one file, always rewritten, carries
        timestamp + OK/FAIL + path + size + error. A STALE TIMESTAMP is itself
        the alarm (task disabled/deleted/never fired reads exactly the same as
        never-ran, which is the point).
@@ -28,18 +28,26 @@
   at RUN time and passed to pg_dump via the PGPASSWORD env var of this process -
   same approach as upgrade.ps1. Nothing readable via `schtasks /query /xml`.
 
-  RETENTION: prunes ONLY this job's own `nightly-*.sql` files. The backups dir is
-  shared with upgrade.ps1's `pre-upgrade-v*.sql` dumps - a blanket age sweep
-  would eat the pre-upgrade dumps, which are the ones worth keeping longest.
+  FOLDER (operator 2026-12-08): BACKUP_DIR in digilog.env - D:\FMS-backups on a
+  fresh install (install.ps1 writes it and locks the folder to SYSTEM +
+  Administrators). An install from before 2026-12-08 has no BACKUP_DIR and keeps
+  <DataRoot>\backups. upgrade.ps1 and restore-database.ps1 read the same key.
 
-.PARAMETER RetainDays  Delete nightly-*.sql older than this. Default 14.
+  RETENTION: keeps the backups of the newest RetainDays DAYS THAT HAVE A BACKUP
+  (operator 2026-12-08: "7 days; when the 8th day comes remove the oldest file").
+  backup-retention.ps1 says why it counts backup days, not calendar days. Prunes
+  ONLY this job's own `nightly-*.sql` files. The backups dir is shared with
+  upgrade.ps1's `pre-upgrade-v*.sql` and the restore tool's `pre-restore-*.dump`
+  - a blanket sweep would eat them, and they are the ones worth keeping longest.
+
+.PARAMETER RetainDays  Keep the nightly backups of this many days. Default 7.
 .PARAMETER DryRun      Print the plan without dumping or deleting.
 #>
 [CmdletBinding()]
 param(
   [string]$InstallDir = 'C:\Program Files\DigiLog',
   [string]$DataRoot   = 'C:\ProgramData\DigiLog',
-  [int]$RetainDays    = 14,
+  [int]$RetainDays    = 7,
   [switch]$DryRun
 )
 
@@ -47,9 +55,19 @@ $pgBin     = Join-Path $InstallDir 'pgsql\bin'
 $pgDump    = Join-Path $pgBin 'pg_dump.exe'
 $configDir = Join-Path $DataRoot 'config'
 $envFile   = Join-Path $configDir 'digilog.env'
-$backupDir = Join-Path $DataRoot 'backups'
 $logDir    = Join-Path $DataRoot 'logs'
 $logFile   = Join-Path $logDir 'backup.log'
+# The backups folder: BACKUP_DIR in digilog.env, else the pre-2026-12-08 place.
+# Resolved before Finish can run, so even a failure writes its status file there.
+$backupDir = Join-Path $DataRoot 'backups'
+if (Test-Path $envFile) {
+  # First match, like every other reader of digilog.env (Get-DigilogEnvKey).
+  $bdLine = Get-Content $envFile | Where-Object { $_ -match '^\s*BACKUP_DIR\s*=' } | Select-Object -First 1
+  if ($bdLine) {
+    $bd = ($bdLine -replace '^\s*BACKUP_DIR\s*=', '').Trim()
+    if ($bd) { $backupDir = $bd }
+  }
+}
 $statusFile = Join-Path $backupDir 'LAST-BACKUP-STATUS.txt'
 
 # Every exit path goes through Finish so the status file is ALWAYS current -
@@ -60,7 +78,7 @@ function Finish([bool]$ok, [string]$detail, [string]$file, [long]$bytes) {
   $verdict = 'FAIL'
   if ($ok) { $verdict = 'OK' }
   $body = @"
-DigiLog database backup
+FMS database backup
   Result    : $verdict
   Timestamp : $now
   File      : $file
@@ -68,8 +86,9 @@ DigiLog database backup
   Detail    : $detail
 
 If Result is FAIL, or Timestamp is not from last night, the nightly backup is
-NOT protecting your records. Check Task Scheduler -> "DigiLog Nightly Backup"
-and $logFile, then run this script by hand to see the error.
+NOT protecting your records. Check FMS > Services (Nightly database backup) or
+Task Scheduler -> "DigiLog Nightly Backup", and $logFile; then run this script by
+hand to see the error.
 "@
   if (-not $DryRun) {
     New-Item -ItemType Directory -Force -Path $backupDir, $logDir | Out-Null
@@ -106,7 +125,7 @@ $backupFile = Join-Path $backupDir "nightly-$dbName-$stamp.sql"
 
 if ($DryRun) {
   Write-Host "[dry-run] pg_dump $dbName -> $backupFile" -ForegroundColor Yellow
-  Write-Host "[dry-run] prune nightly-*.sql older than $RetainDays days in $backupDir" -ForegroundColor Yellow
+  Write-Host "[dry-run] keep the nightly-*.sql backups of the newest $RetainDays day(s) in $backupDir, delete older ones" -ForegroundColor Yellow
   exit 0
 }
 
@@ -126,16 +145,16 @@ if ($dumpCode -ne 0 -or -not (Test-Path $backupFile) -or (Get-Item $backupFile).
 $size = (Get-Item $backupFile).Length
 
 # Prune AFTER a verified-good dump only - never drop yesterday's good backup on a
-# night when today's failed. Scoped to `nightly-*` so upgrade.ps1's
-# `pre-upgrade-v*.sql` dumps are never touched.
-$cutoff = (Get-Date).AddDays(-$RetainDays)
-$stale = Get-ChildItem -Path $backupDir -Filter 'nightly-*.sql' -File -ErrorAction SilentlyContinue |
-         Where-Object { $_.LastWriteTime -lt $cutoff }
-foreach ($f in $stale) {
-  Remove-Item -Force $f.FullName -ErrorAction SilentlyContinue
-  Write-Host "    pruned $($f.Name)" -ForegroundColor DarkGray
+# night when today's failed. Only this job's own nightly-*.sql names
+# (backup-retention.ps1), so upgrade / restore dumps are never touched.
+. (Join-Path $PSScriptRoot 'backup-retention.ps1')
+$names = @(Get-ChildItem -Path $backupDir -Filter 'nightly-*.sql' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+$stale = Select-DigilogStaleNightlyBackups -Names $names -KeepDays $RetainDays
+$pruned = 0
+foreach ($n in $stale) {
+  Remove-Item -Force -LiteralPath (Join-Path $backupDir $n) -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath (Join-Path $backupDir $n)) { Write-Host "    could not delete $n" -ForegroundColor Yellow }
+  else { $pruned++; Write-Host "    pruned $n" -ForegroundColor DarkGray }
 }
 
-$pruned = 0
-if ($stale) { $pruned = @($stale).Count }
-Finish $true "pg_dump OK; pruned $pruned nightly dump(s) older than $RetainDays days" $backupFile $size
+Finish $true "pg_dump OK; kept the backups of the newest $RetainDays day(s), deleted $pruned older file(s)" $backupFile $size

@@ -108,8 +108,8 @@ export function CleaningCycleTimelinePage() {
     setDownloading(true);
     try {
       const report = await buildCycleReport();
-      await requireExportReauth(reauth, { reportType: 'Cleaning Cycle Detail', format: 'PDF', recordCount: cycle.events?.length ?? 0, filters: { Cycle: cycle.cycleCode, Filter: cycle.filterName } }, toast.warning);
-      report.save(`${downloadName('cycle', cycle.filterName ?? 'filter', formatDate(cycle.startedAt))}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'Cleaning Cycle Detail', format: 'PDF', recordCount: cycle.events?.length ?? 0, filters: { Cycle: cycle.cycleCode, Filter: cycle.filterName } }, toast.warning);
+      await report.save(`${downloadName('cycle', cycle.filterName ?? 'filter', formatDate(cycle.startedAt))}.pdf`, signed);
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 
@@ -135,7 +135,7 @@ export function CleaningCycleTimelinePage() {
         e.remarks ?? '-',
         ];
       });
-      await requireExportReauth(reauth, { reportType: 'Cleaning Cycle Detail', format: 'Excel', recordCount: rows.length, filters: { Cycle: cycle.cycleCode, Filter: cycle.filterName } }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'Cleaning Cycle Detail', format: 'Excel', recordCount: rows.length, filters: { Cycle: cycle.cycleCode, Filter: cycle.filterName } }, toast.warning);
       // The cycle's start justification and why it ended (2026-12-01), as on the
       // PDF: under the timeline, one labelled row each, only when present.
       const justification = cycleJustificationText(cycle);
@@ -145,7 +145,7 @@ export function CleaningCycleTimelinePage() {
         : [];
       // Through downloadName, like the PDF: the filter path (CWH/F1/…) and a
       // DD/MM/YYYY date both put slashes in the raw name, which browsers mangle.
-      exportToExcel({ filename: downloadName('cycle', cycle.filterName ?? 'filter', formatDate(cycle.startedAt)), sheetName: 'Cycle Detail', head, rows: [...rows, ...summary] });
+      await exportToExcel({ filename: downloadName('cycle', cycle.filterName ?? 'filter', formatDate(cycle.startedAt)), sheetName: 'Cycle Detail', head, rows: [...rows, ...summary], copy: signed });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

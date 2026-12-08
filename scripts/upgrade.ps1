@@ -15,7 +15,8 @@
     2. Ensure the DB service is up (needed for the backup + migrate).
     3. Stop the API service (the installer normally already did, before copying
        the new files over the running exe; this is defensive).
-    4. pg_dump the app database to ProgramData\backups\pre-upgrade-<ver>-<ts>.sql.
+    4. pg_dump the app database to <BACKUP_DIR>\pre-upgrade-<ver>-<ts>.sql
+       (D:\FMS-backups since 2026-12-08; ProgramData\DigiLog\backups before).
        FATAL if the backup fails - we do not migrate an audited DB unbacked.
     5. Apply schema: migrate deploy + idempotent seed (shared apply-schema.ps1;
        same node-only path as fresh install). Admin password is a throwaway - the
@@ -40,7 +41,7 @@ param(
   [string]$Version = 'unknown',
   [string]$DbService  = 'DigiLogDB',
   [string]$ApiService = 'DigiLogAPI',
-  [int]$BackupRetainDays = 14,
+  [int]$BackupRetainDays = 7,
   [switch]$DryRun
 )
 
@@ -50,6 +51,7 @@ $apiDir    = Join-Path $InstallDir 'runtime\api'
 $configDir = Join-Path $DataRoot 'config'
 $envFile   = Join-Path $configDir 'digilog.env'
 $dbDir     = Join-Path $DataRoot 'db'
+# The backups folder: BACKUP_DIR in digilog.env (step 1a2 adds it when missing).
 $backupDir = Join-Path $DataRoot 'backups'
 $pgDump    = Join-Path $pgBin 'pg_dump.exe'
 $pgReady   = Join-Path $pgBin 'pg_isready.exe'
@@ -104,6 +106,23 @@ else {
   foreach ($k in @('server.key', 'rootCA.key')) { $locked = (Protect-DigilogPath -Path (Join-Path (Join-Path $DataRoot 'certs') $k)) -and $locked }
   if ($locked) { Write-Host "==> $configDir and the certificate keys locked to SYSTEM + Administrators" -ForegroundColor Cyan }
   else { Write-Host "WARN: could not restrict access to $configDir or a certificate key (icacls failed); every local user may still read them." -ForegroundColor Yellow }
+}
+
+# 1a2. The backups and report-copy folders (operator 2026-12-08). An install from
+#      before then has neither key: BACKUP_DIR / REPORT_COPY_DIR are added (D:\ when
+#      D: is a local disk, the data root otherwise), never changed once set, and
+#      both folders are created and locked to SYSTEM + Administrators. The OLD
+#      backups folder in the data root was never locked and still holds full
+#      database dumps, so it is locked too. data-folders.ps1 says why.
+. (Join-Path $PSScriptRoot 'address-config.ps1')
+. (Join-Path $PSScriptRoot 'data-folders.ps1')
+$folders = Set-DigilogDataFolders -EnvFile $envFile -DataRoot $DataRoot -DryRun:$DryRun
+if ($folders['BACKUP_DIR']) { $backupDir = $folders['BACKUP_DIR'] }
+$oldBackups = Join-Path $DataRoot 'backups'
+if ($oldBackups -ne $backupDir -and (Test-Path -LiteralPath $oldBackups)) {
+  if ($DryRun) { Write-Host "[dry-run] lock $oldBackups to SYSTEM + Administrators" -ForegroundColor Yellow }
+  elseif (Protect-DigilogPath -Path $oldBackups -Folder) { Write-Host "==> $oldBackups (older backups) locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+  else { Write-Host "WARN: could not restrict access to $oldBackups (icacls failed); every local user may still read the database backups in it." -ForegroundColor Yellow }
 }
 
 # 1b. Re-create missing services (2026-10-17). Setup treats a machine as an

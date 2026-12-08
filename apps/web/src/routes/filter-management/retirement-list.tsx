@@ -173,8 +173,8 @@ export function RetirementListPage() {
         formatDateTime,
       });
       report.addTable({ head: reportHead, body: reportRows(), columnStyles: { 0: { halign: 'center', cellWidth: 14 }, 7: { cellWidth: 70 } } }); // Remarks gets the room: it is printed in full
-      await requireExportReauth(reauth, { reportType: 'Retirement List', format: 'PDF', recordCount: filtered.length, search: search.trim() || undefined, filters: { ...scope.exportFilters, Search: search.trim() } }, toast.warning);
-      report.save(`${downloadName('retirement-list')}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'Retirement List', format: 'PDF', recordCount: filtered.length, search: search.trim() || undefined, filters: { ...scope.exportFilters, Search: search.trim() } }, toast.warning);
+      await report.save(`${downloadName('retirement-list')}.pdf`, signed);
     } catch (e: any) {
       // A dismissed password prompt means "no export", not a failure (C-05).
       if (isReauthCancelled(e)) return;
@@ -188,8 +188,8 @@ export function RetirementListPage() {
     if (filtered.length === 0) { toast.error('Nothing to export', 'No retirements to include'); return; }
     if (filtered.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(filtered.length)); return; }
     try {
-      await requireExportReauth(reauth, { reportType: 'Retirement List', format: 'Excel', recordCount: filtered.length, search: search.trim() || undefined, filters: { ...scope.exportFilters, Search: search.trim() } }, toast.warning);
-      exportToExcel({ filename: 'retirement-list', sheetName: 'Retirements', head: reportHead, rows: reportRows() });
+      const signed = await requireExportReauth(reauth, { reportType: 'Retirement List', format: 'Excel', recordCount: filtered.length, search: search.trim() || undefined, filters: { ...scope.exportFilters, Search: search.trim() } }, toast.warning);
+      await exportToExcel({ filename: 'retirement-list', sheetName: 'Retirements', head: reportHead, rows: reportRows(), copy: signed });
     } catch (e: any) {
       // A dismissed password prompt means "no export", not a failure (C-05).
       if (isReauthCancelled(e)) return;

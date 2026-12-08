@@ -1758,8 +1758,8 @@ export function FilterListPage() {
       const { headers, body, safeName } = buildFiltersExport();
       if (body.length === 0) return;
       if (body.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(body.length)); return; }
-      await requireExportReauth(reauth, { reportType: 'Filters', format: 'Excel', recordCount: body.length, search: search.trim() || undefined, filters: exportFilters }, toast.warning);
-      exportToExcel({ filename: `${safeName}-filters`, sheetName: 'Filters', head: headers, rows: body });
+      const signed = await requireExportReauth(reauth, { reportType: 'Filters', format: 'Excel', recordCount: body.length, search: search.trim() || undefined, filters: exportFilters }, toast.warning);
+      await exportToExcel({ filename: `${safeName}-filters`, sheetName: 'Filters', head: headers, rows: body, copy: signed });
     } catch (e) { reportExportError(e); }
   };
 
@@ -1786,8 +1786,8 @@ export function FilterListPage() {
     try {
       const built = await buildFiltersReport();
       if (!built) return;
-      await requireExportReauth(reauth, { reportType: 'Filters', format: 'PDF', recordCount: built.count, search: search.trim() || undefined, filters: exportFilters }, toast.warning);
-      built.report.save(`${downloadName(built.safeName, 'filters')}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'Filters', format: 'PDF', recordCount: built.count, search: search.trim() || undefined, filters: exportFilters }, toast.warning);
+      await built.report.save(`${downloadName(built.safeName, 'filters')}.pdf`, signed);
     } catch (e) { reportExportError(e); }
   };
 

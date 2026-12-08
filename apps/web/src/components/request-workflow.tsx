@@ -289,11 +289,11 @@ export function useRequestHistoryExport<T>(o: RequestHistoryExportOptions<T>) {
       if (format === 'PDF') {
         const report = await createReport({ reportKey: o.reportKey, title: o.title, subtitle: o.subtitle(all.length), orientation: 'landscape', formatDateTime: o.formatDateTime });
         report.addTable({ head: o.head, body, columnStyles: o.columnStyles as Record<number, any> | undefined });
-        await sign('PDF', all.length);
-        report.save(`${downloadName(o.fileBase)}.pdf`);
+        const signed = await sign('PDF', all.length);
+        await report.save(`${downloadName(o.fileBase)}.pdf`, signed);
       } else {
-        await sign('Excel', all.length);
-        await exportToExcel({ filename: downloadName(o.fileBase), sheetName: o.sheetName, head: o.head, rows: body });
+        const signed = await sign('Excel', all.length);
+        await exportToExcel({ filename: downloadName(o.fileBase), sheetName: o.sheetName, head: o.head, rows: body, copy: signed });
       }
     } catch (e: any) {
       if (!isReauthCancelled(e)) o.toast.error('Export failed', e?.message ?? `Could not generate the ${format === 'PDF' ? 'PDF' : 'Excel file'}.`);

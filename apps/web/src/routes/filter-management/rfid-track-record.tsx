@@ -235,8 +235,8 @@ export function RfidTrackRecordPage() {
     try {
       const built = await buildRfidReport();
       if (!built) return;
-      await requireExportReauth(reauth, { reportType: 'RFID Track Record', format: 'PDF', recordCount: built.count, filters: exportFilters }, toast.warning);
-      built.report.save(`${downloadName('rfid-track-record')}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'RFID Track Record', format: 'PDF', recordCount: built.count, filters: exportFilters }, toast.warning);
+      await built.report.save(`${downloadName('rfid-track-record')}.pdf`, signed);
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 
@@ -247,9 +247,9 @@ export function RfidTrackRecordPage() {
     try {
       const r = await buildRfidExport();
       if (!r) return;
-      await requireExportReauth(reauth, { reportType: 'RFID Track Record', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'RFID Track Record', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
       // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
-      exportToExcel({ filename: downloadName('rfid-track-record'), sheetName: 'RFID Track Record', head: headLabels, rows: r.body });
+      await exportToExcel({ filename: downloadName('rfid-track-record'), sheetName: 'RFID Track Record', head: headLabels, rows: r.body, copy: signed });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

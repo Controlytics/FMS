@@ -14,6 +14,8 @@ import {
 } from '../report-export-log';
 
 const URL = '/api/audit/report-export-log';
+/** The REPORT_GENERATED row id the log answers with: the ticket of the server copy (2026-12-08). */
+const EXPORT_ID = '4f2b8a10-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
 type ExecWithResult = Pick<ReturnType<typeof useReauth>, 'executeWithResult'>;
 /** A stand-in for a confirmed dialog with `password` (undefined = not gated); the mock records each call. */
 const confirmedWith = (password?: string): ExecWithResult => ({
@@ -149,6 +151,73 @@ describe('logReportExportOrWarn (fail-open for operational reports)', () => {
   });
 });
 
+// The server copy of a download (operator 2026-12-08): the export's audit row id
+// is the ticket; the copy is the SAME Blob the user saved; a refusal only warns.
+describe('requireExportReauth: the server copy of the saved file', () => {
+  const file = () => new Blob(['%PDF-1.3 test'], { type: 'application/pdf' });
+
+  it('sends the saved file to /api/audit/report-copy with the export id, fields before the file', async () => {
+    const m = mockApi([
+      { method: 'POST', path: URL, body: { success: true, exportId: EXPORT_ID } },
+      { method: 'POST', path: '/api/audit/report-copy', body: { saved: true, file: 'Filters\\x.pdf' } },
+    ]);
+    const warn = vi.fn();
+    const signed = await requireExportReauth(confirmedWith(undefined), { reportType: 'Filters', format: 'PDF', recordCount: 1 }, warn);
+    const f = file();
+    await signed.keepCopy(f);
+    const post = m.calls('POST', '/api/audit/report-copy')[0];
+    expect(post).toBeTruthy();
+    const form = (post as unknown as { form: FormData }).form;
+    expect([...form.keys()]).toEqual(['exportId', 'file']);
+    expect(form.get('exportId')).toBe(EXPORT_ID);
+    expect(form.get('part')).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('the n-th file of one export carries part=n (PM Schedule: one workbook per year)', async () => {
+    const m = mockApi([
+      { method: 'POST', path: URL, body: { success: true, exportId: EXPORT_ID } },
+      { method: 'POST', path: '/api/audit/report-copy', body: { saved: true } },
+    ]);
+    const signed = await requireExportReauth(confirmedWith(undefined), { reportType: 'PM Schedule', format: 'Excel', recordCount: 1 }, vi.fn());
+    await signed.keepCopy(file(), 1);
+    await signed.keepCopy(file(), 2);
+    const forms = m.calls('POST', '/api/audit/report-copy').map((r) => (r as unknown as { form: FormData }).form);
+    expect(forms.map((f) => f.get('part'))).toEqual([null, '2']);
+  });
+
+  it('a refused copy warns "Server copy not saved" with the server\'s reason, and never throws', async () => {
+    mockApi([
+      { method: 'POST', path: URL, body: { success: true, exportId: EXPORT_ID } },
+      { method: 'POST', path: '/api/audit/report-copy', status: 503, body: { error: 'REPORT_COPY_FAILED', message: 'The server could not save its copy of the report.' } },
+    ]);
+    const warn = vi.fn();
+    const signed = await requireExportReauth(confirmedWith(undefined), { reportType: 'Filters', format: 'PDF', recordCount: 1 }, warn);
+    await expect(signed.keepCopy(file())).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith('Server copy not saved', expect.stringContaining('could not save its copy'));
+  });
+
+  it('an unreachable server during the copy also only warns', async () => {
+    mockApi([{ method: 'POST', path: URL, body: { success: true, exportId: EXPORT_ID } }]);
+    const warn = vi.fn();
+    const signed = await requireExportReauth(confirmedWith(undefined), { reportType: 'Filters', format: 'PDF', recordCount: 1 }, warn);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    await expect(signed.keepCopy(file())).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith('Server copy not saved', expect.stringContaining('could not be reached'));
+  });
+
+  it('no export id (the log was not written, offline) sends nothing: the audit warning already said so', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    const warn = vi.fn();
+    const signed = await requireExportReauth(confirmedWith(undefined), { reportType: 'Filters', format: 'PDF', recordCount: 1 }, warn);
+    const fetchSpy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    fetchSpy.mockClear();
+    await signed.keepCopy(file());
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1); // only "Not recorded in audit trail"
+  });
+});
+
 describe('exportReauthAction', () => {
   it('maps every report name to its own re-auth row', () => {
     for (const [name, row] of Object.entries(REPORT_EXPORT_ACTIONS)) {
@@ -159,10 +228,12 @@ describe('exportReauthAction', () => {
 
 describe('requireExportReauth', () => {
   it('prompts on the report\'s row, logs (fail-open) with the password and returns it', async () => {
-    const m = mockApi([{ method: 'POST', path: URL, body: {} }]);
+    const m = mockApi([{ method: 'POST', path: URL, body: { success: true, exportId: EXPORT_ID } }]);
     const reauth = confirmedWith('pw');
     const warn = vi.fn();
-    await expect(requireExportReauth(reauth, { reportType: 'Filters', format: 'Excel', recordCount: 4 }, warn)).resolves.toBe('pw');
+    const signed = await requireExportReauth(reauth, { reportType: 'Filters', format: 'Excel', recordCount: 4 }, warn);
+    expect(signed.password).toBe('pw');
+    expect(typeof signed.keepCopy).toBe('function');
     expect(reauth.executeWithResult).toHaveBeenCalledWith('EXPORT_FILTERS', expect.any(Function));
     expect(m.requests[0].json).toMatchObject({ reportType: 'Filters', _currentPassword: 'pw' });
   });
@@ -170,8 +241,10 @@ describe('requireExportReauth', () => {
   it('non-strict: an unreachable log only warns and still returns', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     const warn = vi.fn();
-    await expect(requireExportReauth(confirmedWith(undefined), { reportType: 'Filters', format: 'PDF', recordCount: 1 }, warn)).resolves.toBeUndefined();
+    const signed = await requireExportReauth(confirmedWith(undefined), { reportType: 'Filters', format: 'PDF', recordCount: 1 }, warn);
+    expect(signed.password).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][1]).toMatch(/keeps no copy/);
   });
 
   it('strict (Audit Trail): an unreachable log rejects, so no file is produced', async () => {

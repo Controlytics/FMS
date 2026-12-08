@@ -121,7 +121,7 @@ Build `DigiLog-Setup.exe` with **Inno Setup** or **NSIS**. On run it:
 5. Generates `apps/api/.env` with **strong random secrets** + `NODE_ENV=production` + the production hostname.
 6. Registers **NSSM services**: `PostgreSQL` and `DigiLogAPI` (auto-start, restart-on-crash).
 7. Creates a **shortcut** to `https://digilog.pharma.local:3000`.
-8. Registers a **nightly DB backup** (Task Scheduler task "DigiLog Nightly Backup" → `scripts\backup-db.ps1` → `pg_dump` of `digilog_db` into `%ProgramData%\DigiLog\backups`, 14-day rotation, runs as SYSTEM with no stored password). Outcome is written every run to `backups\LAST-BACKUP-STATUS.txt` (OK/FAIL + timestamp) and appended to `logs\backup.log`; a failed run also sets a non-zero Task Scheduler "Last Run Result". **Copying dumps off-box, and periodically test-restoring them, are site procedures the installer does not perform** — see §5.2.
+8. Registers a **nightly DB backup** (Task Scheduler task "DigiLog Nightly Backup" → `scripts\backup-db.ps1` → `pg_dump` of the database into `D:\FMS-backups` (`BACKUP_DIR`; `%ProgramData%\DigiLog\backups` on servers installed before 2026-12-08), keeping the newest 7 days that have a backup, runs as SYSTEM with no stored password; the folder is locked to SYSTEM + Administrators). A copy of every report a user downloads is kept in `D:\FMS-reports\<report type>\` (`REPORT_COPY_DIR`), never deleted by FMS. Outcome is written every run to `LAST-BACKUP-STATUS.txt` in the backups folder (OK/FAIL + timestamp) and appended to `logs\backup.log`; a failed run also sets a non-zero Task Scheduler "Last Run Result". **Copying dumps off-box, and periodically test-restoring them, are site procedures the installer does not perform** — see §5.2.
 9. Registers **"DigiLog Certificate Check"** (2026-10-31; Task Scheduler, SYSTEM, at startup + when a network connects → `scripts\check-lan-cert.ps1`): keeps the FMS's own HTTPS certificate covering the network range the server is on (re-issued from the same install CA; a company certificate set with Start menu → *Change SSL certificate* is never touched). Actions are logged in `logs\certificate-check.log`.
 
 **Result:** the customer double-clicks one `.exe`, clicks through Setup, and DigiLog runs as a service with no Node/npm/terminal and **no reverse proxy**.
@@ -159,7 +159,7 @@ The application already provides the Part 11 *technical* controls; production de
 - [ ] Production secrets generated; dev placeholders gone
 - [ ] `NODE_ENV=production`; CORS locked to the production origin
 - [ ] NTP synced; audit-trail hash chain verified intact
-- [ ] Scheduled backups running — installer-registered "DigiLog Nightly Backup" task present, and `%ProgramData%\DigiLog\backups\LAST-BACKUP-STATUS.txt` reads `OK` with **last night's** timestamp (a stale timestamp means the job is not protecting records)
+- [ ] Scheduled backups running — installer-registered "DigiLog Nightly Backup" task present, and `D:\FMS-backups\LAST-BACKUP-STATUS.txt` (or `%ProgramData%\DigiLog\backups\…` on an older install) reads `OK` with **last night's** timestamp (a stale timestamp means the job is not protecting records)
 - [ ] Restore **tested** from a dump, and **offsite copies** configured — site SOP, *not* installer-provided (§5.2)
 - [ ] Services auto-start + restart-on-crash (NSSM)
 - [ ] Change-control + access-control SOPs in place

@@ -500,6 +500,26 @@ POST   /api/audit/bulk-redact     SUPER_ADMIN only, Reauth always: BULK_REDACT_A
 PUT    /api/audit/:id             SUPER_ADMIN only, Reauth always: UPDATE_AUDIT_RECORD        Body: { reason, ...fields }  (breaks the hash chain)
 DELETE /api/audit/:id             AUDIT_DELETE,     Reauth always: DELETE_AUDIT_RECORD        Body: { reason }             (breaks the hash chain)
 POST   /api/audit/bulk-delete     AUDIT_DELETE,     Reauth always: BULK_DELETE_AUDIT_RECORDS  Body: { ids, reason }        (breaks the hash chain)
+
+POST   /api/audit/report-export-log   any signed-in user, Reauth: EXPORT_<report> (per report row)
+       Body: { reportType, format: PDF|Excel, recordCount, period?, search?, startDate?, endDate?, filters? }
+       Response: { success: true, exportId }   exportId = the REPORT_GENERATED row (2026-12-08)
+
+POST   /api/audit/report-copy     the server copy of a downloaded report (2026-12-08)
+       multipart/form-data, fields BEFORE the file: exportId, part? (1-20, the n-th file of one
+       export: PM Schedule = one workbook per year), file (PDF or .xlsx, at most 100 MB)
+       Written to REPORT_COPY_DIR\<report type>\<yyyy-MM-dd_HH-mm-ss>_<type>_<user>_<id8>[_partN].<ext>
+       (D:\FMS-reports on an install), never overwritten, never deleted by FMS.
+       200 { saved, file }  404 EXPORT_NOT_FOUND (not this user's export in this session, or not an
+       export)  410 EXPORT_TICKET_EXPIRED (signed > 15 min ago)  400 REPORT_COPY_FORMAT (bytes are not
+       the format the export signed)  409 REPORT_COPY_EXISTS  413 FILE_TOO_LARGE
+       503 REPORT_COPY_NOT_CONFIGURED / REPORT_COPY_FOLDER_MISSING / REPORT_COPY_FAILED (logged; the
+       browser keeps its file and warns "Server copy not saved")
+
+POST   /api/report-reviews/:id/copy   REPORT_REVIEW_SUBMIT | REPORT_REVIEW | REPORT_APPROVE, and a
+       party of THIS review (same rule as GET /api/report-reviews/:id). multipart: the PDF the
+       browser saved. Written to REPORT_COPY_DIR\Report Reviews\, a new file per download.
+       No ticket: a review download writes no audit row to bind it to (see DECISIONS #59).
 ```
 
 Filter Data Management (`/api/super-admin/filter-data/*`, `/api/super-admin/data/*`) and the

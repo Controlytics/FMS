@@ -86,7 +86,7 @@ export function ReportReviewsPage() {
 
   const download = async (item: ReviewSummary) => {
     // The re-rendered PDF's "Printed Date & Time" carries the time (2026-12-01).
-    try { await downloadReview(item.id, formatDateTime); }
+    try { await downloadReview(item.id, formatDateTime, toast.warning); }
     catch (e: any) { toast.error('Download failed', e?.message ?? 'Could not build PDF'); }
   };
 

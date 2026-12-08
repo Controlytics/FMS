@@ -171,6 +171,51 @@ begin
   Result := IsUpgradeFlag;
 end;
 
+function GetDriveTypeW(lpRootPathName: String): Cardinal;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+
+{ 2026-12-08 (operator): a FRESH install keeps every database backup in D:\FMS-backups
+  and a copy of every downloaded report in D:\FMS-reports (install.ps1 step 0d,
+  scripts\data-folders.ps1). The backup task and FMS write them as SYSTEM, which
+  cannot see a mapped network drive, so D: must be a local fixed disk. '' = usable.
+  GetDriveType: 1 = no such drive, 3 = fixed, 4 = network. }
+function DataDriveProblem: String;
+var
+  DriveType: Cardinal;
+begin
+  Result := '';
+  DriveType := GetDriveTypeW('D:\');
+  if DriveType = 3 then
+  begin
+    if not DirExists('D:\') then Result := 'drive D: is not ready.';
+  end
+  else if DriveType = 1 then
+    Result := 'this server has no drive D:.'
+  else if DriveType = 4 then
+    Result := 'drive D: is a network drive. The backup task and FMS run as SYSTEM, which cannot see a mapped drive.'
+  else
+    Result := 'drive D: is not a local disk of this server.';
+end;
+
+{ Refuse a fresh install at once, before any page, when D: cannot hold the backups
+  and report copies (install.ps1 checks the same again). An upgrade is not refused:
+  it keeps the folders digilog.env names, or the data root when D: is unusable. }
+function InitializeSetup: Boolean;
+var
+  Problem: String;
+begin
+  Result := True;
+  if FileExists(ExpandConstant('{commonappdata}\DigiLog\config\digilog.env')) then Exit;
+  Problem := DataDriveProblem;
+  if Problem <> '' then
+  begin
+    SuppressibleMsgBox('FMS cannot be installed on this computer: ' + Problem + #13#10#13#10 +
+      'FMS keeps every database backup in D:\FMS-backups and a copy of every downloaded ' +
+      'report in D:\FMS-reports, so the server needs a local disk D:.', mbCriticalError, MB_OK, IDOK);
+    Result := False;
+  end;
+end;
+
 { File-dialog filters of the certificate pages. }
 function CertFileFilter: String;
 begin
@@ -719,8 +764,9 @@ begin
                '-InstallDir "' + ExpandConstant('{app}') + '" -Version "{#AppVersion}"', 'upgrade',
                'Backing up and upgrading the FMS database (this can take a minute)...', '') then
         ReportSetupScriptFailure(Title,
-          'The upgrade backs up the database (' + ExpandConstant('{commonappdata}\DigiLog\backups') +
-          '\pre-upgrade-*.sql) before it changes anything, and stops before any change if that backup ' +
+          'The upgrade backs up the database (pre-upgrade-*.sql in the backups folder: D:\FMS-backups, ' +
+          'or ' + ExpandConstant('{commonappdata}\DigiLog\backups') + ' on an older install) ' +
+          'before it changes anything, and stops before any change if that backup ' +
           'fails. A ROLLBACK line above names the backup to restore if the database was changed. ' +
           'Send the log file below to Controlytics support before using FMS again.');
     end

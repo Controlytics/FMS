@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { type FastifyInstance } from 'fastify';
 import { buildContext } from '../../lib/build-context.js';
+import { AppError } from '../../lib/errors.js';
+import { detectReportFormat, readReportCopyUpload, saveReportCopy } from '../../lib/report-copy.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { remarkSchemaProp } from '../../lib/remarks.js';
 import { reportReviewService as svc, hasDecisionRemarks, DECISION_REMARKS_MESSAGE } from './service.js';
@@ -74,6 +77,32 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
   }, async (req) => {
     const { id } = req.params as { id: string };
     return svc.getById(buildContext(req), id);
+  });
+
+  // The server copy of a report review the user downloaded (operator 2026-12-08:
+  // every downloaded report is kept on the server). The PDF is rendered in the
+  // browser from the review's snapshot, so the browser sends the bytes it saved.
+  // Same read rule as GET /:id (the parties of THIS report). Folder "Report
+  // Reviews" under REPORT_COPY_DIR; the name carries the review's title.
+  app.post('/:id/copy', {
+    preHandler: [app.requireAnyPermission('REPORT_REVIEW_SUBMIT', 'REPORT_REVIEW', 'REPORT_APPROVE')],
+    schema: {
+      tags: ['Report Reviews'],
+      summary: 'Keep the server copy of a downloaded report review (PDF)',
+      description: 'multipart/form-data with the PDF the browser saved. Written to REPORT_COPY_DIR\\Report Reviews\\, never overwritten, never deleted by FMS.',
+      consumes: ['multipart/form-data'],
+      params: idParams,
+    },
+  }, async (req) => {
+    const { id } = req.params as { id: string };
+    const review = await svc.getById(buildContext(req), id);
+    const { bytes } = await readReportCopyUpload(req);
+    if (detectReportFormat(bytes) !== 'PDF') throw new AppError(400, 'REPORT_COPY_FORMAT', 'A report review is downloaded as a PDF; this file is not one.');
+    const saved = await saveReportCopy({
+      reportType: 'Report Reviews', label: review.title, format: 'PDF',
+      username: req.user.username, at: new Date(), key: randomUUID(), bytes,
+    });
+    return { saved: true, file: saved.file };
   });
 
   // Stage 2 — reviewer approves (assigns approver) or rejects. Reauth required.

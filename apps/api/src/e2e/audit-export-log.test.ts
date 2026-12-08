@@ -53,7 +53,8 @@ describe('POST /api/audit/report-export-log', () => {
       payload: { reportType: 'Audit Trail', format: 'PDF', recordCount: 42, period: 'All Time' },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ success: true });
+    // exportId = the row's id: the ticket of the server copy of the file (2026-12-08).
+    expect(res.json()).toEqual({ success: true, exportId: expect.any(String) });
 
     const row = await prisma.auditTrail.findFirst({
       where: { action: 'REPORT_GENERATED', targetType: 'Audit Trail', userRole: 'SUPER_ADMIN' },

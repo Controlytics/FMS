@@ -15,12 +15,15 @@ import { exportToExcel } from '../excel-export';
 
 let blobs: Blob[];
 let revoked: string[];
+/** The server copy every export is given (2026-12-08); records what it was sent. */
+const copy = { keepCopy: vi.fn(async (_file: Blob, _part?: number) => undefined) };
 let clicks: { download: string; href: string; inDom: boolean }[];
 
 beforeEach(() => {
   blobs = [];
   revoked = [];
   clicks = [];
+  copy.keepCopy.mockClear();
   let n = 0;
   (URL as any).createObjectURL = vi.fn((b: Blob) => { blobs.push(b); return `blob:test/${++n}`; });
   (URL as any).revokeObjectURL = vi.fn((u: string) => { revoked.push(u); });
@@ -29,9 +32,11 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
-  delete (URL as any).createObjectURL;
-  delete (URL as any).revokeObjectURL;
+  // Kept as no-ops, not deleted: the download revokes its URL on a timer.
+  (URL as any).createObjectURL = () => 'blob:after';
+  (URL as any).revokeObjectURL = () => undefined;
 });
 
 async function readBack(blob: Blob): Promise<ExcelJS.Workbook> {
@@ -53,21 +58,22 @@ const values = (ws: ExcelJS.Worksheet) => {
 };
 
 describe('exportToExcel', () => {
-  it('downloads <filename>.xlsx through a temporary anchor and revokes the object URL', async () => {
-    await exportToExcel({ filename: 'audit-trail_2026-10-21', head: ['A'], rows: [['x']] });
+  it('downloads <filename>.xlsx through a temporary anchor, removes it, and sends the server copy the same Blob', async () => {
+    await exportToExcel({ filename: 'audit-trail_2026-10-21', head: ['A'], rows: [['x']], copy });
     expect(blobs).toHaveLength(1);
     expect(blobs[0].type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect(clicks).toEqual([{ download: 'audit-trail_2026-10-21.xlsx', href: 'blob:test/1', inDom: true }]);
-    // The anchor is removed again and the URL released.
     expect(document.querySelectorAll('a[download]')).toHaveLength(0);
-    expect(revoked).toEqual(['blob:test/1']);
+    // ONE Blob: the copy is exactly the file the user got (2026-12-08).
+    expect(copy.keepCopy).toHaveBeenCalledTimes(1);
+    expect(copy.keepCopy.mock.calls[0][0]).toBe(blobs[0]);
   });
 
   it('writes the header row then every body row, keeping numbers numeric and nulls blank', async () => {
     await exportToExcel({
       filename: 'f', sheetName: 'Filters',
       head: ['Filter', 'Count', 'Note'],
-      rows: [['F-001', 3, null], ['F-002', 0, undefined], ['F-003', 12.5, 'ok']],
+      rows: [['F-001', 3, null], ['F-002', 0, undefined], ['F-003', 12.5, 'ok']], copy,
     });
     const wb = await readBack(blobs[0]);
     const ws = wb.getWorksheet('Filters')!;
@@ -90,7 +96,7 @@ describe('exportToExcel', () => {
         ['+HYPERLINK("http://evil")', '@SUM(1)'],
         ['-2+3', '\tTabbed'],
         ['\rCR', 'Safe-Name'],
-      ],
+      ], copy,
     });
     const ws = (await readBack(blobs[0])).worksheets[0];
     const cells: unknown[] = [];
@@ -112,10 +118,10 @@ describe('exportToExcel', () => {
   });
 
   it('defaults the sheet name to "Report" and truncates a long one to Excel\'s 31-char limit', async () => {
-    await exportToExcel({ filename: 'a', head: ['A'], rows: [] });
+    await exportToExcel({ filename: 'a', head: ['A'], rows: [], copy });
     expect((await readBack(blobs[0])).worksheets[0].name).toBe('Report');
     const long = 'Cleaning Lifecycle Report For AHU-0A North Block';
-    await exportToExcel({ filename: 'b', sheetName: long, head: ['A'], rows: [] });
+    await exportToExcel({ filename: 'b', sheetName: long, head: ['A'], rows: [], copy });
     expect((await readBack(blobs[1])).worksheets[0].name).toBe(long.slice(0, 31));
   });
 
@@ -123,7 +129,7 @@ describe('exportToExcel', () => {
     await exportToExcel({
       filename: 'w',
       head: ['A', 'Medium header', 'C'],
-      rows: [['x', 'short', 'y'.repeat(200)], [null, 'a much longer value here', undefined]],
+      rows: [['x', 'short', 'y'.repeat(200)], [null, 'a much longer value here', undefined]], copy,
     });
     const ws = (await readBack(blobs[0])).worksheets[0];
     expect(ws.getColumn(1).width).toBe(8);   // 1 char + 2 -> clamped up to 8
@@ -132,7 +138,7 @@ describe('exportToExcel', () => {
   });
 
   it('an export with no rows still writes the header row', async () => {
-    await exportToExcel({ filename: 'empty', head: ['Only', 'Header'], rows: [] });
+    await exportToExcel({ filename: 'empty', head: ['Only', 'Header'], rows: [], copy });
     expect(values((await readBack(blobs[0])).worksheets[0])).toEqual([['Only', 'Header']]);
   });
 });

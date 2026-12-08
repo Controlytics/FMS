@@ -1,5 +1,6 @@
 import { apiClient } from './api-client';
 import { renderSnapshotToPdf, type ReportSnapshot } from './pdf-report';
+import { reviewCopy } from './report-copy';
 
 export interface ReviewSummary {
   id: string; reportType: string; title: string; subtitle?: string; status: string;
@@ -73,9 +74,12 @@ export function reviewSignatures(r: { generatedByName: string; reviewedByName?: 
   return lines;
 }
 
-/** Re-download an approved (or any) report from its snapshot with the signatures. */
-export async function downloadReview(id: string, formatDateTime: (d: string) => string) {
+/**
+ * Re-download an approved (or any) report from its snapshot with the signatures.
+ * The server keeps a copy of the PDF (2026-12-08); `warn` says when it could not.
+ */
+export async function downloadReview(id: string, formatDateTime: (d: string) => string, warn: (title: string, message: string) => void) {
   const r = await fetchReview(id);
   const fname = `${(r.title || 'report').replace(/[^\w-]+/g, '_')}.pdf`;
-  await renderSnapshotToPdf(r.dataSnapshot, reviewSignatures(r), formatDateTime, fname);
+  await renderSnapshotToPdf(r.dataSnapshot, reviewSignatures(r), formatDateTime, fname, reviewCopy(id, warn));
 }

@@ -1,3 +1,38 @@
+# Backups to D:\FMS-backups (7 days) + a server copy of every downloaded report in D:\FMS-reports (operator 2026-12-08)
+
+Answers: server has a local D: (this PC has none) -> fresh install stops if D: is missing / not a fixed disk; keep the
+backups of the 7 most recent days (8th day's backup succeeds -> oldest day deleted); copy fails -> user still gets the
+file + warning "Server copy not saved", server logs the error; fresh install.
+
+Touchpoints:
+- Backups: `scripts/backup-db.ps1` (BACKUP_DIR from digilog.env, keep newest 7 DATES, prune only after success),
+  `register-backup-task.ps1` (default 7), `install.ps1` (D: check, create + lock both folders, BACKUP_DIR +
+  REPORT_COPY_DIR in digilog.env, retain 7), `upgrade.ps1` (pre-upgrade dump to BACKUP_DIR; keys added only when
+  missing; lock folders), `restore-database.ps1` (state, work dir, safety dump -> BACKUP_DIR), `uninstall.ps1` (message),
+  `installer/DigiLog.iss` (fresh install: refuse without a local fixed D:; upgrade failure text), API
+  `modules/services/windows-control.ts` (description names the real folder).
+- Security: lock D:\FMS-backups + D:\FMS-reports to SYSTEM + Administrators (`Protect-DigilogPath`); the old
+  `<DataRoot>\backups` was never locked (pg_dump readable by every local user) -> lock it too.
+- Report copies: API `lib/report-copy.ts` (folder REPORT_COPY_DIR, server-chosen name, magic bytes, size cap, write
+  once); `POST /api/audit/report-export-log` returns `exportId` (the REPORT_GENERATED row id = the ticket);
+  `POST /api/audit/report-copy` (ticket: same user + session, REPORT_GENERATED, <= 15 min, format matches);
+  `POST /api/report-reviews/:id/copy` (approved-review download, same read rule as GET /:id).
+  Web: `requireExportReauth` returns `{ password, exportId, warn }`; `report.save(name, sig)` / `exportToExcel({ copy })`
+  build ONE blob, download it and upload the same bytes; PM + Replacement schedule server .xlsx upload their blob;
+  `downloadReview` uploads too. 25 export sites + request-workflow + report review.
+- Tests: API e2e (ticket rules, write-once, format, size, folder missing -> 503 + error log, export-log exportId),
+  web unit (save helpers upload the downloaded bytes; warning on failure; guard: every export site passes its signature),
+  `windows-scripts.test.ts` (PS 5.1 rules for the changed scripts), backup retention logic run against a temp folder.
+- Docs: CLAUDE.md, DEPLOY-WINDOWS.md, PHARMA_DEPLOYMENT_21CFR.md, API_REFERENCE.md, CHANGELOG.md, apps/api/DECISIONS.md.
+- Build: web dist, Setup.exe (heavy, alone). Tablet exports copy only after a new APK (offer).
+
+- [x] Backup scripts + installer
+- [x] API report copy + tests (e2e/report-copy 15/15; folder path never sent to the browser)
+- [x] Web report copy + tests (libs 100/100, pages 148 files / 1,999, guard 3/3)
+- [ ] Full suites, typecheck, lint; [x] browser check: 5 exports in their type folders, byte-identical; folder missing -> file kept + warning; console clean
+- [x] Docs + CHANGELOG + DECISIONS #59 (CLAUDE, DEPLOY-WINDOWS, RESTORE-LARGE-DATABASE, PHARMA_DEPLOYMENT, API_REFERENCE)
+- [x] Setup.exe built 19:28 (sha256 5a4fdd07, unsigned) + APK 3ea39629 + FMS-Granules.apk de03849e; install-script parts dry-run on this PC (no D:) earlier
+
 # Gateway keys + whole-step operating limits + old SOP pictures (operator 2026-12-07 "fix the open things")
 
 - [x] Shared rule `instrument-steps.ts` (limit = whole step of the least count) + test (16); build shared

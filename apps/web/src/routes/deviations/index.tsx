@@ -355,8 +355,8 @@ export function DeviationsPage() {
     try {
       const built = await buildDeviationsReport();
       if (!built) return;
-      await requireExportReauth(reauth, { reportType: 'Deviations', format: 'PDF', recordCount: built.count, filters: exportFilters }, toast.warning);
-      built.report.save(`${downloadName('deviations')}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'Deviations', format: 'PDF', recordCount: built.count, filters: exportFilters }, toast.warning);
+      await built.report.save(`${downloadName('deviations')}.pdf`, signed);
     } catch (e: any) {
       if (isReauthCancelled(e)) return; // operator dismissed the password dialog — no export
       setDownloadMsg(e?.message ?? 'Failed to generate the report.');
@@ -370,9 +370,9 @@ export function DeviationsPage() {
     try {
       const r = await buildDeviationsExport();
       if (!r) return;
-      await requireExportReauth(reauth, { reportType: 'Deviations', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'Deviations', format: 'Excel', recordCount: r.body.length, filters: exportFilters }, toast.warning);
       // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
-      exportToExcel({ filename: downloadName('deviations'), sheetName: 'Deviations', head: HEAD_XLSX, rows: r.xlsxBody });
+      await exportToExcel({ filename: downloadName('deviations'), sheetName: 'Deviations', head: HEAD_XLSX, rows: r.xlsxBody, copy: signed });
     } catch (e: any) {
       if (isReauthCancelled(e)) return; // operator dismissed the password dialog — no export
       setDownloadMsg(e?.message ?? 'Failed to generate the report.');

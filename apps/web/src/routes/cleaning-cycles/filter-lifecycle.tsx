@@ -855,9 +855,9 @@ export function FilterLifecycleReportPage() {
       }
 
       if (asSnapshot) return report.getSnapshot();
-      await requireExportReauth(reauth, { reportType: 'Cleaning Lifecycle', format: 'PDF', recordCount: totalCycles + totalEvents + totalManual, filters: exportFilters }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'Cleaning Lifecycle', format: 'PDF', recordCount: totalCycles + totalEvents + totalManual, filters: exportFilters }, toast.warning);
       const safeScope = scopeLabel.replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '') || 'scope';
-      report.save(`${downloadName('lifecycle', safeScope)}.pdf`);
+      await report.save(`${downloadName('lifecycle', safeScope)}.pdf`, signed);
       return null;
     } catch (e: any) {
       if (isReauthCancelled(e)) return null; // C-05: operator dismissed the password prompt — no export
@@ -891,9 +891,9 @@ export function FilterLifecycleReportPage() {
       }
       if (rows.length === 0) { setDownloadMsg('No cleaning cycles, manual updates or lifecycle events found for this selection and period.'); return; }
       if (rows.length > exportLimit.maxRecords) { setDownloadMsg(exportLimit.tooLargeMessage(rows.length)); return; }
-      await requireExportReauth(reauth, { reportType: 'Cleaning Lifecycle', format: 'Excel', recordCount: rows.length, filters: exportFilters }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'Cleaning Lifecycle', format: 'Excel', recordCount: rows.length, filters: exportFilters }, toast.warning);
       const safeScope = scopeLabel.replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '') || 'scope';
-      exportToExcel({ filename: `lifecycle-${safeScope}`, sheetName: 'Cleaning Cycles', head, rows });
+      await exportToExcel({ filename: `lifecycle-${safeScope}`, sheetName: 'Cleaning Cycles', head, rows, copy: signed });
     } catch (e: any) {
       if (isReauthCancelled(e)) return; // C-05: operator dismissed the password prompt — no export
       setDownloadMsg(e?.message ?? 'Export failed.');

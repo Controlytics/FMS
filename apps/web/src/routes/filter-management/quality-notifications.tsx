@@ -178,8 +178,8 @@ export function QualityNotificationsPage() {
     try {
       const built = await buildQnnReport();
       if (!built) return;
-      await requireExportReauth(reauth, { reportType: 'Quality Notifications', format: 'PDF', recordCount: built.count, filters: { From: from, To: to } }, toast.warning);
-      built.report.save(`${downloadName('quality-notifications')}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'Quality Notifications', format: 'PDF', recordCount: built.count, filters: { From: from, To: to } }, toast.warning);
+      await built.report.save(`${downloadName('quality-notifications')}.pdf`, signed);
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 
@@ -190,9 +190,9 @@ export function QualityNotificationsPage() {
     try {
       const r = await buildExport();
       if (!r) return;
-      await requireExportReauth(reauth, { reportType: 'Quality Notifications', format: 'Excel', recordCount: r.body.length, filters: { From: from, To: to } }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'Quality Notifications', format: 'Excel', recordCount: r.body.length, filters: { From: from, To: to } }, toast.warning);
       // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC day.
-      exportToExcel({ filename: downloadName('quality-notifications'), sheetName: 'QNN', head: headLabels, rows: r.body });
+      await exportToExcel({ filename: downloadName('quality-notifications'), sheetName: 'QNN', head: headLabels, rows: r.body, copy: signed });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

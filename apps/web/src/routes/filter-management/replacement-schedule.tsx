@@ -14,6 +14,7 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 import { apiClient, apiErrorFromResponse } from '@/lib/api-client';
 import { createReport } from '@/lib/pdf-report';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
+import { downloadReportFile } from '@/lib/report-copy';
 import { useExportLimit } from '@/hooks/use-export-limit';
 import { ExportMenu } from '@/components/ExportMenu';
 import { SendForReviewButton } from '@/components/SendForReviewButton';
@@ -351,15 +352,13 @@ export function ReplacementSchedulePage() {
       if (allEntries.length > exportLimit.maxRecords) { toast.error('Export too large', exportLimit.tooLargeMessage(allEntries.length)); return; }
       // One signature covers the audit write AND the server-side workbook GET
       // (same EXPORT_REPLACEMENT_SCHEDULE row; password in x-reauth-password).
-      const signedPw = await requireExportReauth(reauth, { reportType: 'Replacement Schedule', format: 'Excel', recordCount: allEntries.length, filters: {} /* the whole schedule: this page has no filters */ }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'Replacement Schedule', format: 'Excel', recordCount: allEntries.length, filters: {} /* the whole schedule: this page has no filters */ }, toast.warning);
       const res = await fetch(apiUrl('/api/replacement-schedules/export.xlsx'), {
-        headers: { Authorization: `Bearer ${sessionStorage.getItem('access_token')}`, ...(signedPw ? { 'x-reauth-password': signedPw } : {}) },
+        headers: { Authorization: `Bearer ${sessionStorage.getItem('access_token')}`, ...(signed.password ? { 'x-reauth-password': signed.password } : {}) },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = 'replacement-schedule.xlsx';
-      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+      // The user's file + the server's copy of the same bytes (2026-12-08).
+      await downloadReportFile(await res.blob(), 'replacement-schedule.xlsx', signed);
     } catch (e: any) { if (!isReauthCancelled(e)) toast.error('Export failed', e?.message ?? 'Could not download'); } finally { setExporting(false); }
   };
   const buildReplacementReport = async () => {
@@ -386,8 +385,8 @@ export function ReplacementSchedulePage() {
     try {
       const report = await buildReplacementReport();
       if (!report) return;
-      await requireExportReauth(reauth, { reportType: 'Replacement Schedule', format: 'PDF', recordCount: schedules.flatMap((s: any) => (s.entries ?? [])).length, filters: {} /* the whole schedule: this page has no filters */ }, toast.warning);
-      report.save(`${downloadName('replacement-schedule')}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'Replacement Schedule', format: 'PDF', recordCount: schedules.flatMap((s: any) => (s.entries ?? [])).length, filters: {} /* the whole schedule: this page has no filters */ }, toast.warning);
+      await report.save(`${downloadName('replacement-schedule')}.pdf`, signed);
     } catch (e: any) { if (!isReauthCancelled(e)) toast.error('Export failed', e?.message ?? 'Could not generate PDF'); } finally { setExporting(false); }
   };
 

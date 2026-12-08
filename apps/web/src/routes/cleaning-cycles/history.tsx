@@ -390,8 +390,8 @@ export function CleaningCycleHistoryPage() {
       if (rows.length === 0) { toast.error('Nothing to export', 'This selection contains no cleaning cycles.'); return; }
       const report = await buildHistoryReport(record);
       if (!report) return;
-      await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'PDF', recordCount: rows.length + record.manual.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
-      report.save(`${downloadName('cleaning-cycles', selectedFilterName)}.pdf`);
+      const signed = await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'PDF', recordCount: rows.length + record.manual.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
+      await report.save(`${downloadName('cleaning-cycles', selectedFilterName)}.pdf`, signed);
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 
@@ -409,13 +409,13 @@ export function CleaningCycleHistoryPage() {
       if (!record) return;
       const rows = record.cycles;
       if (rows.length === 0) { toast.error('Nothing to export', 'This selection contains no cleaning cycles.'); return; }
-      await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'Excel', recordCount: rows.length + record.manual.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
+      const signed = await requireExportReauth(reauth, { reportType: 'Cleaning Record', format: 'Excel', recordCount: rows.length + record.manual.length, search: search || undefined, startDate: fromIso || undefined, endDate: toIso || undefined, filters: exportFilters }, toast.warning);
       // One sheet: the cycles (with their remark columns), then - when the
       // selection has any - the manual status updates under their own heading row.
       const manualSection: string[][] = record.manual.length > 0
         ? [[], [`${msuL.title} (${record.manual.length})`], msuHead, ...manualStatusUpdateRows(record.manual, formatDateTime)]
         : [];
-      exportToExcel({ filename: downloadName('cleaning-cycles', selectedFilterName), sheetName: 'Cleaning Record', head: [...ccHead, ...ccRemarkHead], rows: [...buildExcelRows(rows), ...manualSection] });
+      await exportToExcel({ filename: downloadName('cleaning-cycles', selectedFilterName), sheetName: 'Cleaning Record', head: [...ccHead, ...ccRemarkHead], rows: [...buildExcelRows(rows), ...manualSection], copy: signed });
     } catch (e) { reportExportError(e); } finally { setDownloading(false); }
   };
 

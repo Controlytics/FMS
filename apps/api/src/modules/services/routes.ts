@@ -30,7 +30,7 @@ import {
   type BackgroundJobId, type StoppedJobs,
 } from '../../lib/background-jobs.js';
 import {
-  FMS_SERVICES, FMS_TASKS, FMS_RESTART_TASKS, queryWindowsCached, forgetWindowsState,
+  FMS_SERVICES, FMS_TASKS, FMS_RESTART_TASKS, taskDescription, queryWindowsCached, forgetWindowsState,
   runScheduledTask, setScheduledTaskEnabled, serviceState, taskState, type FmsServiceKey, type FmsTaskKey,
 } from './windows-control.js';
 
@@ -115,7 +115,7 @@ const servicesRoutes: FastifyPluginAsync = async (app) => {
         key,
         name: FMS_TASKS[key].name,
         label: FMS_TASKS[key].label,
-        description: FMS_TASKS[key].description,
+        description: taskDescription(key),
         stopWarning: FMS_TASKS[key].stopWarning,
         ...taskState(w, FMS_TASKS[key].name),
       })),

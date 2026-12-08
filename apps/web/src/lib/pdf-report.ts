@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { toWinAnsi, toWinAnsiRows } from './pdf-winansi';
 import { apiClient } from './api-client';
 import { getApiBase } from './api-base';
+import { downloadReportFile, type ServerCopy } from './report-copy';
 
 // Brand colors
 /** Line pitch for the Printed/Reviewed/Approved By stamps. Used BOTH to reserve
@@ -163,7 +164,12 @@ export interface ReportDoc {
   checkPageBreak: (needed: number) => void;
   /** Force a fresh page and reset the cursor to the top margin. */
   newPage: () => void;
-  save: (filename: string) => void;
+  /**
+   * Finish the PDF, save it for the user and send the server its copy of the same
+   * bytes (2026-12-08). `copy` is required: every report download is kept on the
+   * server. Resolves once the copy was sent (a failed copy only warns).
+   */
+  save: (filename: string, copy: ServerCopy) => Promise<void>;
   /** Frozen snapshot of the rendered tables/titles — used by "Send for Review"
    *  to persist the report so it can be re-rendered identically later. */
   getSnapshot: () => ReportSnapshot;
@@ -435,7 +441,11 @@ export async function createReport(config: ReportConfig): Promise<ReportDoc> {
     doc, get y() { return y; }, set y(v) { y = v; },
     pw, ph, colors: COLORS,
     addTable, addSectionTitle, addKeyValue, checkPageBreak, newPage,
-    save: (filename: string) => { addEndBlock(); addFooters(); doc.save(filename); },
+    save: async (filename: string, copy: ServerCopy) => {
+      addEndBlock(); addFooters();
+      // ONE blob for both: the copy is exactly the file the user got.
+      await downloadReportFile(doc.output('blob'), filename, copy);
+    },
     getSnapshot: (): ReportSnapshot => ({
       reportType: config.reportKey,
       title: config.title,
@@ -455,6 +465,7 @@ export async function renderSnapshotToPdf(
   signatures: { label: string; value: string }[],
   formatDateTime: (d: string) => string,
   filename: string,
+  copy: ServerCopy,
 ): Promise<void> {
   const report = await createReport({
     title: snapshot.title,
@@ -468,5 +479,5 @@ export async function renderSnapshotToPdf(
     if ('pairs' in s) report.addKeyValue(s.pairs, s.columns);
     else report.addTable({ head: s.head, body: s.body, columnStyles: s.columnStyles, fontSize: s.fontSize });
   }
-  report.save(filename);
+  await report.save(filename, copy);
 }
