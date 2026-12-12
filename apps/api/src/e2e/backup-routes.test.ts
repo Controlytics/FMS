@@ -165,6 +165,45 @@ describe('permissions and re-auth', () => {
   });
 });
 
+// DB-01 (security audit 2026-12-10): a pg_dump archive is the one format that
+// carries the stored password hashes. Another role holding BACKUP_EXPORT (an
+// Administrator) downloaded every hash, the Super Admin's included. A dump is now
+// Super Admin only, refused BEFORE the signature; every format such a role can
+// take holds no bcrypt hash.
+describe('DB-01: a database dump is Super Admin only', () => {
+  const BCRYPT = /\$2[aby]\$\d\d\$/;
+
+  it('a non-Super-Admin asking for a dump (by name or by default) is refused before any signature', async () => {
+    const before = await prisma.auditTrail.count({ where: { userId: BK, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    for (const url of ['/api/backup/export?format=dump', '/api/backup/export']) {
+      // No password sent: a signature gate would answer 401 REAUTH_REQUIRED first.
+      const res = await app.inject({ method: 'GET', url, headers: H(bk) });
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ error: 'BACKUP_DUMP_SUPER_ADMIN_ONLY' });
+      expect(res.json().message).toMatch(/JSON or BAK/);
+    }
+    // ...and with the password, still refused and no backup row written.
+    const signed = await app.inject({ method: 'GET', url: '/api/backup/export?format=dump', headers: H(bk, PW) });
+    expect(signed.statusCode).toBe(403);
+    expect(await prisma.auditTrail.count({ where: { userId: BK, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(before);
+    expect(await prisma.auditTrail.count({ where: { userId: BK, action: 'BACKUP_CREATED' } })).toBe(0);
+  });
+
+  it('every format a non-Super-Admin can take holds no stored password hash', async () => {
+    const AdmZip = (await import('adm-zip')).default;
+    for (const format of ['json', 'bak', 'sql', 'csv']) {
+      const res = await app.inject({ method: 'GET', url: `/api/backup/export?format=${format}`, headers: H(bk, PW) });
+      expect(res.statusCode, format).toBe(200);
+      let text: string;
+      if (format === 'bak') text = gunzipSync(res.rawPayload).toString('utf-8');
+      else if (format === 'csv') text = new AdmZip(res.rawPayload).getEntries().map((e: any) => e.getData().toString('utf-8')).join('\n');
+      else text = res.body;
+      expect(text, format).toContain('__BACKUP_STRIPPED__');
+      expect(BCRYPT.test(text), `${format} carries a bcrypt hash`).toBe(false);
+    }
+  }, 120_000);
+});
+
 describe('exports (read-only: they only SELECT, and write a BACKUP_CREATED row)', () => {
   const exportAs = (format: string) => app.inject({ method: 'GET', url: `/api/backup/export?format=${format}`, headers: H(sa, PW) });
   const lastCreated = () => prisma.auditTrail.findFirst({ where: { action: 'BACKUP_CREATED', userId: SA }, orderBy: { chainPosition: 'desc' } });
@@ -203,7 +242,9 @@ describe('exports (read-only: they only SELECT, and write a BACKUP_CREATED row)'
     const v = await validate(sa, buf, 'x.bak');
     expect(v.json()).toMatchObject({ checksumValid: true, checksumSupported: true, metadata: { format: 'bak', generatedBy: SA } });
     expect((await lastCreated())!.afterValue).toMatchObject({ format: 'bak', compressedSize: buf.length });
-  });
+    // Export + validate of the whole shared test DB (158k audit rows on
+    // 2026-12-10) takes ~32 s; the 30 s default timed out on unchanged code.
+  }, 120_000);
 
   it('sql: a replayable script — one transaction, triggers suspended and restored', async () => {
     const res = await exportAs('sql');

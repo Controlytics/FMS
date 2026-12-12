@@ -20,6 +20,7 @@ import { type FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../../lib/prisma.js';
 import { auditLog } from '../../../lib/audit.js';
+import { verifyAuditChecksum } from '../../../lib/hash-chain.js';
 import { buildApp, authGet, authPost, authPut, authDelete, internalErrors } from '../../../e2e/test-helper.js';
 import {
   cleanupAll, runSuffix, createRole, createUser, deleteUsers, deleteRoles, login,
@@ -134,6 +135,14 @@ beforeAll(async () => {
   await fixtureRow('restricted', { action: 'MANUAL_RECORD_CREATED', targetType: 'thing' });
   for (const n of ['redactOne', 'redactPair1', 'redactPair2', 'redactByGone', 'legacyRedactor', 'edit', 'editRedacted', 'del1', 'delBulk1', 'delBulk2', 'delGated']) {
     await fixtureRow(n, { targetType: 'thing', afterValue: { n } });
+  }
+  // DB-04: rows with every column filled, so a full copy can be told from a skeleton.
+  for (const n of ['delFull', 'delFullBulk1', 'delFullBulk2', 'delNested']) {
+    await fixtureRow(n, {
+      targetType: 'thing', targetId: `t-${n}`, beforeValue: { status: 'old', nested: { list: [1, 'two', { deep: true }] } },
+      afterValue: { n, status: 'new' }, reason: `fixture reason ${n}`, ipAddress: '10.1.2.3', userAgent: 'cov-agent/1.0',
+      sessionId: `sess-${n}`, signatureMeaning: `fixture meaning ${n}`,
+    });
   }
 }, 120_000);
 
@@ -550,6 +559,66 @@ describe('hard delete (AUDIT_DELETE)', () => {
     expect((meta?.beforeValue as any).recordCount).toBe(2);
     expect((meta?.beforeValue as any).records.map((r: any) => r.id).sort()).toEqual([R.delBulk1, R.delBulk2].sort());
     await expectChained(meta!.id);
+  });
+
+  // DB-04 (security audit 2026-12-10): a deletion record keeps the WHOLE row.
+  const rowBefore = (id: string) => prisma.auditTrail.findUniqueOrThrow({ where: { id } });
+  /** The copy, read back through the column names Prisma uses (an independent read path). */
+  const expectFullCopy = (copy: any, row: Awaited<ReturnType<typeof rowBefore>>) => {
+    expect(copy).toEqual({
+      copyVersion: 2,
+      id: row.id, action: row.action, timestamp: row.timestamp.toISOString(),
+      userId: row.userId, userName: row.userName, userRole: row.userRole, targetType: row.targetType, targetId: row.targetId,
+      beforeValue: row.beforeValue, afterValue: row.afterValue, reason: row.reason, ipAddress: row.ipAddress,
+      userAgent: row.userAgent, sessionId: row.sessionId, signatureMeaning: row.signatureMeaning, signatureAuditId: row.signatureAuditId,
+      checksum: row.checksum, previousChecksum: row.previousChecksum, chainPosition: String(row.chainPosition),
+      checksumVersion: row.checksumVersion, redactedAt: null, redactedBy: null, redactionReason: null,
+    });
+    // The copy is complete enough to verify the deleted row's own checksum.
+    expect(verifyAuditChecksum({
+      ...copy, beforeValue: copy.beforeValue ?? undefined, afterValue: copy.afterValue ?? undefined,
+      chainPosition: BigInt(copy.chainPosition),
+    })).toBe(true);
+  };
+
+  it('DB-04: the single-delete record keeps a full copy of the deleted row, payload included', async () => {
+    const row = await rowBefore(R.delFull);
+    expect(row.beforeValue).not.toBeNull();
+    const res = await authDelete(app, `/api/audit/${R.delFull}`, saTok, PW, { reason: 'Full copy check' });
+    expect(res.statusCode).toBe(200);
+    expect(await prisma.auditTrail.findUnique({ where: { id: R.delFull } })).toBeNull();
+    const meta = await latestMeta('AUDIT_RECORD_DELETED', saUser.username, R.delFull);
+    expectFullCopy(meta!.beforeValue, row);
+    expect(verifyAuditChecksum(meta as any)).toBe(true);
+    await expectChained(meta!.id);
+  });
+
+  it('DB-04: the bulk-delete record keeps a full copy of every deleted row', async () => {
+    const rows = [await rowBefore(R.delFullBulk1), await rowBefore(R.delFullBulk2)];
+    const res = await authPost(app, '/api/audit/bulk-delete', saTok, { ids: [R.delFullBulk1, R.delFullBulk2, randomUUID()], reason: 'Bulk full copy check' }, PW);
+    expect(res.json()).toEqual({ success: true, count: 2 });
+    const meta = await latestMeta('AUDIT_RECORDS_BULK_DELETED', saUser.username);
+    const before = meta!.beforeValue as any;
+    expect(before.recordCount).toBe(2);
+    const byId = new Map(before.records.map((r: any) => [r.id, r]));
+    for (const row of rows) expectFullCopy(byId.get(row.id), row);
+    expect(verifyAuditChecksum(meta as any)).toBe(true);
+    await expectChained(meta!.id);
+  });
+
+  it('DB-04 (operator decision 2026-12-10): a Super Admin may delete a deletion record; the new record keeps it whole, copy inside', async () => {
+    const first = await authDelete(app, `/api/audit/${R.delNested}`, saTok, PW, { reason: 'First deletion' });
+    expect(first.statusCode).toBe(200);
+    const firstRecord = await latestMeta('AUDIT_RECORD_DELETED', saUser.username, R.delNested);
+    const firstRow = await rowBefore(firstRecord!.id);
+
+    const second = await authDelete(app, `/api/audit/${firstRecord!.id}`, saTok, PW, { reason: 'Delete the deletion record' });
+    expect(second.statusCode).toBe(200);
+    expect(await prisma.auditTrail.findUnique({ where: { id: firstRecord!.id } })).toBeNull();
+    const secondRecord = await latestMeta('AUDIT_RECORD_DELETED', saUser.username, firstRecord!.id);
+    expectFullCopy(secondRecord!.beforeValue, firstRow);
+    // The first record's own copy of the original row survives inside the second.
+    expect((secondRecord!.beforeValue as any).beforeValue).toMatchObject({ id: R.delNested, action: 'CVP_FIXTURE_DELNESTED', reason: 'fixture reason delNested' });
   });
 
   it('bulk-delete 404s when no id is visible to the caller', async () => {

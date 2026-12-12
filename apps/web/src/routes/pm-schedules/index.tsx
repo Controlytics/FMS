@@ -725,9 +725,10 @@ export function PmScheduleListPage() {
 
   // Audit 2026-05-09 fix: PM schedule DELETE was an orphan endpoint —
   // BE supports it with reauth (DELETE_PM_SCHEDULE), no FE caller. The
-  // service blocks delete with 409 if any execution is IN_PROGRESS
-  // (pm-schedule-crud.ts:138, deliberate soft-lock); operators see a
-  // clean toast in that case.
+  // service refuses it while an execution is IN_PROGRESS (400, deliberate
+  // soft-lock) and, since DB-12 (2026-12-12), while any visit still has history
+  // (409 HAS_HISTORY: an execution record, a cleaning cycle or a deviation),
+  // before the password is asked; its message is shown as sent.
   const submitDeleteSchedule = () => {
     if (!deleteScheduleConfirm || !isRemarkValid(deleteReason, 'changeReason')) return;
     const { scheduleId, ahuName } = deleteScheduleConfirm;
@@ -1556,7 +1557,7 @@ export function PmScheduleListPage() {
                 <div>
                   <h2 className="text-base font-bold text-slate-800">Delete PM schedule</h2>
                   <p className="text-sm text-slate-600 mt-1">
-                    Delete the PM schedule for "{deleteScheduleConfirm.ahuName}"? All future planned entries for this AHU will be removed. If a PM execution is currently in progress, the server will reject the delete.
+                    Delete the PM schedule for "{deleteScheduleConfirm.ahuName}"? The schedule and all its visits will be removed. Refused while any visit has a PM execution record, a cleaning cycle or a deviation pointing to it, or while a PM execution is in progress.
                   </p>
                 </div>
               </div>

@@ -19,6 +19,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import { invalidateNotificationConfigCache } from '../modules/notification-delivery/config-loader.js';
+import { invalidateReauthCache } from '../lib/reauth-check.js';
 import {
   uniq, ensureRole, ensureUser, deleteUsersAndRoles, login, addReauthRole, removeReauthRole,
   snapshotConfig, restoreConfig, setConfig, type ConfigSnapshot,
@@ -64,6 +65,7 @@ let ro = '';
 let none = '';
 let emailSnap: ConfigSnapshot;
 let smsSnap: ConfigSnapshot;
+let reauthSnap: ConfigSnapshot;
 const tplIds: string[] = [];
 
 const H = (token: string, pw?: string) => ({ authorization: `Bearer ${token}`, ...(pw ? { 'x-reauth-password': pw } : {}) });
@@ -75,7 +77,7 @@ const latestAudit = (action: string, targetId: string) =>
 
 // 2026-12-04: a pending OAuth2 connection records who started it; the callback is
 // refused without one and its audit row is attributed to that user.
-const BY = { oauth2PendingBy: { userId: CFG, userRole: ROLE_CFG, sessionId: null, ipAddress: '10.0.0.9', userAgent: 'cov' } };
+const BY = { oauth2PendingBy: { userId: SA, userRole: 'SUPER_ADMIN', sessionId: null, ipAddress: '10.0.0.9', userAgent: 'cov' } };
 
 const EMAIL_BASE = {
   // TEST-NET-1 (RFC 5737, never routed): a concurrent real send reaches no server.
@@ -87,6 +89,7 @@ const EMAIL_BASE = {
 beforeAll(async () => {
   emailSnap = await snapshotConfig('notification-email');
   smsSnap = await snapshotConfig('notification-sms');
+  reauthSnap = await snapshotConfig('action-reauth');
   app = await buildApp();
   await ensureRole(ROLE_CFG, ['CONFIG_READ', 'CONFIG_UPDATE']);
   await ensureRole(ROLE_RO, ['CONFIG_READ']);
@@ -100,6 +103,9 @@ beforeAll(async () => {
   ro = await login(app, RO, PW);
   none = await login(app, NONE, PW);
   await addReauthRole(REAUTH_ACTIONS, ROLE_CFG);
+  // FE-02: the e-mail / SMS settings are SUPER_ADMIN only, so their signature is
+  // tested on SUPER_ADMIN; the whole policy row is restored from its snapshot.
+  await addReauthRole(['UPDATE_EMAIL_CONFIG', 'UPDATE_SMS_CONFIG'], 'SUPER_ADMIN');
   vi.stubGlobal('fetch', fetchMock);
   lookup.mockImplementation(async (host: string) => {
     const t: Record<string, string> = { 'login.microsoftonline.com': '20.190.160.20', 'oauth2.googleapis.com': '142.250.183.10' };
@@ -122,6 +128,8 @@ afterEach(() => {
 afterAll(async () => {
   vi.unstubAllGlobals();
   await removeReauthRole(REAUTH_ACTIONS, ROLE_CFG);
+  await restoreConfig(reauthSnap);
+  invalidateReauthCache();
   await restoreConfig(emailSnap);
   await restoreConfig(smsSnap);
   invalidateNotificationConfigCache();
@@ -137,17 +145,17 @@ describe('email configuration', () => {
       ...EMAIL_BASE, password: 'p', clientSecret: 'cs', refreshToken: 'rt',
       accessToken: 'at', tokenExpiresAt: 123, oauth2PendingState: 'st', oauth2PendingStateAt: 1, oauth2PendingBy: { userId: 'x', userRole: 'y' },
     });
-    const res = await get('/api/notification-settings/email', ro);
+    const res = await get('/api/notification-settings/email', sa);
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body).toMatchObject({ host: '192.0.2.1', password: MASK, clientSecret: MASK, refreshToken: MASK });
     for (const k of ['accessToken', 'tokenExpiresAt', 'oauth2PendingState', 'oauth2PendingStateAt', 'oauth2PendingBy']) expect(body).not.toHaveProperty(k);
   });
 
-  it('GET answers {} when nothing is configured, and is refused without CONFIG_READ', async () => {
+  it('GET answers {} when nothing is configured, and is refused to every role but SUPER_ADMIN (FE-02)', async () => {
     await prisma.systemConfig.deleteMany({ where: { configKey: 'notification-email' } });
-    expect((await get('/api/notification-settings/email', ro)).json()).toEqual({});
-    expect((await get('/api/notification-settings/email', none)).statusCode).toBe(403);
+    expect((await get('/api/notification-settings/email', sa)).json()).toEqual({});
+    for (const t of [cfg, ro, none]) expect((await get('/api/notification-settings/email', t)).statusCode).toBe(403);
   });
 
   it('PUT creates the row when absent (no beforeValue in the audit row)', async () => {
@@ -197,21 +205,23 @@ describe('email configuration', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it('PUT: 403 without CONFIG_UPDATE; re-auth enforced for the configured role', async () => {
-    const r403 = await app.inject({ method: 'PUT', url: '/api/notification-settings/email', headers: H(ro, PW), payload: { fromName: 'x' } });
-    expect(r403.statusCode).toBe(403);
-    const r401 = await app.inject({ method: 'PUT', url: '/api/notification-settings/email', headers: H(cfg), payload: { fromName: 'x' } });
+  it('PUT: 403 for every role but SUPER_ADMIN (FE-02); re-auth enforced for the configured role', async () => {
+    for (const t of [cfg, ro]) {
+      const r403 = await app.inject({ method: 'PUT', url: '/api/notification-settings/email', headers: H(t, PW), payload: { fromName: 'x' } });
+      expect(r403.statusCode).toBe(403);
+    }
+    const r401 = await app.inject({ method: 'PUT', url: '/api/notification-settings/email', headers: H(sa), payload: { fromName: 'x' } });
     expect(r401.statusCode).toBe(401);
     expect(r401.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'UPDATE_EMAIL_CONFIG' });
     expect((await storedEmail()).fromName).not.toBe('x');
 
-    const ok = await app.inject({ method: 'PUT', url: '/api/notification-settings/email', headers: H(cfg, PW), payload: { fromName: 'Signed' } });
+    const ok = await app.inject({ method: 'PUT', url: '/api/notification-settings/email', headers: H(sa, PW), payload: { fromName: 'Signed' } });
     expect(ok.statusCode).toBe(200);
     // the signed change points at its REAUTH_SUCCESS row (2026-09-25)
     const row = await latestAudit('UPDATE_EMAIL_CONFIG', 'notification-email');
-    expect(row!.userId).toBe(CFG);
+    expect(row!.userId).toBe(SA);
     const sig = await prisma.auditTrail.findUnique({ where: { id: row!.signatureAuditId! } });
-    expect(sig).toMatchObject({ action: 'REAUTH_SUCCESS', userId: CFG });
+    expect(sig).toMatchObject({ action: 'REAUTH_SUCCESS', userId: SA });
     expect((sig!.afterValue as any).reauthAction).toBe('UPDATE_EMAIL_CONFIG');
   });
 
@@ -248,16 +258,16 @@ describe('OAuth2 authorization-code flow', () => {
   it('redirect-uri honours the forwarded host/proto and defaults to http', async () => {
     const fwd = await app.inject({
       method: 'GET', url: '/api/notification-settings/email/oauth2/redirect-uri',
-      headers: { ...H(ro), 'x-forwarded-host': 'fms.cov.test', 'x-forwarded-proto': 'https' },
+      headers: { ...H(sa), 'x-forwarded-host': 'fms.cov.test', 'x-forwarded-proto': 'https' },
     });
     expect(fwd.json()).toEqual({ redirectUri: 'https://fms.cov.test/api/notification-settings/email/oauth2/code' });
-    const plain = await get('/api/notification-settings/email/oauth2/redirect-uri', ro);
+    const plain = await get('/api/notification-settings/email/oauth2/redirect-uri', sa);
     expect(plain.json().redirectUri).toMatch(/^http:\/\/[^/]+\/api\/notification-settings\/email\/oauth2\/code$/);
   });
 
   it('authorize returns no URL until a client id is configured', async () => {
     await setConfig('notification-email', { ...EMAIL_BASE, authType: 'oauth2' });
-    const res = await get('/api/notification-settings/email/oauth2/authorize', cfg);
+    const res = await get('/api/notification-settings/email/oauth2/authorize', sa);
     expect(res.json()).toEqual({ authUrl: '' });
     expect((await storedEmail()).oauth2PendingState).toBeUndefined();
   });
@@ -266,7 +276,7 @@ describe('OAuth2 authorization-code flow', () => {
     await setConfig('notification-email', { ...EMAIL_BASE, authType: 'oauth2', oauth2Provider: 'microsoft', clientId: 'ms-cid', providerTenantId: 'tid-9' });
     const res = await app.inject({
       method: 'GET', url: '/api/notification-settings/email/oauth2/authorize',
-      headers: { ...H(cfg), 'x-forwarded-host': 'fms.cov.test', 'x-forwarded-proto': 'https' },
+      headers: { ...H(sa), 'x-forwarded-host': 'fms.cov.test', 'x-forwarded-proto': 'https' },
     });
     const url = new URL(res.json().authUrl);
     expect(`${url.origin}${url.pathname}`).toBe('https://login.microsoftonline.com/tid-9/oauth2/v2.0/authorize');
@@ -279,9 +289,9 @@ describe('OAuth2 authorization-code flow', () => {
     expect(url.searchParams.get('state')).toBe(stored.oauth2PendingState);
     expect(Date.now() - stored.oauth2PendingStateAt).toBeLessThan(60_000);
     // 2026-12-04: who started it is stored with the state, and recorded.
-    expect(stored.oauth2PendingBy).toMatchObject({ userId: CFG, userRole: ROLE_CFG });
+    expect(stored.oauth2PendingBy).toMatchObject({ userId: SA, userRole: 'SUPER_ADMIN' });
     const row = await latestAudit('UPDATE_EMAIL_CONFIG', 'notification-email');
-    expect(row).toMatchObject({ userId: CFG, userRole: ROLE_CFG });
+    expect(row).toMatchObject({ userId: SA, userRole: 'SUPER_ADMIN' });
     expect(row!.afterValue).toEqual({ oauth2: 'AUTHORIZATION_STARTED', oauth2Provider: 'microsoft', clientId: 'ms-cid', providerTenantId: 'tid-9' });
     expect(JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toContain(stored.oauth2PendingState);
   });
@@ -290,7 +300,7 @@ describe('OAuth2 authorization-code flow', () => {
     await setConfig('notification-email', { ...EMAIL_BASE, authType: 'oauth2', oauth2Provider: 'microsoft', clientId: 'ms-cid' });
     const before = await prisma.auditTrail.count({ where: { action: 'UPDATE_EMAIL_CONFIG', targetId: 'notification-email' } });
     failOn.add('UPDATE_EMAIL_CONFIG');
-    expect((await get('/api/notification-settings/email/oauth2/authorize', cfg)).statusCode).toBe(500);
+    expect((await get('/api/notification-settings/email/oauth2/authorize', sa)).statusCode).toBe(500);
     failOn.clear();
     const stored = await storedEmail();
     expect(stored.oauth2PendingState).toBeUndefined();
@@ -300,17 +310,17 @@ describe('OAuth2 authorization-code flow', () => {
 
   it('authorize (Google) builds the offline-access URL; an unknown provider gets none', async () => {
     await setConfig('notification-email', { ...EMAIL_BASE, authType: 'oauth2', oauth2Provider: 'google', clientId: 'g-cid' });
-    const g = new URL((await get('/api/notification-settings/email/oauth2/authorize', cfg)).json().authUrl);
+    const g = new URL((await get('/api/notification-settings/email/oauth2/authorize', sa)).json().authUrl);
     expect(g.origin + g.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
     expect(g.searchParams.get('access_type')).toBe('offline');
     expect(g.searchParams.get('scope')).toBe('https://mail.google.com/');
 
     await setConfig('notification-email', { ...EMAIL_BASE, authType: 'oauth2', oauth2Provider: 'custom', clientId: 'c-cid' });
-    expect((await get('/api/notification-settings/email/oauth2/authorize', cfg)).json()).toEqual({ authUrl: '' });
+    expect((await get('/api/notification-settings/email/oauth2/authorize', sa)).json()).toEqual({ authUrl: '' });
   });
 
-  it('authorize needs CONFIG_UPDATE', async () => {
-    expect((await get('/api/notification-settings/email/oauth2/authorize', ro)).statusCode).toBe(403);
+  it('authorize is SUPER_ADMIN only (FE-02)', async () => {
+    for (const t of [cfg, ro]) expect((await get('/api/notification-settings/email/oauth2/authorize', t)).statusCode).toBe(403);
   });
 
   it('the callback is public and escapes a provider-supplied error (H-4)', async () => {
@@ -396,7 +406,7 @@ describe('OAuth2 authorization-code flow', () => {
     // 2026-12-04: the save is recorded against the user who started the connection,
     // and no token or secret value reaches the (immutable) audit row.
     const row = await latestAudit('UPDATE_EMAIL_CONFIG', 'notification-email');
-    expect(row).toMatchObject({ userId: CFG, userRole: ROLE_CFG });
+    expect(row).toMatchObject({ userId: SA, userRole: 'SUPER_ADMIN' });
     expect(row!.afterValue).toMatchObject({ oauth2: 'CONNECTED', oauth2Configured: true, clientId: 'ms-cid', accessToken: '[redacted]', refreshToken: '[redacted]' });
     const text = JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? String(v) : v));
     for (const secret of ['AT-1', 'RT-1', 'ms~secret', 'st-ok', '10.0.0.9']) expect(text).not.toContain(secret);
@@ -405,7 +415,7 @@ describe('OAuth2 authorization-code flow', () => {
     const replay = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=the-code&state=st-ok' });
     expect(replay.body).toContain('Invalid or expired authorization state');
 
-    const status = await get('/api/notification-settings/email/oauth2/status', ro);
+    const status = await get('/api/notification-settings/email/oauth2/status', sa);
     expect(status.json()).toEqual({ configured: true, hasRefreshToken: true, tokenExpiresAt: new Date(stored.tokenExpiresAt).toISOString() });
   });
 
@@ -465,9 +475,49 @@ describe('OAuth2 authorization-code flow', () => {
     // The handler returns null, but the response schema types the field as a
     // plain string, so it reaches the wire as "" today (reported as a contract
     // nit). Only "no expiry" is asserted — null or "" both satisfy it.
-    const body = (await get('/api/notification-settings/email/oauth2/status', ro)).json();
+    const body = (await get('/api/notification-settings/email/oauth2/status', sa)).json();
     expect(body).toMatchObject({ configured: false, hasRefreshToken: false });
     expect(body.tokenExpiresAt || null).toBeNull();
+  });
+});
+
+describe('FE-02 (security audit 2026-12-10): the e-mail / SMS settings are SUPER_ADMIN only', () => {
+  // An Admin's grants: CONFIG_READ + CONFIG_UPDATE. On those an Admin used to read
+  // the SMS gateway URL / template and repoint SMTP, then /email/test delivered
+  // the stored password to that host.
+  const ROUTES: Array<[string, string, Record<string, unknown> | undefined]> = [
+    ['GET', '/api/notification-settings/email', undefined],
+    ['PUT', '/api/notification-settings/email', { host: '203.0.113.9' }],
+    ['POST', '/api/notification-settings/email/test', { recipient: `fe02-${TAG}@cov.test` }],
+    ['GET', '/api/notification-settings/email/oauth2/redirect-uri', undefined],
+    ['GET', '/api/notification-settings/email/oauth2/authorize', undefined],
+    ['GET', '/api/notification-settings/email/oauth2/status', undefined],
+    ['GET', '/api/notification-settings/sms', undefined],
+    ['PUT', '/api/notification-settings/sms', { httpGatewayUrl: 'http://203.0.113.9/steal' }],
+    ['POST', '/api/notification-settings/sms/test', { recipient: '+919800000000' }],
+  ];
+
+  it('a CONFIG_READ + CONFIG_UPDATE role is refused 403 on every route, and nothing is changed or sent', async () => {
+    await setConfig('notification-email', { ...EMAIL_BASE });
+    await setConfig('notification-sms', { provider: 'http-gateway', enabled: true, httpGatewayUrl: 'http://192.0.2.7/send' });
+    invalidateNotificationConfigCache();
+    const auditBefore = await prisma.auditTrail.count({ where: { userId: CFG } });
+    for (const [method, url, payload] of ROUTES) {
+      const res = await app.inject({ method: method as any, url, headers: H(cfg, PW), ...(payload ? { payload } : {}) });
+      expect(res.statusCode, `${method} ${url}`).toBe(403);
+    }
+    expect((await storedEmail()).host).toBe('192.0.2.1');
+    expect((await storedSms()).httpGatewayUrl).toBe('http://192.0.2.7/send');
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Refused at the gate: no signature asked, no change and no test-send recorded.
+    expect(await prisma.auditTrail.count({ where: { userId: CFG } })).toBe(auditBefore);
+  });
+
+  it('the same role keeps the delivery logs and templates (the Notification Rules page uses them)', async () => {
+    expect((await get('/api/notification-settings/logs', cfg)).statusCode).toBe(200);
+    expect((await get('/api/notification-settings/logs/stats', cfg)).statusCode).toBe(200);
+    expect((await get('/api/notification-settings/templates', cfg)).statusCode).toBe(200);
   });
 });
 
@@ -477,14 +527,14 @@ describe('SMS configuration', () => {
       provider: 'http-gateway', enabled: true, twilioAuthToken: 'tw', vonageApiSecret: 'vs', twilioAccountSid: 'ACpub',
       httpGatewayHeaders: { Authorization: 'Bearer k', 'X-Empty': '' },
     });
-    const body = (await get('/api/notification-settings/sms', ro)).json();
+    const body = (await get('/api/notification-settings/sms', sa)).json();
     expect(body).toMatchObject({ twilioAuthToken: MASK, vonageApiSecret: MASK, twilioAccountSid: 'ACpub' });
     expect(body.httpGatewayHeaders).toEqual({ Authorization: MASK, 'X-Empty': '' });
   });
 
   it('GET answers {} when unconfigured', async () => {
     await prisma.systemConfig.deleteMany({ where: { configKey: 'notification-sms' } });
-    expect((await get('/api/notification-settings/sms', ro)).json()).toEqual({});
+    expect((await get('/api/notification-settings/sms', sa)).json()).toEqual({});
   });
 
   it('PUT creates, then merges; a masked token or header keeps its stored value', async () => {
@@ -510,8 +560,10 @@ describe('SMS configuration', () => {
 
   it('PUT rejects an unknown provider and enforces re-auth / permission', async () => {
     expect((await app.inject({ method: 'PUT', url: '/api/notification-settings/sms', headers: H(sa, PW), payload: { provider: 'aws-sns' } })).statusCode).toBe(400);
-    expect((await app.inject({ method: 'PUT', url: '/api/notification-settings/sms', headers: H(ro, PW), payload: { senderId: 'x' } })).statusCode).toBe(403);
-    const r = await app.inject({ method: 'PUT', url: '/api/notification-settings/sms', headers: H(cfg), payload: { senderId: 'x' } });
+    for (const t of [cfg, ro]) {
+      expect((await app.inject({ method: 'PUT', url: '/api/notification-settings/sms', headers: H(t, PW), payload: { senderId: 'x' } })).statusCode).toBe(403);
+    }
+    const r = await app.inject({ method: 'PUT', url: '/api/notification-settings/sms', headers: H(sa), payload: { senderId: 'x' } });
     expect(r.statusCode).toBe(401);
     expect(r.json().action).toBe('UPDATE_SMS_CONFIG');
   });
@@ -545,6 +597,33 @@ describe('SMS configuration', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     const row = await prisma.notificationLog.findFirst({ where: { recipient: phone } });
     expect(row!.status).toBe('RETRYING');
+    expect(row!.errorMessage).toBe(res.json().error);
+    await prisma.notificationLog.deleteMany({ where: { recipient: phone } });
+  });
+
+  // INJ-03 (security audit 2026-12-10): the gateway address may be any host on the LAN, and /sms/test answered with
+  // 200 characters of whatever it replied, so the settings page could read other LAN systems. The reply now goes
+  // to the server's services log only: not the answer, not the delivery log row (which GET /logs shows).
+  it.each([
+    ['a non-2xx', { status: 401 }, 'HTTP Gateway error (401)', {}],
+    ['a 2xx that misses the success pattern', { status: 200 }, 'did not match the success pattern', { httpGatewaySuccessRegex: 'queued' }],
+    ['a 2xx JSON failure', { status: 200, json: true }, 'reported a failure in its reply', {}],
+    ['a socket error', { throws: true }, 'could not reach the gateway', {}],
+  ] as const)('POST /sms/test never returns what a LAN gateway answered (%s)', async (_l, reply, expected, extra) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await setConfig('notification-sms', { provider: 'http-gateway', enabled: true, httpGatewayUrl: 'http://192.168.50.5/admin', ...extra });
+    invalidateNotificationConfigCache();
+    const SECRET = 'PRINTER-ADMIN wifi_psk=Hunter2 ECONNREFUSED';
+    if ('throws' in reply) fetchMock.mockRejectedValueOnce(new TypeError(`connect ECONNREFUSED 192.168.50.5:80 ${SECRET}`));
+    else fetchMock.mockResolvedValueOnce(new Response('json' in reply ? JSON.stringify({ success: false, message: SECRET }) : `<html>${SECRET}</html>`, { status: reply.status }));
+    const phone = `+9196${String(Date.now()).slice(-8)}`;
+    const res = await app.inject({ method: 'POST', url: '/api/notification-settings/sms/test', headers: H(sa), payload: { recipient: phone } });
+    expect(res.statusCode).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // the LAN address is allowed by design; only the echo is gone
+    expect(res.json().success).toBe(false);
+    expect(res.json().error).toContain(expected);
+    expect(res.json().error).not.toMatch(/PRINTER-ADMIN|Hunter2|ECONNREFUSED/);
+    const row = await prisma.notificationLog.findFirst({ where: { recipient: phone } });
     expect(row!.errorMessage).toBe(res.json().error);
     await prisma.notificationLog.deleteMany({ where: { recipient: phone } });
   });
@@ -600,12 +679,12 @@ describe('SEC-03: POST /send is removed; every test-send is audited', () => {
   it('/email/test without a recipient records the SMTP connection check (recipient null)', async () => {
     await setConfig('notification-email', EMAIL_WITH_SECRETS);
     invalidateNotificationConfigCache();
-    const before = (await testRows(CFG)).length;
-    const res = await app.inject({ method: 'POST', url: '/api/notification-settings/email/test', headers: H(cfg), payload: {} });
+    const before = (await testRows(SA)).length;
+    const res = await app.inject({ method: 'POST', url: '/api/notification-settings/email/test', headers: H(sa), payload: {} });
     expect(res.json()).toEqual({ success: true, message: 'SMTP connection verified successfully' });
-    const rows = await testRows(CFG);
+    const rows = await testRows(SA);
     expect(rows).toHaveLength(before + 1);
-    expect(rows[rows.length - 1]).toMatchObject({ userId: CFG, targetId: 'notification-email' });
+    expect(rows[rows.length - 1]).toMatchObject({ userId: SA, targetId: 'notification-email' });
     expect(rows[rows.length - 1].afterValue).toEqual({ channel: 'EMAIL', recipient: null, mode: 'CONNECTION_CHECK', success: true });
   });
 

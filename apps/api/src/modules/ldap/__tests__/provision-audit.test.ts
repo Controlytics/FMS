@@ -20,6 +20,8 @@ const { mockPrisma, mockAuditLog, mockInvalidateCache } = vi.hoisted(() => ({
     // The writes run inside prisma.$transaction; the mock hands the callback
     // the same client, so calls land on the mocks above.
     $transaction: vi.fn(),
+    // AUTH-03 (2026-12-10): the "already has an account" check inside the transaction.
+    $queryRaw: vi.fn(),
   },
   mockAuditLog: vi.fn(),
   mockInvalidateCache: vi.fn(),
@@ -50,6 +52,19 @@ describe('ldapService.provisionUser — audit', () => {
     vi.clearAllMocks();
     mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(mockPrisma));
     mockPrisma.user.create.mockResolvedValue({ id: 'u-new', username: 'jdoe', role: 'ADMIN' });
+    mockPrisma.$queryRaw.mockResolvedValue([]); // no account on this entry / User ID yet
+  });
+
+  it('AUTH-03: an account already on this directory entry or User ID (any case) is refused: no second account, no audit row', async () => {
+    mockPrisma.$queryRaw.mockResolvedValue([{ username: 'jdoe' }]);
+    await expect(ldapService.provisionUser('JDoe', ldapResult as any, config))
+      .rejects.toMatchObject({ statusCode: 409, code: 'LDAP_ACCOUNT_EXISTS' });
+    expect(mockPrisma.user.create).not.toHaveBeenCalled();
+    expect(mockAuditLog).not.toHaveBeenCalled();
+    // The check compares the directory entry and the typed User ID case-insensitively.
+    const sql = (mockPrisma.$queryRaw.mock.calls[0][0] as readonly string[]).join('?');
+    expect(sql).toMatch(/lower\(ldap_dn\) = lower\(\?\) OR lower\(username\) = lower\(\?\)/);
+    expect(mockPrisma.$queryRaw.mock.calls[0].slice(1)).toEqual([ldapResult.userDn, 'JDoe']);
   });
 
   it('emits USER_CREATED recording the mapped role and directory identity', async () => {

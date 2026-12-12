@@ -74,6 +74,29 @@ Check 'origins: address x ports' ((@('https://192.168.1.200:3000', 'https://192.
 Check 'origins: capacitor' ((@('capacitor://localhost', 'https://localhost', 'http://localhost') | Where-Object { $list -notcontains $_ }).Count -eq 0)
 Check 'origins: extra kept, unique' ((Get-DigilogAllowedOrigins $c @('http://localhost:5173', 'https://localhost') -split ',' | Group-Object | Where-Object Count -gt 1).Count -eq 0)
 
+# 5b. Port 443 (2026-12-08, Granules): a browser's Origin never carries ':443', so an
+#     origin 'https://name:443' matched nothing. Same for the shortcut and the tablet note.
+Check 'url: 443 has no port' ((Get-DigilogHttpsUrl 'glsfms.example.test' 443) -eq 'https://glsfms.example.test')
+Check 'url: other port kept' ((Get-DigilogHttpsUrl '10.0.0.5' 3000) -eq 'https://10.0.0.5:3000')
+Check 'url: IPv6 bracketed' ((Get-DigilogHttpsUrl 'fe80::1' 8443) -eq 'https://[fe80::1]:8443')
+Check 'url: IPv6 on 443' ((Get-DigilogHttpsUrl 'fe80::1' 443) -eq 'https://[fe80::1]')
+$c443 = Read-DigilogAddresses (WriteIni "[server]`naddress = 172.28.32.10`naddress = glsfms.example.test`n[ports]`napi = 443")
+$o443 = (Get-DigilogAllowedOrigins $c443) -split ','
+Check 'origins 443: the name as browsers send it' ($o443 -contains 'https://glsfms.example.test')
+Check 'origins 443: the IP as browsers send it' ($o443 -contains 'https://172.28.32.10')
+Check 'origins 443: no :443 anywhere' (-not ($o443 | Where-Object { $_ -match ':443$' }))
+Check 'origins 443: localhost once' (@($o443 | Where-Object { $_ -eq 'https://localhost' }).Count -eq 1)
+$p443 = Join-Path $tmp 'a443.ini'
+New-DigilogAddressFile -Path $p443 -Addresses @('172.28.32.10') -ApiPort 443
+Check 'new file 443: tablet note has no :443' ((Get-Content $p443 | Where-Object { $_ -match '^; Use: ' }) -eq '; Use: https://172.28.32.10')
+Check 'new file 443: reads back api 443' ((Read-DigilogAddresses $p443).ApiPort -eq 443)
+
+# 5c. Where FMS opens with a company certificate: the first covered NAME, else an IP, else localhost.
+Check 'open host: first name wins over an IP' ((Select-DigilogOpenHost @('172.28.32.10', 'glsfms.example.test', 'b.example.test')) -eq 'glsfms.example.test')
+Check 'open host: only an IP' ((Select-DigilogOpenHost @('172.28.32.10')) -eq '172.28.32.10')
+Check 'open host: nothing covered' ((Select-DigilogOpenHost @()) -eq 'localhost')
+Check 'open host: null' ((Select-DigilogOpenHost $null) -eq 'localhost')
+
 # 6. Env writer replaces in place, appends when missing, keeps the rest.
 $e = Join-Path $tmp 'x.env'
 Set-Content $e @('A=1', 'PORT=3000', '# c', 'B=2') -Encoding ascii

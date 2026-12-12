@@ -707,7 +707,7 @@ export default async function instanceRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Entities'],
       summary: 'Update entity instance',
-      description: 'Update an entity instance. If parentId changes, updates CONTAINS relationships.',
+      description: 'Update a Block, Area or AHU. If parentId changes, updates CONTAINS relationships. A FILTER is refused (409 USE_FILTER_EDIT, since 2026-12-10): edit it through PUT /api/hierarchy/filters/:id, which applies the approved-record rule.',
       params: {
         type: 'object',
         required: ['id'],

@@ -64,6 +64,27 @@ const STAT_CARDS: { key: string; countKey: 'all' | 'PENDING' | 'APPROVED' | 'REJ
   { key: 'REJECTED', countKey: 'REJECTED', label: 'Rejected', accent: 'rose', icon: ICON.x },
 ];
 
+/**
+ * G-04 (security audit 2026-12-10): a request sent from the sign-in page is
+ * PUBLIC. Nobody signed in to send it, so the name and employee ID on it were
+ * typed by whoever sent it and may be someone else's. Only a Super Admin's
+ * manual entry (Filter Data Management) is not public. Unknown = not verified.
+ */
+export function isUnverifiedRequest(req: { manualEntry?: boolean | null }): boolean {
+  return req.manualEntry !== true;
+}
+
+function UnverifiedIdentityBadge() {
+  return (
+    <span
+      title="Sent from the sign-in page without signing in. The name and employee ID were typed by the sender."
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap"
+    >
+      Identity not verified
+    </span>
+  );
+}
+
 export function AdminRequestsPage() {
   const can = useCan();
   const canApprove = can('admin_requests.approve');
@@ -412,7 +433,7 @@ export function AdminRequestsPage() {
                   <tr key={req.id} className={`hover:bg-slate-50 transition-colors group cursor-pointer focus:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-brand-600/15 ${isPending ? 'bg-amber-50/20' : ''}`}
                     role="button"
                     tabIndex={0}
-                    aria-label={`${isPending ? 'Review' : 'View'} ${tc.label} request from ${req.requesterName}`}
+                    aria-label={`${isPending ? 'Review' : 'View'} ${tc.label} request from ${req.requesterName}${isUnverifiedRequest(req) ? ', identity not verified' : ''}`}
                     onClick={openRequest}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -428,6 +449,7 @@ export function AdminRequestsPage() {
                         <div className="min-w-0">
                           <div className="text-[13px] font-semibold text-slate-800 truncate">{req.requesterName}</div>
                           {req.requesterEmployeeId && <div className="text-[11px] text-slate-400">{req.requesterEmployeeId}</div>}
+                          {isUnverifiedRequest(req) && <div className="mt-0.5"><UnverifiedIdentityBadge /></div>}
                         </div>
                       </div>
                     </td>
@@ -540,6 +562,15 @@ export function AdminRequestsPage() {
                     {selectedRequest.requesterEmail && <div className="text-[11px] text-slate-400">{selectedRequest.requesterEmail}</div>}
                   </div>
                 </div>
+                {isUnverifiedRequest(selectedRequest) && (
+                  <div role="note" className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-[12px] text-amber-800">
+                    <div className="font-bold">Identity not verified</div>
+                    <p className="mt-0.5">
+                      This request was sent from the sign-in page without signing in. Anyone could have typed this name and employee ID.
+                      Confirm with the person before you approve it.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Request data */}

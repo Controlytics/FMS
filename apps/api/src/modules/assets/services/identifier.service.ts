@@ -139,7 +139,8 @@ export const identifierService = {
       // C-07: an RFID duplicate is found case-insensitively, so a lower-case row
       // stored before canonical writes still conflicts with its upper-case scan.
       const existingIdent = isRfid
-        ? await tx.assetIdentifier.findFirst({ where: { identifierValue: { equals: data.identifierValue, mode: 'insensitive' } } })
+        // `in`, not `equals`: an unescaped ILIKE let `_` / `%` match another tag (2026-12-10).
+        ? await tx.assetIdentifier.findFirst({ where: { identifierValue: { in: [data.identifierValue], mode: 'insensitive' } } })
         : await tx.assetIdentifier.findUnique({ where: { identifierValue: data.identifierValue } });
       // Audit 2026-09-24 DB finding (closed 2026-09-25): a tag stays bound to a
       // retired filter on purpose (§11 evidence; replace()/unretire depend on it —
@@ -160,8 +161,24 @@ export const identifierService = {
         released = { id: existingIdent.id, assetId: existingIdent.assetId, identifierType: existingIdent.identifierType, identifierValue: existingIdent.identifierValue, holderName: holder?.name ?? null };
       }
 
+      // DB-08 (security audit 2026-12-10): every write first - the create below
+      // can still be refused (a unique tag number), and an audit row rolled back
+      // keeps its chain position used - then the audit rows, in the order the
+      // changes happened: the releases, then the new binding.
+      for (const old of replaced) await tx.assetIdentifier.delete({ where: { id: old.id } });
+      if (released) await tx.assetIdentifier.delete({ where: { id: released.id } });
+      const row = await tx.assetIdentifier.create({
+        data: {
+          assetId: data.assetId,
+          identifierType: data.identifierType,
+          identifierValue: data.identifierValue,
+          label: data.label,
+          isPrimary: data.isPrimary,
+          createdBy: ctx.userId,
+        },
+      });
+
       for (const old of replaced) {
-        await tx.assetIdentifier.delete({ where: { id: old.id } });
         await auditLog({
           userId: ctx.userId, userRole: ctx.userRole,
           action: 'ASSET_IDENTIFIER_DELETED',
@@ -174,7 +191,6 @@ export const identifierService = {
         }, tx);
       }
       if (released) {
-        await tx.assetIdentifier.delete({ where: { id: released.id } });
         await auditLog({
           userId: ctx.userId, userRole: ctx.userRole,
           action: 'ASSET_IDENTIFIER_DELETED',
@@ -186,17 +202,6 @@ export const identifierService = {
           ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
         }, tx);
       }
-      const row = await tx.assetIdentifier.create({
-        data: {
-          assetId: data.assetId,
-          identifierType: data.identifierType,
-          identifierValue: data.identifierValue,
-          label: data.label,
-          isPrimary: data.isPrimary,
-          createdBy: ctx.userId,
-        },
-      });
-
       // Inside the transaction (D-DB-2, 2026-10-22): written after commit, a
       // failed audit write left a binding with no ASSET_IDENTIFIER_CREATED row.
       await auditLog({

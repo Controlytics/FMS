@@ -109,14 +109,39 @@ export function formatTime(time: number | string | undefined): string {
   );
 }
 
+/**
+ * LOG-02 (security audit 2026-12-10): a control character inside logged text started a new line in the file.
+ * Notepad, which this format is written for, breaks a line on a lone CR, so a User ID typed on the sign-in page
+ * as `probe<CR>Login SUCCESS: admin` wrote a forged, unindented line into `security/` and `error/`. Every control
+ * character (C0 except TAB, DEL, C1 incl. NEL) and the Unicode line / paragraph separators are written as a
+ * visible escape (`\r`, `\n`, `\u2028`, ...). A message's or an error's own `\n` / `\r\n` lines stay lines, but
+ * always INDENTED continuation lines: only the header line of a record starts at column 0.
+ */
+const CONTROL_CHARS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/g;
+const HAS_CONTROL_CHAR = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
+
+export function escapeControlChars(s: string): string {
+  return s.replace(CONTROL_CHARS, (c) => {
+    if (c === '\r') return '\\r';
+    if (c === '\n') return '\\n';
+    return `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
+  });
+}
+
+/** A message's own lines: split on `\n` / `\r\n` only; anything else that breaks a line is escaped. */
+function textLines(s: string): string[] {
+  return s.split(/\r?\n/).map(escapeControlChars);
+}
+
 /** Render one context value compactly, without ever throwing on a cycle. */
 function formatValue(value: unknown): string {
   if (value === null) return 'null';
   if (value === undefined) return 'undefined';
   if (typeof value === 'string') {
     // Quote only when needed, so the common case stays uncluttered.
-    const needsQuotes = value === '' || /[\s="]/.test(value);
-    const v = value.length > MAX_VALUE_LEN ? `${value.slice(0, MAX_VALUE_LEN)}…` : value;
+    const needsQuotes = value === '' || /[\s="]/.test(value) || HAS_CONTROL_CHAR.test(value);
+    const cut = value.length > MAX_VALUE_LEN ? `${value.slice(0, MAX_VALUE_LEN)}…` : value;
+    const v = escapeControlChars(cut);
     // ESCAPE embedded quotes, never substitute them. An earlier version replaced
     // `"` with `'`, which silently rewrote the one field where quoting carries
     // meaning: a logged SQL statement. Postgres identifiers are double-quoted,
@@ -135,7 +160,8 @@ function formatValue(value: unknown): string {
     // formatting failure take down the caller.
     json = '[unserialisable]';
   }
-  return json.length > MAX_VALUE_LEN ? `${json.slice(0, MAX_VALUE_LEN)}…` : json;
+  // JSON.stringify escapes C0 characters but not DEL, C1, U+2028 or U+2029.
+  return escapeControlChars(json.length > MAX_VALUE_LEN ? `${json.slice(0, MAX_VALUE_LEN)}…` : json);
 }
 
 /**
@@ -146,13 +172,20 @@ function formatValue(value: unknown): string {
 function formatError(err: Record<string, unknown>): string[] {
   const lines: string[] = [];
   const type = typeof err.type === 'string' ? err.type : 'Error';
-  const message = typeof err.message === 'string' ? err.message : '';
+  const [firstMessageLine, ...moreMessageLines] = textLines(typeof err.message === 'string' ? err.message : '');
   const code = err.code !== undefined ? ` (${formatValue(err.code)})` : '';
-  lines.push(`${INDENT}${type}${code}: ${message}`);
+  lines.push(`${INDENT}${escapeControlChars(type)}${code}: ${firstMessageLine}`);
+  // A multi-line message (Prisma's are) used to put its later lines at column 0.
+  for (const extra of moreMessageLines) {
+    if (extra.trim()) lines.push(`${INDENT}${INDENT}${extra.trim()}`);
+  }
 
   if (typeof err.stack === 'string' && err.stack.length > 0) {
-    // Drop the first stack line — it repeats "Type: message" we just printed.
-    const frames = err.stack.split('\n').slice(1);
+    // Drop the stack's "Type: message" head, printed just above. With a multi-line message the head spans as
+    // many lines; dropped only when they really repeat it, so a custom stack never loses a frame.
+    const stackLines = textLines(err.stack);
+    const headRepeatsMessage = moreMessageLines.every((m, i) => stackLines[i + 1]?.trim() === m.trim());
+    const frames = stackLines.slice(1 + (headRepeatsMessage ? moreMessageLines.length : 0));
     for (const frame of frames) {
       const trimmed = frame.trim();
       if (trimmed) lines.push(`${INDENT}${INDENT}${trimmed}`);
@@ -173,10 +206,10 @@ export function formatRecord(rec: Record<string, unknown>): string {
   // The module is what the developer tagged the call site with; the channel is
   // which file it lands in. Show the module — it is the more specific of the
   // two, and the file name already tells you the channel.
-  const label = (rec[MODULE_KEY] as string) ?? (rec[CHANNEL_KEY] as string) ?? 'app';
+  const label = escapeControlChars(String((rec[MODULE_KEY] as string) ?? (rec[CHANNEL_KEY] as string) ?? 'app'));
   const rawMsg = typeof rec.msg === 'string' ? rec.msg : '';
 
-  const [firstMsgLine, ...restMsgLines] = rawMsg.split('\n');
+  const [firstMsgLine, ...restMsgLines] = textLines(rawMsg);
   const lines: string[] = [`${time}  ${levelName}  [${label}]  ${firstMsgLine}`];
 
   for (const extra of restMsgLines) {

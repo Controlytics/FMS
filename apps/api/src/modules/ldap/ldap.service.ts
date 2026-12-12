@@ -7,6 +7,8 @@ import { getLogger } from '../../lib/logger.js';
 import { isIP } from 'node:net';
 import type tls from 'node:tls';
 import { checkOutboundHost } from '../../lib/ssrf.js';
+import { openConfigSecrets, sealConfigSecrets } from '../../lib/config-secrets.js';
+import { AppError } from '../../lib/errors.js';
 
 /** Log type 6 — an external system we depend on; its failures are ops events. */
 const ldapLog = getLogger('ldap', 'services');
@@ -337,7 +339,8 @@ export const ldapService = {
   async getConfig(): Promise<LdapConfig> {
     const config = await prisma.systemConfig.findFirst({ where: { configKey: 'ldap' } });
     if (!config?.configValue) return DEFAULT_CONFIG;
-    return { ...DEFAULT_CONFIG, ...(config.configValue as Record<string, unknown>) } as LdapConfig;
+    // DB-10: the bind password opened (lib/config-secrets.ts); one that cannot be read is ''.
+    return { ...DEFAULT_CONFIG, ...openConfigSecrets('ldap', config.configValue as Record<string, unknown>).value } as LdapConfig;
   },
 
   /**
@@ -353,10 +356,11 @@ export const ldapService = {
       merged.bindPassword = existing.bindPassword;
     }
 
+    // DB-10: stored scrambled (lib/config-secrets.ts).
     await db.systemConfig.upsert({
       where: { configKey: 'ldap' },
-      update: { configValue: merged as any, updatedBy, updatedAt: new Date() },
-      create: { configKey: 'ldap', configValue: merged as any, configType: 'security', requiresReauth: true, updatedBy },
+      update: { configValue: sealConfigSecrets('ldap', merged) as any, updatedBy, updatedAt: new Date() },
+      create: { configKey: 'ldap', configValue: sealConfigSecrets('ldap', merged) as any, configType: 'security', requiresReauth: true, updatedBy },
     });
   },
 
@@ -545,6 +549,23 @@ export const ldapService = {
     // provisioned" and answers the usual 401. The directory bind ran before this
     // call, so no network is inside the transaction.
     const user = await prisma.$transaction(async (tx) => {
+      // AUTH-03 (security audit 2026-12-10): one FMS account per directory entry,
+      // and per User ID whatever its case. Login only gets here when no account
+      // has the typed User ID (lib/username.ts), but a directory matches `jdoe `
+      // or `JDoe@corp` to the same entry: without this, signing in that way made a
+      // second, ENABLED account beside a DISABLED or LOCKED `jdoe`. The unique
+      // indexes users_ldap_dn_lower_key + users_username_lower_key close the race
+      // between two first sign-ins. Login answers its usual 401.
+      const taken = await tx.$queryRaw<Array<{ username: string }>>`
+        SELECT username FROM users
+        WHERE lower(ldap_dn) = lower(${ldapResult.userDn}) OR lower(username) = lower(${username})
+        LIMIT 1
+      `;
+      if (taken.length > 0) {
+        ldapLog.warn({ typed: username, existing: taken[0].username },
+          'Directory sign-in refused: this directory entry or User ID already has an FMS account; sign in with that User ID');
+        throw new AppError(409, 'LDAP_ACCOUNT_EXISTS', 'An account already exists for this directory user.');
+      }
       const created = await tx.user.create({
         data: {
           username,

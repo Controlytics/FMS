@@ -129,11 +129,25 @@ export function BackupRestorePage() {
   // the seeding effect from yanking the radio back to the configured value if
   // the config resolves after the operator has already chosen something else.
   const { defaultFormat: configuredFormat, isLoading: formatLoading } = useBackupFormat();
-  const [selectedFormat, setSelectedFormat] = useState<BackupFormat>(configuredFormat);
+  // DB-01 (security audit 2026-12-10): a DUMP is the one format that carries the
+  // stored password hashes, so the API refuses it to anyone but a Super Admin
+  // (403 BACKUP_DUMP_SUPER_ADMIN_ONLY). Another role is never offered it, and
+  // when the configured default is DUMP it starts on JSON (restorable in-app).
+  const formatOptions = isSuperAdmin ? FORMAT_OPTIONS : FORMAT_OPTIONS.filter(f => f.value !== 'dump');
+  const dumpDefaultNotOffered = !isSuperAdmin && configuredFormat === 'dump';
+  const startFormat: BackupFormat = dumpDefaultNotOffered ? 'json' : configuredFormat;
+  // Restore: a role other than Super Admin may restore only a backup this server
+  // signed (JSON / BAK); the API refuses every other file for it (backup.service,
+  // "Only a backup file produced by this server ..."). Offer only what will work.
+  const restoreAccept = isSuperAdmin ? '.dump,.json,.bak,.sql,.zip' : '.json,.bak';
+  const restoreFormatsHint = isSuperAdmin
+    ? 'Supported formats: .dump (full restore), .json, .bak, .sql, .zip (CSV)'
+    : 'Supported formats: .json, .bak (a backup downloaded from this server)';
+  const [selectedFormat, setSelectedFormat] = useState<BackupFormat>(startFormat);
   const [formatTouched, setFormatTouched] = useState(false);
   useEffect(() => {
-    if (!formatLoading && !formatTouched) setSelectedFormat(configuredFormat);
-  }, [configuredFormat, formatLoading, formatTouched]);
+    if (!formatLoading && !formatTouched) setSelectedFormat(startFormat);
+  }, [startFormat, formatLoading, formatTouched]);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
   const [restoring, setRestoring] = useState(false);
@@ -366,13 +380,15 @@ export function BackupRestorePage() {
                 <span className="font-semibold text-slate-700">
                   {FORMAT_OPTIONS.find(f => f.value === configuredFormat)?.label ?? configuredFormat.toUpperCase()}
                 </span>
-                {selectedFormat !== configuredFormat && (
+                {dumpDefaultNotOffered ? (
+                  <span className="ml-2 text-slate-500">(a full dump is for a Super Admin only; JSON is preselected)</span>
+                ) : selectedFormat !== configuredFormat && (
                   <span className="ml-2 text-amber-600">(currently overridden for this export)</span>
                 )}
               </p>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {FORMAT_OPTIONS.map((fmt) => (
+              {formatOptions.map((fmt) => (
                 <button
                   key={fmt.value}
                   type="button"
@@ -461,7 +477,7 @@ export function BackupRestorePage() {
               type="file"
               // F-06 (QA 2026-10-19): .dump is the default export format and the
               // one the help text below lists first; the picker hid it.
-              accept=".dump,.json,.bak,.sql,.zip"
+              accept={restoreAccept}
               onChange={handleFileSelect}
               className="hidden"
             />
@@ -478,7 +494,7 @@ export function BackupRestorePage() {
                 <p className="text-xs text-slate-500 mt-1">
                   {restoreFile
                     ? `${(restoreFile.size / 1024).toFixed(1)} KB`
-                    : 'Supported formats: .dump (full restore), .json, .bak, .sql, .zip (CSV)'
+                    : restoreFormatsHint
                   }
                 </p>
               </div>

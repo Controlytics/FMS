@@ -453,11 +453,12 @@ describe('Equipment Groups page - create', () => {
     expect(within(dialog()).getByText('No key set')).toBeInTheDocument();
 
     await act(async () => { fireEvent.click(getLatest()); });
-    await waitFor(() => expect(within(dialog()).getAllByText('timeout after 5s').length).toBe(4)); // 3 cells + banner
+    await waitFor(() => expect(errorText()).toBe('timeout after 5s')); // the reason once, in the banner
+    expect(within(dialog()).getAllByText('Not read')).toHaveLength(3); // each cell just says it was not read
 
     await act(async () => { fireEvent.click(getLatest()); });
     await waitFor(() => expect(errorText()).toBe('Failed to fetch readings'));
-    expect(within(dialog()).getAllByText('Failed')).toHaveLength(3);
+    expect(within(dialog()).getAllByText('Not read')).toHaveLength(3);
 
     await act(async () => { fireEvent.click(getLatest()); });
     await waitFor(() => expect(errorText()).toBe('Instrument unreachable'));

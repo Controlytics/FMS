@@ -1,6 +1,8 @@
 import { prisma } from '../../lib/prisma.js';
 import { liftQueryTimeouts, readWithoutQueryTimeouts, withoutQueryTimeouts } from '../../lib/query-timeouts.js';
 import { AppError } from '../../lib/errors.js';
+import { userIdClashesInBackup } from './schema-guards.js';
+import { readSchemaGuards, assertRestoreKeepsGuards } from './required-schema.js';
 import type { BackupData } from './backup.helpers.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { bumpAllCacheVersions } from '../../lib/reference-list-cache.js';
@@ -41,8 +43,10 @@ function assertSafeIdentifier(name: string): void {
  * cache. A restore moves them on itself (bumpAllCacheVersions below); carrying them in a backup would
  * only make every backup taken before 2026-12-03 "incomplete" (BACKUP_INCOMPLETE) for a table that holds
  * no record.
+ * `audit_chain_head` (2026-12-10, DB-08 part 2) is derived too: the last audit chain position, which every
+ * restore sets from the restored trail (resyncSequencesAfterRestore). Not truncated, not backed up.
  */
-const EXCLUDED_TABLES = new Set(['_prisma_migrations', 'cache_versions']);
+const EXCLUDED_TABLES = new Set(['_prisma_migrations', 'cache_versions', 'audit_chain_head']);
 
 /**
  * List every user table in the public schema at call time.
@@ -627,7 +631,10 @@ export function describeChainReport(r: BackupChainReport): string {
  */
 export async function restoreFromBackup(
   backup: BackupData,
-  opts: { force?: boolean; auditEntry: (auditRowsPreserved: number) => AuditEntry },
+  opts: {
+    force?: boolean;
+    auditEntry: (auditRowsPreserved: number, schema: { schemaProblemsRemaining: string[] }) => AuditEntry;
+  },
 ): Promise<number> {
   if (typeof opts?.auditEntry !== 'function') {
     throw new Error('restoreFromBackup: auditEntry is required (the BACKUP_RESTORED row is written in the restore transaction)');
@@ -682,6 +689,22 @@ export async function restoreFromBackup(
     );
   }
 
+  // AUTH-03 / DB-11 (2026-12-10): User IDs are unique whatever their case, and one
+  // account per directory entry (users_username_lower_key / users_ldap_dn_lower_key).
+  // A backup from before then may hold two that differ only in case; its insert
+  // would fail half-way through the transaction. Refused here, before anything
+  // is touched, naming the accounts. Not overridable by `force`: the database
+  // would refuse those rows anyway.
+  const clashes = userIdClashesInBackup(data.users);
+  if (clashes.length > 0) {
+    throw new AppError(
+      400,
+      'BACKUP_USER_ID_CLASH',
+      `This backup holds accounts that differ only in upper / lower case, or share one directory entry: ${clashes.join('; ')}. `
+      + 'This version allows one account per User ID whatever its case. Nothing was restored.',
+    );
+  }
+
   return prisma.$transaction(async (tx: any): Promise<number> => {
     // A restore is a legitimate long job (TRUNCATE every table, reinsert, carry
     // over audit rows): the database time limits are lifted for THIS transaction
@@ -695,6 +718,9 @@ export async function restoreFromBackup(
     // every transaction that locks audit_trail (lib/audit.ts lockAuditChain).
     // auditLog re-takes it below at no cost.
     await lockAuditChain(tx);
+    // INJ-06 (security audit 2026-12-10): read the database protections BEFORE the
+    // triggers are disabled below; they are read again before the BACKUP_RESTORED row.
+    const guardsBefore = await readSchemaGuards(tx);
     // Disable EVERY user trigger on the tables we're about to rewrite, not just
     // audit_trail's. This used to name audit_trail's two triggers explicitly,
     // which left the asset/filter mirror triggers armed during restore:
@@ -845,12 +871,20 @@ export async function restoreFromBackup(
     // audit_trail is always in the resync set: the preserved rows exist even
     // when the backup carried no audit_trail at all.
     await resyncSequencesAfterRestore(tx, [...new Set([...restoreTables, 'audit_trail'])]);
+    // INJ-06: every trigger disabled above must be back, and nothing else the
+    // database had may be gone. A loss throws, and the whole restore rolls back.
+    // Before the audit row (DB-08: what can still fail comes before auditLog).
+    const schemaProblemsRemaining = assertRestoreKeepsGuards(guardsBefore, await readSchemaGuards(tx));
+    if (schemaProblemsRemaining.length > 0) {
+      restoreLog.error({ problems: schemaProblemsRemaining },
+        'Restoring, but database objects the application relies on are missing (not caused by this restore); see scripts/verify-migrations.required.sql');
+    }
     // The BACKUP_RESTORED row, in this transaction (2026-12-03): the restore
     // and its record commit together, or neither does. Written after the
     // restored + preserved rows and the sequence resync, so it chains onto the
     // RESTORED trail (auditLog reads the last row through this tx) and takes the
     // next free chain_position. Triggers are already re-enabled.
-    await auditLog(opts.auditEntry(preserved), tx);
+    await auditLog(opts.auditEntry(preserved, { schemaProblemsRemaining }), tx);
     // P-1 (2026-12-03): the triggers that move the reference-list cache counters were disabled above, so
     // the restored data moved nothing. Move them here, in the restore's own transaction (atomic with it,
     // and last, so the counter rows are locked only for the commit). The caller clears the in-process copy.
@@ -1067,7 +1101,8 @@ async function insertRows(
  * nothing has ever realigned sequences after a restore.
  *
  * Four sequences are not owned-and-reset by anything else:
- *   - audit_trail_chain_position_seq → MAX(chain_position)
+ *   - audit_trail_chain_position_seq → MAX(chain_position), and with it the
+ *     audit_chain_head counter that lib/audit.ts takes positions from (DB-08 part 2)
  *   - deviation_number_seq → max numeric suffix of deviations.deviation_number
  *     ('DEV-000042' → 42; the column DEFAULTs to nextval + lpad)
  *   - qnn_seq → max numeric suffix of quality_notifications.qnn
@@ -1090,6 +1125,14 @@ export async function resyncSequencesAfterRestore(tx: any, restoreTables: string
   if (restored.has('audit_trail')) {
     await tx.$executeRawUnsafe(
       `SELECT setval('audit_trail_chain_position_seq', COALESCE((SELECT MAX(chain_position) FROM "audit_trail"), 0) + 1, false)`,
+    );
+    // DB-08 part 2 (2026-12-10): audit rows take their position from
+    // audit_chain_head (lib/audit.ts), so it follows the restored trail too -
+    // the BACKUP_RESTORED row written next must link on at MAX + 1.
+    await tx.$executeRawUnsafe(
+      `INSERT INTO "audit_chain_head" (id, last_position)
+       VALUES (1, COALESCE((SELECT MAX(chain_position) FROM "audit_trail"), 0))
+       ON CONFLICT (id) DO UPDATE SET last_position = EXCLUDED.last_position`,
     );
   }
 

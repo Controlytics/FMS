@@ -56,7 +56,10 @@ import { requireRemark } from '../../lib/remarks.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { bumpAllCacheVersions, clearReferenceListCache } from '../../lib/reference-list-cache.js';
 import { endAllSessionsAfterRestore } from './end-sessions.js';
+import { reapplySchemaGuards } from './schema-guards.js';
+import { readSchemaGuards, assertRestoreKeepsGuards } from './required-schema.js';
 import { clearAuthCaches } from '../../plugins/auth.js';
+import { scrambleStoredSecrets } from '../../lib/config-secrets.js';
 
 const backupLog = getModuleLogger('backup');
 
@@ -726,10 +729,29 @@ export async function exportBak(
  * pg_dump writes to a file rather than stdout so a partial/failed dump never
  * reaches the operator as a truncated-but-plausible download.
  */
+/**
+ * DB-01 (security audit 2026-12-10): a pg_dump archive is the one format that
+ * carries the stored password hashes (`users.password_hash`, the
+ * `password_history` table) — every other format replaces them with
+ * `PASSWORD_STRIPPED_SENTINEL` (backup.repository.ts). An Administrator holding
+ * BACKUP_EXPORT downloaded every hash, the Super Admin's included, and could
+ * crack them offline. Restoring a dump was already Super Admin only
+ * (`restoreDump`); taking one is now too. The route calls this before the
+ * signature (D03-09: a refused request costs no password); exportDump repeats it.
+ */
+export const DUMP_SUPER_ADMIN_ONLY_MESSAGE =
+  'A full database dump can be downloaded only by a Super Admin. Choose JSON or BAK, which hold the same records without stored passwords.';
+export function assertCanExportDump(userRole: string | undefined): void {
+  if (userRole !== 'SUPER_ADMIN') {
+    throw new AppError(403, 'BACKUP_DUMP_SUPER_ADMIN_ONLY', DUMP_SUPER_ADMIN_ONLY_MESSAGE);
+  }
+}
+
 export async function exportDump(
   username: string,
   ctx: RequestContext,
 ): Promise<{ filePath: string; filename: string; cleanup: () => Promise<void> }> {
+  assertCanExportDump(ctx.userRole);
   const serverMajor = await getServerMajorVersion();
   const filename = `digilog_backup_${dateStamp()}.dump`;
   const dir = await mkdtemp(join(tmpdir(), 'digilog-backup-'));
@@ -781,7 +803,8 @@ export async function exportDump(
 const newParkName = (): string => `digilog_keep_${randomBytes(8).toString('hex')}`;
 
 function restoreFailureReason(err: unknown): string {
-  return err instanceof PgToolError
+  // An AppError's text is written for the operator (INJ-06: the protections a restore would remove).
+  return err instanceof PgToolError || err instanceof AppError
     ? err.message
     : 'An internal error stopped the restore (details are in the server log).';
 }
@@ -816,6 +839,11 @@ export async function restoreDump(
   if (ctx.userRole !== 'SUPER_ADMIN') {
     throw new AppError(403, 'BACKUP_UNSIGNED', 'Restoring a pg_dump archive requires a Super Admin.');
   }
+  // INJ-06 (security audit 2026-12-10): the archive runs as the database owner and
+  // can drop or disable the audit protections. Read them BEFORE anything is touched;
+  // after the load, a protection the database had and the archive removed refuses
+  // the restore (lib: required-schema.ts).
+  const guardsBefore = await readSchemaGuards();
   const serverMajor = await getServerMajorVersion();
   const dir = await mkdtemp(join(tmpdir(), 'digilog-restore-'));
   const archivePath = join(dir, 'upload.dump');
@@ -847,6 +875,9 @@ export async function restoreDump(
     + `${earlierParks.map((p) => `${p.now} (was ${p.was})`).join(', ')}; they were not carried over.`);
 
   let auditRowsPreserved = 0;
+  // INJ-06: what reapplySchemaGuards skipped on purpose, and what is still missing after the load.
+  let userIndexClashes: string[] = [];
+  let schemaProblemsRemaining: string[] = [];
   let auditRowsFromEarlierFailedRestore = 0;
   let auditRowsSkippedAsDeleted = 0;
   try {
@@ -883,6 +914,10 @@ export async function restoreDump(
         async (tx: any) => {
           // Long job: limits lifted for this transaction only (2026-12-02); the 300 s below still bounds it.
           await liftQueryTimeouts(tx);
+          // 2026-12-10 (DECISIONS #62): an archive from before the security fixes
+          // brought back a schema without audit_chain_head, the TRUNCATE guard and
+          // the case-insensitive User ID indexes - put them back first.
+          ({ userIndexClashes } = await reapplySchemaGuards(tx));
           let kept = await preserveUnbackedAuditRows(tx, `${park}.audit_trail`);
           // Then each earlier park, with the same dedupe: only rows the restored
           // trail (and this run's park) do not already hold come back — and never
@@ -912,6 +947,18 @@ export async function restoreDump(
         },
         { timeout: 300_000, maxWait: 30_000 },
       );
+      // INJ-06: a protection the archive removed refuses the restore HERE, inside this
+      // try, so the catch below rolls the database back to the safety dump (and the
+      // park is dropped in `finally`). Read in a transaction of its own, pg_catalog
+      // first, so nothing the archive created can answer the catalog questions.
+      // The User ID indexes reapplySchemaGuards skipped on purpose are not a loss.
+      schemaProblemsRemaining = assertRestoreKeepsGuards(guardsBefore, await readSchemaGuards(), {
+        userIndexesSkipped: userIndexClashes.length > 0,
+      });
+      if (schemaProblemsRemaining.length > 0) {
+        backupLog.error({ problems: schemaProblemsRemaining },
+          'Restored, but database objects the application relies on are still missing (not caused by this restore); see scripts/verify-migrations.required.sql');
+      }
       // Every park: this run's, the earlier ones (their rows are back), and any the
       // archive brought with it.
       await dropParkSchemas();
@@ -967,6 +1014,9 @@ export async function restoreDump(
       targetId: 'database_restore',
       afterValue: {
         format: 'dump', timestamp, bytes: fileBuffer.length, auditRowsPreserved, allSessionsEnded,
+        // INJ-06: checked before and after the load; what is still missing (not caused by the restore).
+        schemaProtectionsChecked: true, schemaProblemsRemaining,
+        ...(userIndexClashes.length > 0 ? { userIndexesNotRecreated: userIndexClashes } : {}),
         ...(earlierParks.length > 0 ? { auditRowsFromEarlierFailedRestore, auditRowsSkippedAsDeleted } : {}),
       },
       reason,
@@ -975,6 +1025,7 @@ export async function restoreDump(
       userAgent: ctx.userAgent,
       sessionId: ctx.sessionId,
     });
+    await scrambleSecretsAfterRestore();
 
     return {
       success: true,
@@ -1133,6 +1184,28 @@ $digilog$;`);
     sqlParts.push(...selfRefUpdates);
     sqlParts.push('');
   }
+
+  // DB-08 part 2 (2026-12-10): the next audit row takes its chain position from
+  // audit_chain_head (next_audit_chain_position()). Raised to the loaded trail's
+  // highest position, never lowered: on an empty target it would otherwise hand
+  // out a number a loaded row already has (the old sequence was never reset
+  // either); on the same database a lower value would hide the rows this load
+  // replaced, which verify-chain then reports. Skipped on a target from before
+  // that migration.
+  sqlParts.push('-- Audit chain numbering: never below the loaded trail (DB-08 part 2).');
+  sqlParts.push(`DO $digilog$
+BEGIN
+  IF to_regclass('public.audit_chain_head') IS NOT NULL THEN
+    INSERT INTO audit_chain_head (id, last_position)
+    VALUES (1, COALESCE((SELECT max(chain_position) FROM audit_trail), 0))
+    ON CONFLICT (id) DO UPDATE SET last_position = GREATEST(audit_chain_head.last_position, EXCLUDED.last_position);
+  END IF;
+  PERFORM setval('audit_trail_chain_position_seq', GREATEST(
+    COALESCE((SELECT max(chain_position) FROM audit_trail), 0),
+    (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM audit_trail_chain_position_seq)) + 1, false);
+END
+$digilog$;`);
+  sqlParts.push('');
 
   // Re-arm exactly what was armed before, per trigger (not per table), so a
   // deliberately-disabled trigger stays disabled.
@@ -1300,7 +1373,7 @@ export async function restore(
   // after the commit.
   await restoreFromBackup(backup, {
     force: opts.force,
-    auditEntry: (auditRowsPreserved) => ({
+    auditEntry: (auditRowsPreserved, schema) => ({
       userId: ctx.userId,
       userRole: ctx.userRole,
       action: 'BACKUP_RESTORED',
@@ -1316,6 +1389,9 @@ export async function restore(
         auditRowsPreserved,
         // A12 (2026-12-03): every session ends in the restore's transaction.
         allSessionsEnded: true,
+        // INJ-06 (2026-12-10): the protections were read before and after; what is still missing.
+        schemaProtectionsChecked: true,
+        schemaProblemsRemaining: schema.schemaProblemsRemaining,
       },
       reason,
       signatureMeaning: opts.force
@@ -1331,6 +1407,7 @@ export async function restore(
   clearReferenceListCache();
   // A12 (2026-12-03): restoreFromBackup ended every session in its transaction; drop the cached ones.
   clearAuthCaches();
+  await scrambleSecretsAfterRestore();
 
   return {
     success: true,
@@ -1338,6 +1415,17 @@ export async function restore(
     backupTimestamp: backup.metadata.timestamp,
     backupVersion: backup.metadata.version,
   };
+}
+
+/**
+ * DB-10 (security audit 2026-12-10): a backup from before the passwords were stored scrambled brings them back
+ * as typed. Scrambled now (its own transaction and CONFIG_SECRETS_SCRAMBLED row), not at the next API start.
+ * The restore has happened either way: a failure is logged, and the next start scrambles them.
+ */
+async function scrambleSecretsAfterRestore(): Promise<void> {
+  await scrambleStoredSecrets('restore').catch((err: unknown) => {
+    backupLog.error({ err }, 'Restored, but the stored e-mail / SMS / directory passwords could not be scrambled now; the next API start scrambles them');
+  });
 }
 
 // ---------------------------------------------------------------------------

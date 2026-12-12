@@ -10,7 +10,8 @@ import { enforceReauth } from '../../../lib/reauth-check.js';
 // gap never silently removes every export button. SUPER_ADMIN always gets BOTH.
 export async function exportOptionsRoutes(app: FastifyInstance) {
   app.get('/export-options', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (security audit 2026-12-10): its page is SUPER_ADMIN-only, so is this read (the write already was).
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Config'], summary: 'Get the role-wise export-format matrix' },
   }, async () => {
     const row = await prisma.systemConfig.findUnique({ where: { configKey: 'export-options' } });

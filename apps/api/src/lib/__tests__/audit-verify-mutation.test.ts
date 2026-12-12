@@ -7,8 +7,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  * informational flag, message), when the redaction records are read, the
  * `maxAnomalies` cap at every anomaly site, and the position / message details.
  *
- * DB-free: the one database read (`prisma.$queryRaw`) returns rows built here
- * with the writer's own checksum functions. Everything after it runs for real.
+ * DB-free: the database reads (`prisma.$queryRaw`) are answered from rows built
+ * here with the writer's own checksum functions - `db.walk` the way Postgres
+ * would answer the walk's range queries (DB-07, 2026-12-10: it reads in windows),
+ * `db.meta` for the redaction-record read. Everything after it runs for real.
  */
 const db = vi.hoisted(() => ({ walk: [] as unknown[], meta: [] as unknown[], queryRaw: vi.fn(), executeRawUnsafe: vi.fn(async (_sql: string) => 1), transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops)) }));
 // 2026-12-02 (F-03): each read is a batch [lift the time limits, read] (lib/query-timeouts.ts).
@@ -25,8 +27,31 @@ const sqlOf = (call: unknown[]) => (call[0] as TemplateStringsArray).join('?');
 
 beforeEach(() => {
   db.walk = []; db.meta = [];
-  db.queryRaw.mockReset().mockImplementation(async (strings: TemplateStringsArray) =>
-    (strings.join('?').includes('action IN') ? db.meta : db.walk));
+  db.queryRaw.mockReset().mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = strings.join('?');
+    const pos = (r: any): number | null => (r.chain_position == null ? null : Number(r.chain_position));
+    if (sql.includes('audit_chain_head')) {
+      const ps = (db.walk as any[]).map(pos).filter((p): p is number => p != null);
+      const m = ps.length ? BigInt(Math.max(...ps)) : null;
+      return [{ m, h: m }];
+    }
+    if (sql.includes('action IN') && sql.includes('max(chain_position)')) {
+      const ps = (db.meta as any[]).map(pos).filter((p): p is number => p != null);
+      return [{ m: ps.length ? BigInt(Math.max(...ps)) : null }];
+    }
+    if (sql.includes('action IN')) return db.meta;
+    if (sql.includes('chain_position IS NULL')) {
+      const unplaced = (db.walk as any[]).filter((r) => pos(r) == null);
+      return sql.includes('count(*)') ? [{ n: BigInt(unplaced.length) }] : unplaced.map((r) => ({ id: r.id }));
+    }
+    const placed = (db.walk as any[]).filter((r) => pos(r) != null);
+    const [from, to] = values as number[];
+    const ps = placed.map((r) => pos(r)!);
+    if (sql.includes('max(chain_position)')) return [{ m: ps.length ? BigInt(Math.max(...ps)) : null }];
+    const inRange = ps.filter((p) => p >= from && p <= to);
+    if (sql.includes('min(chain_position)')) return [{ m: inRange.length ? BigInt(Math.min(...inRange)) : null }];
+    return placed.filter((r) => pos(r)! >= from && pos(r)! <= to).sort((a, b) => pos(a)! - pos(b)!);
+  });
   __setAuditChainKeyForTest(undefined);
   __setAuditChainKeyedFromForTest(null);
 });
@@ -142,7 +167,7 @@ function chainOf(positions: number[], first: string | null = 'g') {
   return positions.map((p) => { const r = mk(p, prev); prev = r.checksum; return r; });
 }
 const REDACTED_AT = new Date('2026-10-21T11:00:00.000Z');
-const redact = (r: Row) => ({ ...r, before_value: null, after_value: null, redacted_at: REDACTED_AT, redacted_by: 'sa-id', redaction_reason: 'privacy' });
+const redact = (r: Row): Row => ({ ...r, before_value: null, after_value: null, redacted_at: REDACTED_AT, redacted_by: 'sa-id', redaction_reason: 'privacy' });
 /** A redaction record for `target`, its own checksum valid (expanded) unless `forge` edits it afterwards. */
 function metaFor(target: Row, position: number, snapshot: unknown = redactionSnapshot(target, { redactedAt: REDACTED_AT, redactedBy: 'sa-id', redactionReason: 'privacy' })) {
   return mk(position, 'm-prev', { id: `meta-${target.id}`, action: 'AUDIT_RECORD_REDACTED', target_type: 'audit_trail', target_id: target.id, before_value: snapshot, after_value: null });
@@ -205,20 +230,59 @@ describe('verifyAuditChain: redaction anomalies', () => {
   });
 
   it('the redaction records are read only when the walked range holds a redacted row, from the whole table, by action', async () => {
+    const metaCalls = () => db.queryRaw.mock.calls.filter((c) => sqlOf(c).includes('action IN'));
     db.walk = chainOf([1, 2]);
     await verifyAuditChain();
-    expect(db.queryRaw).toHaveBeenCalledTimes(1);
+    expect(metaCalls()).toHaveLength(0);
 
     db.queryRaw.mockClear();
     const [a, b] = chainOf([1, 2]);
     db.walk = [a, redact(b)];
     db.meta = [metaFor(redact(b), 9)];
-    await verifyAuditChain({ fromPosition: 1, toPosition: 2 });
-    expect(db.queryRaw).toHaveBeenCalledTimes(2);
-    const metaCall = db.queryRaw.mock.calls[1];
+    await verifyAuditChain({ fromPosition: 1, toPosition: 2, windowSize: 1 });
+    expect(metaCalls()).toHaveLength(2); // the newest record's position, then the records: once per walk, however many windows
+    expect(sqlOf(metaCalls()[0])).toMatch(/SELECT max\(chain_position\) AS m FROM audit_trail\s+WHERE action IN \(\?, \?\)/);
+    const metaCall = metaCalls()[1];
     expect(sqlOf(metaCall)).toMatch(/FROM audit_trail\s+WHERE action IN \(\?, \?\)/);
     expect(sqlOf(metaCall)).not.toMatch(/chain_position >=/);
     expect(metaCall.slice(1)).toEqual([...REDACTION_META_ACTIONS]);
+  });
+
+  // A walk takes minutes. A row redacted WHILE it runs, in a window not read
+  // yet, arrives redacted with its record at the head, written after the index
+  // was read: the index is read again, never a false REDACTION_UNRECORDED.
+  it('a row redacted during the walk is verified against its new record, not reported unrecorded', async () => {
+    const [a, b] = chainOf([1, 2]);
+    const ra = redact(a); const rb = redact(b);
+    db.walk = [ra, rb];
+    db.meta = [metaFor(ra, 50)]; // rb's redaction is not written yet when the walk starts
+    const base = db.queryRaw.getMockImplementation()!;
+    let recordReads = 0;
+    db.queryRaw.mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join('?');
+      const out = await base(strings, ...values);
+      if (sql.includes('action IN') && !sql.includes('max(')) {
+        recordReads += 1;
+        if (recordReads === 1) db.meta = [metaFor(ra, 50), metaFor(rb, 51)]; // ...and is written now
+      }
+      return out;
+    });
+    const res = await verifyAuditChain({ windowSize: 1 });
+    expect(res.anomalies).toEqual([]);
+    expect(res.intact).toBe(true);
+    expect(recordReads).toBe(2);
+  });
+
+  it('a row with no record is read again only when a newer record exists', async () => {
+    const [a, b, c] = chainOf([1, 2, 3]);
+    const ra = redact(a); const rb = redact(b); const rc = redact(c);
+    db.walk = [ra, rb, rc];
+    db.meta = [metaFor(ra, 50)]; // rb and rc were never recorded
+    const res = await verifyAuditChain({ windowSize: 1 });
+    expect(res.anomalies.map((x) => [x.id, x.kind])).toEqual([['r2', 'REDACTION_UNRECORDED'], ['r3', 'REDACTION_UNRECORDED']]);
+    const reads = db.queryRaw.mock.calls.map(sqlOf).filter((q) => q.includes('action IN'));
+    expect(reads.filter((q) => !q.includes('max('))).toHaveLength(1); // the records: once
+    expect(reads.filter((q) => q.includes('max('))).toHaveLength(3); // the newest position: at load, then per window with an unrecorded row
   });
 
   it('caps redaction anomalies at maxAnomalies exactly', async () => {
@@ -286,12 +350,14 @@ describe('verifyAuditChain: every other anomaly, its cap and its message', () =>
     expect((await verifyAuditChain()).anomalies).toEqual([]);
   });
 
-  it('positions: the head is reported even when it is 0; a NULL position is -1 and is not the head', async () => {
+  it('positions: the head is reported even when it is 0; a NULL position is not walked, not the head, and is reported', async () => {
     db.walk = [mk(0, null)];
     expect((await verifyAuditChain()).highestPosition).toBe(0);
     db.walk = [{ ...mk(null, null), reason: 'edited' }];
     const res = await verifyAuditChain();
-    expect(res.anomalies[0].position).toBe(-1);
+    expect(res.anomalies.map((a) => [a.kind, a.position, a.informational])).toEqual([['UNCHAINED_ROW', -1, true]]);
+    expect(res.totalRowsChecked).toBe(0);
     expect(res.highestPosition).toBeNull();
+    expect(res.intact).toBe(true); // reported, not counted (open operator decision)
   });
 });

@@ -39,8 +39,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockComputeChainedChecksum.mockReturnValue('sha256-chained');
   mockComputeChecksum.mockReturnValue('sha256-perrow');
-  // Default: no prior chain row → previousChecksum stays null.
-  mockTxQueryRaw.mockResolvedValue([]);
+  // Default: no prior chain row → previousChecksum stays null. The position
+  // read (DB-08 part 2, next_audit_chain_position()) answers 7.
+  mockTxQueryRaw.mockImplementation(async (strings: TemplateStringsArray) =>
+    (strings.join('?').includes('next_audit_chain_position') ? [{ p: 7n }] : []));
   mockTxExecuteRaw.mockResolvedValue(1);
   // Wire $transaction(callback) → callback({ $queryRaw, $executeRaw })
   mockTransaction.mockImplementation(async (cb: (tx: any) => Promise<any>) =>
@@ -61,10 +63,11 @@ describe('auditLog — C3 chain', () => {
     });
 
     expect(mockTransaction).toHaveBeenCalledTimes(1);
-    // executeRaw once (advisory lock); queryRaw twice (select prior row, then
-    // the INSERT ... RETURNING id — 2026-09-25, auditLog returns the row id).
+    // executeRaw once (advisory lock); queryRaw three times (select prior row,
+    // the next chain position (DB-08 part 2), then the INSERT ... RETURNING id —
+    // 2026-09-25, auditLog returns the row id).
     expect(mockTxExecuteRaw).toHaveBeenCalledTimes(1);
-    expect(mockTxQueryRaw).toHaveBeenCalledTimes(2);
+    expect(mockTxQueryRaw).toHaveBeenCalledTimes(3);
     expect(mockComputeChainedChecksum).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'admin',
@@ -121,11 +124,25 @@ describe('auditLog — C3 chain', () => {
     // INSERT ... RETURNING id). Tagged-template arguments come through as a Sql
     // template object; vitest captures them as `[strings, ...values]`.
     expect(mockTxExecuteRaw).toHaveBeenCalledTimes(1);
-    expect(mockTxQueryRaw).toHaveBeenCalledTimes(2);
-    // The 2nd queryRaw call is the INSERT — its values array should contain
+    expect(mockTxQueryRaw).toHaveBeenCalledTimes(3);
+    // The 3rd queryRaw call is the INSERT — its values array should contain
     // the signatureMeaning string.
-    const insertCall = mockTxQueryRaw.mock.calls[1];
-    const valuesContain = JSON.stringify(insertCall).includes('User changed password');
+    const insertCall = mockTxQueryRaw.mock.calls[2];
+    const valuesContain = JSON.stringify(insertCall, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)).includes('User changed password');
     expect(valuesContain).toBe(true);
+  });
+
+  it('writes the chain position next_audit_chain_position() handed out (DB-08 part 2)', async () => {
+    await auditLog({ userId: 'test-user', action: 'LOGOUT', targetType: 'session', targetId: 's1' });
+    const sqlOf = (call: unknown[]) => (call[0] as TemplateStringsArray).join('?');
+    const calls = mockTxQueryRaw.mock.calls as unknown[][];
+    const positionAt = calls.findIndex((c) => sqlOf(c).includes('next_audit_chain_position'));
+    const insertAt = calls.findIndex((c) => sqlOf(c).includes('INSERT INTO audit_trail'));
+    expect(positionAt).toBeGreaterThanOrEqual(0);
+    expect(insertAt).toBeGreaterThan(positionAt);
+    const insert = calls[insertAt];
+    // The INSERT names chain_position first and its first value is the position.
+    expect(sqlOf(insert)).toMatch(/INSERT INTO audit_trail \(\s*chain_position,/);
+    expect(insert[1]).toBe(7n);
   });
 });

@@ -24,31 +24,47 @@
  *   - hard timeout
  */
 import { lookup } from 'node:dns/promises';
+import { BlockList, isIP } from 'node:net';
 
 export const DEFAULT_TIMEOUT_MS = 5000;
 
 /**
+ * The refused destinations, judged by Node's own address parser (INJ-05,
+ * security audit 2026-12-10). The earlier hand-written check looked for a dot to
+ * decide "IPv4" and compared IPv6 by its text, so two spellings of loopback got
+ * through:
+ *  - `http://[::ffff:127.0.0.1]/` — the URL parser rewrites the host as
+ *    `[::ffff:7f00:1]` (no dot), which was judged as IPv6 and allowed; a canary
+ *    on 127.0.0.1 received the request;
+ *  - `0:0:0:0:0:0:0:1` typed as an LDAP / SMTP host — DNS returns an IP literal
+ *    unchanged, and only the text `::1` was refused.
+ * A BlockList compares parsed addresses, and an IPv4 rule also matches every
+ * IPv4-mapped IPv6 spelling of it (`::ffff:a.b.c.d`, `::ffff:7f00:1`), so the
+ * mapped form of a private LAN address stays allowed like the address itself.
+ */
+const BLOCKED = new BlockList();
+BLOCKED.addSubnet('127.0.0.0', 8, 'ipv4');   // loopback
+BLOCKED.addSubnet('0.0.0.0', 8, 'ipv4');     // "this network" / unspecified
+BLOCKED.addSubnet('169.254.0.0', 16, 'ipv4'); // link-local, incl. 169.254.169.254 metadata
+BLOCKED.addSubnet('::', 96, 'ipv6');         // ::, ::1 and the deprecated IPv4-compatible ::a.b.c.d
+BLOCKED.addSubnet('fe80::', 10, 'ipv6');     // link-local fe80::/10
+
+/**
  * True for addresses we refuse to connect to even when an admin typed the URL:
  * loopback, link-local (covers the 169.254.169.254 metadata endpoint), and the
- * unspecified/this-network address. Private LAN ranges are allowed.
+ * unspecified/this-network address, in any spelling. Private LAN ranges are
+ * allowed. Anything that does not parse as an IP address is refused. `family`
+ * is kept for the callers' signature; the address's own form decides.
  */
-export function isBlockedAddress(ip: string, family: number): boolean {
-  if (family === 4 || ip.includes('.')) {
-    const v4 = ip.startsWith('::ffff:') ? ip.slice('::ffff:'.length) : ip;
-    const parts = v4.split('.').map((n) => Number(n));
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true; // unparseable → block
-    const [a, b] = parts;
-    if (a === 127) return true; // loopback 127.0.0.0/8
-    if (a === 0) return true; // 0.0.0.0/8 "this network"
-    if (a === 169 && b === 254) return true; // link-local 169.254.0.0/16 (incl. metadata)
-    return false;
+export function isBlockedAddress(ip: string, _family?: number): boolean {
+  const address = String(ip ?? '').split('%')[0]; // drop an IPv6 zone id (fe80::1%eth0)
+  const version = isIP(address);
+  if (version === 0) return true; // unparseable → block
+  try {
+    return BLOCKED.check(address, version === 4 ? 'ipv4' : 'ipv6');
+  } catch {
+    return true;
   }
-  const lower = ip.toLowerCase();
-  if (lower === '::1' || lower === '::') return true; // loopback / unspecified
-  if (lower.startsWith('fe80') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
-    return true; // link-local fe80::/10
-  }
-  return false;
 }
 
 export type UrlCheck = { ok: true; url: URL } | { ok: false; error: string };

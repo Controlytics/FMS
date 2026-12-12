@@ -3,12 +3,11 @@ import { prisma } from '../../lib/prisma.js';
 import { verifyAuditChecksum } from '../../lib/hash-chain.js';
 import { auditVisibilityScope } from '../../lib/audit-visibility.js';
 import { auditLog, lockAuditChain } from '../../lib/audit.js';
-import { readWithoutQueryTimeouts } from '../../lib/query-timeouts.js';
 import { auditQuerySchema, REPORT_EXPORT_ACTIONS, hasEffectivePermission } from '@digilog/shared';
 import { getRolePerms } from '../../plugins/rbac.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { verifyAuditChain } from '../../lib/audit-verify.js';
-import { loadRedactionIndex, evidenceFor, redactionSnapshot, isRedactionMetaAction, type RawAuditRow } from '../../lib/audit-redaction.js';
+import { loadRedactionIndex, evidenceFor, redactionSnapshot, isRedactionMetaAction, deletedRowCopy, type RawAuditRow } from '../../lib/audit-redaction.js';
 
 /**
  * Why one row may not be redacted, or null. Applied BEFORE the signature
@@ -36,8 +35,9 @@ function bulkRedactRefusal(rows: ReadonlyArray<{ action?: unknown; redacted_at?:
 import { AppError } from '../../lib/errors.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 import { cappedCount, cappedTotalPages, type CappedTotal } from '../../lib/capped-count.js';
+import { isPiecedPage, pagePieceRows, sendPiecedPage } from '../../lib/page-pieces.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
-import { detectReportFormat, readReportCopyUpload, saveReportCopy, REPORT_COPY_MAX_PARTS } from '../../lib/report-copy.js';
+import { checkReportCopyTarget, detectReportFormat, withReportCopyUpload, saveReportCopy, auditReportCopy, REPORT_COPY_MAX_PARTS } from '../../lib/report-copy.js';
 
 /** An export id (a REPORT_GENERATED row id) is a uuid. */
 const EXPORT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -71,6 +71,51 @@ const AUDIT_COUNT_TTL_MS = 60_000;
 const auditCountCache = new Map<string, { total: CappedTotal; at: number }>();
 
 /**
+ * One row of GET /api/audit. ONE schema for both deliveries (DB-06, 2026-12-10): the
+ * route's response schema, and the serializer of a page sent in pieces
+ * (lib/page-pieces.ts), so the two can never send a row differently.
+ */
+const AUDIT_LIST_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    userId: { type: 'string', nullable: true },
+    // 2026-09-05: the Audit Trail page's SUPER_ADMIN edit prefills
+    // the performer from it (PUT /:id edits userName, not userId).
+    userName: { type: 'string', nullable: true },
+    userRole: { type: 'string', nullable: true },
+    action: { type: 'string' },
+    targetType: { type: 'string', nullable: true },
+    targetId: { type: 'string', nullable: true },
+    beforeValue: { type: 'object', additionalProperties: true, nullable: true },
+    afterValue: { type: 'object', additionalProperties: true, nullable: true },
+    reason: { type: 'string', nullable: true },
+    signatureMeaning: { type: 'string', nullable: true },
+    // 2026-09-25: id of the REAUTH_SUCCESS row (the e-signature) this
+    // row was written under; null for unsigned actions.
+    signatureAuditId: { type: 'string', nullable: true },
+    ipAddress: { type: 'string', nullable: true },
+    timestamp: { type: 'string', format: 'date-time' },
+    integrityValid: { type: 'boolean', description: 'Whether the checksum integrity verification passed' },
+    // 2026-10-23: the Audit Record Detail window renders a row of THIS
+    // list and shows its checksum; without the key here Fastify
+    // stripped it and the box was always empty. GET /:id already
+    // returns it to the same readers.
+    checksum: { type: 'string', nullable: true, description: 'SHA-256 / HMAC checksum of the row (hash chain)' },
+    // Redaction stamps. The handler already spread these off the row,
+    // but Fastify strips any field absent from this schema — so the
+    // frontend received none of them and rendered a redacted §11
+    // record as an ordinary one. Redaction is the VISIBLE,
+    // chain-preserving alternative to deletion; invisible, it does
+    // neither job. Must stay in sync with the redact handler below.
+    redactedAt: { type: 'string', format: 'date-time', nullable: true, description: 'Set when the payload was redacted (chain link preserved)' },
+    redactedBy: { type: 'string', nullable: true, description: 'User id of the redactor' },
+    redactedByName: { type: 'string', nullable: true, description: 'Resolved username of the redactor (read-time enrichment; falls back to the raw id)' },
+    redactionReason: { type: 'string', nullable: true, description: 'Operator-supplied reason for the redaction' },
+  },
+} as const;
+
+/**
  * The Audit Trail list's ORDER BY: the chosen column, then a TOTAL order
  * (2026-12-02). Sorting by timestamp / action / userId / userRole alone ties
  * (rows written in the same millisecond, every row of one action or role), and
@@ -92,12 +137,14 @@ async function cachedAuditCount(where: unknown, exact: boolean, cacheKey: unknow
   const key = `${exact ? 'exact' : 'capped'}:${JSON.stringify(cacheKey)}`;
   const hit = auditCountCache.get(key);
   if (hit && Date.now() - hit.at < AUDIT_COUNT_TTL_MS) return hit.total;
-  // The EXACT count (exports) is a legitimate long statement - 6.3 s for 10 months,
-  // more cold - so it runs with the database time limits lifted (2026-12-02,
-  // lib/query-timeouts.ts). The capped count of the list is NOT lifted: an
-  // unbounded search is exactly what statement_timeout must stop.
+  // The EXACT count (exports) - 6.3 s for 10 months, 7.8 s and 3.6 GB read at one
+  // year - runs UNDER the database time limits (DB-05, security audit 2026-12-10).
+  // It was lifted from 2026-12-02, so ten requests at once could hold the whole
+  // connection pool with no end. Past the statement limit it answers 503
+  // QUERY_TIMEOUT: narrow the date range. Only an Audit Trail exporter may ask
+  // for it (the list handler refuses everyone else).
   const total = exact
-    ? { total: await readWithoutQueryTimeouts(prisma.auditTrail.count({ where: where as any })), totalCapped: false }
+    ? { total: await prisma.auditTrail.count({ where: where as any }), totalCapped: false }
     // orderBy: P-4 (2026-12-03) - see lib/capped-count.ts. Without it Prisma orders the capped subquery
     // by the uuid `id`, and Postgres walked the primary key in random order: 115,377 pages read, 2.6-13 s,
     // for the first view of one month; by timestamp it reads 646 pages, 86 ms. A count does not depend on
@@ -209,6 +256,204 @@ export const REPORT_EXPORT_NAMES = [
   'Replacement Schedule', 'Retirement List', 'AHU State Requests', 'FCR Requests',
 ] as const;
 
+/**
+ * Audit list rows as the page shows them: stored row + read-time enrichment
+ * (names the row only refers to by id) + integrityValid. One piece of a pieced
+ * page or a whole ordinary page (DB-06, 2026-12-10). `redactionIndexOnce` is
+ * read at most once per request.
+ */
+async function toAuditListRows(
+  records: any[],
+  redactionIndexOnce: () => ReturnType<typeof loadRedactionIndex>,
+): Promise<Record<string, unknown>[]> {
+  // 2026-05-20 enrichment fix: many older audit rows stored only IDs in
+  // afterValue (e.g. CYCLE_STARTED had {cycleCode, cleaningReasonKey,
+  // filterId} but no filterName). The audit-templates substitution on the
+  // FE looks for `name` / `filterName` / `equipmentName` and falls through
+  // to "" when none are present — so the rendered row reads
+  //   `cycle started for filter "" with reason "FILTER" by 101114`
+  // Backfilling stored payloads is impossible without a chain-breaking
+  // UPDATE. Instead, enrich at read time by batch-looking up filters and
+  // cycles that the audit row references, then attaching `_enriched`
+  // fields to afterValue (NOT modifying the original — the checksum still
+  // verifies). FE merges these in for rendering.
+  // Common shapes for asset-instance ID across audit row variants:
+  //   - afterValue.filterId           (cycle-write events)
+  //   - afterValue.assetId            (identifier service)
+  //   - afterValue.assetInstanceId    (legacy)
+  //   - afterValue.entityId           (legacy + some queries)
+  //   - targetId when targetType='filter' OR 'asset_instance'
+  const filterIds = new Set<string>();
+  const cycleIds = new Set<string>();
+  const pmEntryIds = new Set<string>();
+  // Replacement-schedule workflow rows (reviewed/approved/rejected/resubmitted/
+  // modified) written before the 2026-07-18 descriptor fix stored only the
+  // comment/remarks in afterValue — no AHU/filter name. Resolve the entry at
+  // read time (same non-destructive pattern as the PM rows above).
+  const replEntryIds = new Set<string>();
+  // redacted_by stores a user UUID. Same read-time enrichment idea as the
+  // filter names above: an inspector needs a username, not a UUID. The
+  // redactor may since have been hard-deleted (user delete is physical), so
+  // the render falls back to the raw id rather than dropping the attribution.
+  const redactorIds = new Set<string>();
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  for (const r of records as any[]) {
+    const af = (r.afterValue ?? {}) as Record<string, unknown>;
+    const bf = (r.beforeValue ?? {}) as Record<string, unknown>;
+    if (typeof r.redactedBy === 'string' && UUID_RE.test(r.redactedBy)) redactorIds.add(r.redactedBy);
+    for (const key of ['filterId', 'assetId', 'assetInstanceId', 'entityId']) {
+      const v = af[key] || bf[key];
+      if (typeof v === 'string' && UUID_RE.test(v)) filterIds.add(v);
+    }
+    if (typeof r.targetId === 'string' && UUID_RE.test(r.targetId)) {
+      if (r.targetType === 'filter' || r.targetType === 'asset_instance') {
+        filterIds.add(r.targetId);
+      }
+      if (r.targetType === 'cleaning_cycle') cycleIds.add(r.targetId);
+      // PM schedule entry rows (reviewed/approved/rejected): rows written
+      // before AHU capture lack afterValue.ahuName. Resolve the AHU at read
+      // time via the entry's schedule (entityId = AHU asset instance) — the
+      // stored row is never modified (checksum still verifies vs. the original).
+      if (r.targetType === 'pm_schedule_entry' && !af.ahuName) pmEntryIds.add(r.targetId);
+      if (r.targetType === 'replacement_schedule_entry' && !af.name) replEntryIds.add(r.targetId);
+    }
+  }
+  // Resolve PM entries -> their schedule's AHU id, and fold those AHU ids into
+  // the asset-instance name lookup below so we get the AHU's display name.
+  const pmEntries = pmEntryIds.size > 0
+    ? await prisma.pmScheduleEntry.findMany({
+        where: { id: { in: Array.from(pmEntryIds) } },
+        select: { id: true, schedule: { select: { entityId: true } } },
+      })
+    : [];
+  const ahuIdByPmEntry = new Map<string, string>();
+  for (const e of pmEntries) {
+    if (e.schedule?.entityId) { ahuIdByPmEntry.set(e.id, e.schedule.entityId); filterIds.add(e.schedule.entityId); }
+  }
+  // Replacement entries carry ahuName/filterSize/filterMicron/qty directly
+  // (no join needed). Build the same titled descriptor the workflow now writes.
+  const replEntries = replEntryIds.size > 0
+    ? await prisma.replacementScheduleEntry.findMany({
+        where: { id: { in: Array.from(replEntryIds) } },
+        select: { id: true, ahuName: true, filterSize: true, filterMicron: true, qty: true },
+      })
+    : [];
+  const replEntryById = new Map(replEntries.map((e) => [e.id, e]));
+  const [filters, cycles] = await Promise.all([
+    filterIds.size > 0
+      ? prisma.assetInstance.findMany({
+          where: { id: { in: Array.from(filterIds) } },
+          select: { id: true, name: true },
+        })
+      : Promise.resolve([] as Array<{ id: string; name: string }>),
+    cycleIds.size > 0
+      ? prisma.cleaningCycle.findMany({
+          where: { id: { in: Array.from(cycleIds) } },
+          select: { id: true, cycleCode: true, filterId: true, cleaningReasonLabel: true },
+        })
+      : Promise.resolve([] as Array<{ id: string; cycleCode: string; filterId: string; cleaningReasonLabel: string | null }>),
+  ]);
+  const filterNameById = new Map(filters.map((f) => [f.id, f.name]));
+  const cycleById = new Map(cycles.map((c) => [c.id, c]));
+  const redactors = redactorIds.size > 0
+    ? await prisma.user.findMany({ where: { id: { in: Array.from(redactorIds) } }, select: { id: true, username: true } })
+    : [];
+  const redactorNameById = new Map(redactors.map((u) => [u.id, u.username]));
+  // Second-pass filter lookup for cycles → their referenced filterIds
+  const extraFilterIds = new Set<string>();
+  for (const c of cycles) if (c.filterId && !filterNameById.has(c.filterId)) extraFilterIds.add(c.filterId);
+  if (extraFilterIds.size > 0) {
+    const extra = await prisma.assetInstance.findMany({
+      where: { id: { in: Array.from(extraFilterIds) } },
+      select: { id: true, name: true },
+    });
+    for (const f of extra) filterNameById.set(f.id, f.name);
+  }
+
+  // A redacted row's integrity is judged against its redaction record (P1,
+  // 2026-10-22). One read for the page, and only when the page holds one.
+  const redactionIndex = records.some((r: any) => r.redactedAt != null) ? await redactionIndexOnce() : null;
+  const data = records.map((record: any) => {
+    const af = (record.afterValue ?? {}) as Record<string, unknown>;
+    const bf = (record.beforeValue ?? {}) as Record<string, unknown>;
+    const enriched: Record<string, unknown> = { ...af };
+
+    // Any of the common ID-keys map to the same asset_instances row;
+    // stamp filterName on the enriched payload so the FE's targetName
+    // resolver (after.name || filterName || ...) picks it up.
+    const fid = (af.filterId as string)
+      || (bf.filterId as string)
+      || (af.assetId as string)
+      || (bf.assetId as string)
+      || (af.assetInstanceId as string)
+      || (bf.assetInstanceId as string)
+      || (af.entityId as string)
+      || (bf.entityId as string)
+      || ((record.targetType === 'filter' || record.targetType === 'asset_instance')
+          ? record.targetId
+          : null);
+    if (fid && filterNameById.has(fid)) {
+      enriched.filterName = enriched.filterName ?? filterNameById.get(fid);
+    }
+    if (record.targetType === 'cleaning_cycle' && typeof record.targetId === 'string') {
+      const c = cycleById.get(record.targetId);
+      if (c) {
+        if (c.filterId && filterNameById.has(c.filterId)) {
+          enriched.filterName = enriched.filterName ?? filterNameById.get(c.filterId);
+        }
+        if (c.cleaningReasonLabel) {
+          enriched.cleaningReasonLabel = enriched.cleaningReasonLabel ?? c.cleaningReasonLabel;
+        }
+        if (c.cycleCode) {
+          enriched.cycleCode = enriched.cycleCode ?? c.cycleCode;
+        }
+      }
+    }
+    // Old PM review/approve rows: resolve AHU name from the entry's schedule.
+    if (record.targetType === 'pm_schedule_entry' && !enriched.ahuName) {
+      const ahuId = ahuIdByPmEntry.get(record.targetId);
+      if (ahuId && filterNameById.has(ahuId)) enriched.ahuName = filterNameById.get(ahuId);
+    }
+    // Old replacement-schedule rows: stamp the titled descriptor into `name`
+    // (fills {targetName} in the summary) plus the structured fields (so the
+    // detail modal itemizes them). Only when the entry still exists.
+    if (record.targetType === 'replacement_schedule_entry' && !enriched.name) {
+      const e = replEntryById.get(record.targetId);
+      if (e) {
+        enriched.name = replacementEntryLabel(e);
+        enriched.ahuName = enriched.ahuName ?? e.ahuName;
+        enriched.filterSize = enriched.filterSize ?? e.filterSize;
+        enriched.filterMicron = enriched.filterMicron ?? e.filterMicron;
+        enriched.qty = enriched.qty ?? e.qty;
+      }
+    }
+
+    return {
+      ...record,
+      // Redactor username for display; null when the row isn't redacted, the
+      // raw id when the redactor's account no longer exists.
+      redactedByName: record.redactedBy
+        ? (redactorNameById.get(record.redactedBy) ?? record.redactedBy)
+        : null,
+      // Override afterValue with enriched fields so the FE template
+      // substitution picks them up without any FE-side fetches. Original
+      // checksum is computed against ORIGINAL afterValue — recompute
+      // verification against THAT, not the enriched copy.
+      afterValue: enriched,
+      // Verify against the ORIGINAL stored afterValue (record.afterValue), not
+      // the enriched copy AND not `af` (= `?? {}`, which would canonicalize a
+      // null afterValue to '{}' instead of 'null' → false mismatch).
+      // verifyAuditChecksum null-normalizes internally. beforeValue + the rest
+      // pass through raw via `...record` (needed for the expanded checksum).
+      integrityValid: verifyAuditChecksum(
+        { ...record, afterValue: record.afterValue },
+        redactionIndex && record.redactedAt != null ? evidenceFor(redactionIndex, record.id, record.chainPosition) : null,
+      ),
+    };
+  });
+  return data;
+}
+
 export default async function auditRoutes(app: FastifyInstance) {
   // GET /api/audit — query audit trail (requires AUDIT_READ permission)
   app.get('/', {
@@ -230,7 +475,7 @@ export default async function auditRoutes(app: FastifyInstance) {
           action: { type: 'string', description: 'Filter by audit action type' },
           targetType: { type: 'string', description: 'Filter by target entity type' },
           targetId: { type: 'string', description: 'Filter by target entity ID' },
-          exactTotal: { type: 'boolean', description: 'Count the total exactly instead of stopping at 10,000 (exports). Slow on a large trail.' },
+          exactTotal: { type: 'boolean', description: 'Count the total exactly instead of stopping at 10,000 (exports). Only for a role that can export the Audit Trail (AUDIT_EXPORT; else 403 EXACT_TOTAL_EXPORT_ONLY). Runs under the statement time limit: 503 QUERY_TIMEOUT on a very large range.' },
           sortBy: { type: 'string', enum: ['timestamp', 'action', 'userId', 'userRole'], default: 'timestamp', description: 'Field to sort by' },
           sortOrder: { type: 'string', enum: ['asc', 'desc'], default: 'desc', description: 'Sort direction' },
         },
@@ -241,45 +486,7 @@ export default async function auditRoutes(app: FastifyInstance) {
           properties: {
             data: {
               type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  userId: { type: 'string', nullable: true },
-                  // 2026-09-05: the Audit Trail page's SUPER_ADMIN edit prefills
-                  // the performer from it (PUT /:id edits userName, not userId).
-                  userName: { type: 'string', nullable: true },
-                  userRole: { type: 'string', nullable: true },
-                  action: { type: 'string' },
-                  targetType: { type: 'string', nullable: true },
-                  targetId: { type: 'string', nullable: true },
-                  beforeValue: { type: 'object', additionalProperties: true, nullable: true },
-                  afterValue: { type: 'object', additionalProperties: true, nullable: true },
-                  reason: { type: 'string', nullable: true },
-                  signatureMeaning: { type: 'string', nullable: true },
-                  // 2026-09-25: id of the REAUTH_SUCCESS row (the e-signature) this
-                  // row was written under; null for unsigned actions.
-                  signatureAuditId: { type: 'string', nullable: true },
-                  ipAddress: { type: 'string', nullable: true },
-                  timestamp: { type: 'string', format: 'date-time' },
-                  integrityValid: { type: 'boolean', description: 'Whether the checksum integrity verification passed' },
-                  // 2026-10-23: the Audit Record Detail window renders a row of THIS
-                  // list and shows its checksum; without the key here Fastify
-                  // stripped it and the box was always empty. GET /:id already
-                  // returns it to the same readers.
-                  checksum: { type: 'string', nullable: true, description: 'SHA-256 / HMAC checksum of the row (hash chain)' },
-                  // Redaction stamps. The handler already spread these off the row,
-                  // but Fastify strips any field absent from this schema — so the
-                  // frontend received none of them and rendered a redacted §11
-                  // record as an ordinary one. Redaction is the VISIBLE,
-                  // chain-preserving alternative to deletion; invisible, it does
-                  // neither job. Must stay in sync with the redact handler below.
-                  redactedAt: { type: 'string', format: 'date-time', nullable: true, description: 'Set when the payload was redacted (chain link preserved)' },
-                  redactedBy: { type: 'string', nullable: true, description: 'User id of the redactor' },
-                  redactedByName: { type: 'string', nullable: true, description: 'Resolved username of the redactor (read-time enrichment; falls back to the raw id)' },
-                  redactionReason: { type: 'string', nullable: true, description: 'Operator-supplied reason for the redaction' },
-                },
-              },
+              items: AUDIT_LIST_ITEM_SCHEMA,
             },
             total: { type: 'integer' },
             totalCapped: { type: 'boolean', description: 'true = more than `total` records match ("10,000+"); page on until a short page' },
@@ -293,8 +500,15 @@ export default async function auditRoutes(app: FastifyInstance) {
         ...errorResponses,
       },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const query = auditQuerySchema.parse(req.query);
+    const exactTotal = (req.query as { exactTotal?: boolean }).exactTotal === true;
+    // DB-05 (security audit 2026-12-10): the exact count is part of an export,
+    // so only a role that may export the Audit Trail asks for it - the same gate
+    // as its Export button (audit.export) and POST /report-export-log.
+    if (exactTotal && req.user.role !== 'SUPER_ADMIN' && !hasEffectivePermission(await getRolePerms(req.user.role), 'AUDIT_EXPORT')) {
+      throw new AppError(403, 'EXACT_TOTAL_EXPORT_ONLY', 'Only a role that can export the Audit Trail can ask for the exact record count.');
+    }
     const where: Record<string, unknown> = {
       AND: [
         // A SUPER_ADMIN viewer sees everything — a complete 21 CFR §11 audit
@@ -374,217 +588,52 @@ export default async function auditRoutes(app: FastifyInstance) {
     const orderByField = validSortFields.includes(sortField) ? sortField : 'timestamp';
     const orderByDir = sortDir === 'asc' ? 'asc' : 'desc';
 
-    // Defensive cap: even if Zod schema is bypassed, never pull more than 200 rows.
-    // Audit-trail is hash-chained + monotonic — without a cap, any AUDIT_READ caller
-    // can pull the entire table in one response (DoS surface).
+    // No page-size cap (operator decision 2026-09-04). A page larger than one piece
+    // is read and sent in pieces (DB-06, below), so its size no longer decides the
+    // memory the API process needs.
     const effectiveLimit = Math.max(query.limit ?? 20, 1); // no page-size cap (operator decision 2026-09-04)
 
-    const [records, counted] = await Promise.all([
-      prisma.auditTrail.findMany({
-        where: where as any,
-        orderBy: auditListOrderBy(orderByField, orderByDir),
-        skip: (query.page - 1) * effectiveLimit,
-        take: effectiveLimit,
-      }),
-      cachedAuditCount(where, (req.query as { exactTotal?: boolean }).exactTotal === true,
-        query.search ? { ...where, OR: undefined, search: query.search } : where),
-    ]);
-
-    // 2026-05-20 enrichment fix: many older audit rows stored only IDs in
-    // afterValue (e.g. CYCLE_STARTED had {cycleCode, cleaningReasonKey,
-    // filterId} but no filterName). The audit-templates substitution on the
-    // FE looks for `name` / `filterName` / `equipmentName` and falls through
-    // to "" when none are present — so the rendered row reads
-    //   `cycle started for filter "" with reason "FILTER" by 101114`
-    // Backfilling stored payloads is impossible without a chain-breaking
-    // UPDATE. Instead, enrich at read time by batch-looking up filters and
-    // cycles that the audit row references, then attaching `_enriched`
-    // fields to afterValue (NOT modifying the original — the checksum still
-    // verifies). FE merges these in for rendering.
-    // Common shapes for asset-instance ID across audit row variants:
-    //   - afterValue.filterId           (cycle-write events)
-    //   - afterValue.assetId            (identifier service)
-    //   - afterValue.assetInstanceId    (legacy)
-    //   - afterValue.entityId           (legacy + some queries)
-    //   - targetId when targetType='filter' OR 'asset_instance'
-    const filterIds = new Set<string>();
-    const cycleIds = new Set<string>();
-    const pmEntryIds = new Set<string>();
-    // Replacement-schedule workflow rows (reviewed/approved/rejected/resubmitted/
-    // modified) written before the 2026-07-18 descriptor fix stored only the
-    // comment/remarks in afterValue — no AHU/filter name. Resolve the entry at
-    // read time (same non-destructive pattern as the PM rows above).
-    const replEntryIds = new Set<string>();
-    // redacted_by stores a user UUID. Same read-time enrichment idea as the
-    // filter names above: an inspector needs a username, not a UUID. The
-    // redactor may since have been hard-deleted (user delete is physical), so
-    // the render falls back to the raw id rather than dropping the attribution.
-    const redactorIds = new Set<string>();
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    for (const r of records as any[]) {
-      const af = (r.afterValue ?? {}) as Record<string, unknown>;
-      const bf = (r.beforeValue ?? {}) as Record<string, unknown>;
-      if (typeof r.redactedBy === 'string' && UUID_RE.test(r.redactedBy)) redactorIds.add(r.redactedBy);
-      for (const key of ['filterId', 'assetId', 'assetInstanceId', 'entityId']) {
-        const v = af[key] || bf[key];
-        if (typeof v === 'string' && UUID_RE.test(v)) filterIds.add(v);
-      }
-      if (typeof r.targetId === 'string' && UUID_RE.test(r.targetId)) {
-        if (r.targetType === 'filter' || r.targetType === 'asset_instance') {
-          filterIds.add(r.targetId);
-        }
-        if (r.targetType === 'cleaning_cycle') cycleIds.add(r.targetId);
-        // PM schedule entry rows (reviewed/approved/rejected): rows written
-        // before AHU capture lack afterValue.ahuName. Resolve the AHU at read
-        // time via the entry's schedule (entityId = AHU asset instance) — the
-        // stored row is never modified (checksum still verifies vs. the original).
-        if (r.targetType === 'pm_schedule_entry' && !af.ahuName) pmEntryIds.add(r.targetId);
-        if (r.targetType === 'replacement_schedule_entry' && !af.name) replEntryIds.add(r.targetId);
-      }
-    }
-    // Resolve PM entries -> their schedule's AHU id, and fold those AHU ids into
-    // the asset-instance name lookup below so we get the AHU's display name.
-    const pmEntries = pmEntryIds.size > 0
-      ? await prisma.pmScheduleEntry.findMany({
-          where: { id: { in: Array.from(pmEntryIds) } },
-          select: { id: true, schedule: { select: { entityId: true } } },
-        })
-      : [];
-    const ahuIdByPmEntry = new Map<string, string>();
-    for (const e of pmEntries) {
-      if (e.schedule?.entityId) { ahuIdByPmEntry.set(e.id, e.schedule.entityId); filterIds.add(e.schedule.entityId); }
-    }
-    // Replacement entries carry ahuName/filterSize/filterMicron/qty directly
-    // (no join needed). Build the same titled descriptor the workflow now writes.
-    const replEntries = replEntryIds.size > 0
-      ? await prisma.replacementScheduleEntry.findMany({
-          where: { id: { in: Array.from(replEntryIds) } },
-          select: { id: true, ahuName: true, filterSize: true, filterMicron: true, qty: true },
-        })
-      : [];
-    const replEntryById = new Map(replEntries.map((e) => [e.id, e]));
-    const [filters, cycles] = await Promise.all([
-      filterIds.size > 0
-        ? prisma.assetInstance.findMany({
-            where: { id: { in: Array.from(filterIds) } },
-            select: { id: true, name: true },
-          })
-        : Promise.resolve([] as Array<{ id: string; name: string }>),
-      cycleIds.size > 0
-        ? prisma.cleaningCycle.findMany({
-            where: { id: { in: Array.from(cycleIds) } },
-            select: { id: true, cycleCode: true, filterId: true, cleaningReasonLabel: true },
-          })
-        : Promise.resolve([] as Array<{ id: string; cycleCode: string; filterId: string; cleaningReasonLabel: string | null }>),
-    ]);
-    const filterNameById = new Map(filters.map((f) => [f.id, f.name]));
-    const cycleById = new Map(cycles.map((c) => [c.id, c]));
-    const redactors = redactorIds.size > 0
-      ? await prisma.user.findMany({ where: { id: { in: Array.from(redactorIds) } }, select: { id: true, username: true } })
-      : [];
-    const redactorNameById = new Map(redactors.map((u) => [u.id, u.username]));
-    // Second-pass filter lookup for cycles → their referenced filterIds
-    const extraFilterIds = new Set<string>();
-    for (const c of cycles) if (c.filterId && !filterNameById.has(c.filterId)) extraFilterIds.add(c.filterId);
-    if (extraFilterIds.size > 0) {
-      const extra = await prisma.assetInstance.findMany({
-        where: { id: { in: Array.from(extraFilterIds) } },
-        select: { id: true, name: true },
-      });
-      for (const f of extra) filterNameById.set(f.id, f.name);
-    }
-
-    // A redacted row's integrity is judged against its redaction record (P1,
-    // 2026-10-22). One read for the page, and only when the page holds one.
-    const redactionIndex = records.some((r: any) => r.redactedAt != null) ? await loadRedactionIndex() : null;
-    const data = records.map((record: any) => {
-      const af = (record.afterValue ?? {}) as Record<string, unknown>;
-      const bf = (record.beforeValue ?? {}) as Record<string, unknown>;
-      const enriched: Record<string, unknown> = { ...af };
-
-      // Any of the common ID-keys map to the same asset_instances row;
-      // stamp filterName on the enriched payload so the FE's targetName
-      // resolver (after.name || filterName || ...) picks it up.
-      const fid = (af.filterId as string)
-        || (bf.filterId as string)
-        || (af.assetId as string)
-        || (bf.assetId as string)
-        || (af.assetInstanceId as string)
-        || (bf.assetInstanceId as string)
-        || (af.entityId as string)
-        || (bf.entityId as string)
-        || ((record.targetType === 'filter' || record.targetType === 'asset_instance')
-            ? record.targetId
-            : null);
-      if (fid && filterNameById.has(fid)) {
-        enriched.filterName = enriched.filterName ?? filterNameById.get(fid);
-      }
-      if (record.targetType === 'cleaning_cycle' && typeof record.targetId === 'string') {
-        const c = cycleById.get(record.targetId);
-        if (c) {
-          if (c.filterId && filterNameById.has(c.filterId)) {
-            enriched.filterName = enriched.filterName ?? filterNameById.get(c.filterId);
-          }
-          if (c.cleaningReasonLabel) {
-            enriched.cleaningReasonLabel = enriched.cleaningReasonLabel ?? c.cleaningReasonLabel;
-          }
-          if (c.cycleCode) {
-            enriched.cycleCode = enriched.cycleCode ?? c.cycleCode;
-          }
-        }
-      }
-      // Old PM review/approve rows: resolve AHU name from the entry's schedule.
-      if (record.targetType === 'pm_schedule_entry' && !enriched.ahuName) {
-        const ahuId = ahuIdByPmEntry.get(record.targetId);
-        if (ahuId && filterNameById.has(ahuId)) enriched.ahuName = filterNameById.get(ahuId);
-      }
-      // Old replacement-schedule rows: stamp the titled descriptor into `name`
-      // (fills {targetName} in the summary) plus the structured fields (so the
-      // detail modal itemizes them). Only when the entry still exists.
-      if (record.targetType === 'replacement_schedule_entry' && !enriched.name) {
-        const e = replEntryById.get(record.targetId);
-        if (e) {
-          enriched.name = replacementEntryLabel(e);
-          enriched.ahuName = enriched.ahuName ?? e.ahuName;
-          enriched.filterSize = enriched.filterSize ?? e.filterSize;
-          enriched.filterMicron = enriched.filterMicron ?? e.filterMicron;
-          enriched.qty = enriched.qty ?? e.qty;
-        }
-      }
-
-      return {
-        ...record,
-        // Redactor username for display; null when the row isn't redacted, the
-        // raw id when the redactor's account no longer exists.
-        redactedByName: record.redactedBy
-          ? (redactorNameById.get(record.redactedBy) ?? record.redactedBy)
-          : null,
-        // Override afterValue with enriched fields so the FE template
-        // substitution picks them up without any FE-side fetches. Original
-        // checksum is computed against ORIGINAL afterValue — recompute
-        // verification against THAT, not the enriched copy.
-        afterValue: enriched,
-        // Verify against the ORIGINAL stored afterValue (record.afterValue), not
-        // the enriched copy AND not `af` (= `?? {}`, which would canonicalize a
-        // null afterValue to '{}' instead of 'null' → false mismatch).
-        // verifyAuditChecksum null-normalizes internally. beforeValue + the rest
-        // pass through raw via `...record` (needed for the expanded checksum).
-        integrityValid: verifyAuditChecksum(
-          { ...record, afterValue: record.afterValue },
-          redactionIndex && record.redactedAt != null ? evidenceFor(redactionIndex, record.id, record.chainPosition) : null,
-        ),
-      };
-    });
-
-    return {
-      data,
+    const orderBy = auditListOrderBy(orderByField, orderByDir);
+    const offset = (query.page - 1) * effectiveLimit;
+    const count = () => cachedAuditCount(where, exactTotal,
+      query.search ? { ...where, OR: undefined, search: query.search } : where);
+    let redactionIndexP: ReturnType<typeof loadRedactionIndex> | null = null;
+    const redactionIndexOnce = () => (redactionIndexP ??= loadRedactionIndex());
+    const totals = (counted: CappedTotal, rowsOnPage: number) => ({
       total: counted.total,
       totalCapped: counted.totalCapped,
       page: query.page,
       limit: effectiveLimit,
-      totalPages: cappedTotalPages(counted, query.page, effectiveLimit, records.length),
+      totalPages: cappedTotalPages(counted, query.page, effectiveLimit, rowsOnPage),
       ...(valueSearch ? { valueSearch, valueSearchMaxDays: VALUE_SEARCH_MAX_DAYS } : {}),
-    };
+    });
+
+    // DB-06 (2026-12-10, DECISIONS #62; operator: "Send in pieces, no cap"): a page
+    // larger than one piece is read and sent 1,000 rows at a time, so a huge
+    // `limit` never holds the whole page in memory (lib/page-pieces.ts). The
+    // first piece and the count are read before anything is sent.
+    if (isPiecedPage(effectiveLimit)) {
+      const firstTake = pagePieceRows();
+      const [first, counted] = await Promise.all([
+        prisma.auditTrail.findMany({ where: where as any, orderBy, skip: offset, take: firstTake }),
+        count(),
+      ]);
+      const serialize = reply.compileSerializationSchema(AUDIT_LIST_ITEM_SCHEMA);
+      return sendPiecedPage(reply, {
+        first,
+        firstTake,
+        limit: effectiveLimit,
+        next: (last, take) => prisma.auditTrail.findMany({ where: where as any, orderBy, cursor: { id: last.id }, skip: 1, take }),
+        render: async (rows) => (await toAuditListRows(rows, redactionIndexOnce)).map((row) => serialize(row)),
+        tail: (sent) => totals(counted, sent),
+      });
+    }
+
+    const [records, counted] = await Promise.all([
+      prisma.auditTrail.findMany({ where: where as any, orderBy, skip: offset, take: effectiveLimit }),
+      count(),
+    ]);
+    return { data: await toAuditListRows(records, redactionIndexOnce), ...totals(counted, records.length) };
   });
 
   // GET /api/audit/:id — detail (requires AUDIT_READ permission)
@@ -785,8 +834,11 @@ export default async function auditRoutes(app: FastifyInstance) {
         ...errorResponses,
       },
     },
-  }, async (req) => {
-    const { bytes, fields } = await readReportCopyUpload(req);
+  }, async (req) => withReportCopyUpload(req, async ({ fields, readBytes }) => {
+    // INJ-02 (security audit 2026-12-10): everything that can refuse the copy is
+    // checked from the fields sent BEFORE the file, and the file is read last. A
+    // fake or expired ticket, a part already kept, a missing folder or a nearly
+    // full drive now costs no memory: the upload is drained and dropped.
     const exportId = (fields.exportId ?? '').trim();
     if (!EXPORT_ID_RE.test(exportId)) throw new AppError(400, 'VALIDATION', 'exportId is missing or not an export id.');
     const part = fields.part ? Number(fields.part) : 1;
@@ -805,16 +857,21 @@ export default async function auditRoutes(app: FastifyInstance) {
       throw new AppError(410, 'EXPORT_TICKET_EXPIRED', 'This download was signed more than 15 minutes ago.');
     }
     const signedFormat = (row.afterValue as { format?: unknown } | null)?.format;
+    if (signedFormat !== 'PDF' && signedFormat !== 'Excel') {
+      throw new AppError(400, 'REPORT_COPY_FORMAT', `The file is not the ${String(signedFormat ?? 'report')} file this download signed.`);
+    }
+    const target = { reportType: row.targetType, format: signedFormat, username: req.user.username, at: row.timestamp, key: exportId, part } as const;
+    await checkReportCopyTarget(target);
+    const bytes = await readBytes();
     const format = detectReportFormat(bytes);
     if (!format || format !== signedFormat) {
       throw new AppError(400, 'REPORT_COPY_FORMAT', `The file is not the ${String(signedFormat ?? 'report')} file this download signed.`);
     }
-    const saved = await saveReportCopy({
-      reportType: row.targetType, format, username: req.user.username,
-      at: row.timestamp, key: exportId, part, bytes,
-    });
+    const saved = await saveReportCopy({ ...target, bytes });
+    // AZ-06: the copy and its SHA-256 on an audit row bound to this export.
+    await auditReportCopy(req, { reportType: row.targetType, targetId: exportId, saved, format: signedFormat, details: { exportId, part } });
     return { saved: true, file: saved.file };
-  });
+  }));
 
   // DELETE /api/audit/:id — delete single audit record (SUPER_ADMIN only)
   // POST /api/audit/:id/redact — redact a single audit record (SUPER_ADMIN only).
@@ -1113,8 +1170,12 @@ export default async function auditRoutes(app: FastifyInstance) {
     if (!ok) return;
 
     await prisma.$transaction(async (tx) => {
-      // Meta-audit FIRST (same tx) so the ORIGINAL field values survive the
-      // edit that is about to overwrite them.
+      // The meta-audit row keeps the ORIGINAL field values (read above) of the
+      // edit that overwrites them. DB-08 (security audit 2026-12-10): the edit
+      // first and the meta row LAST, so a failed edit uses up no chain
+      // position; the audit-chain lock before the audit_trail row (F-24 order).
+      await lockAuditChain(tx);
+      await tx.auditTrail.update({ where: { id }, data });
       await auditLog({
         userId: req.user.username, // username, not uuid (compliance F3)
         userName: req.user.username,
@@ -1134,7 +1195,6 @@ export default async function auditRoutes(app: FastifyInstance) {
         userAgent: req.headers['user-agent'],
         sessionId: req.user.sessionId,
       }, tx);
-      await tx.auditTrail.update({ where: { id }, data });
     });
 
     return { success: true, chainBroken: true };
@@ -1146,7 +1206,7 @@ export default async function auditRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Audit'],
       summary: 'Permanently delete an audit record',
-      description: 'PHYSICALLY delete a single audit trail record. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. WARNING: breaks the tamper-evident hash chain — verify-chain will report the downstream chain invalid. Prefer POST /:id/redact, which preserves the chain.',
+      description: 'PHYSICALLY delete a single audit trail record. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORD_DELETED record keeps a full copy of the deleted row. WARNING: breaks the tamper-evident hash chain — verify-chain will report the downstream chain invalid. Prefer POST /:id/redact, which preserves the chain.',
       params: {
         type: 'object',
         required: ['id'],
@@ -1185,13 +1245,21 @@ export default async function auditRoutes(app: FastifyInstance) {
     if (!ok) return;
 
     await prisma.$transaction(async (tx) => {
+      // DB-04 (security audit 2026-12-10): the record of the deletion keeps the
+      // WHOLE row (deletedRowCopy), taken from the row LOCKED here - the audit
+      // chain lock first, then the row, the order redact and edit use (F-24).
+      // A Super Admin may delete any row, a deletion record included (operator
+      // decision 2026-12-10): deleting one keeps it whole inside the new record.
+      await lockAuditChain(tx);
+      const locked = (await tx.$queryRaw<RawAuditRow[]>`SELECT * FROM audit_trail WHERE id = ${id}::uuid FOR UPDATE`)[0];
+      if (!locked) throw new AppError(404, 'NOT_FOUND', 'Audit record not found');
       // Meta-audit FIRST (same tx) so the deletion is recorded even though the
-      // target row is about to vanish. Skeleton only — mirrors the redact meta.
+      // target row is about to vanish.
       await auditLog({
         userId: req.user.username, userRole: req.user.role,
         action: 'AUDIT_RECORD_DELETED',
         targetType: 'audit_trail', targetId: id,
-        beforeValue: { id: record.id, action: record.action, timestamp: record.timestamp, userId: record.userId, targetType: record.targetType, targetId: record.targetId },
+        beforeValue: deletedRowCopy(locked),
         reason,
         signatureMeaning: `Audit record ${id} PHYSICALLY DELETED; hash chain broken at this position`,
         ipAddress: req.ip, sessionId: req.user.sessionId,
@@ -1217,7 +1285,7 @@ export default async function auditRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Audit'],
       summary: 'Permanently delete selected audit records',
-      description: 'PHYSICALLY delete multiple audit trail records by ID. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. WARNING: breaks the tamper-evident hash chain — verify-chain will report the downstream chain invalid. Prefer POST /bulk-redact.',
+      description: 'PHYSICALLY delete multiple audit trail records by ID. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORDS_BULK_DELETED record keeps a full copy of every deleted row (beforeValue.records). WARNING: breaks the tamper-evident hash chain — verify-chain will report the downstream chain invalid. Prefer POST /bulk-redact.',
       body: {
         type: 'object',
         required: ['ids', 'reason'],
@@ -1252,18 +1320,24 @@ export default async function auditRoutes(app: FastifyInstance) {
     const matchedIds = records.map((r) => r.id);
 
     const result = await prisma.$transaction(async (tx) => {
+      // DB-04 (security audit 2026-12-10): each deleted row is recorded WHOLE,
+      // from the rows LOCKED here (chain lock first, then the rows in id order,
+      // as bulk-redact does). A row deleted meanwhile is neither recorded nor
+      // counted.
+      await lockAuditChain(tx);
+      const locked = await tx.$queryRaw<RawAuditRow[]>`
+        SELECT * FROM audit_trail WHERE id = ANY(${matchedIds}::uuid[]) ORDER BY id FOR UPDATE
+      `;
+      if (locked.length === 0) throw new AppError(404, 'NO_MATCHING_RECORDS', 'No matching audit records');
       await auditLog({
         userId: req.user.username, userRole: req.user.role,
         action: 'AUDIT_RECORDS_BULK_DELETED',
         // targetId is varchar(255) — see bulk-redact above. Ids are recorded in
         // beforeValue.records, which is JSONB and unbounded.
         targetType: 'audit_trail', targetId: undefined,
-        beforeValue: { recordCount: records.length, records: records.map((r) => ({
-          id: r.id, action: r.action, timestamp: r.timestamp, userId: r.userId,
-          targetType: r.targetType, targetId: r.targetId,
-        })) },
+        beforeValue: { recordCount: locked.length, records: locked.map(deletedRowCopy) },
         reason,
-        signatureMeaning: `${records.length} audit records PHYSICALLY DELETED; hash chain broken`,
+        signatureMeaning: `${locked.length} audit records PHYSICALLY DELETED; hash chain broken`,
         ipAddress: req.ip, sessionId: req.user.sessionId,
       }, tx);
       // Disable the immutability trigger for this tx (see single-delete above).
@@ -1271,7 +1345,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         `SELECT tgname FROM pg_trigger WHERE tgrelid = '"audit_trail"'::regclass AND tgname = 'audit_trail_no_delete'`,
       );
       for (const t of triggers) await tx.$executeRawUnsafe(`ALTER TABLE "audit_trail" DISABLE TRIGGER "${t.tgname}"`);
-      const del = await tx.auditTrail.deleteMany({ where: { id: { in: matchedIds } } });
+      const del = await tx.auditTrail.deleteMany({ where: { id: { in: locked.map((r) => r.id as string) } } });
       for (const t of triggers) await tx.$executeRawUnsafe(`ALTER TABLE "audit_trail" ENABLE TRIGGER "${t.tgname}"`);
       return del.count;
     });

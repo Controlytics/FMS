@@ -140,7 +140,7 @@ describe('General & Password Settings page', () => {
     expect(api.calls('PUT', PATH)).toHaveLength(0);
   });
 
-  it('when UPDATE_PASSWORD_POLICY is signed, the password rides in the body', async () => {
+  it('when UPDATE_PASSWORD_POLICY is signed, the password rides in the body AND the header', async () => {
     const api = setup({ reauth: ['UPDATE_PASSWORD_POLICY'], extra: [{ method: 'PUT', path: PATH, body: { ok: true } }] });
     await loaded();
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
@@ -152,7 +152,30 @@ describe('General & Password Settings page', () => {
     await signReauth('pw-pp');
     await waitFor(() => expect(api.calls('PUT', PATH)).toHaveLength(1));
     expect(api.calls('PUT', PATH)[0].json).toEqual({ ...SAVED, preventReuseCount: 6, _currentPassword: 'pw-pp' });
+    // 2026-12-12 (operator report: the correct password answered "Password is required"): the save passes
+    // two server gates; the header reaches the second even when the first took the body field.
+    expect(api.calls('PUT', PATH)[0].headers['x-reauth-password']).toBe('pw-pp');
     expect(await screen.findByText('Settings updated successfully')).toBeInTheDocument();
+  });
+
+  it('a retroactive REAUTH_REQUIRED (role not on the policy row) re-sends with the password in the header too', async () => {
+    const api = setup({
+      extra: [
+        { method: 'PUT', path: PATH, status: 401, times: 1, body: { error: 'REAUTH_REQUIRED', message: 'This action requires password re-authentication.', action: 'UPDATE_PASSWORD_POLICY' } },
+        { method: 'PUT', path: PATH, body: { ok: true } },
+      ],
+    });
+    await loaded();
+    fireEvent.change(field('Prevent Password Reuse'), { target: { value: '6' } });
+    await waitFor(() => expect(saveBtn()).not.toBeDisabled());
+    await act(async () => { fireEvent.click(saveBtn()); });
+    await signReauth('pw-late');
+    await waitFor(() => expect(api.calls('PUT', PATH)).toHaveLength(2));
+    expect(api.calls('PUT', PATH)[0].headers['x-reauth-password']).toBeUndefined();
+    expect(api.calls('PUT', PATH)[1].headers['x-reauth-password']).toBe('pw-late');
+    expect(api.calls('PUT', PATH)[1].json._currentPassword).toBe('pw-late');
+    expect(await screen.findByText('Settings updated successfully')).toBeInTheDocument();
+    expect(screen.queryByText(/Password is required/)).not.toBeInTheDocument();
   });
 
   it('a wrong password keeps the prompt open with "Incorrect password"', async () => {

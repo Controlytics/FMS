@@ -175,9 +175,12 @@ export default async function configRoutes(app: FastifyInstance) {
   // ['ADMIN']` + CONFIG_UPDATE) and loses the ability to edit it; the stale
   // matrix grant is left in place, inert, rather than rewritten from code.
   configEndpoint('datetime', datetimeConfigSchema, true, true);
-  configEndpoint('pagination', paginationConfigSchema, false);
-  configEndpoint('export-limit', exportLimitConfigSchema, false);
-  configEndpoint('backup-format', backupFormatConfigSchema, false);
+  // AZ-08 (security audit 2026-12-10): these three defs are `requiredRole: SUPER_ADMIN` and edited on
+  // SUPER_ADMIN-only pages, so the admin GET is SUPER_ADMIN-only too (the PUT already was, via defRoleGate).
+  // Their `/current` reads below stay open to every signed-in user.
+  configEndpoint('pagination', paginationConfigSchema, false, true);
+  configEndpoint('export-limit', exportLimitConfigSchema, false, true);
+  configEndpoint('backup-format', backupFormatConfigSchema, false, true);
 
   // Public reads — all authenticated users (no admin permission required).
   app.get('/password-policy/current', {

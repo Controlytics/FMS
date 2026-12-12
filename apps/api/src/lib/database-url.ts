@@ -35,7 +35,7 @@ export interface QueryTimeouts {
  * Why these numbers (2026-12-02):
  *
  * statement 30 s - the slowest LEGITIMATE single statement measured at one year of
- *   data is the audit exactTotal count (6.3 s, and it is lifted anyway); PM due
+ *   data is the audit exactTotal count (6.3 s; under the limit since 2026-12-10, DB-05); PM due
  *   1.6-2.3 s, dashboard 1.0-1.9 s, pending-tasks-map 4 s in total. 30 s is ~5x the
  *   worst, so no normal page is cut, while the unbounded Audit Trail searches
  *   (37-100 s) end with a clear refusal instead of holding a connection.

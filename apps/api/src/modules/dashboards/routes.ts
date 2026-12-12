@@ -369,14 +369,16 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     const widget = await prisma.dashboardWidget.findFirst({ where: { id: widgetId, dashboardId: id } });
     if (!widget) return reply.code(404).send({ error: 'Widget not found' });
     await prisma.$transaction(async (tx) => {
-      // Audit BEFORE the row dies, in the same tx.
+      await tx.dashboardWidget.delete({ where: { id: widgetId } });
+      // DB-08 (security audit 2026-12-10): the delete BEFORE its audit row, so a
+      // refused delete uses up no audit chain position (positions come from a
+      // sequence; a rolled-back row left a gap verify-chain reports as a deletion).
       await auditLog({
         userId: req.user.username, userRole: req.user.role,
         action: 'DASHBOARD_WIDGET_DELETED', targetType: 'dashboard_widget', targetId: widgetId,
         beforeValue: widget, afterValue: { deleted: true },
         ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
       }, tx);
-      await tx.dashboardWidget.delete({ where: { id: widgetId } });
     });
     return { success: true };
   });
@@ -527,6 +529,10 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     const assignment = await prisma.dashboardAssignment.findFirst({ where: { id: assignmentId, dashboardId } });
     if (!assignment) return reply.code(404).send({ error: 'Assignment not found' });
     await prisma.$transaction(async (tx) => {
+      await tx.dashboardAssignment.delete({ where: { id: assignmentId } });
+      // DB-08 (security audit 2026-12-10): the delete BEFORE its audit row, so a
+      // refused delete uses up no audit chain position (positions come from a
+      // sequence; a rolled-back row left a gap verify-chain reports as a deletion).
       await auditLog({
         userId: req.user.username, userRole: req.user.role,
         action: 'DASHBOARD_UNASSIGNED', targetType: 'dashboard', targetId: dashboardId,
@@ -534,7 +540,6 @@ export default async function dashboardRoutes(app: FastifyInstance) {
         afterValue: { removed: true },
         ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
       }, tx);
-      await tx.dashboardAssignment.delete({ where: { id: assignmentId } });
     });
     return { success: true };
   });

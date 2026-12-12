@@ -1,7 +1,33 @@
 import { prisma } from './prisma.js';
-import { userIdConfigSchema } from '@digilog/shared';
+import { userIdConfigSchema, USERNAME_MAX_LENGTH } from '@digilog/shared';
+import { testAdminRegex, adminPatternProblem, USER_ID_PATTERN_TIMEOUT_MS } from './admin-regex.js';
+import { getLogger } from './logger.js';
+
+const log = getLogger('user-id-validator', 'security');
+
+/** The configured custom pattern exactly as it is run: anchored at both ends. */
+export function userIdPatternSource(customPattern: string): string {
+  return `^${customPattern}$`;
+}
+
+export const USER_ID_PATTERN_TOO_SLOW =
+  'The configured User ID pattern takes too long to check. Ask an administrator to simplify it.';
+
+/**
+ * INJ-07 (security audit 2026-12-10): checked when the pattern is SAVED (PUT
+ * /api/config/user-id, before the signature), with the run-time test on probe
+ * texts of the longest User ID. 'invalid' | 'timeout' | null.
+ */
+export function userIdPatternProblem(customPattern: string): 'invalid' | 'timeout' | null {
+  return adminPatternProblem(userIdPatternSource(customPattern), USERNAME_MAX_LENGTH, USER_ID_PATTERN_TIMEOUT_MS);
+}
 
 export async function validateUserId(userId: string): Promise<{ valid: boolean; errors: string[] }> {
+  // INJ-07: no User ID is longer than this (createUserSchema). A longer text is
+  // refused before any configured pattern runs on it, whatever the format.
+  if (userId.length > USERNAME_MAX_LENGTH) {
+    return { valid: false, errors: [`User ID must be at most ${USERNAME_MAX_LENGTH} characters`] };
+  }
   const config = await prisma.systemConfig.findUnique({ where: { configKey: 'user-id' } });
   const settings = userIdConfigSchema.safeParse(config?.configValue ?? {});
   const cfg = settings.success ? settings.data : userIdConfigSchema.parse({});
@@ -13,13 +39,16 @@ export async function validateUserId(userId: string): Promise<{ valid: boolean; 
   // For CUSTOM_PATTERN, the regex is the sole validator — skip length/prefix/case checks
   if (isCustomPattern) {
     if (cfg.customPattern) {
-      try {
-        const regex = new RegExp(`^${cfg.customPattern}$`);
-        if (!regex.test(userId)) {
-          errors.push(cfg.customPatternDescription || 'User ID does not match required pattern');
-        }
-      } catch {
+      // INJ-07: an administrator's pattern runs with a time limit (lib/admin-regex.ts).
+      const result = testAdminRegex(userIdPatternSource(cfg.customPattern), userId, USER_ID_PATTERN_TIMEOUT_MS);
+      if (result === 'invalid') {
         errors.push('Invalid custom pattern configured');
+      } else if (result === 'timeout') {
+        log.warn({ setting: 'user-id.customPattern', patternLength: cfg.customPattern.length, inputLength: userId.length, limitMs: USER_ID_PATTERN_TIMEOUT_MS },
+          'User ID custom pattern ran past its time limit and was stopped; simplify the pattern on Config > User ID');
+        errors.push(USER_ID_PATTERN_TOO_SLOW);
+      } else if (result === 'no-match') {
+        errors.push(cfg.customPatternDescription || 'User ID does not match required pattern');
       }
     } else {
       errors.push('No custom pattern has been configured');

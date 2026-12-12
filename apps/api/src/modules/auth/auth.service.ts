@@ -15,7 +15,8 @@ import { dispatchNotification } from '../notification-delivery/notification-disp
 import { invalidateSessionAuthCache, invalidateUserAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
 import { resolveTabletAccess, tabletLoginAllowed } from '../../lib/tablet-access.js';
-import { checkUserPassword, countsTowardLock, assertNotDirectoryManaged, isDirectoryManagedNow, DUMMY_HASH } from './password-check.js';
+import { checkUserPassword, countsTowardLock, assertNotDirectoryManaged, isDirectoryManagedNow, DUMMY_HASH, type PasswordRefusal } from './password-check.js';
+import { checkSessionPassword, endSessionAfterPasswordFailures, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE } from '../../lib/session-password-guard.js';
 
 /**
  * The sign-in answer for a locked account (operator decision 2026-12-02): the same
@@ -24,6 +25,7 @@ import { checkUserPassword, countsTowardLock, assertNotDirectoryManaged, isDirec
  * (F7), so it discloses nothing to a caller without it.
  */
 export const ACCOUNT_LOCKED_MESSAGE = 'Your account is locked. Contact administrator.';
+export const ACCOUNT_DISABLED_MESSAGE = 'Your account has been disabled. Contact administrator.';
 
 /** Log type 7 — who logged in, who was refused, who was locked out. */
 const authLog = getLogger('auth', 'security');
@@ -73,29 +75,38 @@ export async function applyFailedPasswordAttempt(
 
   const passwordPolicy = await authRepository.getPasswordPolicyConfig();
   const maxAttempts = (passwordPolicy.maxFailedAttempts as number) ?? 5;
-  const newAttempts = user.failedLoginAttempts + 1;
+  // AUTH-01 (security audit 2026-12-10): counted in ONE statement that adds 1 to
+  // the STORED value and returns it. It used to write `user.failedLoginAttempts
+  // + 1`, read before the slow password check, so wrong passwords sent at the
+  // same moment overwrote each other (30 in parallel → count 1, still ENABLED).
+  // `user.failedLoginAttempts` is no longer read here.
+  const newAttempts = await authRepository.incrementFailedLoginAttempts(user.id);
 
-  if (newAttempts < maxAttempts) {
-    await authRepository.updateUser(user.id, { failedLoginAttempts: newAttempts });
-    return { locked: false };
-  }
+  if (newAttempts < maxAttempts) return { locked: false };
 
   // The attempt is counted on its own commit first, exactly as below the
   // threshold: the lockout keeps counting even when the lock's audit row cannot
   // be written, and the next wrong attempt re-trips the threshold. The LOCK and
   // its ACCOUNT_LOCKED row then commit together (2026-12-03) — a locked account
-  // always has the record of why.
-  await authRepository.updateUser(user.id, { failedLoginAttempts: newAttempts });
-  await authRepository.transaction(async (tx) => {
-    await authRepository.updateUser(user.id, { status: 'LOCKED', lockedAt: new Date() }, tx);
+  // always has the record of why. The lock is conditional (not already LOCKED):
+  // in a burst every request past the threshold arrives here, and only the one
+  // that actually locks writes the row and sends the notices.
+  const lockedNow = await authRepository.transaction(async (tx) => {
+    const changed = await authRepository.lockAccountIfNotLocked(user.id, tx);
+    if (!changed) return false;
     await auditLog({
       userId: user.username, userRole: user.role, action: 'ACCOUNT_LOCKED',
       targetType: 'user', targetId: user.id,
       afterValue: { username: user.username, fullName: user.fullName },
       ipAddress: ip, userAgent,
     }, tx);
+    return true;
   });
   invalidateUserAuthCache(user.id);
+  // Locked by another request of the same burst: this one answers like any
+  // wrong password on an already-locked account (F7 below), with no second
+  // record and no second set of notices.
+  if (!lockedNow) return { locked: false };
   await notifyAfterCommit({
     type: 'ACCOUNT_LOCKED', title: 'Account Locked',
     message: `User ${user.fullName} (${user.username}) has been locked due to multiple failed login attempts.`,
@@ -154,6 +165,28 @@ async function recordLoginStatusChange(
   invalidateUserAuthCache(user.id);
 }
 
+/**
+ * The LOGIN_FAILED row of a refused password at sign-in. LOG-05 (security audit 2026-12-10): a
+ * directory account's refusal (the directory said no, could not be asked, or the account holds
+ * no local password) left no row, only the 7-day security log, and a directory account is never
+ * locked, so guessing at one was invisible to an inspector. Those rows carry `reason`, like
+ * TABLET_ACCESS_DENIED; a wrong local password keeps the row it always had. Unknown User IDs
+ * still write nothing (operator decision pending).
+ */
+async function recordLoginPasswordFailure(
+  user: { id: string; username: string; role: string; fullName: string | null },
+  reason: PasswordRefusal['reason'], ip: string, userAgent: string | undefined,
+): Promise<void> {
+  await auditLog({
+    userId: user.username, userRole: user.role, action: 'LOGIN_FAILED',
+    targetType: 'user', targetId: user.id,
+    afterValue: reason === 'WRONG_PASSWORD'
+      ? { username: user.username, fullName: user.fullName }
+      : { username: user.username, fullName: user.fullName, reason },
+    ipAddress: ip, userAgent,
+  });
+}
+
 export const authService = {
   async login(username: string, password: string, ip: string, userAgent: string | undefined, force?: boolean, client?: 'web' | 'tablet') {
     let user = await authRepository.findUserByUsername(username);
@@ -201,6 +234,32 @@ export const authService = {
     //    a free pass;
     //  - a wrong local password → the shared lockout policy below.
     const check = await checkUserPassword(user, password);
+
+    // G-02 (security audit 2026-12-10): a LOCKED account (any role but SUPER_ADMIN, which unlocks itself on its
+    // right password) gives EVERY password the same answer. Under F7 alone it answered 401 "incorrect" to a wrong
+    // password and 403 "locked" to the right one, so a guesser learned when they were right and the lock stopped
+    // nothing. "Locked" for any password keeps the one sign-in message the operator chose for a lock (2026-12-02);
+    // what it costs is that a caller who knows only the User ID learns the account is locked, the lesser leak.
+    // The password is still checked (same timing), a wrong one is still recorded and never counted, and a
+    // directory account's attributes are not synced while it is locked. EXPIRED keeps F7's answer.
+    if (user.status === 'LOCKED' && user.role !== 'SUPER_ADMIN') {
+      // Every refused password is recorded (LOG-05: a directory refusal too); none is counted.
+      if (!check.ok) await recordLoginPasswordFailure(user, check.reason, ip, userAgent);
+      throw new AppError(403, 'ACCOUNT_LOCKED', ACCOUNT_LOCKED_MESSAGE);
+    }
+
+    // AUTH-02 (security audit 2026-12-10, operator 2026-12-11 "Same answer always"): a DISABLED account, of any
+    // role, gives every password the same answer, like a LOCKED one above. Under F7 a wrong password answered 401
+    // "incorrect", the right one 403 "disabled", and nothing counted: an unlimited oracle, and Enable keeps the
+    // password, so a password guessed while the account was disabled worked the day it was enabled again. Same
+    // costs as G-02 (the User ID alone tells that the account is disabled), same rules: the password is still
+    // checked, a refused one is recorded and never counted, and a directory account's attributes are not synced.
+    // Enable is unchanged: the user keeps their own password.
+    if (user.status === 'DISABLED') {
+      if (!check.ok) await recordLoginPasswordFailure(user, check.reason, ip, userAgent);
+      throw new AppError(403, 'ACCOUNT_DISABLED', ACCOUNT_DISABLED_MESSAGE);
+    }
+
     if (check.ok && check.via === 'directory') {
       try {
         await ldapService.syncUserAttributes(user.id, check.ldapResult, check.ldapConfig);
@@ -210,10 +269,13 @@ export const authService = {
       }
     }
     if (!check.ok && check.reason === 'DIRECTORY_ERROR') {
-      // (checkUserPassword has already logged the directory's error.)
+      // (checkUserPassword has already logged the directory's error.) Recorded (LOG-05), never counted.
+      await recordLoginPasswordFailure(user, check.reason, ip, userAgent);
       throw new AppError(401, 'LDAP_ERROR', 'LDAP authentication failed. Contact administrator.');
     }
     if (!check.ok && (check.reason === 'DIRECTORY_REFUSED' || check.reason === 'NO_LOCAL_PASSWORD')) {
+      // Recorded (LOG-05), never counted: a directory account is not locked by the app.
+      await recordLoginPasswordFailure(user, check.reason, ip, userAgent);
       throw new AppError(401, 'INVALID_CREDENTIALS', 'User ID or password is incorrect.');
     }
 
@@ -223,11 +285,10 @@ export const authService = {
       // returns locked:false for it), so a SUPER_ADMIN just gets a LOGIN_FAILED and
       // can always retry. All other roles lock after maxFailedAttempts.
       //
-      // F7: an account that is ALREADY locked / disabled / expired takes no
+      // F7: an account that is ALREADY expired (or a locked SUPER_ADMIN) takes no
       // further attempt bookkeeping and answers the same 401 as a wrong password
-      // on a healthy account — re-locking or announcing the lock here would tell
-      // a caller without the password that the account exists and what state it
-      // is in. A healthy account that crosses the threshold on THIS attempt is
+      // on a healthy account. (A LOCKED or DISABLED account never reaches here:
+      // G-02 and AUTH-02 above give it one answer for every password.) A healthy account that crosses the threshold on THIS attempt is
       // told so: that message is the lockout itself, not a disclosure of prior
       // state.
       const { locked } = user.status === 'ENABLED'
@@ -239,12 +300,7 @@ export const authService = {
         throw new AppError(403, 'ACCOUNT_LOCKED', ACCOUNT_LOCKED_MESSAGE);
       }
 
-      await auditLog({
-        userId: user.username, userRole: user.role, action: 'LOGIN_FAILED',
-        targetType: 'user', targetId: user.id,
-        afterValue: { username: user.username, fullName: user.fullName },
-        ipAddress: ip, userAgent,
-      });
+      await recordLoginPasswordFailure(user, 'WRONG_PASSWORD', ip, userAgent);
 
       // Audit API-1: unified error; Audit API-2: do not expose attemptsRemaining in response
       // (audit log above already records the attempt count server-side for admin review)
@@ -278,9 +334,7 @@ export const authService = {
       }
     }
 
-    if (user.status === 'DISABLED') {
-      throw new AppError(403, 'ACCOUNT_DISABLED', 'Your account has been disabled. Contact administrator.');
-    }
+    // DISABLED is answered above, before the password outcome is used (AUTH-02).
 
     if (user.status === 'EXPIRED') {
       if (user.role === 'SUPER_ADMIN') {
@@ -587,15 +641,23 @@ export const authService = {
 
     if (!user.isTemporaryPassword) {
       if (!currentPassword) throw new AppError(400, 'INVALID_PASSWORD', 'Current password is required');
-      // The same password decision as login and every re-auth (password-check.ts).
-      const check = await checkUserPassword(user, currentPassword);
-      if (!check.ok) {
+      // The same password decision as login and every re-auth (password-check.ts),
+      // counted per session (AUTH-04, lib/session-password-guard.ts).
+      const guard = await checkSessionPassword(user, currentPassword, sessionId);
+      if (guard.kind === 'ended' || guard.kind === 'accepted-but-ended') {
+        throw new AppError(401, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE);
+      }
+      if (guard.kind === 'refused') {
         // A wrong stored password counts toward the SAME lockout as login/reauth,
         // so this endpoint isn't a non-locking brute-force oracle for a session holder.
-        const { locked } = countsTowardLock(check)
+        const { locked } = countsTowardLock(guard.check)
           ? await applyFailedPasswordAttempt(user, ip, userAgent)
           : { locked: false };
+        if (guard.endsSessionNow) {
+          await endSessionAfterPasswordFailures({ sessionId, user, failures: guard.failures, attemptedFor: 'CHANGE_PASSWORD', ipAddress: ip, userAgent });
+        }
         if (locked) throw new AppError(403, 'ACCOUNT_LOCKED', 'Account locked due to multiple failed attempts. Contact administrator.');
+        if (guard.sessionEnded) throw new AppError(401, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE);
         throw new AppError(400, 'INVALID_PASSWORD', 'Current password is incorrect');
       }
     }
@@ -674,13 +736,18 @@ export const authService = {
    * VERIFICATION_TOKEN rather than naming an action because the token is not
    * bound to one; that is a property of this endpoint, not missing data.
    */
-  async verify(userId: string, password: string, ip: string, userAgent: string | undefined) {
+  async verify(userId: string, password: string, ip: string, userAgent: string | undefined, sessionId: string) {
     const user = await authRepository.findUserById(userId);
     if (!user) throw new NotFoundError('User not found');
     // 2026-12-02: the same password decision as login and every re-auth
     // (password-check.ts) — a directory account signs with its directory password.
-    const check = await checkUserPassword(user, password);
-    if (!check.ok) {
+    // AUTH-04: counted per session (lib/session-password-guard.ts).
+    const guard = await checkSessionPassword(user, password, sessionId);
+    if (guard.kind === 'ended' || guard.kind === 'accepted-but-ended') {
+      throw new AppError(401, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE);
+    }
+    if (guard.kind === 'refused') {
+      const check = guard.check;
       // A wrong local password counts toward the SAME lockout as login; a
       // directory refusal does not (countsTowardLock says why).
       const { locked } = countsTowardLock(check)
@@ -694,9 +761,13 @@ export const authService = {
           ...(check.reason === 'WRONG_PASSWORD' ? {} : { refusal: check.reason }),
         },
         signatureMeaning: 'Electronic signature attempt FAILED for VERIFICATION_TOKEN',
-        ipAddress: ip, userAgent,
+        ipAddress: ip, userAgent, sessionId,
       });
+      if (guard.endsSessionNow) {
+        await endSessionAfterPasswordFailures({ sessionId, user, failures: guard.failures, attemptedFor: 'VERIFICATION_TOKEN', ipAddress: ip, userAgent });
+      }
       if (locked) throw new AppError(403, 'ACCOUNT_LOCKED', 'Account locked due to multiple failed attempts. Contact administrator.');
+      if (guard.sessionEnded) throw new AppError(401, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE);
       // One answer whatever the reason (no oracle, SEC-08); the reason is on the audit row.
       throw new AppError(401, 'INVALID_PASSWORD', 'Password is incorrect');
     }
@@ -710,7 +781,7 @@ export const authService = {
       targetType: 'user', targetId: user.id,
       afterValue: { username: user.username, reauthAction: 'VERIFICATION_TOKEN' },
       signatureMeaning: 'Electronic signature applied for VERIFICATION_TOKEN',
-      ipAddress: ip, userAgent,
+      ipAddress: ip, userAgent, sessionId,
     });
     return await signVerificationToken(user.id);
   },
@@ -739,7 +810,9 @@ export const authService = {
     await notifyAfterCommit({
       type: 'PASSWORD_RESET_REQUEST', title: 'Password Reset Request',
       message: `User ${user.fullName} (${user.username}) has requested a password reset.`,
-      targetUserId: user.username, forRole: 'ADMIN',
+      // AZ-05: only a SUPER_ADMIN may see (or process) a SUPER_ADMIN's request; an ADMIN never sees a notice
+      // addressed to SUPER_ADMIN (notification visibility rule).
+      targetUserId: user.username, forRole: user.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
     });
   },
 };

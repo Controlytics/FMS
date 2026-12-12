@@ -9,6 +9,8 @@ const { mockPrisma } = vi.hoisted(() => ({
     passwordResetRequest: { findFirst: vi.fn(), create: vi.fn() },
     role: { findUnique: vi.fn() },
     $transaction: vi.fn(),
+    // lib/username.ts: the typed User ID's stored spelling (AUTH-03, 2026-12-10).
+    $queryRaw: vi.fn(),
   },
 }));
 
@@ -36,15 +38,25 @@ describe('auth.repository', () => {
 
   describe('findUserByUsername', () => {
     it('queries user by username', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([{ username: 'admin' }]);
       mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1', username: 'admin' });
       const result = await authRepository.findUserByUsername('admin');
       expect(result?.username).toBe('admin');
     });
 
+    it('a User ID typed in another case finds the stored spelling (AUTH-03)', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([{ username: 'admin' }]);
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1', username: 'admin' });
+      await authRepository.findUserByUsername('ADMIN');
+      expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({ where: { username: 'admin' } });
+    });
+
     it('returns null when user not found', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([]);
       mockPrisma.user.findUnique.mockResolvedValue(null);
       const result = await authRepository.findUserByUsername('missing');
       expect(result).toBeNull();
+      expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
     });
   });
 

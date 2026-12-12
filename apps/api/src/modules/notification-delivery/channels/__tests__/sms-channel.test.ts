@@ -199,6 +199,55 @@ describe('HTTP gateway (through the real SSRF guard)', () => {
     expect(lookup).toHaveBeenCalledWith('gw.cov.test', { all: true });
   });
 
+  // INJ-07 (security audit 2026-12-10): {message} is notification text, which carries what users typed.
+  it('JSON body: quotes, backslashes, newlines and $& in a message still give valid JSON holding the exact text', async () => {
+    await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x', httpGatewayMethod: 'POST', httpGatewayBodyTemplate: '{"to":"{phone}","msg":"{message}"}' });
+    fetchMock.mockResolvedValueOnce(new Response('queued', { status: 200 }));
+    const text = 'Filter "F-01" \\ due\nremark: $& and $\' and $1';
+    expect((await send('+919876543210', text)).success).toBe(true);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body).toEqual({ to: '+919876543210', msg: text });
+  });
+
+  it('JSON body by default (no headers configured): the message is JSON-encoded too', async () => {
+    await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x', httpGatewayBodyTemplate: '{"msg":"{message}"}' });
+    fetchMock.mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    await send('+919876543210', 'a "quoted" word');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ msg: 'a "quoted" word' });
+  });
+
+  it('form body (header name in any case): the message is one form value; an & or = cannot add a field', async () => {
+    await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x', httpGatewayHeaders: { 'content-type': 'application/x-www-form-urlencoded' }, httpGatewayBodyTemplate: 'to={phone}&text={message}' });
+    fetchMock.mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    await send('+919876543210', 'A & B=1&admin=true');
+    const sent = new URLSearchParams(fetchMock.mock.calls[0][1].body);
+    expect(sent.get('text')).toBe('A & B=1&admin=true');
+    expect(sent.get('admin')).toBeNull();
+  });
+
+  it('a gateway reply is read only up to 64 KiB; the rest is cancelled, and the send is judged on what was read', async () => {
+    await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x' });
+    let pulled = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(16 * 1024).fill(0x61);
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) { if (pulled >= 4096) { c.close(); return; } pulled++; c.enqueue(chunk); }, // 64 MiB if read to the end
+      cancel() { cancelled = true; },
+    });
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 200 }));
+    expect((await send('+919876543210')).success).toBe(true);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it('a catastrophic success pattern is stopped at its limit and skipped: the send is judged without it, at once', async () => {
+    await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x', httpGatewaySuccessRegex: '^(a+)+$' });
+    fetchMock.mockResolvedValueOnce(new Response('a'.repeat(26) + '!', { status: 200 }));
+    const t = Date.now();
+    expect((await send('+919876543210')).success).toBe(true);
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+
   it('GET (and POST without a template) sends no body; default header is JSON content-type; LAN gateways are allowed', async () => {
     await useSms({ provider: 'http-gateway', httpGatewayUrl: 'http://lan-gw.cov.test/sms?p={phone}', httpGatewayMethod: 'GET' });
     fetchMock.mockResolvedValueOnce(new Response('ok', { status: 200 }));
@@ -218,7 +267,8 @@ describe('HTTP gateway (through the real SSRF guard)', () => {
     fetchMock.mockResolvedValueOnce(new Response('{"status":"queued-but-not-really"}', { status: 200 }));
     const bad = await send('+919876543210');
     expect(bad.success).toBe(false);
-    expect(bad.error).toMatch(/^HTTP Gateway 2xx but body did not match success pattern/);
+    expect(bad.error).toBe(`HTTP Gateway answered 200, but its reply did not match the success pattern /"status"\\s*:\\s*"success"/. The reply is in the server's services log.`);
+    expect(bad.error).not.toContain('queued-but-not-really'); // INJ-03: the reply is never echoed
     fetchMock.mockResolvedValueOnce(new Response('{"status": "success"}', { status: 200 }));
     expect((await send('+919876543210')).success).toBe(true);
   });
@@ -226,12 +276,13 @@ describe('HTTP gateway (through the real SSRF guard)', () => {
   it('without a regex, an unambiguous JSON failure body on a 2xx is still a failure', async () => {
     await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x' });
     fetchMock.mockResolvedValueOnce(new Response('{"success":false,"message":"insufficient credit"}', { status: 200 }));
-    expect(await send('+919876543210')).toEqual({ success: false, error: 'HTTP Gateway reported failure: insufficient credit' });
+    expect(await send('+919876543210')).toEqual({ success: false, error: "HTTP Gateway reported a failure in its reply. The reply is in the server's services log." });
   });
 
   // D3 (2026-10-21): transport errors and unreadable replies used to escape send().
   it.each([
-    ['http-gateway', { httpGatewayUrl: 'https://gw.cov.test/x' }, () => fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')), 'SMS request failed (http-gateway): fetch failed'],
+    // INJ-03: a socket error on an administrator-typed address is not echoed (it tells an open port from a closed one)
+    ['http-gateway', { httpGatewayUrl: 'https://gw.cov.test/x' }, () => fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')), "SMS request failed (http-gateway): could not reach the gateway. The cause is in the server's services log."],
     ['twilio', { twilioAccountSid: 'AC1', twilioAuthToken: 't', twilioFromNumber: '+15550001111' }, () => fetchMock.mockRejectedValueOnce(new Error('The operation was aborted due to timeout')), 'SMS request failed (twilio): The operation was aborted due to timeout'],
     ['vonage', { vonageApiKey: 'k', vonageApiSecret: 's' }, () => fetchMock.mockResolvedValueOnce(new Response('<html>502</html>', { status: 502 })), /^SMS request failed \(vonage\): Unexpected token/],
     // a rejection that is not an Error
@@ -245,10 +296,10 @@ describe('HTTP gateway (through the real SSRF guard)', () => {
     else expect(r.error).toMatch(error);
   });
 
-  it('a non-2xx is a failure carrying the status and the body', async () => {
+  it('a non-2xx is a failure carrying the status, never the body (INJ-03)', async () => {
     await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x' });
     fetchMock.mockResolvedValueOnce(new Response('upstream down', { status: 502 }));
-    expect(await send('+919876543210')).toEqual({ success: false, error: 'HTTP Gateway error (502): upstream down' });
+    expect(await send('+919876543210')).toEqual({ success: false, error: "HTTP Gateway error (502). The gateway's reply is in the server's services log." });
   });
 
   it('is never called without a URL, and testConnection reports the missing URL', async () => {

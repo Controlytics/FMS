@@ -8,8 +8,23 @@
  * served from an in-process override (see pm-fixtures.ts) so nothing shared in
  * `system_config` is written.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+
+// DB-12: the delete checks the schedule's history twice - before the signature (shared client)
+// and again inside the transaction with the visits locked. `blind.preCheck` hides the first, as if
+// the history were written between the two, to prove the second refuses on its own.
+const blind = vi.hoisted(() => ({ preCheck: false }));
+vi.mock('../lib/history-links.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/history-links.js')>();
+  const { prisma: client } = await import('../lib/prisma.js');
+  return {
+    ...actual,
+    assertNoHistoryLinks: async (...args: Parameters<typeof actual.assertNoHistoryLinks>) =>
+      blind.preCheck && (args[3] === undefined || args[3] === client) ? undefined : actual.assertNoHistoryLinks(...args),
+  };
+});
+
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import pmScheduleRoutes from '../modules/pm-schedules/routes.js';
@@ -39,6 +54,11 @@ const inject = (method: string, url: string, k: string, payload?: unknown, pw?: 
 async function latestAudit(action: string, targetId: string) {
   return prisma.auditTrail.findFirst({ where: { action, targetId }, orderBy: { chainPosition: 'desc' } });
 }
+
+/** REAUTH rows this user wrote since `since` (a refusal before the gate writes none, D03-09). */
+const reauthRows = (username: string, since: Date) => prisma.auditTrail.count({
+  where: { userId: username, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } },
+});
 
 beforeAll(async () => {
   app = await buildApp([
@@ -370,6 +390,33 @@ describe('PUT /:id — new version (archive + recreate)', () => {
     expect((await prisma.pmSchedule.findUnique({ where: { id: scheduleId } }))?.status).toBe('ACTIVE');
   });
 
+  // AZ-02 (security audit 2026-12-10): a PM_UPDATE holder (the Shift Officer's
+  // shape) used this route to give an APPROVED visit another tolerance and it
+  // stayed APPROVED, with an audit row that named only the version. A date already
+  // on the schedule must now arrive exactly as stored, whatever its status; the
+  // refusal comes before the signature (the password is sent, no REAUTH row).
+  it('AZ-02: changing a visit already on the schedule (approved or pending) is 409 before the signature; nothing changes', async () => {
+    cfg.set('action-reauth', { UPDATE_PM_SCHEDULE: [fx.roleName('UPD')] });
+    const before = await prisma.pmScheduleEntry.findMany({ where: { scheduleId }, orderBy: { plannedDate: 'asc' } });
+    const since = new Date();
+    for (const entries of [
+      [{ month: 2, plannedDate: `${year}-02-10`, toleranceDays: 5 }, { month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }], // approved: tolerance
+      [{ month: 2, plannedDate: `${year}-02-10` }, { month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }],                    // approved: tolerance left out (= 0)
+      [{ month: 2, plannedDate: `${year}-02-10`, toleranceDays: 3, notes: 'moved' }, { month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }], // approved: notes
+      [{ month: 3, plannedDate: `${year}-02-10`, toleranceDays: 3 }, { month: 5, plannedDate: `${year}-05-10`, toleranceDays: 3 }], // approved: month label
+      [{ month: 2, plannedDate: `${year}-02-10`, toleranceDays: 3 }, { month: 5, plannedDate: `${year}-05-10`, toleranceDays: 1 }], // pending: tolerance
+    ]) {
+      const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'upd', { reason: 'new version', entries }, fx.password);
+      expect(res.statusCode, JSON.stringify(entries)).toBe(409);
+      expect(res.json().error).toBe('PM_VISIT_CHANGE_NOT_ALLOWED');
+      expect(res.json().message).toMatch(/Edit an approved visit, Resubmit a rejected one, or Modify one awaiting review/);
+    }
+    expect(await reauthRows(users.upd.username, since)).toBe(0);
+    expect((await prisma.pmSchedule.findUniqueOrThrow({ where: { id: scheduleId } })).status).toBe('ACTIVE');
+    expect(await prisma.pmScheduleEntry.findMany({ where: { scheduleId }, orderBy: { plannedDate: 'asc' } })).toEqual(before);
+    expect(await prisma.pmSchedule.count({ where: { entityId: ahuId, year } })).toBe(1);
+  });
+
   it('archives v1, creates v2, carries the approved visit forward and re-points its execution', async () => {
     cfg.set('action-reauth', { UPDATE_PM_SCHEDULE: [fx.roleName('UPD')] });
     const res = await inject('PUT', `/api/pm-schedules/${scheduleId}`, 'upd', { reason: 'new version',
@@ -387,16 +434,21 @@ describe('PUT /:id — new version (archive + recreate)', () => {
     expect(entries.map((e) => iso(e.plannedDate))).toEqual([`${year}-02-10`, `${year}-08-10`]);
     // Carried forward: approval + attribution.
     expect(entries[0]).toMatchObject({ approvalStatus: 'APPROVED', approvedBy: sa.id, approvedByName: 'qa-signer', submittedByName: 'uploader' });
-    // A brand-new visit starts from the column defaults.
-    expect(entries[1]).toMatchObject({ approvalStatus: 'PENDING', approvedBy: null, notes: 'new', toleranceDays: 4 });
+    // A brand-new visit is a new submission (2026-12-10): workflow OFF → PENDING, with
+    // its submitter recorded (it used to take the column default, no submitter).
+    expect(entries[1]).toMatchObject({
+      approvalStatus: 'PENDING', approvedBy: null, notes: 'new', toleranceDays: 4,
+      submittedBy: users.upd.id, submittedByName: users.upd.username,
+    });
     expect(iso(entries[1].windowStart)).toBe(`${year}-08-06`);
     // Execution evidence follows the visit to the new version.
     expect((await prisma.pmExecution.findUnique({ where: { id: executionId } }))?.scheduleEntryId).toBe(entries[0].id);
 
     const audit = await latestAudit('UPDATED', v2.id);
     expect(audit).toMatchObject({ userId: users.upd.username, userRole: fx.roleName('UPD'), targetType: 'pm_schedule' });
-    expect(audit?.beforeValue).toEqual({ version: 1 });
-    expect(audit?.afterValue).toEqual({ version: 2 });
+    // What changed, visit by visit (2026-12-10; it held only the versions).
+    expect(audit?.beforeValue).toEqual({ version: 1, removed: [{ plannedDate: `${year}-05-10`, toleranceDays: 3, approvalStatus: 'PENDING' }] });
+    expect(audit?.afterValue).toEqual({ version: 2, added: [{ plannedDate: `${year}-08-10`, toleranceDays: 4, approvalStatus: 'PENDING' }], unchanged: 1, moved: { deviations: [], executions: 1, cleaningCycles: 0 } });
     expect(audit?.reason).toBe('new version'); // the typed reason (2026-12-01)
     expect(audit?.signatureAuditId).toBeTruthy();
 
@@ -404,10 +456,22 @@ describe('PUT /:id — new version (archive + recreate)', () => {
     expect(history.filter((h: any) => h.year === year).map((h: any) => [h.version, h.status])).toEqual([[2, 'ACTIVE'], [1, 'ARCHIVED']]);
   });
 
-  it('a further version: re-auth is asked first, and a visit sent without a tolerance gets a zero-day window', async () => {
+  it('a further version: a visit sent with another tolerance is refused unsigned; sent exactly, re-auth is asked and it is carried', async () => {
     const v2 = await prisma.pmSchedule.findFirstOrThrow({ where: { entityId: ahuId, year, status: 'ACTIVE' } });
     cfg.set('action-reauth', { UPDATE_PM_SCHEDULE: ['SUPER_ADMIN'] });
-    const body = { reason: 'new version', entries: [{ month: 2, plannedDate: `${year}-02-10` }, { month: 8, plannedDate: `${year}-08-10`, toleranceDays: 4 }] };
+    // The approved Feb visit (tolerance 3) sent without a tolerance used to be
+    // saved with a zero-day window and stay APPROVED (AZ-02). Refused before the
+    // signature, for a Super Admin too.
+    let since = new Date();
+    const changed = await inject('PUT', `/api/pm-schedules/${v2.id}`, 'sa', {
+      reason: 'new version', entries: [{ month: 2, plannedDate: `${year}-02-10` }, { month: 8, plannedDate: `${year}-08-10`, toleranceDays: 4, notes: 'new' }],
+    }, fx.password);
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().error).toBe('PM_VISIT_CHANGE_NOT_ALLOWED');
+    expect(await reauthRows(sa.username, since)).toBe(0);
+    expect((await prisma.pmSchedule.findUniqueOrThrow({ where: { id: v2.id } })).status).toBe('ACTIVE');
+
+    const body = { reason: 'new version', entries: [{ month: 2, plannedDate: `${year}-02-10`, toleranceDays: 3 }, { month: 8, plannedDate: `${year}-08-10`, toleranceDays: 4, notes: 'new' }] };
     const refused = await inject('PUT', `/api/pm-schedules/${v2.id}`, 'sa', body);
     expect(refused.statusCode).toBe(401);
     expect(refused.json().error).toBe('REAUTH_REQUIRED');
@@ -417,8 +481,85 @@ describe('PUT /:id — new version (archive + recreate)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().version).toBe(3);
     const feb = (await prisma.pmScheduleEntry.findMany({ where: { scheduleId: res.json().id }, orderBy: { plannedDate: 'asc' } }))[0];
-    expect([feb.toleranceDays, iso(feb.windowStart), iso(feb.windowEnd), feb.approvalStatus]).toEqual([0, `${year}-02-10`, `${year}-02-10`, 'APPROVED']);
+    expect([feb.toleranceDays, iso(feb.windowStart), iso(feb.windowEnd), feb.approvalStatus]).toEqual([3, `${year}-02-07`, `${year}-02-13`, 'APPROVED']);
     expect((await prisma.pmExecution.findUniqueOrThrow({ where: { id: executionId } })).scheduleEntryId).toBe(feb.id);
+
+    // v2 is archived now: a version made from it is refused before the signature
+    // (it used to create a second version 3 → a 500 on the unique key).
+    since = new Date();
+    const stale = await inject('PUT', `/api/pm-schedules/${v2.id}`, 'sa', body, fx.password);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toBe('PM_SCHEDULE_NOT_ACTIVE');
+    expect(await reauthRows(sa.username, since)).toBe(0);
+    expect(await prisma.pmSchedule.count({ where: { entityId: ahuId, year } })).toBe(3);
+  });
+
+  it('a new date is a new submission: the upload role is checked first, and with the workflow ON it waits for review', async () => {
+    const v3 = await prisma.pmSchedule.findFirstOrThrow({ where: { entityId: ahuId, year, status: 'ACTIVE' }, include: { entries: { orderBy: { plannedDate: 'asc' } } } });
+    const keep = v3.entries.map((e) => ({ month: e.month, plannedDate: iso(e.plannedDate), toleranceDays: e.toleranceDays, ...(e.notes ? { notes: e.notes } : {}) }));
+    const body = { reason: 'October visit added', entries: [...keep, { month: 10, plannedDate: `${year}-10-10`, toleranceDays: 2 }] };
+    cfg.set('action-reauth', { UPDATE_PM_SCHEDULE: [fx.roleName('UPD')] });
+
+    // Upload is another role's step: 403 before the signature, nothing changes.
+    cfg.set('pm-schedule-approval', { workflowEnabled: true, uploadRole: fx.roleName('CRE'), reviewRole: '', approvalRole: '' });
+    const since = new Date();
+    const notUploader = await inject('PUT', `/api/pm-schedules/${v3.id}`, 'upd', body, fx.password);
+    expect(notUploader.statusCode).toBe(403);
+    expect(notUploader.json().error).toBe('FORBIDDEN_ROLE');
+    expect(await reauthRows(users.upd.username, since)).toBe(0);
+    expect((await prisma.pmSchedule.findUniqueOrThrow({ where: { id: v3.id } })).status).toBe('ACTIVE');
+
+    cfg.set('pm-schedule-approval', { workflowEnabled: true, uploadRole: fx.roleName('UPD'), reviewRole: '', approvalRole: '' });
+    const res = await inject('PUT', `/api/pm-schedules/${v3.id}`, 'upd', body, fx.password);
+    expect(res.statusCode, res.body).toBe(200);
+    const entries = await prisma.pmScheduleEntry.findMany({ where: { scheduleId: res.json().id }, orderBy: { plannedDate: 'asc' } });
+    expect(entries.map((e) => [iso(e.plannedDate), e.approvalStatus])).toEqual([
+      [`${year}-02-10`, 'APPROVED'], [`${year}-08-10`, 'PENDING'], [`${year}-10-10`, 'PENDING_REVIEW'],
+    ]);
+    expect(entries[2]).toMatchObject({ submittedBy: users.upd.id, submittedByName: users.upd.username, approvedBy: null });
+    const audit = await latestAudit('UPDATED', res.json().id);
+    expect(audit?.afterValue).toEqual({ version: 4, added: [{ plannedDate: `${year}-10-10`, toleranceDays: 2, approvalStatus: 'PENDING_REVIEW' }], unchanged: 2, moved: { deviations: [], executions: 1, cleaningCycles: 0 } });
+  });
+});
+
+describe('PUT /:id — what names a carried visit follows it to the new version', () => {
+  // 2026-12-10: only the executions were re-pointed. A deviation is found by its
+  // visit's id (the sweep, My Tasks, the missed-PM gate), so one left on the
+  // archived row made the next sweep open a SECOND deviation for the same visit.
+  it('an overdue approved visit keeps its one deviation and its cycle link; the sweep opens no second deviation', async () => {
+    const day = (n: number) => utcDay(n);
+    const ahu = await fx.instance('AHU', 'AHU-DEV', { parentId: blockId });
+    const flt = await fx.filter('F-DEV', ahu, { filterSet: 'SET_A' });
+    const visit = day(-10);
+    const s = await fx.schedule(ahu, visit.getUTCFullYear(), sa.id, [{ plannedDate: visit, toleranceDays: 2, approvalStatus: 'APPROVED' }]);
+    const dev = await prisma.deviation.create({
+      data: {
+        pmScheduleEntryId: s.entryIds[0], ahuId: ahu, ahuName: 'AHU-DEV', filterIds: [flt], filterCount: 1,
+        scheduledDate: visit, windowStart: day(-12), windowEnd: day(-8), overdueDaysAtOpen: 1, status: 'OPEN',
+      },
+    });
+    const cycleId = await fx.cycle(flt, sa.id, { status: 'COMPLETED', reason: 'BD', startedAt: day(-9), completedAt: day(-9) });
+    await prisma.cleaningCycle.update({ where: { id: cycleId }, data: { pmScheduleEntryId: s.entryIds[0] } });
+
+    const res = await inject('PUT', `/api/pm-schedules/${s.scheduleId}`, 'sa', {
+      reason: 'one more visit',
+      entries: [
+        { month: visit.getUTCMonth() + 1, plannedDate: iso(visit), toleranceDays: 2 },
+        { month: day(15).getUTCMonth() + 1, plannedDate: iso(day(15)), toleranceDays: 2 },
+      ],
+    }, fx.password);
+    expect(res.statusCode, res.body).toBe(200);
+    const carried = (await prisma.pmScheduleEntry.findMany({ where: { scheduleId: res.json().id }, orderBy: { plannedDate: 'asc' } }))[0];
+    expect(iso(carried.plannedDate)).toBe(iso(visit));
+    expect((await prisma.deviation.findUniqueOrThrow({ where: { id: dev.id } })).pmScheduleEntryId).toBe(carried.id);
+    expect((await prisma.cleaningCycle.findUniqueOrThrow({ where: { id: cycleId } })).pmScheduleEntryId).toBe(carried.id);
+    // The move is named on the schedule's audit row (a deviation's link is part of the record).
+    const audit = await latestAudit('UPDATED', res.json().id);
+    expect((audit?.afterValue as any)?.moved).toEqual({ deviations: [dev.deviationNumber], executions: 0, cleaningCycles: 1 });
+
+    expect((await inject('POST', '/api/pm-schedules/deviations/sweep', 'sa')).statusCode).toBe(200);
+    const devs = await prisma.deviation.findMany({ where: { ahuId: ahu } });
+    expect(devs.map((d) => [d.id, d.pmScheduleEntryId])).toEqual([[dev.id, carried.id]]);
   });
 });
 
@@ -448,7 +589,41 @@ describe('DELETE /:id', () => {
     await prisma.pmExecution.update({ where: { id: ex.id }, data: { status: 'COMPLETED' } });
   });
 
-  it('deletes the schedule, its entries and their executions, and audits DELETED', async () => {
+  it('DB-12 (operator 2026-12-12, "Refuse them"): refused while a visit has an execution record, before the signature', async () => {
+    // Until 2026-12-12 the delete took the visit's execution records with it (the record that
+    // the PM was performed). Now any execution record, whatever its status, keeps the schedule.
+    cfg.set('action-reauth', { DELETE_PM_SCHEDULE: ['SUPER_ADMIN'] });
+    const res = await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa');
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'HAS_HISTORY', blockers: { pmExecutions: 1 } });
+    expect(res.json().message).toMatch(new RegExp(`^The ${year} PM schedule of ".+" cannot be deleted — its visits still have 1 PM execution record\\.`));
+    expect(await prisma.pmSchedule.count({ where: { id: scheduleId } })).toBe(1);
+    expect(await prisma.pmScheduleEntry.count({ where: { id: entryId } })).toBe(1);
+    expect(await prisma.pmExecution.count({ where: { scheduleEntryId: entryId } })).toBe(1);
+  });
+
+  it('DB-12: caught again inside the signed transaction (visits locked) when the first check missed it', async () => {
+    cfg.set('action-reauth', { DELETE_PM_SCHEDULE: ['SUPER_ADMIN'] });
+    const since = new Date(Date.now() - 1000);
+    const signedBefore = await reauthRows(sa.username, since);
+    blind.preCheck = true;
+    try {
+      const res = await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa', undefined, fx.password);
+      expect(res.statusCode, res.body).toBe(409);
+      expect(res.json()).toMatchObject({ error: 'HAS_HISTORY', blockers: { pmExecutions: 1 } });
+    } finally {
+      blind.preCheck = false;
+    }
+    // The signature happened (the first check saw nothing); the delete did not.
+    expect(await reauthRows(sa.username, since)).toBe(signedBefore + 1);
+    expect(await prisma.pmSchedule.count({ where: { id: scheduleId } })).toBe(1);
+    expect(await prisma.pmScheduleEntry.count({ where: { id: entryId } })).toBe(1);
+    expect(await prisma.pmExecution.count({ where: { scheduleEntryId: entryId } })).toBe(1);
+    expect(await latestAudit('DELETED', scheduleId)).toBeNull();
+  });
+
+  it('with no history: deletes the schedule and its entries, and audits DELETED', async () => {
+    await prisma.pmExecution.deleteMany({ where: { scheduleEntryId: entryId } });
     cfg.set('action-reauth', { DELETE_PM_SCHEDULE: ['SUPER_ADMIN'] });
     // A delete says why (2026-12-01): `?reason=` (or a body `reason`).
     expect((await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa')).statusCode).toBe(401);

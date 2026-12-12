@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { mockApi, type MockApi, type MockRequest } from '@/test-utils/page-harness';
 import { installFakeIndexedDB } from '@/routes/filter-management/hooks/__tests__/fake-indexeddb';
+import { testSessionToken } from '@/test-utils/session-token';
 
 /**
  * useOffline — the offline-aware write wrapper + queue/sync status.
@@ -69,7 +70,7 @@ beforeEach(() => {
   h.syncPendingOperations.mockClear();
   localStorage.clear();
   sessionStorage.clear();
-  sessionStorage.setItem('access_token', 'jwt');
+  sessionStorage.setItem('access_token', testSessionToken('u-me', 'me'));
   localStorage.setItem('digilog_cached_user', JSON.stringify({ id: 'u-me', fullName: 'Me Operator' }));
   api = mockApi();
   err = vi.spyOn(console, 'error');
@@ -108,6 +109,18 @@ describe('mount', () => {
     const { result } = await mountHook();
     await waitFor(() => expect(result.current.pendingCount).toBe(2));
     expect(result.current.heldOps.map((o) => o.userName)).toEqual(['Asha']);
+  });
+
+  // FE-06: neither sign-in clears the cached profile, so after an app killed without signing out
+  // it is the PREVIOUS user's until /me answers. The count follows the session's token.
+  it('the count follows the signed-in session, not a cached profile left by the previous user', async () => {
+    sessionStorage.setItem('access_token', testSessionToken('u-b', 'bala'));
+    localStorage.setItem('digilog_cached_user', JSON.stringify({ id: 'u-a', fullName: 'Asha A' }));
+    const base = { type: 'advance' as const, filterId: FID, filterName: 'F-1', payload: {} };
+    await queueOperation({ ...base, userId: 'u-a', userName: 'Asha A' });
+    const { result } = await mountHook();
+    await waitFor(() => expect(result.current.heldOps.map((o) => o.userName)).toEqual(['Asha A']));
+    expect(result.current.pendingCount).toBe(0);
   });
 });
 
@@ -369,6 +382,51 @@ describe('executeOrQueue — network failure queues the op', () => {
     expect(op.clientOpId).toBe(api.calls('POST', '/api/filters/f-1/advance')[0].json.clientOpId);
     expect(JSON.stringify(op)).not.toContain('pw');
     await waitFor(() => expect(result.current.pendingCount).toBe(1));
+  });
+
+  // FE-06: the owner is the session (its token). The cached profile was the only source: a 401
+  // clears it, and after a sign-in it is the previous user's until /me answers.
+  it('the owner comes from the session token, even with no cached profile or another user\'s', async () => {
+    api.add({ method: 'POST', path: '/api/filters/f-1/advance', body: netDown() });
+    sessionStorage.setItem('access_token', testSessionToken('u-b', 'bala'));
+    localStorage.setItem('digilog_cached_user', JSON.stringify({ id: 'u-a', fullName: 'Asha A' }));
+    const { result } = await mountHook();
+    await act(async () => { await result.current.executeOrQueue('advance', FID, 'F-1', { targetState: 'WASH_OUT' }); });
+    localStorage.removeItem('digilog_cached_user');
+    await act(async () => { await result.current.executeOrQueue('advance', FID, 'F-1', { targetState: 'DRY_IN' }); });
+    expect((await getAllOperations()).map((o) => [o.userId, o.userName])).toEqual([['u-b', 'bala'], ['u-b', 'bala']]);
+  });
+
+  it('an expired token offline still owns the queued step (an offline shift outlives the 1 h token)', async () => {
+    h.online = false;
+    api.add({ method: 'POST', path: '/api/filters/f-1/advance', body: netDown() });
+    sessionStorage.setItem('access_token', testSessionToken('u-me', 'me', { exp: 1_000_000_000 }));
+    const { result } = await mountHook();
+    await act(async () => { await result.current.executeOrQueue('advance', FID, 'F-1', { targetState: 'WASH_OUT' }); });
+    expect((await getAllOperations()).map((o) => o.userId)).toEqual(['u-me']);
+  });
+
+  it.each([
+    ['no session token (signed out by a 401)', null],
+    ['a token that names nobody', 'test-token'],
+  ])('%s: refused, NOTHING queued, no optimistic cache write; the error says it was not recorded', async (_n, token) => {
+    const { OFFLINE_SIGNED_OUT_CODE } = await import('../use-offline');
+    h.online = false;
+    const { cacheFilters } = await import('@/lib/offline-store');
+    await cacheFilters([{ id: FID, name: 'F-1', templateId: 't', filterSet: null, currentLifecycleState: null, currentCycleId: null, attributes: {}, parentId: null, isActive: true, status: 'Active' }]);
+    api.add({ method: 'POST', path: '/api/filters/f-1/start-cycle', body: netDown() });
+    if (token) sessionStorage.setItem('access_token', token); else sessionStorage.removeItem('access_token');
+    const { result } = await mountHook();
+    let caught: any;
+    await act(async () => {
+      caught = await result.current.executeOrQueue('start-cycle', FID, 'F-1', { reason: 'PM' }, 'WASH_IN').catch((e) => e);
+    });
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught.code).toBe(OFFLINE_SIGNED_OUT_CODE);
+    expect(caught.message).toMatch(/NOT recorded.*Sign in again/);
+    expect(await getAllOperations()).toEqual([]);
+    expect(await getCachedData(`filter-state-${FID}`)).toBeNull();
+    expect((await getCachedFilters())[0].currentCycleId).toBeNull();
   });
 
   it.each([

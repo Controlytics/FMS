@@ -367,11 +367,25 @@ describe('findServer address handling', () => {
     expect(scan).not.toHaveBeenCalled();
   });
 
-  it('plain http on the default port 80, and a host-name address scans with no saved /24', async () => {
+  it('https on the default port 443, and a host-name address scans with no saved /24', async () => {
     const scan = vi.fn(async () => ['10.0.0.9']);
-    const r = await findServer({ base: 'http://digilog.lan', manual: true, scan, health: healthOf({ 'http://10.0.0.9:80': null }) });
-    expect(scan).toHaveBeenCalledWith(80, []);
-    expect(r.found).toBe('http://10.0.0.9:80');
+    const r = await findServer({ base: 'https://digilog.lan', manual: true, scan, health: healthOf({ 'https://10.0.0.9:443': null }) });
+    expect(scan).toHaveBeenCalledWith(443, []);
+    expect(r.found).toBe('https://10.0.0.9:443');
+  });
+
+  // FE-01 (security assessment 2026-12-10): https only.
+  it('an http saved address is not searched from, and a server is only ever found over https', async () => {
+    const scan = vi.fn(async () => ['192.168.1.9']);
+    // Automatic: nothing to search from.
+    expect(await findServer({ base: 'http://192.168.1.5:3000', scan, health: healthOf({}) })).toEqual({ found: null, reason: 'no-address', checked: 0 });
+    expect(scan).not.toHaveBeenCalled();
+    // Find server: the default port, over https; an http answer is never asked for.
+    const health = vi.fn(async (base: string) => (base === 'https://192.168.1.9:3000' ? null : undefined));
+    const r = await findServer({ base: 'http://192.168.1.5:3000', manual: true, scan, health });
+    expect(scan).toHaveBeenCalledWith(3000, []);
+    expect(health.mock.calls.map((c) => c[0])).toEqual(['https://192.168.1.9:3000']);
+    expect(r.found).toBe('https://192.168.1.9:3000');
   });
 
   it('parseBase defaults https to 443, tolerates a trailing slash and surrounding spaces, and rejects a path', () => {

@@ -173,22 +173,24 @@ describe('RFID tags', () => {
 });
 
 describe('/api/assets/instances', () => {
-  it('PUT (edit) a filter of a running AHU is refused; OFF saves', async () => {
+  // AZ-01 (security audit 2026-12-10): a FILTER is no longer edited or moved on
+  // this generic route (409 USE_FILTER_EDIT, ON or OFF, before the AHU check and
+  // the signature). Its edit is gated under /api/hierarchy/filters below; a move
+  // is the Super Admin console's (gated under "Super Admin console" below).
+  it('PUT (edit or move) a filter is refused as USE_FILTER_EDIT, ON or OFF, unsigned; nothing changes', async () => {
     const f = await own.filter('ED', ahuRun);
-    await gated(mg, () => mg.call('PUT', `/api/assets/instances/${f}`, { body: { name: own.n('ED-2'), reason: 'name per site list' }, pw: PASSWORD }), 200);
-    expect((await prisma.assetInstance.findUnique({ where: { id: f } }))!.name).toBe(own.n('ED-2'));
-  });
-
-  it('PUT moving a filter INTO a running AHU is refused (its own AHU is off); a move between two running AHUs names both', async () => {
-    const f = await own.filter('MV', ahuIdle);
-    await gated(mg, () => mg.call('PUT', `/api/assets/instances/${f}`, { body: { parentId: ahuRun, reason: 'moved to the right AHU' }, pw: PASSWORD }), 200);
-    expect(await parentOf(f)).toBe(ahuRun);
-    // Back out of ahuRun into ahuIdle, both ON: one refusal names both.
-    await setRunning(ahuRun, 'ON'); await setRunning(ahuIdle, 'ON');
-    const since = new Date();
-    const res = await mg.call('PUT', `/api/assets/instances/${f}`, { body: { parentId: ahuIdle, reason: 'moved back again' }, pw: PASSWORD });
-    await setRunning(ahuRun, 'OFF'); await setRunning(ahuIdle, 'OFF');
-    await refusedRunning(mg, res, since, [ahuRun, ahuIdle]);
+    for (const state of ['ON', 'OFF'] as const) {
+      await setRunning(ahuRun, state);
+      const since = new Date();
+      for (const body of [{ name: own.n('ED-2'), reason: 'name per site list' }, { parentId: ahuIdle, reason: 'moved to the right AHU' }]) {
+        const res = await mg.call('PUT', `/api/assets/instances/${f}`, { body, pw: PASSWORD });
+        expect(res.status, JSON.stringify(res.body)).toBe(409);
+        expect(res.body.error).toBe('USE_FILTER_EDIT');
+      }
+      expect(await signatures(mg.username, since)).toBe(0);
+    }
+    await setRunning(ahuRun, 'OFF');
+    expect((await prisma.assetInstance.findUnique({ where: { id: f } }))!.name).toBe(own.n('ED'));
     expect(await parentOf(f)).toBe(ahuRun);
   });
 
@@ -259,7 +261,7 @@ describe('/api/assets/instances', () => {
   it('a filter of an OFF AHU is not held because ANOTHER AHU is running', async () => {
     const f = await own.filter('OTHER', ahuIdle);
     await setRunning(ahuRun, 'ON');
-    const res = await mg.call('PUT', `/api/assets/instances/${f}`, { body: { name: own.n('OTHER-2'), reason: 'name per site list' }, pw: PASSWORD });
+    const res = await mg.call('PUT', `/api/hierarchy/filters/${f}`, { body: { name: own.n('OTHER-2'), reason: 'name per site list' }, pw: PASSWORD });
     await setRunning(ahuRun, 'OFF');
     expect(res.status, JSON.stringify(res.body)).toBe(200);
   });
@@ -367,6 +369,14 @@ describe('Super Admin console (always signed, SUPER_ADMIN_DATA_EDIT)', () => {
     await gated(sa, () => sa.call('PUT', `${R}/filter-data/filters/${f}`, { body: { ...why, name: own.n('SA-ED2') }, pw: PASSWORD }), 200);
     const g = await own.filter('SA-MV', ahuIdle);
     await gated(sa, () => sa.call('PUT', `${R}/filter-data/filters/${g}`, { body: { ...why, ahuId: ahuRun }, pw: PASSWORD }), 200);
+    expect(await parentOf(g)).toBe(ahuRun);
+    // Back out of ahuRun into ahuIdle, both ON: one refusal names both (moved
+    // here from the generic instances PUT, which no longer moves a filter).
+    await setRunning(ahuRun, 'ON'); await setRunning(ahuIdle, 'ON');
+    const since = new Date();
+    const res = await sa.call('PUT', `${R}/filter-data/filters/${g}`, { body: { ...why, ahuId: ahuIdle }, pw: PASSWORD });
+    await setRunning(ahuRun, 'OFF'); await setRunning(ahuIdle, 'OFF');
+    await refusedRunning(sa, res, since, [ahuRun, ahuIdle]);
     expect(await parentOf(g)).toBe(ahuRun);
   });
 

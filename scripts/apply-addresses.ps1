@@ -14,7 +14,8 @@
        Re-issued from the SAME install CA, so tablets keep trusting it.
     3. digilog.env: PORT and ALLOWED_ORIGINS (backed up first; everything else kept).
     4. Firewall rule "DigiLog API" follows the port.
-    5. Desktop / Start-menu "DigiLog" shortcut follows the port.
+    5. Desktop / Start-menu "DigiLog" shortcut follows the port (and, on a company
+       certificate, opens a [server] name that certificate covers, not localhost).
     6. Restarts DigiLogAPI and waits for https://localhost:<port>/api/health.
 
   install.ps1 and upgrade.ps1 call this with -CreateIfMissing -NoRestart: a file
@@ -130,7 +131,29 @@ if (-not $NoFirewall) {
 }
 
 # --- 5. Browser shortcut -----------------------------------------------------------
-$url = "https://localhost:$($cfg.ApiPort)"
+# The FMS's own certificate names localhost, so the shortcut opens localhost. A company
+# certificate (set-certificate.ps1) names only the company's server names: localhost
+# would open on a certificate warning, so the shortcut opens the first [server] name it
+# covers (check-certificate.mjs covers: the same name rule as the switch). 2026-12-08.
+$shortcutHost = 'localhost'
+$covers = $null
+$crtNow = Get-DigilogEnvKey $envFile 'TLS_CERT_PATH'
+if ($crtNow -and (Test-Path $crtNow) -and ([IO.Path]::GetFullPath($crtNow) -ne [IO.Path]::GetFullPath((Join-Path $certDir 'server.crt')))) {
+  $nodeExe = Join-Path $InstallDir 'runtime\node.exe'
+  if (Test-Path $nodeExe) {
+    # Under 'Stop', Windows PowerShell 5.1 turns a native tool's stderr into a terminating error.
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      $json = & $nodeExe (Join-Path $PSScriptRoot 'check-certificate.mjs') covers --cert $crtNow --names ($cfg.Addresses -join ',') 2>$null
+      $line = @($json | Where-Object { "$_".Trim().StartsWith('{') }) | Select-Object -Last 1
+      if ($line) { $covers = $line | ConvertFrom-Json }
+    } finally { $ErrorActionPreference = $eap }
+  }
+  if ($covers -and $covers.ok) { $shortcutHost = Select-DigilogOpenHost @($covers.namesMatched) }
+  else { Write-Warn 'Could not read the names of the company certificate in use; the FMS shortcut opens localhost.' }
+}
+$url = Get-DigilogHttpsUrl $shortcutHost $cfg.ApiPort
 if ($DryRun) { Write-Host "[dry-run] $urlFile -> $url" -ForegroundColor Yellow }
 elseif (Test-Path $InstallDir) {
   Set-Content -Path $urlFile -Encoding ascii -Value @('[InternetShortcut]', "URL=$url")
@@ -152,6 +175,8 @@ if ($NoRestart -or $DryRun) {
 Write-Host ''
 Write-Host 'Done. On the tablet, Server Address:' -ForegroundColor Green
 $shown = @($cfg.Addresses) + @($lanIp | Where-Object { $_ -and ($cfg.Addresses -notcontains $_) })
-foreach ($a in $shown) { Write-Host "    https://${a}:$($cfg.ApiPort)" -ForegroundColor Green }
+# A company certificate works only at the addresses it names: list just those (step 5).
+if ($covers -and $covers.ok -and @($covers.namesMatched).Count) { $shown = @($covers.namesMatched) }
+foreach ($a in $shown) { Write-Host "    $(Get-DigilogHttpsUrl $a $cfg.ApiPort)" -ForegroundColor Green }
 if ($cfg.Names.Count) { Write-Host '  (a NAME works only once the network''s DNS points it at this PC)' -ForegroundColor Gray }
 exit 0

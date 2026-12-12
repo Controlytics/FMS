@@ -1,8 +1,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { testSessionToken } from '../session-token';
 import { screen, waitFor, cleanup, fireEvent, act } from '@testing-library/react';
 import { useState } from 'react';
 import useSWR, { mutate as globalMutate } from 'swr';
-import { mockApi, renderPage, clearGlobalSwrCache, forgetSignedInUser, type MockRequest } from '../page-harness';
+import { mockApi, renderPage, clearGlobalSwrCache, forgetSignedInUser, type MockRequest, signedInBearer } from '../page-harness';
 import { apiClient } from '@/lib/api-client';
 import { useAuth } from '@/hooks/use-auth';
 import { useCan } from '@/hooks/use-can';
@@ -33,7 +34,7 @@ describe('page harness', () => {
     expect(screen.getByText('canExport:true')).toBeInTheDocument();
     const read = api.calls('GET', '/api/things')[0];
     expect(read.query.get('page')).toBe('1');
-    expect(read.headers.authorization).toBe('Bearer test-token');
+    expect(read.headers.authorization).toBe(signedInBearer());
   });
 
   it('records request bodies and reports unmocked calls', async () => {
@@ -56,7 +57,7 @@ describe('page harness', () => {
     const api = mockApi([{ path: '/api/things', body: { items: [] } }]);
     renderPage(<Probe />, { user: { role: 'ADMIN' }, api });
     await expect(apiClient.refreshToken()).resolves.toBe(true);
-    expect(sessionStorage.getItem('access_token')).toBe('test-token');
+    expect(sessionStorage.getItem('access_token')).toBe(testSessionToken('u-test', 'tester'));
     expect(api.calls('POST', '/api/auth/refresh')).toHaveLength(1);
     expect(api.unmatched).toEqual([]);
     await expect(apiClient.post('/api/elsewhere', {})).rejects.toMatchObject({ error: 'NOT_MOCKED' });

@@ -82,10 +82,17 @@ describe('every PM / Replacement Schedule / stage decision needs remarks, before
     expect(res.json()).toMatchObject(REFUSED);
   });
 
-  it.each(DECISIONS)('%s: with remarks the request reaches the re-auth gate', async (_l, url, _blank, withRemarks) => {
+  it.each(DECISIONS)('%s: with remarks the request passes the remarks check', async (label, url, _blank, withRemarks) => {
     const res = await authPost(app, url, tok, withRemarks);
-    expect(res.statusCode).toBe(401);
-    expect(res.json().error).toBe('REAUTH_REQUIRED');
+    if (!label.startsWith('Stage')) {
+      expect(res.statusCode).toBe(401);
+      expect(res.json().error).toBe('REAUTH_REQUIRED');
+      return;
+    }
+    // AZ-07 (2026-12-10): a stage decision then checks the approval itself BEFORE the signature, and this made-up
+    // id is refused there: one approval 404; a bulk decision answers every item failed, with no signature taken.
+    if (label === 'Stage approve') expect([res.statusCode, res.json().error]).toEqual([404, 'NOT_FOUND']);
+    else expect([res.statusCode, res.json().results]).toEqual([200, [{ id, status: 'failed', error: { code: 'NOT_FOUND', message: 'Stage approval not found.' } }]]);
   });
 
   it('a blank decision sent WITH the password is refused and spends no signature', async () => {
@@ -113,9 +120,10 @@ describe('every PM / Replacement Schedule / stage decision needs remarks, before
       expect([bulk.statusCode, bulk.json().error], String(remarks)).toEqual([400, 'REMARKS_REQUIRED']);
     }
     expect(await sigs()).toBe(before);
-    // With remarks the request reaches the always-on gate.
+    // With remarks the request passes the remarks check; the made-up id is then refused before the always-on
+    // gate (AZ-07, 2026-12-10).
     const ok = await authPost(app, `/api/stage-approvals/${id}/reject`, tok, { remarks: 'not clean' });
-    expect([ok.statusCode, ok.json().error]).toEqual([401, 'REAUTH_REQUIRED']);
+    expect([ok.statusCode, ok.json().error]).toEqual([404, 'NOT_FOUND']);
   });
 
   // Every decision's remarks are capped at REMARK_MAX = 2000 (2026-12-01), at the

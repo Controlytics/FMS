@@ -10,7 +10,8 @@ import { enforceReauth } from '../../../lib/reauth-check.js';
 // SUPER_ADMIN always sees them.
 export async function replacementScheduleFiltersRoutes(app: FastifyInstance) {
   app.get('/replacement-schedule-filters', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (security audit 2026-12-10): its page is SUPER_ADMIN-only, so is this read (the write already was).
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Config'], summary: 'Get the per-role "show AHU filters" matrix' },
   }, async () => {
     const row = await prisma.systemConfig.findUnique({ where: { configKey: 'replacement-schedule-filters' } });

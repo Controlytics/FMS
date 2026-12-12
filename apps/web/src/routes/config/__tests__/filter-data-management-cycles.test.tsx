@@ -243,6 +243,8 @@ describe('Cleaning Cycles tab — lifecycle expander', () => {
     await click(within(step2).getByRole('button', { name: 'Delete' }));
     const dlg = modal('Permanent Deletion');
     expect(dlg).toHaveTextContent('STATE_TRANSITION (CYC-001) will be permanently removed');
+    // A filter event has nothing that refuses its delete: no DB-12 note.
+    expect(within(dlg).queryByTestId('confirm-delete-note')).toBeNull();
     typeReason(dlg, 'Duplicate scan');
     await click(within(dlg).getByRole('button', { name: 'Delete Forever' }));
     const [del] = await waitForCalls(api, 'DELETE', `${SA_EVENTS}/e2`, 1);
@@ -490,6 +492,9 @@ describe('Cleaning Cycles tab — delete a cycle', () => {
     await click(within(row('FLT-400')).getByRole('button', { name: /Delete/ }));
     let dlg = modal('Permanent Deletion');
     expect(dlg).toHaveTextContent('CYC-004 will be permanently removed');
+    // DB-12 (2026-12-12): the confirmation says when the server refuses it.
+    expect(within(dlg).getByTestId('confirm-delete-note')).toHaveTextContent(
+      'Refused while the cycle still has filter events (its steps) or a stage approval. A filter event can be deleted on its own, in the Lifecycle panel.');
     await click(within(dlg).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('heading', { name: 'Permanent Deletion' })).toBeNull();
 
@@ -506,6 +511,19 @@ describe('Cleaning Cycles tab — delete a cycle', () => {
     expect(del.json).toEqual({ _changeReason: 'Test record' });
     expect(await ackMessage('Deleted')).toContain('Record removed and audited');
     expect(screen.queryByRole('heading', { name: 'Permanent Deletion' })).toBeNull();
+  });
+
+  it('DB-12: a cycle with history is refused (409 HAS_HISTORY); the message is shown as sent and the dialog stays', async () => {
+    const message = 'Cleaning cycle CYC-004 cannot be deleted — it still has 12 filter events. History must not point to a record that no longer exists. A filter event can be deleted on its own, in the Lifecycle panel of its cycle.';
+    renderFdm([...cycleRoutes(), { method: 'DELETE', path: `${SA_CYCLES}/c4`, status: 409, body: { error: 'HAS_HISTORY', message, blockers: { events: 12 } } }]);
+    await openTab('Cleaning Cycles');
+    await screen.findByText('FLT-400');
+    await click(within(row('FLT-400')).getByRole('button', { name: /Delete/ }));
+    const dlg = modal('Permanent Deletion');
+    typeReason(dlg, 'Test record');
+    await click(within(dlg).getByRole('button', { name: 'Delete Forever' }));
+    expect(await ackMessage('Error')).toContain(message);
+    expect(screen.getByRole('heading', { name: 'Permanent Deletion' })).toBeInTheDocument();
   });
 
   it('a cycle with no code is named by its filter; a refused delete shows the error and keeps the dialog', async () => {

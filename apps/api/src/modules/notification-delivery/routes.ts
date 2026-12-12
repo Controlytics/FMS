@@ -11,9 +11,13 @@ import { prisma } from '../../lib/prisma.js';
 import { invalidateNotificationConfigCache } from './config-loader.js';
 import { sendTestNotification, testChannel } from './delivery.service.js';
 import { auditLog } from '../../lib/audit.js';
-import { NotFoundError } from '../../lib/errors.js';
+import { NotFoundError, AppError } from '../../lib/errors.js';
+import { smsSuccessPatternProblem } from './channels/sms-channel.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 import { maskSecrets } from '../../lib/mask-secrets.js';
+// DB-10 (security audit 2026-12-10): the secrets in these rows are stored scrambled. Every write seals, every
+// use opens, every page read masks through lib/config-secrets.ts (config-secrets-boundary.test.ts).
+import { maskConfigSecrets, openConfigSecrets, sealConfigSecrets } from '../../lib/config-secrets.js';
 
 // HTML-escape any value reflected into the OAuth2 callback HTML responses
 // (the provider-controlled error / error_description / token-exchange message
@@ -90,9 +94,18 @@ function readInitiator(raw: unknown): OAuth2Initiator | null {
 export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
   // ====== Email Configuration ======
+  //
+  // FE-02 (security audit 2026-12-10): the e-mail and SMS settings, their tests
+  // and the OAuth2 connect steps are SUPER_ADMIN only, like their pages
+  // (/config/email-settings, /config/sms-settings: RequireRole SUPER_ADMIN), the
+  // 2026-10-22 rule "a page that is SUPER_ADMIN-only in the UI is SUPER_ADMIN-only
+  // on the API". On CONFIG_READ / CONFIG_UPDATE an Admin could read the SMS
+  // gateway URL and template (gateways put their key there) and point SMTP at a
+  // host of their own, where /email/test then delivered the stored password.
+  // Templates and delivery logs keep CONFIG_*: the Notification Rules page uses them.
 
   app.get('/email', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Get email (SMTP) configuration',
@@ -101,13 +114,11 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     },
   }, async () => {
     const config = await prisma.systemConfig.findUnique({ where: { configKey: 'notification-email' } });
-    const value = (config?.configValue ?? {}) as Record<string, unknown>;
-    if (value.password) value.password = MASK;
-    if (value.clientSecret) value.clientSecret = MASK;
+    // password / clientSecret / refreshToken: set = the mask; stored but unreadable here (DB-10) = '', to type again.
+    const value = maskConfigSecrets('notification-email', (config?.configValue ?? {}) as Record<string, unknown>, MASK);
     // Don't leak OAuth2 tokens to frontend
     delete value.accessToken;
     delete value.tokenExpiresAt;
-    if (value.refreshToken) value.refreshToken = MASK;
     // #low-batch (CSRF): the pending OAuth2 `state` is a server-only anti-forgery
     // secret — never expose it on read, or a CONFIG_READ user could read the live
     // state and forge the callback, defeating the very protection it provides.
@@ -119,7 +130,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
   });
 
   app.put('/email', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Update email (SMTP) configuration',
@@ -184,10 +195,11 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     // The change and its audit row commit together or not at all (2026-12-03);
     // the config cache is dropped only once the new value is committed.
     await prisma.$transaction(async (tx) => {
+      // DB-10: a masked field came back as its stored (scrambled) value, kept; a typed one is scrambled.
       await tx.systemConfig.upsert({
         where: { configKey: 'notification-email' },
-        update: { configValue: mergedEmail as any, updatedBy: ctx.userId },
-        create: { configKey: 'notification-email', configValue: mergedEmail as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
+        update: { configValue: sealConfigSecrets('notification-email', mergedEmail) as any, updatedBy: ctx.userId },
+        create: { configKey: 'notification-email', configValue: sealConfigSecrets('notification-email', mergedEmail) as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
       });
       await auditLog({
         userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATE_EMAIL_CONFIG', targetType: 'system_config', targetId: 'notification-email',
@@ -201,7 +213,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
   });
 
   app.post('/email/test', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Test email configuration',
@@ -231,7 +243,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
   // GET /api/notification-settings/email/oauth2/redirect-uri
   app.get('/email/oauth2/redirect-uri', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Get OAuth2 redirect URI',
@@ -247,7 +259,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
   // GET /api/notification-settings/email/oauth2/authorize
   app.get('/email/oauth2/authorize', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Get OAuth2 authorization URL',
@@ -289,7 +301,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       await tx.systemConfig.update({
         where: { configKey: 'notification-email' },
         data: {
-          configValue: { ...value, oauth2PendingState: state, oauth2PendingStateAt: Date.now(), oauth2PendingBy: initiator } as any,
+          configValue: sealConfigSecrets('notification-email', { ...value, oauth2PendingState: state, oauth2PendingStateAt: Date.now(), oauth2PendingBy: initiator }) as any,
           updatedBy: ctx.userId,
         },
       });
@@ -383,7 +395,8 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
       const provider = String(value.oauth2Provider ?? 'microsoft');
       const clientId = String(value.clientId ?? '');
-      const clientSecret = String(value.clientSecret ?? '');
+      // DB-10: the stored client secret is scrambled; one that cannot be read here is '' (the exchange fails).
+      const clientSecret = String(openConfigSecrets('notification-email', value).value.clientSecret ?? '');
       const tenantId = String(value.providerTenantId ?? 'common');
 
       let tokenUrl = '';
@@ -451,9 +464,10 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       // useful (and safe) to show. Nothing was saved and the state is not consumed.
       try {
         await prisma.$transaction(async (tx) => {
+          // DB-10: the new tokens are stored scrambled.
           await tx.systemConfig.update({
             where: { configKey: 'notification-email' },
-            data: { configValue: updatedConfig as any, updatedBy: initiator.userId },
+            data: { configValue: sealConfigSecrets('notification-email', updatedConfig) as any, updatedBy: initiator.userId },
           });
           await auditLog({
             userId: initiator.userId, userRole: initiator.userRole, action: 'UPDATE_EMAIL_CONFIG',
@@ -497,7 +511,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
   // GET /api/notification-settings/email/oauth2/status
   app.get('/email/oauth2/status', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Check OAuth2 token status',
@@ -505,7 +519,8 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     },
   }, async () => {
     const config = await prisma.systemConfig.findUnique({ where: { configKey: 'notification-email' } });
-    const value = (config?.configValue ?? {}) as Record<string, unknown>;
+    // DB-10: a refresh token this server cannot read is no refresh token.
+    const value = openConfigSecrets('notification-email', (config?.configValue ?? {}) as Record<string, unknown>).value;
     return {
       configured: !!value.oauth2Configured,
       hasRefreshToken: !!value.refreshToken,
@@ -516,7 +531,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
   // ====== SMS Configuration ======
 
   app.get('/sms', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Get SMS configuration',
@@ -525,22 +540,14 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     },
   }, async () => {
     const config = await prisma.systemConfig.findUnique({ where: { configKey: 'notification-sms' } });
-    const value = (config?.configValue ?? {}) as Record<string, unknown>;
-    const sensitiveKeys = ['twilioAuthToken', 'vonageApiSecret'];
-    for (const key of sensitiveKeys) { if (value[key]) value[key] = MASK; }
-    // Audit 2026-09-24 (B-F4): the HTTP-gateway headers carry the API key (the
-    // file's own comment says so) and were returned in clear. Mask their values;
-    // the PUT rehydrates a masked header from the stored config.
-    if (value.httpGatewayHeaders && typeof value.httpGatewayHeaders === 'object') {
-      value.httpGatewayHeaders = Object.fromEntries(
-        Object.entries(value.httpGatewayHeaders as Record<string, unknown>).map(([k, v]) => [k, v ? MASK : v]),
-      );
-    }
-    return value;
+    // twilioAuthToken, vonageApiSecret and (Audit 2026-09-24, B-F4) every HTTP-gateway header value, which
+    // carries the gateway's API key: set = the mask (the PUT puts the stored value back), stored but unreadable
+    // here (DB-10) = '', to type again.
+    return maskConfigSecrets('notification-sms', (config?.configValue ?? {}) as Record<string, unknown>, MASK);
   });
 
   app.put('/sms', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Update SMS configuration',
@@ -571,6 +578,17 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    // INJ-07 (security audit 2026-12-10): a success pattern being saved must compile and answer
+    // within its time limit. Checked BEFORE the signature (D03-09): a refused save costs no password.
+    const successPattern = (req.body as { httpGatewaySuccessRegex?: unknown } | null)?.httpGatewaySuccessRegex;
+    if (typeof successPattern === 'string' && successPattern.trim() !== '') {
+      const problem = smsSuccessPatternProblem(successPattern.trim());
+      if (problem === 'invalid') throw new AppError(400, 'SMS_SUCCESS_PATTERN_INVALID', 'The success pattern is not a valid regular expression.');
+      if (problem === 'timeout') {
+        throw new AppError(400, 'SMS_SUCCESS_PATTERN_TOO_SLOW',
+          'The success pattern takes too long to check on a gateway reply (for example a repeated group such as (a+)+). Simplify it.');
+      }
+    }
     const { ok } = await enforceReauth('UPDATE_SMS_CONFIG', req, reply);
     if (!ok) return;
 
@@ -594,10 +612,11 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     // The change and its audit row commit together or not at all (2026-12-03);
     // the config cache is dropped only once the new value is committed.
     await prisma.$transaction(async (tx) => {
+      // DB-10: a masked field came back as its stored (scrambled) value, kept; a typed one is scrambled.
       await tx.systemConfig.upsert({
         where: { configKey: 'notification-sms' },
-        update: { configValue: mergedSms as any, updatedBy: ctx.userId },
-        create: { configKey: 'notification-sms', configValue: mergedSms as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
+        update: { configValue: sealConfigSecrets('notification-sms', mergedSms) as any, updatedBy: ctx.userId },
+        create: { configKey: 'notification-sms', configValue: sealConfigSecrets('notification-sms', mergedSms) as any, configType: 'notification', requiresReauth: false, updatedBy: ctx.userId },
       });
       await auditLog({
         userId: ctx.userId, userRole: ctx.userRole, action: 'UPDATE_SMS_CONFIG', targetType: 'system_config', targetId: 'notification-sms',
@@ -611,7 +630,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
   });
 
   app.post('/sms/test', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Test SMS configuration',
@@ -721,6 +740,10 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
     const ctx = buildContext(req);
     await prisma.$transaction(async (tx) => {
+      await tx.notificationLog.delete({ where: { id } });
+      // DB-08 (security audit 2026-12-10): the delete BEFORE its audit row, so a
+      // refused delete uses up no audit chain position (positions come from a
+      // sequence; a rolled-back row left a gap verify-chain reports as a deletion).
       await auditLog({
         userId: ctx.userId, userRole: ctx.userRole,
         action: 'NOTIFICATION_LOG_DELETED',
@@ -733,7 +756,6 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
         signatureMeaning: `${existing.channel} delivery log to "${existing.recipient}" permanently deleted`,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
-      await tx.notificationLog.delete({ where: { id } });
     });
 
     return { success: true };
@@ -822,8 +844,10 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     await prisma.$transaction(async (tx) => {
       const before = await tx.notificationTemplate.findUnique({ where: { id } });
       if (!before) throw new NotFoundError('Notification template not found');
-      // Audit BEFORE the row dies, in the same tx (same rule as the Filter Data
-      // Management console): beforeValue needs the record while it exists.
+      await tx.notificationTemplate.delete({ where: { id } });
+      // DB-08 (security audit 2026-12-10): the delete BEFORE its audit row, so a
+      // refused delete uses up no audit chain position (positions come from a
+      // sequence; a rolled-back row left a gap verify-chain reports as a deletion).
       await auditLog({
         userId: req.user.username, userRole: req.user.role,
         action: 'NOTIFICATION_TEMPLATE_DELETED', targetType: 'notification_template', targetId: id,
@@ -831,7 +855,6 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
         afterValue: { deleted: true },
         ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: req.user.sessionId,
       }, tx);
-      await tx.notificationTemplate.delete({ where: { id } });
     });
     return { success: true };
   });

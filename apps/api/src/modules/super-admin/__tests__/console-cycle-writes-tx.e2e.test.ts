@@ -3,9 +3,12 @@
  * 2026-12-02 — three fixes in one place:
  *
  *  1. A request whose CYCLE a console write ends (cycle edited out of
- *     IN_PROGRESS, cycle deleted, filter retired, replacement filter removed on
- *     unretire) is closed as SUPERSEDED by that write, in its transaction, with a
- *     STAGE_APPROVAL_SUPERSEDED row by the Super Admin (stage-approvals/supersede.ts).
+ *     IN_PROGRESS, filter retired) is closed as SUPERSEDED by that write, in its
+ *     transaction, with a STAGE_APPROVAL_SUPERSEDED row by the Super Admin
+ *     (stage-approvals/supersede.ts). Since DB-12 (operator 2026-12-12, "Refuse
+ *     them") a cycle with a stage approval cannot be DELETED, and Unretire does
+ *     not delete a replacement filter that has one: both are refused (409
+ *     HAS_HISTORY) and the approval is left as it was.
  *  2. The AHU-running check is repeated as the FIRST statement of each gated
  *     transaction (filter_details → AHU → audit chain). The window is simulated:
  *     the preHandler's check is made blind while the AHU row is really ON. The
@@ -99,13 +102,14 @@ describe('console writes that end a cycle close its pending approvals', () => {
     expect(await prisma.auditTrail.count({ where: { action: 'MANUAL_RECORD_UPDATED', targetId: p.cycleId } })).toBe(1);
   });
 
-  it('DELETE cleaning-cycles: SUPERSEDED, the delete audited with its blast radius', async () => {
+  it('DELETE cleaning-cycles (DB-12): refused while the approval points to the cycle, the approval left PENDING', async () => {
     const p = await parked('DEL');
     const res = await send('DELETE', `/data/cleaning-cycles/${p.cycleId}`, {});
-    expect(res.statusCode, res.body).toBe(200);
-    expect(await prisma.cleaningCycle.findUnique({ where: { id: p.cycleId } })).toBeNull();
-    await expectSupersededBySa(p.approvalId);
-    expect(await prisma.auditTrail.count({ where: { action: 'MANUAL_RECORD_DELETED', targetId: p.cycleId } })).toBe(1);
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'HAS_HISTORY', blockers: { stageApprovals: 1 } });
+    expect(await prisma.cleaningCycle.findUnique({ where: { id: p.cycleId } })).not.toBeNull();
+    expect((await prisma.cleaningStageApproval.findUnique({ where: { id: p.approvalId } }))!.status).toBe('PENDING');
+    expect(await prisma.auditTrail.count({ where: { action: 'MANUAL_RECORD_DELETED', targetId: p.cycleId } })).toBe(0);
   });
 
   it('POST filter-data/retirements: SUPERSEDED', async () => {
@@ -131,7 +135,6 @@ describe('the edit and its audit row are one transaction', () => {
 describe('AHU switched ON after the preHandler check: refused in the transaction, 409 AHU_RUNNING, nothing written', () => {
   it.each([
     ['PUT cleaning-cycles', (p: Awaited<ReturnType<typeof parked>>) => send('PUT', `/data/cleaning-cycles/${p.cycleId}`, { status: 'TERMINATED' })],
-    ['DELETE cleaning-cycles', (p: Awaited<ReturnType<typeof parked>>) => send('DELETE', `/data/cleaning-cycles/${p.cycleId}`, {})],
     ['POST cleaning-cycles', (p: Awaited<ReturnType<typeof parked>>) => send('POST', '/data/cleaning-cycles', { filterId: p.f, profileId: CP, cleaningReasonLabel: 'Routine', status: 'COMPLETED' })],
     ['POST filter-events', (p: Awaited<ReturnType<typeof parked>>) => send('POST', '/data/filter-events', { filterId: p.f, eventType: 'STATE_TRANSITION', toState: 'WASH_IN' })],
     ['POST filter-data/retirements', (p: Awaited<ReturnType<typeof parked>>) => send('POST', '/filter-data/retirements', { filterId: p.f, remarks: 'Retired by console' })],
@@ -150,6 +153,20 @@ describe('AHU switched ON after the preHandler check: refused in the transaction
     expect(await prisma.filterEvent.count({ where: { filterId: p.f } })).toBe(eventsBefore);
     expect((await prisma.assetInstance.findUnique({ where: { id: p.f } }))!.status).not.toBe('Retired');
     expect((await prisma.cleaningStageApproval.findUnique({ where: { id: p.approvalId } }))!.status).toBe('PENDING');
+    await setAhu(p.ahu, 'OFF');
+  });
+
+  it('DELETE cleaning-cycles (a cycle with no history: DB-12 lets it through to the AHU check)', async () => {
+    const p = await parked('CDEL');
+    await prisma.cleaningStageApproval.delete({ where: { id: p.approvalId } });
+    await setAhu(p.ahu, 'ON');
+    gate.blindPreCheck = true;
+    const res = await send('DELETE', `/data/cleaning-cycles/${p.cycleId}`, {});
+    gate.blindPreCheck = false;
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error).toBe('AHU_RUNNING');
+    expect((await prisma.cleaningCycle.findUnique({ where: { id: p.cycleId } }))!.status).toBe('IN_PROGRESS');
+    expect((await prisma.filterDetails.findUnique({ where: { assetInstanceId: p.f } }))!.currentCycleId).toBe(p.cycleId);
     await setAhu(p.ahu, 'OFF');
   });
 

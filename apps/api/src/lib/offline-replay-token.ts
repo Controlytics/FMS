@@ -35,12 +35,20 @@
 import * as jose from 'jose';
 import { randomBytes } from 'node:crypto';
 import { getLogger } from './logger.js';
+import { isPublishedExampleSecret, isProductionLikeEnv } from './example-secrets.js';
 
 const replayLog = getLogger('offline-replay', 'security');
 
 function getOfflineSecret(): Uint8Array {
   const explicit = process.env.OFFLINE_REPLAY_SECRET;
   if (explicit && explicit.length >= 32) {
+    // INF-12: the example published in `.env.example` lets anyone forge an offline-replay grant.
+    if (isPublishedExampleSecret(explicit)) {
+      if (isProductionLikeEnv()) {
+        throw new Error('FATAL: OFFLINE_REPLAY_SECRET is an example value published in the FMS repository. Set a random secret of at least 32 characters.');
+      }
+      replayLog.warn('OFFLINE_REPLAY_SECRET is an example value published in the FMS repository (refused in production).');
+    }
     return new TextEncoder().encode(explicit);
   }
   const nodeEnv = process.env.NODE_ENV?.toLowerCase();

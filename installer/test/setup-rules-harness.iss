@@ -7,8 +7,10 @@
 ;
 ; Input lines:   names<TAB><what the operator types>
 ;                key<TAB><path of a file>
+;                record<TAB><a data root>
 ; Output lines:  names<TAB><input><TAB><problem or empty><TAB><joined names>
 ;                key<TAB><path><TAB>True|False
+;                record<TAB><data root><TAB>True|False (FmsInstallRecordedFor)
 
 #ifndef OutDir
   #define OutDir "Output"
@@ -54,6 +56,8 @@ begin
       Answers[I] := 'names' + #9 + Value + #9 + ServerNamesProblem(Value) + #9 + JoinServerNames(Value)
     else if Kind = 'key' then
       Answers[I] := 'key' + #9 + Value + #9 + BoolText(FileHoldsPrivateKey(Value))
+    else if Kind = 'record' then
+      Answers[I] := 'record' + #9 + Value + #9 + BoolText(FmsInstallRecordedFor(Value))
     else
       Answers[I] := 'unknown' + #9 + Lines[I];
   end;

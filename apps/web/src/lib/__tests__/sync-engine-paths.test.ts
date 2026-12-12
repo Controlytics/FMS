@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { testSessionToken } from '@/test-utils/session-token';
 
 /**
  * sync-engine.ts — the replay paths sync-engine.test.ts does not reach:
@@ -121,7 +122,8 @@ beforeEach(async () => {
   h.connListeners.clear();
   sessionStorage.clear();
   localStorage.clear();
-  sessionStorage.setItem('access_token', 'jwt');
+  // The session token names its user: the drain replays only that user's work (FE-06).
+  sessionStorage.setItem('access_token', testSessionToken('u-me', 'me'));
   grant();
   vi.clearAllMocks();
   h.api.refreshToken.mockResolvedValue(true);

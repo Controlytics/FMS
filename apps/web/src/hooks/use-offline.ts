@@ -23,9 +23,18 @@ import {
 } from '@/lib/offline-store';
 import { syncPendingOperations, onSyncEvent, startAutoSync } from '@/lib/sync-engine';
 import { isOnline as connIsOnline, onConnectivityChange, startConnectivityEngine } from '@/lib/connectivity';
-import { readCachedUserIdentity } from '@/lib/local-context';
+import { readSessionUserIdentity } from '@/lib/local-context';
 import { refuseOfflineIfAhuRunning } from '@/lib/ahu-running-cache';
 import type { OfflineOperation } from '@/lib/offline-store';
+
+/** FE-06: refused to queue with no signed-in session. Shaped like the api-client's errors. */
+export const OFFLINE_SIGNED_OUT_CODE = 'OFFLINE_SIGNED_OUT';
+export function offlineSignedOutError(): Error & { code: string; error: string } {
+  const e = new Error('You are signed out, so this step was NOT recorded. Sign in again, then repeat it.') as any;
+  e.code = OFFLINE_SIGNED_OUT_CODE;
+  e.error = OFFLINE_SIGNED_OUT_CODE;
+  return e;
+}
 
 export function useOffline() {
   const [online, setOnline] = useState(connIsOnline());
@@ -76,7 +85,7 @@ export function useOffline() {
   // engine drains with. Counting held ops as "pending" would show a number that
   // never clears however often the operator taps sync.
   const refreshPendingCount = useCallback(async () => {
-    const { userId } = readCachedUserIdentity();
+    const { userId } = readSessionUserIdentity();
     const { syncable, held } = await getPendingOperationsForUser(userId);
     setPendingCount(syncable.length);
     setHeldOps(held);
@@ -411,7 +420,12 @@ export function useOffline() {
     // A later attempt meets the server's current state (already at that stage,
     // cycle already active), so the same step cannot be applied twice.
     await refuseOfflineIfAhuRunning([filterId], { linkDroppedMidRequest: startedOnline });
-    const { userId, userName } = readCachedUserIdentity();
+    // FE-06 (security audit 2026-12-10): the owner is the signed-in SESSION (its token), and
+    // nothing is queued without one. An operation queued with no owner replayed under whoever
+    // signed in next; the cached profile it was read from is cleared by a 401 and is the previous
+    // user's until /me answers after a sign-in.
+    const { userId, userName } = readSessionUserIdentity();
+    if (!userId) throw offlineSignedOutError();
     await queueOperation({ type, filterId, filterName, payload, tapeVersion, clientOpId, userId, userName });
     if (optimisticState) {
       // When starting a cycle offline, also mark the filter as having an active cycle

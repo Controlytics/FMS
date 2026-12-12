@@ -12,6 +12,7 @@ import type { AddressInfo } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../../lib/prisma.js';
 import { buildSliceApp, SliceOwner, runTag, instruments, type Caller } from '../../assets/__tests__/slice-support.js';
+import { fetchReadingObject, TYPED_ADDRESS_FAILED } from '../instrument-fetch.js';
 
 const own = new SliceOwner(runTag('CVDE'));
 let app: FastifyInstance;
@@ -79,7 +80,11 @@ describe.skipIf(!lanIp)('D1 — an instrument endpoint that redirects', () => {
       hits.length = 0;
       const res = await sa.call('POST', '/api/equipment-groups/test-url', { body: { url: `${base}/redirect/${status}` } });
       expect(res.status, String(status)).toBe(200);
-      expect(res.body, String(status)).toEqual({ ok: false, error: 'Redirects are not allowed' });
+      // INJ-04: the typed address gets one sentence; the cause is still found (and logged) from the STATUS
+      expect(res.body, String(status)).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
+      expect(hits, String(status)).toEqual([`/redirect/${status}`]);
+      hits.length = 0;
+      expect(await fetchReadingObject(`${base}/redirect/${status}`), String(status)).toEqual({ ok: false, error: 'Redirects are not allowed' });
       expect(hits, String(status)).toEqual([`/redirect/${status}`]);
     }
   });

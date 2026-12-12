@@ -122,12 +122,30 @@ describe('auth routes', () => {
       expect(await prisma.notification.count({ where: { type: 'ACCOUNT_LOCKED', targetUserId: u } })).toBe(2);
     });
 
-    it('a wrong password on a non-ENABLED account answers 401 and changes nothing', async () => {
+    // AUTH-02 (security audit 2026-12-10, operator 2026-12-11): this used to assert 401 here (F7), while the right
+    // password got 403 "disabled", so the answer told a guesser when the password was right. Every password now
+    // gets the disabled answer; nothing is counted.
+    it('a wrong password on a DISABLED account answers the same 403 as the right one, and changes nothing', async () => {
+      const u = await mk('disabledwrong', R_USER, { status: 'DISABLED', failedLoginAttempts: 2 });
+      const wrong = await loginReq(u, 'Nope@12345');
+      const right = await loginReq(u);
+      expect(wrong.statusCode).toBe(403);
+      expect(wrong.json()).toEqual(right.json());
+      expect(wrong.json()).toEqual({ error: 'ACCOUNT_DISABLED', message: 'Your account has been disabled. Contact administrator.' });
+      expect((await userRow(u))?.failedLoginAttempts).toBe(2);
+    });
+
+    // G-02 (security audit 2026-12-10): this used to assert 401 here, while the right password got 403 "locked",
+    // so the answer told a guesser when the password was right. Every password now gets the lock answer.
+    it('a wrong password on a LOCKED account answers the same 403 as the right one, and changes nothing', async () => {
       const u = await mk('lockedwrong', R_USER, { status: 'LOCKED', failedLoginAttempts: 7, lockoutUntil: new Date(Date.now() + 3_600_000) });
-      const res = await loginReq(u, 'Nope@12345');
-      expect(res.statusCode).toBe(401);
-      expect(res.json().error).toBe('INVALID_CREDENTIALS');
+      const wrong = await loginReq(u, 'Nope@12345');
+      const right = await loginReq(u);
+      expect(wrong.statusCode).toBe(403);
+      expect(wrong.json()).toEqual(right.json());
+      expect(wrong.json()).toEqual({ error: 'ACCOUNT_LOCKED', message: 'Your account is locked. Contact administrator.' });
       expect((await userRow(u))?.failedLoginAttempts).toBe(7);
+      expect(await prisma.auditTrail.count({ where: { action: 'LOGIN_FAILED', targetId: users[u] } })).toBe(1);
     });
 
     // 2026-12-02 (operator): "once an account is locked out it must not unlock

@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { storedUsername } from '../../lib/username.js';
 import { ConflictError, ValidationError } from '../../lib/errors.js';
 import { invalidateUserAuthCache, invalidateSessionAuthCache } from '../../plugins/auth.js';
 
@@ -121,17 +122,21 @@ export const userRepository = {
     return prisma.user.findUnique({ where: { id } });
   },
 
+  /** The account a typed User ID names, whatever its case (AUTH-03 / DB-11, lib/username.ts). */
   async findByUsername(username: string) {
-    return prisma.user.findUnique({ where: { username } });
+    const stored = await storedUsername(prisma, username);
+    return stored == null ? null : prisma.user.findUnique({ where: { username: stored } });
   },
 
   async findByEmail(email: string) {
     return prisma.user.findUnique({ where: { email } });
   },
 
+  /** The create-duplicate check: the User ID whatever its case (DB-11), or the email exactly. */
   async findByUsernameOrEmail(username: string, email: string) {
+    const stored = await storedUsername(prisma, username);
     return prisma.user.findFirst({
-      where: { OR: [{ username }, { email }] },
+      where: { OR: [...(stored != null ? [{ username: stored }] : []), { email }] },
     });
   },
 
@@ -337,8 +342,11 @@ export const userRepository = {
     return prisma.passwordResetRequest.findMany({ orderBy: { requestedAt: 'desc' } });
   },
 
-  async countPendingResetRequests() {
-    return prisma.passwordResetRequest.count({ where: { status: 'PENDING' } });
+  /** Pending requests, leaving out those whose account has one of `excludedRoles` (AZ-05). */
+  async countPendingResetRequests(excludedRoles: string[] = []) {
+    if (excludedRoles.length === 0) return prisma.passwordResetRequest.count({ where: { status: 'PENDING' } });
+    const hiddenIds = (await prisma.user.findMany({ where: { role: { in: excludedRoles } }, select: { id: true } })).map((u) => u.id);
+    return prisma.passwordResetRequest.count({ where: { status: 'PENDING', userId: { notIn: hiddenIds } } });
   },
 
   async findResetRequestById(id: string) {

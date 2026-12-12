@@ -236,36 +236,55 @@ describe('instances — update', () => {
     expect(zod.body.error).toBe('VALIDATION_ERROR');
   });
 
-  it('a filter\'s status is lifecycle-owned, its fields are master-data validated, and it cannot be detached', async () => {
-    const status = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, status: 'Retired' } });
-    expect(status.status).toBe(409);
-    expect(status.body.error).toBe('FILTER_STATUS_LIFECYCLE_OWNED');
-    const same = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, status: 'Active' } });
-    expect(same.status).toBe(200);
-    const fields = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, attributes: { ahuType: 'process', micronSize: '', note: 'keep me' } } });
-    expect(fields.status).toBe(200);
-    expect(fields.body.data.attributes).toEqual({ ahuType: 'Process', note: 'keep me' });
-    expect((await prisma.filter.findUnique({ where: { id: I.F } }))!.attributes).toEqual({ ahuType: 'Process', note: 'keep me' });
-    const bad = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, attributes: { ahuType: 'Bogus' } } });
-    expect(bad.status).toBe(400);
-    expect(bad.body.message).toBe('One or more filter fields are invalid');
-    const detach = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, parentId: null } });
-    expect(detach.status).toBe(400);
-    expect(detach.body.message).toBe('A filter cannot be detached from its AHU. Move it to another AHU or retire it.');
-    const sets = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, filterSet: 'B', filterProfileId: null } });
-    expect(sets.status).toBe(200);
-    expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: I.F } })).toMatchObject({ filterSet: 'SET_B', filterProfileId: null });
-    await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, filterSet: null, filterProfileId: fpId } });
-    expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: I.F } })).toMatchObject({ filterSet: null, filterProfileId: fpId });
-    // Non-filter: the sidecar fields are ignored, no FilterDetails row appears.
-    await sa.call('PUT', `/api/assets/instances/${I.H}`, { body: { reason: R, filterSet: 'A' } });
-    expect(await prisma.filterDetails.count({ where: { assetInstanceId: I.H } })).toBe(0);
+  // AZ-01 (security audit 2026-12-10): a FILTER is edited only through
+  // PUT /api/hierarchy/filters/:id, which applies the approved-record rule
+  // (DECISIONS #58). This generic door used to accept every filter change below
+  // (status, fields, detach, move, set, profile, a retired filter) and left an
+  // approved filter APPROVED. Each is now refused before the AHU gate and the
+  // signature, even for a Super Admin (whose filter edit is the console's), and
+  // nothing is written. The filter-only rules this case used to prove here
+  // (lifecycle-owned status, master-data validation, no detach) can no longer be
+  // reached through this route.
+  it('AZ-01: a filter is refused on the generic edit whatever the change, and nothing is written', async () => {
+    const before = await prisma.assetInstance.findUniqueOrThrow({ where: { id: I.F } });
+    const beforeFilter = await prisma.filter.findUniqueOrThrow({ where: { id: I.F } });
+    const beforeDetails = await prisma.filterDetails.findUnique({ where: { assetInstanceId: I.F } });
+    const auditBefore = await prisma.auditTrail.count({ where: { targetId: I.F } });
+    for (const change of [
+      { status: 'Retired' }, { status: 'Active' }, { name: own.n('AZ01') }, { description: 'x' },
+      { attributes: { ahuType: 'process', micronSize: '', note: 'keep me' } },
+      { parentId: null }, { parentId: I.A }, { filterSet: 'B', filterProfileId: null },
+    ]) {
+      const res = await sa.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, ...change } });
+      expect(res.status, JSON.stringify(change)).toBe(409);
+      expect(res.body.error).toBe('USE_FILTER_EDIT');
+    }
+    // An ASSET_UPDATE holder whose signature is configured is refused BEFORE it (no password asked).
+    const noPw = await ed.call('PUT', `/api/assets/instances/${I.F}`, { body: { reason: R, name: own.n('AZ01B') } });
+    expect(noPw.status).toBe(409);
+    expect(noPw.body.error).toBe('USE_FILTER_EDIT');
+    // An approved filter stays exactly as approved: same fields, still APPROVED,
+    // not flagged as edited (the generic door used to leave it APPROVED WITH the change).
+    expect(before.approvalStatus).toBe('APPROVED');
+    expect(await prisma.assetInstance.findUniqueOrThrow({ where: { id: I.F } })).toMatchObject({
+      name: before.name, description: before.description, status: before.status, parentId: before.parentId,
+      approvalStatus: 'APPROVED', editedAfterApproval: before.editedAfterApproval,
+    });
+    expect((await prisma.filter.findUniqueOrThrow({ where: { id: I.F } })).attributes).toEqual(beforeFilter.attributes);
+    expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: I.F } })).toEqual(beforeDetails);
+    expect(await prisma.auditTrail.count({ where: { targetId: I.F } })).toBe(auditBefore);
 
+    // A retired filter is refused the same way.
     await prisma.filter.update({ where: { id: I.FN }, data: { isActive: false } });
     const retired = await sa.call('PUT', `/api/assets/instances/${I.FN}`, { body: { reason: R, description: 'x' } });
     expect(retired.status).toBe(409);
-    expect(retired.body.error).toBe('FILTER_INACTIVE');
+    expect(retired.body.error).toBe('USE_FILTER_EDIT');
     await prisma.filter.update({ where: { id: I.FN }, data: { isActive: true } });
+
+    // Non-filter: still edited here; the sidecar fields are ignored, no FilterDetails row appears.
+    const ahu = await sa.call('PUT', `/api/assets/instances/${I.H}`, { body: { reason: R, filterSet: 'A' } });
+    expect(ahu.status).toBe(200);
+    expect(await prisma.filterDetails.count({ where: { assetInstanceId: I.H } })).toBe(0);
   });
 
   it('moving an AHU swaps its containment links, audits the move twice, and the mirror follows', async () => {

@@ -23,17 +23,26 @@ const MANIFEST = [
   { moduleKey: 'filter-cleaning-reasons', moduleName: 'Reasons Def', description: '', icon: '', category: 'ops', sortOrder: 7, requiredRole: null, hasCustomPage: false, customPagePath: null, settings: [] },
 ];
 
-function setup(opts: { user?: any; matrix?: unknown; mode?: string; profiles?: unknown; manifest?: unknown; extra?: MockRoute[] } = {}) {
+function setup(opts: { user?: any; matrix?: Record<string, string[]>; mode?: string; profiles?: unknown; manifest?: unknown; extra?: MockRoute[] } = {}) {
+  const user = opts.user ?? SUPER_ADMIN;
+  const matrix = opts.matrix ?? {};
   const api = mockApi([
     ...(opts.extra ?? []),
     { path: '/api/config/registry/manifest', body: opts.manifest ?? MANIFEST },
-    { path: '/api/config/access-matrix', body: opts.matrix ?? {} },
+    // As the server answers since AZ-08 (2026-12-10): the whole matrix only to a Super Admin; everyone else
+    // reads their own grants from my-modules.
+    user.role === 'SUPER_ADMIN'
+      ? { path: '/api/config/access-matrix', body: matrix }
+      : { path: '/api/config/access-matrix', status: 403, body: { error: 'FORBIDDEN', message: 'Insufficient permissions' } },
+    { path: '/api/config/access-matrix/my-modules', body: {
+      role: user.role, allowed: Object.entries(matrix).filter(([, roles]) => roles.includes(user.role)).map(([k]) => k),
+    } },
     { path: '/api/config/ahu-completion-process/current', body: { mode: opts.mode ?? 'NONE' } },
     { path: '/api/filters/cleaning-profiles/without-final-checklist', body: opts.profiles ?? { profiles: [] } },
     { path: '/api/super-admin/api-lock', body: { enabled: true } },
     ...commonRoutes(),
   ]);
-  renderPage(<ConfigIndexPage />, { user: opts.user ?? SUPER_ADMIN, api });
+  renderPage(<ConfigIndexPage />, { user, api });
   return api;
 }
 
@@ -63,6 +72,8 @@ describe('Config index (System Configuration)', () => {
     expect(await screen.findByRole('heading', { name: 'Super Admin API Access' })).toBeInTheDocument();
     // Mode NONE: the unenforceable-profiles feed is never asked for.
     expect(api.calls('GET', '/api/filters/cleaning-profiles/without-final-checklist')).toHaveLength(0);
+    // A Super Admin sees every card: no grant list is needed.
+    expect(api.calls('GET', '/api/config/access-matrix/my-modules')).toHaveLength(0);
     expect(api.unmatched).toEqual([]);
   });
 
@@ -116,6 +127,9 @@ describe('Config index (System Configuration)', () => {
     expect(screen.queryByText('AHU Interlock — Unenforceable Profiles')).toBeNull();
     expect(api.calls('GET', '/api/filters/cleaning-profiles/without-final-checklist')).toHaveLength(0);
     expect(api.calls('GET', '/api/super-admin/api-lock')).toHaveLength(0);
+    // AZ-08: the cards come from the role's own grants, never from the whole matrix (SUPER_ADMIN-only).
+    expect(api.calls('GET', '/api/config/access-matrix/my-modules')).toHaveLength(1);
+    expect(api.calls('GET', '/api/config/access-matrix')).toHaveLength(0);
   });
 
   it('a non-admin with no grants sees no cards at all (but still the compliance banner)', async () => {

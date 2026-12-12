@@ -1,6 +1,8 @@
 import { type FastifyInstance } from 'fastify';
-import { userIdConfigSchema } from '@digilog/shared';
+import { userIdConfigSchema, USERNAME_MAX_LENGTH } from '@digilog/shared';
 import { enforceReauth } from '../../../lib/reauth-check.js';
+import { AppError } from '../../../lib/errors.js';
+import { userIdPatternProblem } from '../../../lib/user-id-validator.js';
 import { buildContext } from '../../../lib/build-context.js';
 import { configService } from '../config.service.js';
 
@@ -38,12 +40,25 @@ export async function userIdRoutes(app: FastifyInstance) {
           type: 'object',
           properties: {
             error: { type: 'string' },
+            message: { type: 'string' },
             details: { type: 'object' },
           },
         },
       },
     },
   }, async (req, reply) => {
+    // INJ-07 (security audit 2026-12-10): a pattern being saved must compile and
+    // answer within its time limit on the longest User ID. Checked BEFORE the
+    // signature (D03-09): a refused save costs no password and writes no REAUTH row.
+    const pattern = (req.body as { customPattern?: unknown } | null)?.customPattern;
+    if (typeof pattern === 'string' && pattern !== '') {
+      const problem = userIdPatternProblem(pattern);
+      if (problem === 'invalid') throw new AppError(400, 'USER_ID_PATTERN_INVALID', 'The custom pattern is not a valid regular expression.');
+      if (problem === 'timeout') {
+        throw new AppError(400, 'USER_ID_PATTERN_TOO_SLOW',
+          `The custom pattern takes too long to check on a ${USERNAME_MAX_LENGTH}-character User ID (for example a repeated group such as (a+)+). Simplify it.`);
+      }
+    }
     const { ok } = await enforceReauth('UPDATE_USERID_CONFIG', req, reply);
     if (!ok) return;
 
@@ -82,7 +97,8 @@ export async function userIdRoutes(app: FastifyInstance) {
         type: 'object',
         required: ['userId'],
         properties: {
-          userId: { type: 'string', description: 'The User ID to validate' },
+          // INJ-07: no User ID is longer (createUserSchema); a 10 MB one never reaches the pattern.
+          userId: { type: 'string', maxLength: USERNAME_MAX_LENGTH, description: 'The User ID to validate' },
         },
       },
       response: {
@@ -98,6 +114,7 @@ export async function userIdRoutes(app: FastifyInstance) {
           properties: {
             valid: { type: 'boolean' },
             error: { type: 'string' },
+            message: { type: 'string' },
           },
         },
       },

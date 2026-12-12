@@ -115,6 +115,29 @@ describe('useAuth.login', () => {
     await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/change-password'));
   });
 
+  // FE-05: a browser closed without signing out left the earlier session's grant behind; a
+  // sign-in that mints no grant of its own (password change first) used to keep it.
+  it('drops an earlier session\'s offline-replay grant at sign-in, even when it mints none', async () => {
+    sessionStorage.setItem('offline_replay_token', 'old');
+    sessionStorage.setItem('offline_replay_expires', 'old-e');
+    localStorage.setItem('offline_replay_token_backup', 'old');
+    localStorage.setItem('offline_replay_expires_backup', 'old-e');
+    const api = mockApi([loginRoute({ forcePasswordChange: true })]);
+    renderPage(<Probe />, { route: '/login', api });
+    await act(async () => { await latest.login('alice', 'Temp#123'); });
+    expect(api.calls('POST', '/api/auth/offline-grant')).toHaveLength(0);
+    for (const k of ['offline_replay_token', 'offline_replay_expires']) expect(sessionStorage.getItem(k)).toBeNull();
+    for (const k of ['offline_replay_token_backup', 'offline_replay_expires_backup']) expect(localStorage.getItem(k)).toBeNull();
+  });
+
+  it('a refused sign-in leaves an earlier grant alone (nothing is signed in or out)', async () => {
+    localStorage.setItem('offline_replay_token_backup', 'old');
+    const api = mockApi([{ method: 'POST', path: '/api/auth/login', status: 400, body: { error: 'INVALID_PASSWORD', message: 'Wrong password' } }]);
+    renderPage(<Probe />, { route: '/login', api });
+    await act(async () => { await latest.login('alice', 'nope').catch(() => undefined); });
+    expect(localStorage.getItem('offline_replay_token_backup')).toBe('old');
+  });
+
   it('retries the grant once after a transient failure and then succeeds', async () => {
     const api = mockApi([
       loginRoute(),

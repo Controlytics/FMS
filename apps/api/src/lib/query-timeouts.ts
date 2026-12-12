@@ -7,12 +7,12 @@
  * unrelated request on it would run with no limit at all.
  *
  * Jobs that lift (each is bounded some other way):
- *   - audit verify-chain (reads the whole trail; SUPER_ADMIN only);
- *   - the audit list's `exactTotal` count (exports);
  *   - backup export (per-table count + read, bounded by BACKUP_MAX_ROWS_PER_TABLE)
  *     and both restores (their 300 s transactions, the park copy, the schema reset).
- * Never lifted: the Audit Trail search and its capped count. Cutting those off is
- * what the limit is for.
+ * Never lifted: the Audit Trail search, its capped count and (since 2026-12-10,
+ * DB-05) its exact `exactTotal` count. Cutting those off is what the limit is for.
+ * verify-chain no longer lifts either (DB-07, 2026-12-10): it reads the trail in
+ * short windows (lib/audit-verify.ts), each well inside the limit.
  */
 import type { Prisma } from '@prisma/client';
 import { prisma } from './prisma.js';

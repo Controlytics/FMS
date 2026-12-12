@@ -197,6 +197,20 @@ describe('requireExportReauth: the server copy of the saved file', () => {
     expect(warn).toHaveBeenCalledWith('Server copy not saved', expect.stringContaining('could not save its copy'));
   });
 
+  // AZ-06 (2026-12-10): the server kept the file but could not write its audit row. The warning must not say the
+  // copy was not kept.
+  it('a copy kept but not recorded warns "Server copy not recorded", never "not saved"', async () => {
+    mockApi([
+      { method: 'POST', path: URL, body: { success: true, exportId: EXPORT_ID } },
+      { method: 'POST', path: '/api/audit/report-copy', status: 503, body: { error: 'REPORT_COPY_NOT_RECORDED', message: 'The server saved its copy of the report but could not record it in the audit trail.' } },
+    ]);
+    const warn = vi.fn();
+    const signed = await requireExportReauth(confirmedWith(undefined), { reportType: 'Filters', format: 'PDF', recordCount: 1 }, warn);
+    await expect(signed.keepCopy(file())).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('Server copy not recorded', expect.stringContaining('the server kept its copy'));
+  });
+
   it('an unreachable server during the copy also only warns', async () => {
     mockApi([{ method: 'POST', path: URL, body: { success: true, exportId: EXPORT_ID } }]);
     const warn = vi.fn();

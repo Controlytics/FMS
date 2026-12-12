@@ -40,7 +40,8 @@ export const identifierRepository = {
 
   /** C-07: the RFID duplicate check — matches regardless of stored casing. */
   async findByIdentifierValueInsensitive(value: string) {
-    return prisma.assetIdentifier.findFirst({ where: { identifierValue: { equals: value, mode: 'insensitive' } } });
+    // `in: [x]` (LOWER(col) IN (LOWER(x))), never `equals` + insensitive: that is an unescaped ILIKE, where `_` and `%` match anything (2026-12-10).
+    return prisma.assetIdentifier.findFirst({ where: { identifierValue: { in: [value], mode: 'insensitive' } } });
   },
 
   async create(data: {

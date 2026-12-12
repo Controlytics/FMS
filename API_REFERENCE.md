@@ -164,8 +164,13 @@ PUT /api/config/cleaning-profile-assignment   SUPER_ADMIN only (2026-10-22, Filt
 PUT SUPER_ADMIN only (2026-10-22, D03-15: each is edited only on a SUPER_ADMIN-only page):
   branding, dashboard-cards, export-options, pm-schedule-filters, replacement-schedule-filters,
   report-labels, report-page-titles, report-signatories, audit-templates, access-matrix
-  Their reads are unchanged: GET /branding, the */current reads and /access-matrix/my-modules
-  serve every signed-in user (every page and report renders with them)
+GET SUPER_ADMIN only too (2026-12-10, AZ-08: the editor read of a SUPER_ADMIN-only page):
+  access-matrix, audit-templates, cleaning-profile-assignment, export-options, report-page-titles,
+  report-signatories, pm-schedule-filters, replacement-schedule-filters, pagination, export-limit,
+  backup-format
+  Still open to every signed-in user: GET /branding, every */current read, /report-signatories/resolved,
+  /access-matrix/my-modules (the Configuration index reads it for its cards), /my-config,
+  /action-reauth/my-actions and /check, /tablet-access/my-features
 GET/PUT /api/config/dynamic/<key>   — every key is requiredRole SUPER_ADMIN (incl. the
                    Role Assignments workflow keys and the block-change approval mode)
 ```
@@ -189,9 +194,12 @@ GET /api/config/field-ids/current   — {fieldId, displayName}[] for any signed-
 
 ### Role & User Config
 ```
-GET /api/config/roles/:role            Permission: CONFIG_READ
+GET /api/config/roles, /roles/:role    Permission: ROLE_MANAGE (2026-12-10, AZ-08; was CONFIG_READ)
 PUT /api/config/roles/:role            Permission: ROLE_MANAGE, Reauth always: UPDATE_ROLE_CONFIG
-GET /api/config/users/:userId          Permission: CONFIG_READ
+GET /api/config/users/:userId          Permission: ROLE_MANAGE (2026-12-10, AZ-08; was CONFIG_READ). Read or saved by anyone but a
+                                       Super Admin: an account the user list hides is 404, a higher-ranked one 403 (the save
+                                       refuses before its signature)
+GET /api/config/action-reauth          Permission: ROLE_MANAGE (2026-12-10, AZ-08; was CONFIG_READ)
 PUT /api/config/users/:userId          Permission: ROLE_MANAGE, Reauth always: UPDATE_USER_CONFIG
 PUT /api/config/action-reauth          Permission: ROLE_MANAGE, Reauth always: UPDATE_REAUTH_CONFIG
 GET /api/ldap/config, GET /api/ldap/status, POST /api/ldap/test-connection   SUPER_ADMIN only (2026-10-22, D03-15)
@@ -227,7 +235,7 @@ System kinds seeded by `prisma/seed.ts`: BLOCK · AREA · AHU · FILTER · EQUIP
 GET    /api/assets/instances           Permission: ASSET_VIEW
 GET    /api/assets/instances/:id       Permission: ASSET_VIEW
 POST   /api/assets/instances           Permission: ASSET_CREATE, Reauth
-PUT    /api/assets/instances/:id       Permission: ASSET_UPDATE, Reauth
+PUT    /api/assets/instances/:id       Permission: ASSET_UPDATE, Reauth — Block / Area / AHU only; a FILTER is 409 USE_FILTER_EDIT before the signature (2026-12-10, AZ-01): use PUT /api/hierarchy/filters/:id
 DELETE /api/assets/instances/:id       Permission: ASSET_DELETE | FILTER_DELETE | FILTER_HIERARCHY_DELETE, Reauth always: DELETE_ASSET / DELETE_FILTER / DELETE_HIERARCHY_NODE
 PATCH  /api/assets/instances/:id/lifecycle-state  Permission: FILTER_STATUS_UPDATE, Reauth always: UPDATE_FILTER_LIFECYCLE
 DELETE /api/hierarchy/filters/:id      Permission: ASSET_DELETE | FILTER_DELETE, Reauth always: DELETE_ASSET / DELETE_FILTER
@@ -426,7 +434,7 @@ GET    /api/pm-schedules/:entityId?year=YYYY            PM_READ  — the ACTIVE 
 GET    /api/pm-schedules/:entityId/history              PM_READ
 POST   /api/pm-schedules                                PM_CREATE, Reauth CREATE_PM_SCHEDULE
 POST   /api/pm-schedules/visits                         PM_CREATE, Reauth CREATE_PM_SCHEDULE
-PUT    /api/pm-schedules/:id                            PM_UPDATE, Reauth UPDATE_PM_SCHEDULE
+PUT    /api/pm-schedules/:id                            PM_UPDATE, Reauth UPDATE_PM_SCHEDULE — new version: only ADDS visits (upload role, approval workflow) and removes visits with no evidence; a stored date must be sent exactly as stored (409 PM_VISIT_CHANGE_NOT_ALLOWED); ACTIVE version only (409 PM_SCHEDULE_NOT_ACTIVE) (2026-12-10, AZ-02)
 DELETE /api/pm-schedules/:id                            SUPER_ADMIN only, Reauth DELETE_PM_SCHEDULE
 
 POST   /api/pm-executions                               PM_EXECUTE, Reauth START_PM_TASK
@@ -494,12 +502,31 @@ Response: { data: AuditEntry[], total, page, limit }
 Filters: period (1d,7d,30d,90d), startDate, endDate, search, userId,
          action, targetType, targetId
 Sort: timestamp, action, userId, userRole
+exactTotal=true   the exact count instead of "10,000+" (exports). SUPER_ADMIN or AUDIT_EXPORT only,
+                  else 403 EXACT_TOTAL_EXPORT_ONLY; runs under the 30 s statement limit (503
+                  QUERY_TIMEOUT on a very long range: narrow it) (DB-05, 2026-12-10)
+No maximum page size (DB-06, 2026-12-10). A page above 1,000 rows is read and sent in pieces of
+1,000 (same JSON shape; the first piece and the count are read before any byte, so a failure
+there is a normal 503). A failure later cuts the answer short (incomplete JSON) and is logged.
+GET /api/debug/traces?pageSize= behaves the same way.
+
+GET    /api/audit/verify-chain    SUPER_ADMIN only. ?fromPosition&toPosition&maxAnomalies
+       Reads the trail 5,000 chain positions per query (DB-07, 2026-12-10); one year
+       (7.4 M rows) takes about 4.5 minutes. With no range, a row that has no chain
+       position is reported as UNCHAINED_ROW (informational: does not flip intact).
+       Since 2026-12-10 (DB-02): CHAIN_START_MISSING (a keyed chain does not start at
+       AUDIT_CHAIN_KEYED_FROM) and CHAIN_TAIL_MISSING (the trail ends below audit_chain_head,
+       the last position handed out) both flip intact. TRUNCATE of audit_trail is refused.
 
 POST   /api/audit/:id/redact      SUPER_ADMIN only, Reauth always: REDACT_AUDIT_RECORD        Body: { reason }
 POST   /api/audit/bulk-redact     SUPER_ADMIN only, Reauth always: BULK_REDACT_AUDIT_RECORDS  Body: { ids, reason }
 PUT    /api/audit/:id             SUPER_ADMIN only, Reauth always: UPDATE_AUDIT_RECORD        Body: { reason, ...fields }  (breaks the hash chain)
 DELETE /api/audit/:id             AUDIT_DELETE,     Reauth always: DELETE_AUDIT_RECORD        Body: { reason }             (breaks the hash chain)
 POST   /api/audit/bulk-delete     AUDIT_DELETE,     Reauth always: BULK_DELETE_AUDIT_RECORDS  Body: { ids, reason }        (breaks the hash chain)
+       The AUDIT_RECORD_DELETED / AUDIT_RECORDS_BULK_DELETED record keeps a FULL copy of each deleted row
+       (beforeValue = the copy, or { recordCount, records: [copies] }; copyVersion 2: every column incl.
+       checksum, previousChecksum, chainPosition, redaction columns). Any row may be deleted, records of
+       earlier audit changes included (operator decision 2026-12-10, DB-04).
 
 POST   /api/audit/report-export-log   any signed-in user, Reauth: EXPORT_<report> (per report row)
        Body: { reportType, format: PDF|Excel, recordCount, period?, search?, startDate?, endDate?, filters? }
@@ -513,8 +540,10 @@ POST   /api/audit/report-copy     the server copy of a downloaded report (2026-1
        200 { saved, file }  404 EXPORT_NOT_FOUND (not this user's export in this session, or not an
        export)  410 EXPORT_TICKET_EXPIRED (signed > 15 min ago)  400 REPORT_COPY_FORMAT (bytes are not
        the format the export signed)  409 REPORT_COPY_EXISTS  413 FILE_TOO_LARGE
-       503 REPORT_COPY_NOT_CONFIGURED / REPORT_COPY_FOLDER_MISSING / REPORT_COPY_FAILED (logged; the
+       503 REPORT_COPY_NOT_CONFIGURED / REPORT_COPY_FOLDER_MISSING / REPORT_COPY_FAILED /
+       REPORT_COPY_DISK_LOW (under 2 GB would be left free on the copy drive) (logged; the
        browser keeps its file and warns "Server copy not saved")
+       The ticket is checked BEFORE the file is read; a refused upload is drained, not held (INJ-02)
 
 POST   /api/report-reviews/:id/copy   REPORT_REVIEW_SUBMIT | REPORT_REVIEW | REPORT_APPROVE, and a
        party of THIS review (same rule as GET /api/report-reviews/:id). multipart: the PDF the
@@ -531,8 +560,11 @@ Super Admin record edits on the user-facing pages: every POST / PUT / DELETE is 
 ## Backup
 
 ```
-GET  /api/backup/export?format=json|sql|csv|bak
-Permission: CONFIG_UPDATE, Reauth: EXPORT_BACKUP
+GET  /api/backup/export?format=dump|json|sql|csv|bak   (default dump)
+Permission: BACKUP_EXPORT, Reauth: EXPORT_BACKUP
+format=dump (full pg_dump, stored password hashes included): SUPER_ADMIN only —
+  403 BACKUP_DUMP_SUPER_ADMIN_ONLY before the signature (2026-12-10, DB-01).
+  json / sql / csv / bak replace every stored password hash with __BACKUP_STRIPPED__.
 Response: File download
 
 POST /api/backup/restore
@@ -540,7 +572,7 @@ Permission: BACKUP_RESTORE, Reauth always: RESTORE_BACKUP (checked before the up
 Body: multipart/form-data (backup file)
 
 POST /api/backup/validate
-Permission: CONFIG_UPDATE
+Permission: BACKUP_EXPORT | BACKUP_RESTORE
 Body: multipart/form-data (backup file)
 ```
 
@@ -561,7 +593,24 @@ Role: SUPER_ADMIN
 Response: { certificate: { subject, issuer, validFrom, validTo, daysLeft, fingerprint256 } | null,
             warnDays: 14, warning }   - the certificate this process LOADED at start; warning from 14 days
             before expiry (dashboard banner). null = plain HTTP.
+
+GET  /api/system-health/history-references   (2026-12-11, DB-12)
+Role: SUPER_ADMIN
+Response: { result: { checkedAt, total, broken: [{ id, label, count }] } | null, warning }
+            - the last daily history link check (00:15 and at start); changes nothing (dashboard banner).
+
+GET  /api/system-health/config-secrets   (2026-12-12, DB-10)
+Role: SUPER_ADMIN
+Response: { keyed, warning, unreadable: [{ configKey, field, label, page }] }
+            - the stored e-mail / SMS / directory passwords this server cannot read (scrambled with another
+            server's CONFIG_SECRET_KEY); each counts as empty until typed again. Names only, never a value.
 ```
+
+**Refused deletes (2026-12-12, DB-12):** `DELETE /api/pm-schedules/:id` and the Filter Data Management deletes of a
+PM visit, a cleaning cycle and a retired filter, and its Unretire, answer **409 `HAS_HISTORY`**
+`{ error, message, blockers: { <kind>: <count> } }` while history still points to the record (before the password is
+asked, and again inside the transaction). **Stored passwords (2026-12-12, DB-10):** the e-mail / SMS / LDAP settings
+GETs show a set password as the mask and one this server cannot read as `''`.
 
 ---
 
@@ -622,16 +671,17 @@ DELETE /api/notifications/:id
 ## Notification Settings
 
 ```
-GET    /api/notification-settings/email                     CONFIG_READ (secrets masked)
-PUT    /api/notification-settings/email                     CONFIG_UPDATE · Reauth: UPDATE_EMAIL_CONFIG
-POST   /api/notification-settings/email/test                CONFIG_UPDATE · Body: { recipient? }
-GET    /api/notification-settings/email/oauth2/redirect-uri CONFIG_READ
-GET    /api/notification-settings/email/oauth2/authorize    CONFIG_UPDATE
+(FE-02, 2026-12-10: the e-mail / SMS routes are SUPER_ADMIN only, like their pages; logs and templates keep CONFIG_*)
+GET    /api/notification-settings/email                     SUPER_ADMIN (secrets masked)
+PUT    /api/notification-settings/email                     SUPER_ADMIN · Reauth: UPDATE_EMAIL_CONFIG
+POST   /api/notification-settings/email/test                SUPER_ADMIN · Body: { recipient? }
+GET    /api/notification-settings/email/oauth2/redirect-uri SUPER_ADMIN
+GET    /api/notification-settings/email/oauth2/authorize    SUPER_ADMIN
 GET    /api/notification-settings/email/oauth2/code         no JWT (OAuth2 provider redirect; checks the stored state)
-GET    /api/notification-settings/email/oauth2/status       CONFIG_READ
-GET    /api/notification-settings/sms                       CONFIG_READ (secrets masked)
-PUT    /api/notification-settings/sms                       CONFIG_UPDATE · Reauth: UPDATE_SMS_CONFIG
-POST   /api/notification-settings/sms/test                  CONFIG_UPDATE · Body: { recipient }
+GET    /api/notification-settings/email/oauth2/status       SUPER_ADMIN
+GET    /api/notification-settings/sms                       SUPER_ADMIN (secrets masked)
+PUT    /api/notification-settings/sms                       SUPER_ADMIN · Reauth: UPDATE_SMS_CONFIG
+POST   /api/notification-settings/sms/test                  SUPER_ADMIN · Body: { recipient }
 GET    /api/notification-settings/logs                      CONFIG_READ
 GET    /api/notification-settings/logs/stats                CONFIG_READ
 DELETE /api/notification-settings/logs/:id                  CONFIG_UPDATE · Reauth: DELETE_NOTIFICATION_LOG
@@ -673,6 +723,16 @@ Common error codes:
 - `ACCOUNT_LOCKED_USE_UNLOCK` (409) — enable / disable / status edit / reset password / approving a reset request on a LOCKED account; only Unlock lifts a lock (2026-12-02)
 - `ACCOUNT_NOT_LOCKABLE` (409) — `POST /api/users/:id/lock` on an account that is not ENABLED (2026-12-02)
 - `PASSWORD_MANAGED_BY_DIRECTORY` (409) — change-password / reset on a company-directory (LDAP) account (2026-12-02)
+- `LDAP_ACCOUNT_EXISTS` (409, the login answers 401) — directory sign-in would create a SECOND account for one directory entry, or one whose User ID differs from an existing one only in case (AUTH-03, 2026-12-10)
+- `BACKUP_USER_ID_CLASH` (400) — `POST /api/backup/restore` (JSON / BAK) of a backup holding User IDs that differ only in case, or two accounts on one directory entry; refused before anything is touched, `force` does not override (DB-11, 2026-12-10)
+- `429` on `GET /api/admin-requests/user-lookup` — more than 10 lookups a minute from one address (G-03, 2026-12-10; the fourth rate limit, with login, `/verify` and `/change-password`)
+- `ACCOUNT_LOCKED` (403) is also the answer to ANY password, right or wrong, on a LOCKED account (not a Super Admin), after the check (G-02, 2026-12-11)
+- `SESSION_ENDED_PASSWORD_FAILURES` (401) — the Password Policy's `maxFailedAttempts` wrong passwords in a row inside one session (re-auth, `/verify`, `/change-password`, `/offline-grant`) ended that session; sign in again. A Super Admin too; not a lockout (AUTH-04, 2026-12-11)
+- `USER_ID_PATTERN_INVALID` / `USER_ID_PATTERN_TOO_SLOW` (400) — `PUT /api/config/user-id` pattern that does not compile / takes too long on a 50-character probe; checked before the signature (INJ-07, 2026-12-11)
+- `SMS_SUCCESS_PATTERN_INVALID` / `SMS_SUCCESS_PATTERN_TOO_SLOW` (400) — the same for the SMS gateway success pattern, `PUT /api/notification-settings/sms` (INJ-07, 2026-12-11)
+- Instrument URL test (equipment groups): a failure at the far side answers `{ ok: false, error: "Could not get readings from this address. The cause is in the server's services log." }` whatever the cause; every test is audited `INSTRUMENT_URL_TESTED` (INJ-04, 2026-12-11)
+- `RESTORE_REMOVES_PROTECTIONS` (400) — a restore (any path) that would lose or change an audit-trail protection (trigger, function, chain head, partial unique index) or add a trigger / rule on the audit tables; the database is put back (INJ-06, 2026-12-11)
+- `REPORT_COPY_NOT_RECORDED` (503) — a report copy was saved but its `REPORT_COPY_SAVED` audit row was not written; the file is kept (AZ-06, 2026-12-11)
 - `PAGE_TOO_LARGE` (400) — one `/api/filters/cycles` or `/events` page over 5,000 rows (2026-12-02)
 - `USER_DELETE_CONFLICT` (409) — a user changed or was deleted by another request during a delete; nothing deleted (2026-12-02)
 - `DATABASE_UNAVAILABLE` (503) — the database cannot be reached (2026-12-02; was 500)

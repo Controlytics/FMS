@@ -21,8 +21,11 @@ import { auditLog } from '../../lib/audit.js';
 import { operatingLimitStepProblem } from '@digilog/shared';
 import { AppError } from '../../lib/errors.js';
 import { sanitizeStrings } from '../../lib/sanitize.js';
-import { fetchReadingObject, type ReadingObjectResult } from './instrument-fetch.js';
+import { fetchReadingObject, typedAddressResult, recordableAddress, type ReadingObjectResult } from './instrument-fetch.js';
+import { getLogger } from '../../lib/logger.js';
 import { requireRemark } from '../../lib/remarks.js';
+
+const egLog = getLogger('equipment-groups', 'services');
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
@@ -586,8 +589,19 @@ export class EquipmentGroupsService {
    * unsaved) reading URL through the same SSRF-hardened path and return the whole
    * reading object so the page can map each instrument's key. EG_EDIT gated.
    */
-  async testUrl(_ctx: RequestContext, url: string) {
-    return fetchReadingObject(url);
+  async testUrl(ctx: RequestContext, url: string) {
+    const fetched = await fetchReadingObject(url);
+    const address = recordableAddress(url);
+    if (!fetched.ok) egLog.warn({ url: address, cause: fetched.error }, 'Instrument reading address test failed');
+    // INJ-04: every test is recorded (who, which address, whether it answered). An event, not a change: written on
+    // its own, after the request, like a test e-mail. A failed audit write fails the call: no answer without a record.
+    await auditLog({
+      userId: ctx.userId, userRole: ctx.userRole, action: 'INSTRUMENT_URL_TESTED',
+      targetType: 'instrument_reading_url', targetId: address,
+      afterValue: { url: address, success: fetched.ok, ...(fetched.ok ? { keys: Object.keys(fetched.reading).length } : {}) },
+      ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+    });
+    return typedAddressResult(fetched);
   }
 
   async delete(ctx: RequestContext, id: string, reason: string) {

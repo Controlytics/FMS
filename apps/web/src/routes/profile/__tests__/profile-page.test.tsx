@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
-import { mockApi, renderPage, type MockRequest, type MockRoute } from '@/test-utils/page-harness';
+import { mockApi, renderPage, type MockRequest, type MockRoute, signedInBearer } from '@/test-utils/page-harness';
 import { unlabeledControls, captureConsole, reauthActions, commonConfigRoutes, type ConsoleCapture } from '@/routes/users/__tests__/support/page-findings';
 import { brandingRoute, holdRequests, findDialog } from '@/routes/auth/__tests__/support';
 import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
@@ -349,7 +349,7 @@ describe('Profile — photo', () => {
 
     expect(await screen.findByAltText('Profile')).toHaveAttribute('src', '/uploads/photos/p1.png');
     expect(screen.getByAltText('Jane Doe')).toHaveAttribute('src', '/uploads/photos/p1.png');
-    expect(api.calls('POST', '/api/uploads/photo')[0].headers.authorization).toBe('Bearer test-token');
+    expect(api.calls('POST', '/api/uploads/photo')[0].headers.authorization).toBe(signedInBearer());
     expect(fileInput().value).toBe('');
 
     save();

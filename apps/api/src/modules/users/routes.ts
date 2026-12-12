@@ -143,7 +143,7 @@ export default async function userRoutes(app: FastifyInstance) {
   app.get('/reset-requests', {
     preHandler: [app.requirePermission('USER_RESET_PASSWORD')],
     schema: {
-      tags: ['Users'], summary: 'List password reset requests', description: 'Get all password reset requests (pending and processed)',
+      tags: ['Users'], summary: 'List password reset requests', description: 'Get all password reset requests (pending and processed). Requests for accounts the caller may not see (hiddenAccountRoles: an ADMIN never sees a SUPER_ADMIN\'s) are left out (AZ-05, 2026-12-11).',
       response: {
         200: {
           type: 'object',
@@ -167,8 +167,8 @@ export default async function userRoutes(app: FastifyInstance) {
         },
       },
     },
-  }, async () => {
-    return userService.listResetRequests();
+  }, async (req) => {
+    return userService.listResetRequests(req.user.role);
   });
 
   // GET /api/users/reset-requests/pending — Get count of pending reset requests
@@ -178,8 +178,8 @@ export default async function userRoutes(app: FastifyInstance) {
       tags: ['Users'], summary: 'Pending reset request count', description: 'Get count of pending password reset requests',
       response: { 200: { type: 'object', properties: { count: { type: 'integer' } } } },
     },
-  }, async () => {
-    return userService.getPendingResetRequestCount();
+  }, async (req) => {
+    return userService.getPendingResetRequestCount(req.user.role);
   });
 
   // POST /api/users/reset-requests/:id/process — Process a password reset request

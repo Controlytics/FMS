@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
+import { storedUsername } from '../../lib/username.js';
 import { invalidateUserAuthCache, invalidateSessionAuthCache } from '../../plugins/auth.js';
 import { createHash } from 'node:crypto';
 
@@ -21,8 +22,10 @@ export const authRepository = {
     return prisma.$transaction(fn);
   },
 
+  /** The account a typed User ID names, whatever its case (AUTH-03, lib/username.ts). */
   async findUserByUsername(username: string) {
-    return prisma.user.findUnique({ where: { username } });
+    const stored = await storedUsername(prisma, username);
+    return stored == null ? null : prisma.user.findUnique({ where: { username: stored } });
   },
 
   async findUserById(id: string) {
@@ -62,6 +65,38 @@ export const authRepository = {
     // the caller evicts after the commit.
     if (!tx) invalidateUserAuthCache(id);
     return updated;
+  },
+
+  /**
+   * Count one wrong password and return the new total, in ONE statement
+   * (`SET failed_login_attempts = failed_login_attempts + 1 … RETURNING`).
+   * AUTH-01 (security audit 2026-12-10): the count used to be read before the
+   * slow password check and written back as old + 1, so wrong passwords sent at
+   * the same moment overwrote each other — 30 parallel attempts left the
+   * account ENABLED with a count of 1.
+   */
+  async incrementFailedLoginAttempts(id: string): Promise<number> {
+    const row = await prisma.user.update({
+      where: { id },
+      data: { failedLoginAttempts: { increment: 1 } },
+      select: { failedLoginAttempts: true },
+    });
+    invalidateUserAuthCache(id);
+    return row.failedLoginAttempts;
+  },
+
+  /**
+   * Lock the account unless it is locked already; true when THIS call locked
+   * it. Conditional so a burst of wrong passwords that all cross the threshold
+   * writes one lock, one ACCOUNT_LOCKED row and one set of notices. In a
+   * transaction the caller evicts the auth cache after the commit.
+   */
+  async lockAccountIfNotLocked(id: string, tx: Tx): Promise<boolean> {
+    const { count } = await tx.user.updateMany({
+      where: { id, status: { not: 'LOCKED' } },
+      data: { status: 'LOCKED', lockedAt: new Date() },
+    });
+    return count === 1;
   },
 
   async updateUserProfile(id: string, data: Record<string, unknown>, tx?: Tx) {

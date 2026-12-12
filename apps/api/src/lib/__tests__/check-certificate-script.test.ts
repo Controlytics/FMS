@@ -68,6 +68,20 @@ describe('check-certificate.mjs name rules', () => {
     expect(nameMatches({ type: 'dns', value: '*.example.test' }, 'example.test')).toBe(false);
     expect(nameMatches({ type: 'dns', value: 'fms.example.test' }, '10.9.8.7')).toBe(false);
   });
+
+  // 2026-12-08, Granules: a .pfx carrying GlobalSign's root (a public authority) was told
+  // "the tablets must trust this root ONCE". A root that is in the file AND in the public
+  // list is 'public': every Android tablet already trusts it.
+  it('a root carried in the file that is also a public authority is "public"; a private one stays "file"', async () => {
+    const { rootSources, rootSourceFor } = await import(pathToFileURL(CHECKER).href);
+    const sources = rootSources({});
+    const publicRoot = sources.find((s: { source: string }) => s.source === 'public').cert;
+    expect(rootSourceFor(publicRoot, 'file', sources)).toBe('public');
+    const privateRoot = { fingerprint256: 'AA:'.repeat(31) + 'AA' };
+    expect(rootSourceFor(privateRoot, 'file', sources)).toBe('file');
+    // Every other answer is kept as it was (a self-signed leaf stays refused as 'leaf').
+    for (const other of ['given', 'extra', 'windows', 'public', 'leaf']) expect(rootSourceFor(publicRoot, other, sources)).toBe(other);
+  });
 });
 
 describe.skipIf(!OPENSSL)('check-certificate.mjs on a real chain (root > intermediate > server)', () => {
@@ -171,5 +185,22 @@ describe.skipIf(!OPENSSL)('check-certificate.mjs on a real chain (root > interme
     writeFileSync(f('renewed2-noroot.pem'), ['renewed2.crt', 'inter.pem'].map((p) => readFileSync(f(p), 'utf8')).join(''));
     const refused = check('--cert', f('renewed2-noroot.pem'), '--key', f('renewed2.key'), '--names', 'fms.example.test', '--current', f('cur-out/server.crt'));
     expect(codes(refused)).toContain('CHAIN_INCOMPLETE');
+  });
+
+  // apply-addresses.ps1 points the FMS shortcut at a server name the company certificate
+  // in use covers (2026-12-08): same name rule as `check`, read from the leaf-first file.
+  it('covers: which of the server names the certificate in a file covers, by the same rule', () => {
+    const run = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [CHECKER, 'covers', ...args], { cwd: dir, encoding: 'utf8' });
+      return { code: r.status, ...JSON.parse(r.stdout.trim().split('\n').pop()!) };
+    };
+    const r = run('--cert', f('chain.pem'), '--names', 'localhost,other.example.test,FMS.example.test,10.9.8.7,10.9.8.70');
+    expect(r.code).toBe(0);
+    expect(r.ok).toBe(true);
+    expect(r.namesMatched).toEqual(['FMS.example.test', '10.9.8.7']);
+    expect(run('--cert', f('chain.pem'), '--names', 'other.example.test').namesMatched).toEqual([]);
+    const missing = run('--cert', f('no-such.pem'), '--names', 'fms.example.test');
+    expect(missing.ok).toBe(false);
+    expect(missing.code).toBe(1);
   });
 });

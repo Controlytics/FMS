@@ -143,3 +143,25 @@ begin
   if LoadStringFromFile(Path, S) then
     Result := Pos('PRIVATE KEY-----', S) > 0;
 end;
+
+{ INF-01(c) (security assessment 2026-12-10): does Windows record that FMS was
+  installed with DataRoot? Setup's PrepareToInstall takes a kept digilog.env for an
+  UPGRADE only when it does: every Windows user may create that file before FMS is
+  installed. Both keys are under HKLM, which only an Administrator can write:
+    - FMS's install record, HKLM64\SOFTWARE\Controlytics\FMS, value DataRoot (written
+      by install.ps1 when a first install completes, and by upgrade.ps1);
+    - Setup's own uninstall entry (AppId + '_is1'), for an install made before that
+      record existed.
+  Reads the registry, so not pure like the rules above, but it touches no page.
+  scripts\secure-paths.ps1 Test-DigilogInstallRecord is the same rule for the scripts;
+  installer\test\test-run-setup-script.ps1 holds the two against each other. }
+function FmsInstallRecordedFor(const DataRoot: String): Boolean;
+var
+  Recorded: String;
+begin
+  Result := RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8F3B2C71-1A4D-4E9A-9C2B-DIGILOG000001}_is1') or
+            RegKeyExists(HKLM32, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8F3B2C71-1A4D-4E9A-9C2B-DIGILOG000001}_is1');
+  if Result then Exit;
+  if RegQueryStringValue(HKLM64, 'SOFTWARE\Controlytics\FMS', 'DataRoot', Recorded) then
+    Result := CompareText(RemoveBackslashUnlessRoot(Recorded), RemoveBackslashUnlessRoot(DataRoot)) = 0;
+end;

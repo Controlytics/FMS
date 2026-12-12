@@ -162,9 +162,14 @@ describe('backup.service', () => {
       // 2026-12-03: so does the BACKUP_RESTORED row - the service hands the
       // repository the entry and writes no row of its own.
       const { auditEntry } = mockRestoreFromBackup.mock.calls[0][1];
-      expect(auditEntry(2)).toMatchObject({
+      // INJ-06 (2026-12-10): the repository also hands over what is still missing after its check.
+      const missing = ['REQUIRED trigger trg_cache_version_blocks: MISSING from the migrated schema'];
+      expect(auditEntry(2, { schemaProblemsRemaining: missing })).toMatchObject({
         action: 'BACKUP_RESTORED', userId: ctx.userId, reason: 'Unit test restore reason',
-        afterValue: expect.objectContaining({ auditRowsPreserved: 2, allSessionsEnded: true, forced: false }),
+        afterValue: expect.objectContaining({
+          auditRowsPreserved: 2, allSessionsEnded: true, forced: false,
+          schemaProtectionsChecked: true, schemaProblemsRemaining: missing,
+        }),
       });
       expect(mockAuditLog).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'BACKUP_RESTORED' }));
       // P-1: restoreFromBackup moved the cache counters in its transaction; the in-process copies go too.

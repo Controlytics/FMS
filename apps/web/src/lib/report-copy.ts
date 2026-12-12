@@ -22,13 +22,14 @@ export interface ServerCopy {
 type Warn = (title: string, message: string) => void;
 
 const COPY_NOT_SAVED = 'Server copy not saved';
+const COPY_NOT_RECORDED = 'Server copy not recorded';
 
 function token(): string {
   return sessionStorage.getItem('access_token') ?? '';
 }
 
-/** POST the file; resolves to the server's refusal text, or null when it was kept. */
-async function postCopy(path: string, fields: Record<string, string>, file: Blob, fileName: string): Promise<string | null> {
+/** POST the file; resolves to the server's refusal, or null when it was kept and recorded. */
+async function postCopy(path: string, fields: Record<string, string>, file: Blob, fileName: string): Promise<{ code?: string; message: string } | null> {
   try {
     const form = new FormData();
     // Fields BEFORE the file: the server parses only the fields that precede it.
@@ -37,10 +38,20 @@ async function postCopy(path: string, fields: Record<string, string>, file: Blob
     const res = await fetch(apiUrl(path), { method: 'POST', headers: { Authorization: `Bearer ${token()}` }, body: form });
     if (res.ok) return null;
     const body = await res.json().catch(() => ({}));
-    return body?.message ?? `The server answered ${res.status}.`;
+    return { code: body?.error, message: body?.message ?? `The server answered ${res.status}.` };
   } catch (e: any) {
-    return e?.message ? `The server could not be reached (${e.message}).` : 'The server could not be reached.';
+    return { message: e?.message ? `The server could not be reached (${e.message}).` : 'The server could not be reached.' };
   }
+}
+
+/** The one warning for a copy that went wrong. */
+function warnRefusal(warn: Warn, refusal: { code?: string; message: string }): void {
+  // AZ-06 (2026-12-10): the server kept the file but its audit row (who, which report, SHA-256) failed.
+  if (refusal.code === 'REPORT_COPY_NOT_RECORDED') {
+    warn(COPY_NOT_RECORDED, 'You have the file, and the server kept its copy, but could not record it in the audit trail. Tell your administrator: the server log names the file.');
+    return;
+  }
+  warn(COPY_NOT_SAVED, `You have the file, but the server did not keep its copy: ${refusal.message}`);
 }
 
 /**
@@ -56,7 +67,7 @@ export function exportCopy(exportId: string | undefined, warn: Warn): ServerCopy
       const fields: Record<string, string> = { exportId };
       if (part && part > 1) fields.part = String(part);
       const refusal = await postCopy('/api/audit/report-copy', fields, file, 'report');
-      if (refusal) warn(COPY_NOT_SAVED, `You have the file, but the server did not keep its copy: ${refusal}`);
+      if (refusal) warnRefusal(warn, refusal);
     },
   };
 }
@@ -66,7 +77,7 @@ export function reviewCopy(reviewId: string, warn: Warn): ServerCopy {
   return {
     keepCopy: async (file) => {
       const refusal = await postCopy(`/api/report-reviews/${encodeURIComponent(reviewId)}/copy`, {}, file, 'review.pdf');
-      if (refusal) warn(COPY_NOT_SAVED, `You have the file, but the server did not keep its copy: ${refusal}`);
+      if (refusal) warnRefusal(warn, refusal);
     },
   };
 }

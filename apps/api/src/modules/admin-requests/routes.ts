@@ -4,7 +4,17 @@ import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { adminRequestService, requireRequesterRemarks, requireAdminRemarks, ADMIN_REQUEST_REMARKS_MAX } from './admin-request.service.js';
 import { prisma } from '../../lib/prisma.js';
+import { storedUsername } from '../../lib/username.js';
 import { remarkSchemaProp } from '../../lib/remarks.js';
+import { rateLimitKeyGenerator } from '../../lib/rate-limit-key.js';
+
+/**
+ * G-03 (security audit 2026-12-10, operator "add 10/min"): the public employee
+ * lookup returns a real name and role, so with no limit a script read 120
+ * employees in 1.8 s. The contact-admin form looks up only when the person
+ * presses the button, so 10 a minute per address never stops a person.
+ */
+export const USER_LOOKUP_RATE_LIMIT = { max: 10, timeWindow: '1 minute' } as const;
 
 /** 'Siva Munnangi' -> 'S*** M*******': first letter of each word, length preserved. */
 export function maskFullName(name: string | null | undefined): string | null {
@@ -22,16 +32,14 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
   // per quarter-hour — a few operators using the contact-admin page in the same
   // shift locked each other out, and it blocked routine testing.
   //
-  // This endpoint still inherits the GLOBAL limit registered in app.ts
-  // (5000/minute, also /64-keyed), so an outright flood is still capped; what is
-  // gone is the tight per-endpoint throttle.
+  // Since 2026-10-10 there is no global limit either (operator decision; app.ts
+  // registers the plugin with `global: false`), so this endpoint is unlimited.
   //
   // ⚠️ Accepted risk: this is PUBLIC and unauthenticated, and each accepted
   // request writes an admin_requests row, a hash-chained audit row and a
-  // SUPER_ADMIN notification. Anyone who can reach the app can now create those
-  // at up to the global rate. The sibling GET /user-lookup keeps its own 20/15min
-  // limit — that one is part of the anti-enumeration defence, is a different
-  // endpoint, and was not in scope here.
+  // SUPER_ADMIN notification. Anyone who can reach the app can create those
+  // without limit. The sibling GET /user-lookup has its own limit again since
+  // 2026-12-10 (G-03, 10/min per address): it is the anti-enumeration defence.
   app.post('/', {
     config: {
       skipAuth: true,
@@ -103,6 +111,8 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
   app.get('/user-lookup', {
     config: {
       skipAuth: true,
+      // G-03 (2026-12-10): the fourth rate limit (lib/__tests__/rate-limit-policy.test.ts).
+      rateLimit: { ...USER_LOOKUP_RATE_LIMIT, keyGenerator: rateLimitKeyGenerator },
     },
     schema: {
       tags: ['Admin Requests'],
@@ -129,15 +139,18 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
     },
   }, async (req) => {
     const { username } = req.query as { username: string };
-    const user = await prisma.user.findUnique({
-      where: { username: username.trim() },
+    // The typed Employee ID whatever its case (AUTH-03); `_` / `%` match nothing (lib/username.ts).
+    const stored = await storedUsername(prisma, username.trim());
+    const user = stored == null ? null : await prisma.user.findUnique({
+      where: { username: stored },
       select: { username: true, fullName: true, role: true },
     });
     if (!user) return { exists: false, username: username.trim(), fullName: null, role: null, roleDisplayName: null };
     // 2026-10-01 (operator request): a Modify User request may change ONLY the
     // role, and the form shows the current role beside the new one. This
     // partially reverses the May-16 H1 hardening above — a caller can learn an
-    // employee's role, rate-limited as before. Deliberately limited to the role:
+    // employee's role. (That decision assumed a rate limit; there was none from
+    // 2026-10-10 until G-03 put it back, 2026-12-10.) Deliberately limited to the role:
     // email / department / status stay private. A SUPER_ADMIN's role is never
     // disclosed (SA is hidden from non-SA everywhere else too).
     const isSa = user.role === 'SUPER_ADMIN';
@@ -145,7 +158,7 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
     // Audit 2026-09-04 (Low #3) masked the full name here ('S***** M*******').
     // 2026-10-01 (operator request): the form shows the REAL name again so the
     // person can confirm they picked the right account — a deliberate reversal,
-    // rate-limited as before. A SUPER_ADMIN's name stays masked, like its role.
+    // rate-limited (G-03). A SUPER_ADMIN's name stays masked, like its role.
     return {
       exists: true,
       username: user.username,

@@ -113,9 +113,25 @@ Remove-Item Env:FMS_SETUP_CERT_PASSWORD -ErrorAction SilentlyContinue
 . (Join-Path $PSScriptRoot 'secure-paths.ps1')
 . (Join-Path $PSScriptRoot 'address-config.ps1')
 . (Join-Path $PSScriptRoot 'data-folders.ps1')
+. (Join-Path $PSScriptRoot 'config-secret-key.ps1')
 # Resolved here, not in param(): the defaults live once, in data-folders.ps1.
 if (-not $BackupDir) { $BackupDir = $script:DigilogDefaultBackupDir }
 if (-not $ReportDir) { $ReportDir = $script:DigilogDefaultReportDir }
+
+# 0a. INF-01(c) (security assessment 2026-12-10): settings this run did not write are
+#     never used. Setup runs this script only when the data root held no digilog.env
+#     (otherwise it upgrades), so one that is here now appeared while Setup was copying
+#     its files - every Windows user may create files in the new config folder until
+#     it is locked - or this script was started by hand on a data root FMS never
+#     finished installing. It used to be kept as FMS's own: its JWT secret, its
+#     database address. A data root FMS installed carries the install record
+#     (secure-paths.ps1, Test-DigilogInstallRecord). Checked before anything is
+#     written, dry run included.
+if ((Test-Path -LiteralPath $envFile) -and -not (Test-DigilogInstallRecord -DataRoot $DataRoot -OwnRecordOnly)) {
+  Write-Host "FATAL: $envFile exists, but FMS was never installed with this data folder (Windows has no record of it). FMS does not use settings it did not write. Nothing was changed." -ForegroundColor Red
+  Write-Host "       If FMS was never installed on this computer, delete the folder $DataRoot and run Setup again. Otherwise contact Controlytics support." -ForegroundColor Red
+  exit 1
+}
 
 function NewSecret([int]$bytes) {
   $b = New-Object byte[] $bytes
@@ -206,8 +222,61 @@ if (-not (Test-Path $envFile)) {
   Write-Host "==> Database backups: $BackupDir; report copies: $ReportDir" -ForegroundColor Cyan
 }
 
+# 0e. INF-01 / INF-02 (security assessment 2026-12-10): a FIRST install trusts no
+#     folder it did not make. Every Windows user may create folders under
+#     C:\ProgramData (and at the root of D:\) before Setup runs, and stays the owner
+#     of what they made: an owner can always give itself access again, to the
+#     digilog.env secrets, the database files and the certificate keys. And keys or
+#     settings planted there would be used as FMS's own. So, before anything is
+#     written:
+#       - no junction / symbolic link anywhere in the data root;
+#       - no file in config\, db\, certs\ or custom-cert\ (Setup makes them empty;
+#         logs\ already holds Setup's own log, uploads\ only photos);
+#       - Administrators become the owner of the data root and everything in it, and
+#         the permissions set by hand inside it are removed (the data root is set back
+#         to what Setup gives it: C:\ProgramData's own, plus service-modify);
+#       - a program folder outside Program Files is locked (INF-02).
+#     A kept digilog.env (Setup run again over a kept data root) skips this: that
+#     data root is FMS's own, and upgrade.ps1 locks what it holds.
+if (-not (Test-Path $envFile) -and -not $DryRun) {
+  $planted = $null
+  try { $planted = Find-DigilogReparsePoint $DataRoot }
+  catch { Write-Host "FATAL: $DataRoot could not be checked ($($_.Exception.Message)). Nothing was changed." -ForegroundColor Red; exit 1 }
+  if ($planted) {
+    Write-Host "FATAL: $planted is a junction or symbolic link. A first FMS install does not use a data folder that points somewhere else. Nothing was changed." -ForegroundColor Red
+    exit 1
+  }
+  try {
+    $found = @(foreach ($sub in @('config', 'db', 'certs', 'custom-cert')) {
+      $d = Join-Path $DataRoot $sub
+      if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction Stop | Select-Object -First 3 -ExpandProperty FullName }
+    })
+  } catch { Write-Host "FATAL: $DataRoot could not be read ($($_.Exception.Message)). Nothing was changed." -ForegroundColor Red; exit 1 }
+  if ($found.Count -gt 0) {
+    Write-Host "FATAL: this is a first FMS install, but $DataRoot already holds files FMS did not make:" -ForegroundColor Red
+    foreach ($f in $found) { Write-Host "         $f" -ForegroundColor Red }
+    Write-Host "       FMS never uses keys, settings or a database it did not create. If FMS was installed on this computer before and its records matter, delete nothing and contact Controlytics support. Otherwise delete the folder $DataRoot and run Setup again. Nothing was changed." -ForegroundColor Red
+    exit 1
+  }
+  if (Test-Path -LiteralPath $DataRoot) {
+    $null = & icacls.exe $DataRoot '/setowner' '*S-1-5-32-544' '/T' '/Q' 2>&1
+    $ok = ($LASTEXITCODE -eq 0)
+    if ($ok -and (Get-ChildItem -LiteralPath $DataRoot -Force | Select-Object -First 1)) { $null = & icacls.exe (Join-Path $DataRoot '*') '/reset' '/T' '/Q' 2>&1; $ok = ($LASTEXITCODE -eq 0) }
+    # Back to what Setup gives the data root ([Dirs] in DigiLog.iss): C:\ProgramData's
+    # own entries plus service-modify (S-1-5-6 = SERVICE, Modify).
+    if ($ok) { $null = & icacls.exe $DataRoot '/reset' '/Q' 2>&1; $ok = ($LASTEXITCODE -eq 0) }
+    if ($ok) { $null = & icacls.exe $DataRoot '/grant' '*S-1-5-6:(OI)(CI)M' 2>&1; $ok = ($LASTEXITCODE -eq 0) }
+    if (-not $ok) { Write-Host "FATAL: Administrators could not be made the owner of $DataRoot and what it holds (icacls exit $LASTEXITCODE). Nothing was installed." -ForegroundColor Red; exit 1 }
+    Write-Host "==> $DataRoot owned by Administrators; permissions set by hand inside it removed" -ForegroundColor Cyan
+  }
+  if (-not (Protect-DigilogProgramFolder $InstallDir)) {
+    Write-Host "FATAL: the program folder $InstallDir is outside Program Files and could not be locked: $script:DigilogLockProblem Every Windows user could change the programs FMS runs as SYSTEM. Choose a folder under Program Files, or fix the cause, and run Setup again." -ForegroundColor Red
+    exit 1
+  }
+}
+
 # 1. Data directories (survive program upgrades)
-if ($DryRun) { Write-Host "[dry-run] create $dbDir, $uploadDir, $logDir, $configDir; lock $configDir to SYSTEM + Administrators" -ForegroundColor Yellow }
+if ($DryRun) { Write-Host "[dry-run] create $dbDir, $uploadDir, $logDir, $configDir; lock $configDir, $logDir, $uploadDir to SYSTEM + Administrators" -ForegroundColor Yellow }
 else {
   New-Item -ItemType Directory -Force -Path $dbDir, $uploadDir, $logDir, $configDir | Out-Null
   # 2026-12-04: the config folder (digilog.env = JWT secret, audit-chain key,
@@ -215,13 +284,26 @@ else {
   # written into it. secure-paths.ps1 says why; upgrade.ps1 does the same for an
   # existing install.
   if (Protect-DigilogPath -Path $configDir -Folder) { Write-Host "==> $configDir locked to SYSTEM + Administrators" -ForegroundColor Cyan }
-  else { Write-Host "WARN: could not restrict access to $configDir (icacls failed). Every local user can read digilog.env; restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
+  elseif (-not (Test-Path $envFile)) {
+    # A first install never writes its secrets into a folder it could not lock (INF-01).
+    Write-Host "FATAL: $configDir could not be locked to SYSTEM + Administrators: $script:DigilogLockProblem Nothing was installed." -ForegroundColor Red
+    exit 1
+  }
+  else { Write-Host "WARN: could not restrict access to $configDir ($script:DigilogLockProblem). Every local user may read digilog.env; restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
+  # INF-08 (security audit 2026-12-10): the logs (user names, addresses, refusal reasons, security events) and the
+  # uploaded photos are SYSTEM + Administrators only too. Under C:\ProgramData every local user could read the logs
+  # and drop a file into uploads\, which the server then served on the FMS address. The API service and the
+  # scheduled tasks run as SYSTEM and keep full access. A warning, never a stop; upgrade.ps1 tries again.
+  foreach ($d in @($logDir, $uploadDir)) {
+    if (Protect-DigilogPath -Path $d -Folder) { Write-Host "==> $d locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+    else { Write-Host "WARN: could not restrict access to $d ($script:DigilogLockProblem). Every local user may read or add files there; run Setup again, or restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
+  }
 }
 # The two D:\ folders of a fresh install: created and locked before anything can
 # write into them (data-folders.ps1 says why they are locked).
 if (-not (Test-Path $envFile)) {
-  $null = Initialize-DigilogDataFolder -Path $BackupDir -What 'Database backups' -DryRun:$DryRun
-  $null = Initialize-DigilogDataFolder -Path $ReportDir -What 'Report copies' -DryRun:$DryRun
+  $null = Initialize-DigilogDataFolder -Path $BackupDir -What 'Database backups' -DryRun:$DryRun -Required
+  $null = Initialize-DigilogDataFolder -Path $ReportDir -What 'Report copies' -DryRun:$DryRun -Required
 }
 
 # 1a. First install on an empty data root: mark it unfinished until the database
@@ -331,6 +413,15 @@ if (Test-Path $envFile) {
   # missing, never changed; both folders created and locked (data-folders.ps1).
   $folders = Set-DigilogDataFolders -EnvFile $envFile -DataRoot $DataRoot -DryRun:$DryRun
   $BackupDir = $folders['BACKUP_DIR']; $ReportDir = $folders['REPORT_COPY_DIR']
+  # DB-10 (2026-12-12): the key the e-mail / SMS / directory passwords are stored scrambled with. Added when
+  # missing, never changed (config-secret-key.ps1): the passwords stored with it open only with it.
+  if (Get-DigilogConfigSecretKeyProblem -EnvFile $envFile) {
+    Write-Host "FATAL: $(Get-DigilogConfigSecretKeyProblem -EnvFile $envFile). FMS would refuse to start with it, and it cannot be replaced without losing the passwords stored with it. Contact Controlytics support." -ForegroundColor Red
+    exit 1
+  }
+  if ((Set-DigilogConfigSecretKey -EnvFile $envFile -DryRun:$DryRun) -eq 'added') {
+    Write-Host "$(if ($DryRun) { '[dry-run] add' } else { '==> Added' }) CONFIG_SECRET_KEY to $envFile (the e-mail, SMS and directory passwords are stored scrambled with it). Back up digilog.env." -ForegroundColor Cyan
+  }
   # Pool parameters a kept env file lacks (2026-12-02). Added only when missing:
   # a value the operator tuned is never changed, and nothing is added twice.
   $keptUrl = Get-DigilogEnvKey $envFile 'DATABASE_URL'
@@ -351,6 +442,7 @@ if (Test-Path $envFile) {
   $verify        = NewSecret 48
   $offline       = NewSecret 48
   $auditKey      = NewSecret 48
+  $configKey     = NewSecret 48
   # URL-encoded: a typed password may hold @ : / # % ? (every reader decodes it).
   $dbUrl = "postgresql://digilog:$([uri]::EscapeDataString($appDbPassword))@localhost:${PgPort}/${AppDb}?schema=public&$poolQuery"
   $envBody = @"
@@ -367,6 +459,10 @@ AUDIT_CHAIN_KEY=$auditKey
 # empty audit_trail, so the very first audited row (chain_position 1) is
 # already keyed - every row must be v3 from the start. Do NOT change.
 AUDIT_CHAIN_KEYED_FROM=1
+# DB-10: the e-mail, SMS and directory (LDAP) passwords are stored scrambled with this key (AES-256-GCM).
+# Generated per-install, never in the database. Back it up with the backups: without it those passwords
+# must be typed again. Do NOT change it. See apps/api/src/lib/config-secrets.ts.
+CONFIG_SECRET_KEY=$configKey
 # JWT lifetime ceiling in hours (integer). The Session Settings page can offer
 # a longer 'Session Duration', but signToken clamps every token to this value.
 # Unset = 1 hour. The old JWT_EXPIRES_IN key was read by nothing and was
@@ -460,7 +556,23 @@ if ($dbAlreadyInit) {
       Remove-Item -Path $incompleteMarker -Force -ErrorAction SilentlyContinue
       if (Test-Path $incompleteMarker) { Write-Host "WARN: could not delete $incompleteMarker - delete it by hand, or the next Setup run will refuse to start." -ForegroundColor Yellow }
     }
+    # INF-01(c): Windows' record that FMS is installed with this data root
+    # (secure-paths.ps1). Only now, with the install complete: a first install that
+    # stopped half-way leaves no record, so its leftovers never pass for an install.
+    if (Set-DigilogInstallRecord -DataRoot $DataRoot) { Write-Host "==> Install record written (HKLM\$($script:DigilogInstallRecordKey))" -ForegroundColor Cyan }
+    else { Write-Host "WARN: $($script:DigilogRecordProblem) The next upgrade still finds this install through Setup's own uninstall entry." -ForegroundColor Yellow }
   }
+}
+
+# 3b. INF-03 (security assessment 2026-12-10): the database files and the PostgreSQL
+#     server log are SYSTEM + Administrators only. Under C:\ProgramData every local
+#     user could read them: the password hashes, the whole audit trail, every record.
+#     After provisioning, which runs the cluster as this (restricted) account, and
+#     before the service, which runs it as SYSTEM. A warning, never a stop: the
+#     database is complete by now, and upgrade.ps1 tries again.
+if (-not $DryRun -and (Test-Path (Join-Path $dbDir 'PG_VERSION'))) {
+  if (Protect-DigilogPath -Path $dbDir -Folder) { Write-Host "==> $dbDir (database files + server log) locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+  else { Write-Host "WARN: could not restrict access to $dbDir ($script:DigilogLockProblem). Every local user may read the database files; run Setup again, or restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
 }
 
 # 4. Register the Windows services (DB + API), auto-start.
@@ -540,7 +652,7 @@ if ($certChoice) {
       # opens the FMS's OWN root, which this certificate does not chain to.
       if ($sc.tabletRoot) { Write-Host "NOTE: Tablets must trust the company root certificate once: copy $($sc.tabletRoot) to each tablet (Settings > Security > Install certificate), or build a site APK with it. It is NOT the file the Start menu shortcut 'Install tablet certificate' opens (that one belongs to the FMS's own certificate)." }
       elseif ($sc.rootSource -eq 'public') { Write-Host "NOTE: The certificate is from a public authority Android already trusts: nothing to install on the tablets." }
-      if ($sc.namesOnly) { Write-Host "NOTE: The certificate names only server names ($(@($sc.names) -join ', ')). Open FMS at https://$(@($sc.names)[0]):$ApiPort on every PC and tablet - an IP address will be refused." }
+      if ($sc.namesOnly) { Write-Host "NOTE: The certificate names only server names ($(@($sc.names) -join ', ')). Open FMS at $(if ($sc.openAt) { $sc.openAt } else { "https://<one of those names>:$ApiPort" }) on every PC and tablet - an IP address will be refused." }
     } else {
       $why = if ($sc -and $sc.reason) { $sc.reason } elseif ($scError) { $scError } else { 'set-certificate.ps1 gave no result' }
       # Two lines: Setup's box shortens a long line, and the next step must survive.

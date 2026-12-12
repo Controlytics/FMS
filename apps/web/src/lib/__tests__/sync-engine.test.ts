@@ -707,3 +707,31 @@ describe('sync-engine — per-op replay timeout (hung-request hardening)', () =>
     }
   });
 });
+
+// FE-06 (security audit 2026-12-10): the drain sends queued work only under its OWNER's session.
+// "This user" is the token the replay goes out with, not the cached profile: neither sign-in
+// clears it, so after an app killed without signing out it is the previous user's until /me
+// answers, and the previous user's held work drained under the new user's token.
+describe('sync-engine — FE-06 the owner is the session token', () => {
+  const token = (sub: string) => {
+    const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return `${b64({ alg: 'HS256' })}.${b64({ sub, username: sub })}.sig`;
+  };
+
+  it('a cached profile left by user A does not let A\'s queued work drain under B\'s token', async () => {
+    const tokB = token('u-b');
+    (globalThis as any).sessionStorage.getItem = vi.fn((k: string) => (k === 'access_token' ? tokB : 'fake-token'));
+    (globalThis as any).localStorage.getItem = vi.fn((k: string) => (k === 'digilog_cached_user' ? JSON.stringify({ id: 'u-a', fullName: 'Asha' }) : null));
+    const a = queueOp({ filterId: 'filter-a' }) as any; a.userId = 'u-a';
+    const b = queueOp({ filterId: 'filter-b' }) as any; b.userId = 'u-b';
+    mockApiClient.post.mockImplementation(async (url: string) => (url === '/api/auth/refresh' ? { token: tokB } : { ok: true }));
+
+    const result = await syncPendingOperations();
+
+    expect(mockOfflineStore.getPendingOperationsForUser).toHaveBeenCalledWith('u-b');
+    expect(result.synced).toBe(1);
+    const sent = mockApiClient.post.mock.calls.map(([url]: any[]) => url).filter((u: string) => u.includes('/advance'));
+    expect(sent).toEqual(['/api/filters/filter-b/advance']);
+    expect(a.status).toBe('pending');
+  });
+});

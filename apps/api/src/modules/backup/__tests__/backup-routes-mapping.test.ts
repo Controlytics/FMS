@@ -16,6 +16,8 @@ import { join } from 'node:path';
 const svc = vi.hoisted(() => ({
   exportDump: vi.fn(), exportSql: vi.fn(), exportCsv: vi.fn(), exportBak: vi.fn(), exportJson: vi.fn(),
   restore: vi.fn(), restoreDump: vi.fn(), validate: vi.fn(),
+  // DB-01 (2026-12-10): the route asks this before the signature for a dump.
+  assertCanExportDump: vi.fn(),
 }));
 vi.mock('../backup.service.js', () => svc);
 // Route-mapping unit test: the signature gate is stubbed open here. The real gate on
@@ -95,6 +97,15 @@ describe('GET /export', () => {
     const res = await app.inject({ method: 'GET', url: '/api/backup/export?format=dump' });
     expect(res.statusCode).toBe(500);
     await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
+  });
+
+  it('DB-01: a dump (named or by default) asks the Super-Admin check with the caller role; other formats do not', async () => {
+    svc.exportJson.mockResolvedValue({ backup: { metadata: {}, data: {} }, filename: 'b.json' });
+    await app.inject({ method: 'GET', url: '/api/backup/export?format=json' });
+    expect(svc.assertCanExportDump).not.toHaveBeenCalled();
+    svc.exportDump.mockResolvedValue({ filePath: join(tmpdir(), `cov-missing-${Date.now()}.dump`), filename: 'x.dump', cleanup: vi.fn(async () => {}) });
+    await app.inject({ method: 'GET', url: '/api/backup/export' });
+    expect(svc.assertCanExportDump).toHaveBeenCalledWith('SUPER_ADMIN');
   });
 
   it.each([

@@ -18,6 +18,8 @@
 // channels share ONE implementation with this one. Re-exported below because
 // this module was its original home.
 import { checkOutboundUrl, isBlockedAddress } from '../../lib/ssrf.js';
+import { redactUrlSecrets } from '../../lib/logger.js';
+import { readCappedBody } from '../../lib/read-capped.js';
 export { isBlockedAddress };
 
 const TIMEOUT_MS = 5000;
@@ -29,28 +31,6 @@ export type ReadingObjectResult =
   /** The flat reading object, e.g. { 'ch2_pressure(bar)': 2.4, 'ch1_pressure(bar)': 0.9 } (the site gateway's keys). */
   | { ok: true; reading: Record<string, number>; fetchedAt: string }
   | { ok: false; error: string };
-
-/** Read a response body with a hard byte cap. Returns null if the cap is exceeded. */
-async function readCapped(res: Response, max: number): Promise<string | null> {
-  const reader = res.body?.getReader();
-  if (!reader) {
-    const t = await res.text();
-    return Buffer.byteLength(t, 'utf8') > max ? null : t;
-  }
-  let received = 0;
-  const chunks: Uint8Array[] = [];
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    received += value.length;
-    if (received > max) {
-      try { await reader.cancel(); } catch { /* ignore */ }
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
 
 /**
  * SSRF-hardened GET that returns parsed JSON. Never throws.
@@ -84,8 +64,9 @@ async function fetchJsonHardened(rawUrl: string | null | undefined): Promise<{ o
     const lenHeader = res.headers.get('content-length');
     if (lenHeader && Number(lenHeader) > MAX_BYTES) return { ok: false, error: 'Response too large' };
 
-    const text = await readCapped(res, MAX_BYTES);
-    if (text === null) return { ok: false, error: 'Response too large' };
+    // A reading must be whole JSON: a body over the cap is refused (lib/read-capped.ts).
+    const { text, truncated } = await readCappedBody(res, MAX_BYTES);
+    if (truncated) return { ok: false, error: 'Response too large' };
 
     try {
       return { ok: true, body: JSON.parse(text) };
@@ -120,4 +101,34 @@ export async function fetchReadingObject(rawUrl: string | null | undefined): Pro
     if (typeof v === 'number' && Number.isFinite(v)) reading[k] = v;
   }
   return { ok: true, reading, fetchedAt: new Date().toISOString() };
+}
+
+/**
+ * INJ-04 (security audit 2026-12-10). The configuration page's "Get Latest Values" fetches an address the user
+ * TYPES (Supervisor / Manager / Shift Officer can), and its answer told a closed port ("Request failed") from a
+ * filtered one ("Timed out"), a name that does not exist ("DNS resolution failed") from a web server that is not an
+ * instrument ("HTTP 404", "Response was not valid JSON"): a map of the plant LAN, one click at a time. The typed
+ * address now gets ONE sentence for every failure on the far side. Kept as they are: the refusals that describe the
+ * address itself or OUR policy (no address, not a URL, not http(s), a loopback / link-local destination), which tell
+ * nothing about the LAN. The real cause goes to the server's services log with the address.
+ * The live fetch during cleaning (`getReadings`) keeps its causes: it reads only the STORED address, set under a
+ * signature, so it is not a probe, and the operator needs the cause there.
+ */
+export const TYPED_ADDRESS_FAILED = "Could not get readings from this address. The cause is in the server's services log.";
+const POLICY_REFUSALS = new Set(['No URL configured', 'Invalid URL', 'URL must use http or https', 'No host', 'Destination address not allowed']);
+
+export function typedAddressResult(r: ReadingObjectResult): ReadingObjectResult {
+  if (r.ok || POLICY_REFUSALS.has(r.error)) return r;
+  return { ok: false, error: TYPED_ADDRESS_FAILED };
+}
+
+/** A typed address as it may be recorded: no user name / password, no credential parameter value, at most 255 characters. */
+export function recordableAddress(raw: string): string {
+  let text = (raw ?? '').trim();
+  try {
+    const u = new URL(text);
+    if (u.username || u.password) { u.username = ''; u.password = ''; }
+    text = u.toString();
+  } catch { /* not a URL: recorded as typed (it was refused before any request) */ }
+  return redactUrlSecrets(text).slice(0, 255);
 }

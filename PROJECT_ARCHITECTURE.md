@@ -117,7 +117,7 @@
 | `apps/web/eslint.config.js` | ESLint flat config — `typescript-eslint` + `no-explicit-any: warn`; max-warnings cap 10000 (bloat audit P0.3) |
 | `apps/web/index.html` | Vite SPA entry HTML — root `<div id="root">`, theme `<meta>` |
 | `apps/web/tsconfig.json` + `tsconfig.tsbuildinfo` | TS project + incremental cache |
-| `apps/web/generate-apk.md` | APK build walkthrough (web build → `cap copy` → `gradlew assembleDebug`) |
+| `scripts/build-apk.ps1` | APK build (web build → `cap copy` → `gradlew assembleRelease` with the FMS release key → checks on the built file, `scripts/apk-checks.ps1`; 2026-12-10 INF-04). `apps/web/generate-apk.md` no longer exists |
 
 ## CI / GitHub
 
@@ -178,7 +178,7 @@
 │   ├── rfid-key.jks                **SENSITIVE** signing keystore (should not be committed — see Working-tree noise)
 │   └── RFID_Scanner_User_Manual.html  End-user manual for the standalone scanner
 ├── start-digilog.bat / stop-digilog.bat  Local Windows service launchers
-└── DigiLog-FilterOps.apk          Built APK at repo root after gradlew assembleDebug
+└── DigiLog-FilterOps.apk          Release APK at repo root, built by scripts/build-apk.ps1
 ```
 
 ## Working-tree noise (cleanup candidates)

@@ -292,8 +292,10 @@ model AuditTrail {
   previousChecksum String?  @map("previous_checksum") @db.VarChar(64)
   // Monotonically-incrementing position assigned at insert time. Sort key
   // for chain verification (timestamp can collide at sub-millisecond on
-  // batched writes; chainPosition can't). bigserial-equivalent.
-  chainPosition    BigInt?  @default(autoincrement()) @map("chain_position")
+  // batched writes; chainPosition can't). Since 2026-12-10 (DB-08 part 2) it
+  // comes from next_audit_chain_position() (the audit_chain_head counter), not
+  // the BIGSERIAL sequence: a rolled-back audit write leaves no gap.
+  chainPosition    BigInt?  @default(dbgenerated("next_audit_chain_position()")) @map("chain_position")
   signatureMeaning String?  @map("signature_meaning") @db.VarChar(255)
   // Audit 2026-05-20 §C1 / May 16 §1.2 fix: 21 CFR §11.10(e)-compliant
   // REDACTION path replaces physical DELETE. When set, beforeValue + afterValue
@@ -2185,4 +2187,18 @@ model CacheVersion {
   version BigInt @default(0)
 
   @@map("cache_versions")
+}
+
+/// The last audit chain position handed out (DB-08 part 2, security audit 2026-12-10).
+/// ONE row (id = 1, CHECK in the migration). lib/audit.ts takes the next position
+/// from it in the SAME transaction as the audit row, under the audit-chain lock:
+/// a rolled-back audit write gives its number back (no false "deleted row" gap),
+/// while a row deleted later still leaves a gap. verify-chain compares it with the
+/// trail's last row (DB-02: missing newest rows). Not in backups; every restore
+/// realigns it (backup.repository resyncSequencesAfterRestore).
+model AuditChainHead {
+  id           Int    @id @default(1) @db.SmallInt
+  lastPosition BigInt @map("last_position")
+
+  @@map("audit_chain_head")
 }

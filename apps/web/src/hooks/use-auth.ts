@@ -5,6 +5,7 @@ import { apiClient } from '../lib/api-client';
 import { clearServerContact } from '../lib/server-contact';
 import { announceSessionEnded } from '../lib/session-events';
 import { isNetworkFailure } from '../lib/network-error';
+import { clearOfflineReplayGrant } from '../lib/offline-replay-grant';
 
 interface User {
   id: string;
@@ -163,6 +164,9 @@ export function useAuth() {
       password,
       ...(force && { force }),
     });
+    // FE-05: an earlier session's grant (a browser closed without signing out) is no use to this
+    // one and is not kept; this sign-in mints its own below (unless a password change comes first).
+    clearOfflineReplayGrant();
     sessionStorage.setItem('access_token', res.token);
 
     // Audit 2026-05-04 fix C1: fetch an offline-replay grant token using the
@@ -212,10 +216,7 @@ export function useAuth() {
     // Audit 2026-05-04 fix C1: drop the offline-replay grant on logout so a
     // subsequent user (shared workstation) does not inherit the prior user's
     // offline-mode authorization.
-    sessionStorage.removeItem('offline_replay_token');
-    sessionStorage.removeItem('offline_replay_expires');
-    localStorage.removeItem('offline_replay_token_backup');
-    localStorage.removeItem('offline_replay_expires_backup');
+    clearOfflineReplayGrant();
     // W3: clear the last-server-contact timestamp on logout. Otherwise a
     // shared workstation could inherit a stale timestamp from the previous
     // user, making the W4 hard-cutoff blocker disagree with reality on the

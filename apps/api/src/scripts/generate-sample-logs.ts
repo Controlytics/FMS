@@ -190,7 +190,18 @@ db.warn(
 );
 db.warn({ target: 'quaint::connector::metrics' }, 'Connection pool timeout — 10 connections in use, 0 idle');
 db.error(
-  { err: fakeError('PrismaClientKnownRequestError', 'Unique constraint failed on the fields: (`scheduleId`,`plannedDate`)', 'P2002'), prismaCode: 'P2002', url: '/api/pm-schedules/upload' },
+  // A real Prisma message: the call, its source location, the source lines with the values sent. The logger
+  // prints the call, location, code and meta names only (LOG-01, lib/prisma-error-log.ts).
+  {
+    err: Object.assign(fakeError('PrismaClientKnownRequestError', [
+      '', 'Invalid `prisma.pmScheduleEntry.create()` invocation in',
+      'C:\\Program Files\\FMS\\api\\dist\\modules\\pm-schedules\\pm-upload.js:212:41', '',
+      '  211 ', '\u2192 212   await tx.pmScheduleEntry.create({ data: { plannedDate: "2027-03-10" } })',
+      'Unique constraint failed on the fields: (`scheduleId`,`plannedDate`)',
+    ].join('\n'), 'P2002', ['PmUpload.apply (C:\\Program Files\\FMS\\api\\dist\\modules\\pm-schedules\\pm-upload.js:212:41)']),
+    { meta: { modelName: 'PmScheduleEntry', target: ['scheduleId', 'plannedDate'] } }),
+    prismaCode: 'P2002', url: '/api/pm-schedules/upload',
+  },
   'Unmapped Prisma error',
 );
 db.error(

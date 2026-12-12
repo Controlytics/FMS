@@ -185,7 +185,8 @@ export function EquipmentGroupsConfigPage() {
       setLatestValues(() => {
         const next: Record<string, any> = {};
         insts.forEach((i, idx) => {
-          if (!r.ok) { next[String(idx)] = { error: r.error || 'Failed' }; return; }
+          // The reason is shown once, in the banner below (INJ-04: it is a whole sentence now, too long for a cell).
+          if (!r.ok) { next[String(idx)] = { error: 'Not read' }; return; }
           const k = (i.responseKey ?? '').trim();
           const v = k ? reading[k] : undefined;
           next[String(idx)] = typeof v === 'number' ? { value: v } : { error: k ? `Key "${k}" not in response` : 'No key set' };

@@ -136,6 +136,21 @@ CREATE TRIGGER audit_trail_no_delete
   BEFORE DELETE ON audit_trail
   FOR EACH ROW EXECUTE FUNCTION block_audit_trail_delete();
 
+-- DB-02 (security audit 2026-12-10, migration 20261210090000): TRUNCATE fires no
+-- DELETE trigger, so the trail could be emptied past audit_trail_no_delete.
+-- Restores switch every user trigger off for their own transaction.
+CREATE OR REPLACE FUNCTION block_audit_trail_truncate() RETURNS TRIGGER AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_trail cannot be emptied (TRUNCATE): audit records are retained permanently.'
+    USING ERRCODE = 'restrict_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS audit_trail_no_truncate ON audit_trail;
+CREATE TRIGGER audit_trail_no_truncate
+  BEFORE TRUNCATE ON audit_trail
+  FOR EACH STATEMENT EXECUTE FUNCTION block_audit_trail_truncate();
+
 -- ─── Invariant 5: asset_instances ↔ typed-table mirror (2026-08-10) ────────
 -- Keeps `asset_instances` and the typed hierarchy tables (blocks / areas / ahus
 -- / filters) in lockstep, both directions.
@@ -342,4 +357,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS ahu_state_requests_one_pending_per_ahu
   ON ahu_state_requests (ahu_id) WHERE status = 'PENDING';
 
 -- Confirmation log (visible when run via psql)
-\echo 'Invariants applied: idx_cleaning_cycles_one_in_progress_per_filter + trg_filter_event_consistency + trg_asset_relationship_pair + audit_trail_no_delete + trg_mirror_asset_instance_iud + trg_mirror_typed_to_asset_instance + asset_instances_active_name_key + asset_identifiers_one_per_asset + ahu_state_requests_one_pending_per_ahu'
+\echo 'Invariants applied: idx_cleaning_cycles_one_in_progress_per_filter + trg_filter_event_consistency + trg_asset_relationship_pair + audit_trail_no_delete + audit_trail_no_truncate + trg_mirror_asset_instance_iud + trg_mirror_typed_to_asset_instance + asset_instances_active_name_key + asset_identifiers_one_per_asset + ahu_state_requests_one_pending_per_ahu'

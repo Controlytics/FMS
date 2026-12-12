@@ -38,6 +38,7 @@ vi.mock('../ahu-running-gate.js', async (importOriginal) => {
 import { buildApp, internalErrors, obtainOfflineGrant } from '../../../e2e/test-helper.js';
 import { prisma } from '../../../lib/prisma.js';
 import filterOperationsRoutes from '../../filter-operations/routes.js';
+import superAdminRoutes from '../../super-admin/routes.js';
 import { FoFixture } from '../../filter-operations/__tests__/support/fo-fixtures.js';
 import { identifierService } from '../../assets/services/identifier.service.js';
 import { instanceService } from '../../assets/services/instance.service.js';
@@ -81,7 +82,10 @@ async function refused(promise: Promise<unknown>, ahuId: string) {
 }
 
 beforeAll(async () => {
-  app = await buildApp([{ plugin: filterOperationsRoutes, prefix: '/api/filters' }]);
+  app = await buildApp([
+    { plugin: filterOperationsRoutes, prefix: '/api/filters' },
+    { plugin: superAdminRoutes, prefix: '/api/super-admin' },
+  ]);
   sa = await fx.user('sa', 'SUPER_ADMIN');
   const OP = await fx.role('OP', ['FILTER_OPERATE', 'FILTER_BYPASS', 'FILTER_RETIRE', 'FILTER_REPLACE', 'ASSET_READ']);
   op = await fx.user('op', OP);
@@ -137,14 +141,42 @@ describe('RFID (identifier service): an AHU switched ON after the pre-check stop
 });
 
 describe('filters and hierarchy (instance / filter services)', () => {
-  it('move a filter INTO an AHU that went ON: refused, parent unchanged, no audit row', async () => {
+  // AZ-01 (2026-12-10): the generic instance edit no longer takes a filter at all
+  // (409 USE_FILTER_EDIT, whatever the AHU state). The one door that still moves a
+  // filter is the Super Admin edit (Filters page / Filter Data Management), and its
+  // in-transaction check is what this window tests.
+  it('move a filter INTO an AHU that went ON (Super Admin edit, the one move door): refused in the transaction after the signature, parent unchanged, no audit row; OFF it moves', async () => {
     const s = await scenario('MVA');
     const target = await fx.node('AHU', 'MVBAHU', B1);
     await setAhu(target, 'ON');
-    await refused(instanceService.update(s.f, { parentId: target }, saCtx(), { reason: 'Moved to the other AHU' }), target);
+    // The generic door refuses a filter before any AHU question.
+    await expect(instanceService.update(s.f, { parentId: target }, saCtx(), { reason: 'Moved to the other AHU' }))
+      .rejects.toMatchObject({ statusCode: 409, code: 'USE_FILTER_EDIT' });
+
+    const saH = await fx.login(app, sa.username);
+    const move = () => app.inject({
+      method: 'PUT', url: `/api/super-admin/filter-data/filters/${s.f}`,
+      headers: { ...saH, 'x-reauth-password': fx.password },
+      payload: { _currentPassword: fx.password, _changeReason: 'Moved to the other AHU', ahuId: target },
+    });
+    const since = new Date();
+    const res = await move();
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'AHU_RUNNING', message: AHU_RUNNING_MESSAGE });
+    expect((res.json().details?.ahus ?? []).map((a: { id: string }) => a.id)).toEqual([target]);
+    // The pre-check was blind, so the signature was given: the refusal is the
+    // transaction's own check, not the one before the password.
+    expect(await auditCount({ action: 'REAUTH_SUCCESS', userId: sa.username, timestamp: { gte: since } })).toBe(1);
+    expect((await prisma.filter.findUnique({ where: { id: s.f } }))!.ahuId).toBe(s.ahu);
     expect((await prisma.assetInstance.findUnique({ where: { id: s.f } }))!.parentId).toBe(s.ahu);
-    expect(await auditCount({ action: 'ASSET_UPDATED', targetId: s.f })).toBe(0);
+    expect(await auditCount({ action: { in: ['ASSET_UPDATED', 'MANUAL_RECORD_UPDATED'] }, targetId: s.f })).toBe(0);
+
     await setAhu(target, 'OFF');
+    const ok = await move();
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect((await prisma.filter.findUnique({ where: { id: s.f } }))!.ahuId).toBe(target);
+    expect((await prisma.assetInstance.findUnique({ where: { id: s.f } }))!.parentId).toBe(target);
+    expect(await auditCount({ action: 'MANUAL_RECORD_UPDATED', targetId: s.f })).toBe(1);
   });
 
   // A filter's status itself is lifecycle-owned (409 FILTER_STATUS_LIFECYCLE_OWNED

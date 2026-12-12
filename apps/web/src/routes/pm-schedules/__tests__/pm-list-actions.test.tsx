@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
-import { renderPage, type MockRequest } from '@/test-utils/page-harness';
+import { renderPage, type MockRequest, signedInBearer } from '@/test-utils/page-harness';
 import { usePageTestLifecycle, passReauth, expectSigned, allowConsoleError } from '../../filter-management/__tests__/fm-test-kit';
 import { fakeReport } from '../../cleaning-cycles/__tests__/cycles-fixtures';
 
@@ -188,7 +188,7 @@ describe('PM list — Delete schedule', () => {
     const btns = await screen.findAllByRole('button', { name: 'Delete schedule for AHU-01' });
     expect(btns).toHaveLength(1);
     fireEvent.click(btns[0]);
-    expect(delDlg()).toHaveTextContent('Delete the PM schedule for "AHU-01"?');
+    expect(delDlg()).toHaveTextContent('Delete the PM schedule for "AHU-01"? The schedule and all its visits will be removed. Refused while any visit has a PM execution record, a cleaning cycle or a deviation pointing to it, or while a PM execution is in progress.');
     const del = within(delDlg()).getByRole('button', { name: 'Delete schedule' });
     // 2026-12-01: a deletion says why — a change reason, 5+ characters once
     // trimmed, like every other delete (lead decision); 4 are not enough.
@@ -224,6 +224,18 @@ describe('PM list — Delete schedule', () => {
     await okDialog('Error', 'Cannot delete — "AHU-01" has a PM execution in progress.');
     fireEvent.click(within(delDlg()).getByRole('button', { name: 'Delete schedule' }));
     await okDialog('Error', 'Request failed: 500');
+  });
+
+  it('DB-12: a schedule whose visits have history is refused (409 HAS_HISTORY); the message is shown as sent', async () => {
+    const message = 'The 2026 PM schedule of "AHU-01" cannot be deleted — its visits still have 2 PM execution records. History must not point to a record that no longer exists.';
+    open(SA, {
+      entries: [entry('e1')],
+      extra: [{ method: 'DELETE', path: '/api/pm-schedules/s1', status: 409, body: { error: 'HAS_HISTORY', message, blockers: { pmExecutions: 2 } } }],
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete schedule for AHU-01' }));
+    giveReason('pm-delete-reason', 'duplicate schedule');
+    fireEvent.click(within(delDlg()).getByRole('button', { name: 'Delete schedule' }));
+    await okDialog('Error', message);
   });
 
   it('Cancel and the backdrop close the confirmation with nothing deleted', async () => {
@@ -275,7 +287,7 @@ describe('PM list — Upload', () => {
     expect(uploadDlg()).toHaveTextContent('Validation result — processed 3 rows');
     expect(uploadDlg()).toHaveTextContent('Row 4 — Unknown AHU: AHU-99');
     const [up] = api.calls('POST', '/api/pm-schedules/upload');
-    expect(up.headers.authorization).toBe('Bearer test-token');
+    expect(up.headers.authorization).toBe(signedInBearer());
     expect(up.headers['x-reauth-password']).toBeUndefined();
     // 2026-12-01: the trimmed reason is the first multipart field, ahead of the file (the server reads fields before it).
     expect(Array.from(up.form!.keys())).toEqual(['reason', 'file']);
@@ -514,7 +526,7 @@ describe('PM list — Template download', () => {
     const api = open(EDITOR, { entries: [entry('e1')], extra: [{ path: '/api/pm-schedules/template.csv', body: 'ahu_name,scheduled_date' }] });
     fireEvent.click(await screen.findByRole('button', { name: 'Template' }));
     await waitFor(() => expect(anchorDownloads()).toContain('pm-schedule-template.csv'));
-    expect(api.calls('GET', '/api/pm-schedules/template.csv')[0].headers.authorization).toBe('Bearer test-token');
+    expect(api.calls('GET', '/api/pm-schedules/template.csv')[0].headers.authorization).toBe(signedInBearer());
     expect(URL.revokeObjectURL).toHaveBeenCalled();
   });
 
@@ -671,7 +683,7 @@ describe('PM list — Export', () => {
     expect(gets.map((g) => g.query.get('year'))).toEqual([String(Y - 1), String(Y)]);
     for (const g of gets) {
       expect(g.headers['x-reauth-password']).toBe('Secret@123');
-      expect(g.headers.authorization).toBe('Bearer test-token');
+      expect(g.headers.authorization).toBe(signedInBearer());
     }
     const [log] = api.calls('POST', '/api/audit/report-export-log');
     expectSigned(log);

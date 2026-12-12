@@ -111,9 +111,16 @@ describe('auditLog — transactions and the signature link', () => {
 describe('auditLog — keyed (V3) chain, through a stand-in transaction client', () => {
   function fakeTx(prior: Array<{ checksum: string | null }>, inserted: Array<{ id: string }>) {
     const calls: { exec: unknown[][]; query: unknown[][] } = { exec: [], query: [] };
+    const text = (args: unknown[]) => (args[0] as readonly string[]).join('?');
     const tx = {
       $executeRaw: async (...args: unknown[]) => { calls.exec.push(args); return 0; },
-      $queryRaw: async (...args: unknown[]) => { calls.query.push(args); return calls.query.length === 1 ? prior : inserted; },
+      // DB-08 part 2 (2026-12-10): the position comes from next_audit_chain_position()
+      // between the prior-row read and the INSERT; calls.query keeps those two.
+      $queryRaw: async (...args: unknown[]) => {
+        if (text(args).includes('next_audit_chain_position')) return [{ p: 42n }];
+        calls.query.push(args);
+        return calls.query.length === 1 ? prior : inserted;
+      },
     };
     return { tx: tx as any, calls };
   }
@@ -128,7 +135,8 @@ describe('auditLog — keyed (V3) chain, through a stand-in transaction client',
     // The chain lock is taken first.
     expect(calls.exec).toHaveLength(1);
     const values = calls.query[1].slice(1);
-    const [checksum, previousChecksum, , version] = values.slice(13, 17);
+    expect(values[0]).toBe(42n); // chain_position, from audit_chain_head
+    const [checksum, previousChecksum, , version] = values.slice(14, 18);
     const expected = computeChainedChecksumV3({
       timestamp: at, userId: 'cvl_user', userName: undefined, userRole: 'QA', action: 'CVL_KEYED', targetType: 'cvl', targetId: 't-keyed',
       beforeValue: undefined, afterValue: { v: 1 }, reason: undefined, ipAddress: undefined, userAgent: undefined, sessionId: undefined, signatureMeaning: undefined,
@@ -147,9 +155,10 @@ describe('auditLog — keyed (V3) chain, through a stand-in transaction client',
     const id = await auditLog({ userId: 'cvl_user', action: 'CVL_GENESIS', timestamp: '2026-01-01T00:00:00.000Z' }, tx);
     expect(id).toBe('');
     const values = calls.query[1].slice(1);
-    expect(values[14]).toBeNull();
-    expect(values[16]).toBeNull();
-    expect(values[13]).toBe(computeChainedChecksumV2({
+    expect(values[0]).toBe(42n); // chain_position, from audit_chain_head
+    expect(values[15]).toBeNull();
+    expect(values[17]).toBeNull();
+    expect(values[14]).toBe(computeChainedChecksumV2({
       timestamp: '2026-01-01T00:00:00.000Z', userId: 'cvl_user', userName: undefined, userRole: undefined, action: 'CVL_GENESIS',
       targetType: undefined, targetId: undefined, beforeValue: undefined, afterValue: undefined, reason: undefined,
       ipAddress: undefined, userAgent: undefined, sessionId: undefined, signatureMeaning: undefined,

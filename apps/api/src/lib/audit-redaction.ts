@@ -78,6 +78,48 @@ export function redactionSnapshot(row: RawAuditRow, redaction: { redactedAt: Dat
   };
 }
 
+/**
+ * DB-04 (security audit 2026-12-10): the record of a hard delete
+ * (`AUDIT_RECORD_DELETED`, and each entry of `AUDIT_RECORDS_BULK_DELETED`
+ * `records[]`) keeps the WHOLE row it records: every column, the payload and
+ * the chain fields. It used to keep 6 fields, so the deleted payload was gone.
+ * A Super Admin may delete any row, a deletion record included (operator
+ * decision 2026-12-10); deleting one keeps it whole inside the new record.
+ *
+ * Built from the row LOCKED inside the delete's transaction (`SELECT *`, raw
+ * snake_case). JSON-safe: chain_position (bigint) as text, times as ISO text.
+ * `id` stays at the top: the restore reads it (`dropRecordedDeletions`).
+ */
+export function deletedRowCopy(row: RawAuditRow) {
+  const iso = (v: unknown) => (v == null ? null : new Date(v as string | number | Date).toISOString());
+  return {
+    copyVersion: 2,
+    id: row.id,
+    action: row.action,
+    timestamp: iso(row.timestamp),
+    userId: row.user_id ?? null,
+    userName: row.user_name ?? null,
+    userRole: row.user_role ?? null,
+    targetType: row.target_type ?? null,
+    targetId: row.target_id ?? null,
+    beforeValue: row.before_value ?? null,
+    afterValue: row.after_value ?? null,
+    reason: row.reason ?? null,
+    ipAddress: row.ip_address ?? null,
+    userAgent: row.user_agent ?? null,
+    sessionId: row.session_id ?? null,
+    signatureMeaning: row.signature_meaning ?? null,
+    signatureAuditId: row.signature_audit_id ?? null,
+    checksum: row.checksum ?? null,
+    previousChecksum: row.previous_checksum ?? null,
+    chainPosition: row.chain_position == null ? null : String(row.chain_position),
+    checksumVersion: row.checksum_version ?? null,
+    redactedAt: iso(row.redacted_at),
+    redactedBy: row.redacted_by ?? null,
+    redactionReason: row.redaction_reason ?? null,
+  };
+}
+
 /** A snake_case row as the input verifyAuditChecksum / verifyRedactedRow expect. */
 export function rawRowToChecksumRecord(row: RawAuditRow): AuditChecksumRecord {
   return {

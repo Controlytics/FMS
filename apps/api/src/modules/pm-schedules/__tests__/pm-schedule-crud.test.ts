@@ -3,9 +3,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // ── Mocks ───────────────────────────────────────────────────────────────────
 vi.mock('../../../lib/prisma.js', () => ({
   prisma: {
-    pmSchedule: { findUnique: vi.fn(), update: vi.fn(), create: vi.fn() },
+    pmSchedule: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
+    deviation: { findMany: vi.fn(), updateMany: vi.fn() },
+    pmExecution: { updateMany: vi.fn() },
+    cleaningCycle: { updateMany: vi.fn() },
     // Wired in beforeEach: an interactive tx runs on this same mock.
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
   },
 }));
 vi.mock('../pm-shared.js', async (importOriginal) => ({
@@ -14,6 +18,10 @@ vi.mock('../pm-shared.js', async (importOriginal) => ({
   requirePmReason: (await importOriginal<typeof import('../pm-shared.js')>()).requirePmReason,
 }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: vi.fn() }));
+vi.mock('../pm-workflow.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pm-workflow.js')>()),
+  getPmWorkflowConfig: vi.fn(async () => ({ workflowEnabled: false, uploadRole: [], reviewRole: '', approvalRole: '' })),
+}));
 
 import { update } from '../pm-schedule-crud.js';
 import { prisma } from '../../../lib/prisma.js';
@@ -22,13 +30,19 @@ import { auditLog } from '../../../lib/audit.js';
 const P = prisma as any;
 const ctx = { userId: 'tester', userSub: 'user-1', userRole: 'ADMIN', ipAddress: '::1', userAgent: 'vitest' } as any;
 
-const EXISTING = { id: 'sched-1', entityId: 'ahu-1', year: 2026, version: 1, entries: [] };
+const EXISTING = { id: 'sched-1', entityId: 'ahu-1', year: 2026, version: 1, status: 'ACTIVE', entries: [] };
 const VALID_ENTRIES = [{ month: 4, plannedDate: '2026-04-12', toleranceDays: 3 }];
 
 beforeEach(() => {
   vi.clearAllMocks();
   P.pmSchedule.findUnique.mockResolvedValue(EXISTING);
   P.pmSchedule.update.mockResolvedValue({ ...EXISTING, status: 'ARCHIVED' });
+  P.pmSchedule.updateMany.mockResolvedValue({ count: 1 });
+  P.deviation.findMany.mockResolvedValue([]);
+  P.deviation.updateMany.mockResolvedValue({ count: 0 });
+  P.pmExecution.updateMany.mockResolvedValue({ count: 0 });
+  P.cleaningCycle.updateMany.mockResolvedValue({ count: 0 });
+  P.$queryRaw.mockResolvedValue([]);
   P.pmSchedule.create.mockResolvedValue({ id: 'sched-2', version: 2, entries: [] });
   // update() runs an interactive tx (audit 2026-09-24, C-F7); the array form is kept for anything else.
   P.$transaction.mockImplementation(async (arg: any) => (typeof arg === 'function' ? arg(P) : Promise.all(arg)));
@@ -49,6 +63,7 @@ describe('update — entry validation precedes any write', () => {
     });
 
     expect(P.pmSchedule.update).not.toHaveBeenCalled();
+    expect(P.pmSchedule.updateMany).not.toHaveBeenCalled();
     expect(P.pmSchedule.create).not.toHaveBeenCalled();
     expect(P.$transaction).not.toHaveBeenCalled();
   });
@@ -62,6 +77,22 @@ describe('update — entry validation precedes any write', () => {
     P.pmSchedule.findUnique.mockResolvedValue(null);
     await expect(update(ctx, 'nope', { entries: VALID_ENTRIES })).rejects.toMatchObject({ statusCode: 404 });
     expect(P.pmSchedule.update).not.toHaveBeenCalled();
+    expect(P.pmSchedule.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses an archived version (409 PM_SCHEDULE_NOT_ACTIVE) before any write', async () => {
+    P.pmSchedule.findUnique.mockResolvedValue({ ...EXISTING, status: 'ARCHIVED' });
+    await expect(update(ctx, 'sched-1', { entries: VALID_ENTRIES, reason: 'new version' }))
+      .rejects.toMatchObject({ statusCode: 409, code: 'PM_SCHEDULE_NOT_ACTIVE' });
+    expect(P.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the version was archived between the check and the write (lost race)', async () => {
+    P.pmSchedule.updateMany.mockResolvedValue({ count: 0 });
+    await expect(update(ctx, 'sched-1', { entries: VALID_ENTRIES, reason: 'new version' }))
+      .rejects.toMatchObject({ statusCode: 409, code: 'PM_SCHEDULE_NOT_ACTIVE' });
+    expect(P.pmSchedule.create).not.toHaveBeenCalled();
+    expect(auditLog).not.toHaveBeenCalled();
   });
 });
 
@@ -71,7 +102,9 @@ describe('update — archive + recreate atomicity', () => {
 
     expect(P.$transaction).toHaveBeenCalledTimes(1);
     expect(typeof P.$transaction.mock.calls[0][0]).toBe('function');
-    expect(P.pmSchedule.update).toHaveBeenCalledWith({ where: { id: 'sched-1' }, data: { status: 'ARCHIVED' } });
+    // Archived only from ACTIVE (2026-12-10), and the visits re-read under a row lock.
+    expect(P.pmSchedule.updateMany).toHaveBeenCalledWith({ where: { id: 'sched-1', status: 'ACTIVE' }, data: { status: 'ARCHIVED' } });
+    expect(P.$queryRaw).toHaveBeenCalledTimes(1);
     expect(P.pmSchedule.create.mock.calls[0][0].data).toMatchObject({ version: 2, status: 'ACTIVE' });
     expect(result).toMatchObject({ id: 'sched-2' });
     // The typed reason, trimmed, is the UPDATED audit row's reason (2026-12-01).
@@ -85,6 +118,8 @@ describe('update — archive + recreate atomicity', () => {
     const [entry] = P.pmSchedule.create.mock.calls[0][0].data.entries.create;
     expect(entry.windowStart.toISOString()).toBe('2026-04-10T00:00:00.000Z');
     expect(entry.windowEnd.toISOString()).toBe('2026-04-14T00:00:00.000Z');
+    // A new date is a new submission (2026-12-10): workflow OFF, not a Super Admin → PENDING with its submitter.
+    expect(entry).toMatchObject({ approvalStatus: 'PENDING', submittedBy: 'user-1', submittedByName: 'tester' });
   });
 
   it('does not audit when the transaction fails', async () => {

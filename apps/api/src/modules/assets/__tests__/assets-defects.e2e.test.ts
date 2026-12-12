@@ -67,12 +67,14 @@ describe('D8 — an impossible lastCleaningDate is a 400 naming the field on eve
     expect(await prisma.filter.count({ where: { name: { startsWith: own.n('D8-2026') } } })).toBe(0);
   });
 
-  it('the generic instance edit of a filter', async () => {
+  // AZ-01 (2026-12-10): the generic instance edit no longer takes a filter at
+  // all (409 USE_FILTER_EDIT); the date rule is proven on the typed route above.
+  it('the generic instance edit of a filter is refused before any field check', async () => {
     internalErrors.length = 0;
     const fid = await own.filter('D8-G', ahuId);
     const res = await sa.call('PUT', `/api/assets/instances/${fid}`, { body: { reason: R, attributes: { lastCleaningDate: '2026-13-01' } } });
-    expect(res.status).toBe(400);
-    expect(res.body.details).toEqual([{ field: 'lastCleaningDate', value: '2026-13-01', message: 'must be a date (YYYY-MM-DD) or NA' }]);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('USE_FILTER_EDIT');
     expect(internalErrors).toEqual([]);
   });
 
@@ -110,15 +112,17 @@ describe('D7 — a file over the multipart limit is 413 FILE_TOO_LARGE on both b
 });
 
 describe('D4 — PUT /instances stores a status exactly as the lifecycle guard compares it', () => {
-  it('a filter: padding is not a change, nothing padded is stored, and the correct value is accepted afterwards', async () => {
+  // AZ-01 (2026-12-10): a filter's status is no longer edited here at all
+  // (409 USE_FILTER_EDIT); nothing is stored, and PATCH /status still works.
+  it('a filter: the generic edit is refused and stores nothing; PATCH /status still accepts the correct value', async () => {
     const created = await sa.call('POST', '/api/assets/instances', { body: { name: own.n('D4-F'), templateId: filterTpl, parentId: ahuId } });
     const id = created.body.data.id;
     const res = await sa.call('PUT', `/api/assets/instances/${id}`, { body: { reason: R, status: ' Active ' } });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('USE_FILTER_EDIT');
     expect((await prisma.assetInstance.findUnique({ where: { id } }))!.status).toBe('Active');
     expect((await prisma.filter.findUnique({ where: { id } }))!.status).toBe('Active');
-    const [audit] = await auditFor(id, 'ASSET_UPDATED');
-    expect(audit.reason).toBe(`${R} — FILTER updated`);
+    expect(await auditFor(id, 'ASSET_UPDATED')).toEqual([]);
     const patch = await sa.call('PATCH', `/api/assets/instances/${id}/status`, { body: { status: 'Active', remarks: 'no change' } });
     expect(patch.status).toBe(200);
   });

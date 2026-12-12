@@ -29,9 +29,10 @@ export type BackgroundJobId =
   | 'password_expiry_check'
   | 'pm_overdue_check'
   | 'log_retention'
-  | 'photo_orphan_sweep';
+  | 'photo_orphan_sweep'
+  | 'history_reference_check';
 
-export type StartupStepId = 'notification_retry_recovery' | 'stage_approval_orphans' | 'removed_guest_audit_purge';
+export type StartupStepId = 'notification_retry_recovery' | 'stage_approval_orphans' | 'removed_guest_audit_purge' | 'config_secret_scramble';
 
 export interface BackgroundJobDef {
   id: BackgroundJobId;
@@ -92,6 +93,16 @@ export const BACKGROUND_JOB_DEFS: readonly BackgroundJobDef[] = [
     alsoAtStart: false,
     stopWarning: 'While stopped, unused photo files are not deleted.',
   },
+  {
+    // DB-12 (security audit 2026-12-10, operator 2026-12-11): lib/history-reference-check.ts.
+    id: 'history_reference_check',
+    label: 'History link check',
+    description: 'Looks for cleaning, PM, FCR and replacement records that point to a filter, AHU, cleaning cycle or PM visit that no longer exists, and warns the Super Admin. Changes nothing.',
+    schedule: '15 0 * * *',
+    scheduleText: 'Daily at 00:15, and when the API starts',
+    alsoAtStart: true,
+    stopWarning: 'While stopped, history that points to a missing record is not looked for. After the API restarts, the dashboard shows no warning until the job runs again.',
+  },
 ];
 
 export const STARTUP_STEP_DEFS: readonly { id: StartupStepId; label: string; description: string }[] = [
@@ -109,6 +120,11 @@ export const STARTUP_STEP_DEFS: readonly { id: StartupStepId; label: string; des
     id: 'removed_guest_audit_purge',
     label: 'Removed guest-request records',
     description: 'One-time clean-up left by the removal of the guest filter cleaning request. Does nothing once done.',
+  },
+  {
+    id: 'config_secret_scramble',
+    label: 'Scramble stored passwords',
+    description: 'Scrambles the e-mail, SMS and directory passwords still stored as typed (an older install or a restored older backup). Does nothing when there are none.',
   },
 ];
 

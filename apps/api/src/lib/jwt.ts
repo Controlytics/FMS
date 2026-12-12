@@ -1,6 +1,7 @@
 import * as jose from 'jose';
 import { randomBytes } from 'node:crypto';
 import { getLogger } from './logger.js';
+import { isPublishedExampleSecret, isProductionLikeEnv } from './example-secrets.js';
 
 const jwtLog = getLogger('jwt', 'security');
 
@@ -14,6 +15,13 @@ function getSecret(envVar: string, name: string): Uint8Array {
     const generated = randomBytes(32).toString('hex');
     jwtLog.warn({ envVar }, `${envVar} not set or too short - using a RANDOM secret for this session. Every existing token is invalid and all sessions drop on restart. Set ${envVar} in the env file.`);
     return new TextEncoder().encode(generated);
+  }
+  // INF-12: a secret published in this repository (`.env.example`, the setup guide) signs tokens anyone can forge.
+  if (isPublishedExampleSecret(value)) {
+    if (isProductionLikeEnv()) {
+      throw new Error(`FATAL: ${envVar} is an example value published in the FMS repository. Set a random secret of at least 32 characters.`);
+    }
+    jwtLog.warn({ envVar }, `${envVar} is an example value published in the FMS repository (refused in production).`);
   }
   return new TextEncoder().encode(value);
 }

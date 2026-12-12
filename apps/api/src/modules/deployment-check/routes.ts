@@ -7,6 +7,7 @@ import { prisma } from '../../lib/prisma.js';
 import { UPLOADS_ROOT } from '../../lib/uploads-dir.js';
 import { getReauthHealth } from '../../lib/reauth-check.js';
 import { getLogger } from '../../lib/logger.js';
+import { isPublishedExampleSecret } from '../../lib/example-secrets.js';
 // TimescaleDB + MQTT checks removed with data-ingestion removal.
 
 const deployLog = getLogger('deployment-check', 'application');
@@ -315,18 +316,46 @@ export function checkEnvironment(): SubCheck[] {
   const checks: SubCheck[] = [];
   const isProd = process.env.NODE_ENV === 'production';
 
-  // JWT_SECRET
-  const jwt = process.env.JWT_SECRET ?? '';
-  if (!jwt || jwt.length < 32) {
-    checks.push({ name: 'JWT_SECRET', status: 'FAIL', message: 'Not set or too short (<32 chars)' });
-  } else if (jwt.includes('LOCAL_DEV') || jwt.includes('CHANGE_IN_PRODUCTION')) {
-    checks.push(
-      isProd
-        ? { name: 'JWT_SECRET', status: 'FAIL', message: 'Using default dev secret in production!' }
-        : { name: 'JWT_SECRET', status: 'WARN', message: 'Using default dev secret (ok for dev)' },
-    );
-  } else {
-    checks.push({ name: 'JWT_SECRET', status: 'PASS' });
+  // The signing secrets and the audit-chain key (INF-12, security audit 2026-12-10): JWT_SECRET alone was checked,
+  // and only for the two dev needles, so the examples published in `.env.example` and the setup guide (long enough,
+  // no needle) passed with publicly known values. Values are never shown, only whether each one is usable.
+  const secrets: Array<{ key: string; requiredInDev: boolean }> = [
+    { key: 'JWT_SECRET', requiredInDev: true },
+    { key: 'VERIFICATION_TOKEN_SECRET', requiredInDev: false },
+    { key: 'OFFLINE_REPLAY_SECRET', requiredInDev: false },
+    // Without it the audit trail is chained with no key: anyone with database access can rewrite it and recompute
+    // every checksum (SEC-17). Setup always writes one.
+    { key: 'AUDIT_CHAIN_KEY', requiredInDev: false },
+    // DB-10: without it the e-mail, SMS and directory passwords are stored in the database as typed. Setup always
+    // writes one; an upgrade adds it.
+    { key: 'CONFIG_SECRET_KEY', requiredInDev: false },
+  ];
+  for (const { key, requiredInDev } of secrets) {
+    const value = (process.env[key] ?? '').trim();
+    if (!value || value.length < 32) {
+      const fail = isProd || requiredInDev;
+      checks.push({ name: key, status: fail ? 'FAIL' : 'WARN', message: value ? 'Too short (<32 chars)' : 'Not set' });
+    } else if (isPublishedExampleSecret(value)) {
+      checks.push(
+        isProd
+          ? { name: key, status: 'FAIL', message: 'An example value published in the FMS repository, in production!' }
+          : { name: key, status: 'WARN', message: 'An example value published in the FMS repository (refused in production)' },
+      );
+    } else if (value.includes('LOCAL_DEV') || value.includes('CHANGE_IN_PRODUCTION')) {
+      checks.push(
+        isProd
+          ? { name: key, status: 'FAIL', message: 'Using default dev secret in production!' }
+          : { name: key, status: 'WARN', message: 'Using default dev secret (ok for dev)' },
+      );
+    } else {
+      checks.push({ name: key, status: 'PASS' });
+    }
+  }
+  if ((process.env.AUDIT_CHAIN_KEY ?? '').trim() && !/^\d+$/.test((process.env.AUDIT_CHAIN_KEYED_FROM ?? '').trim())) {
+    checks.push({
+      name: 'AUDIT_CHAIN_KEYED_FROM', status: 'FAIL',
+      message: 'Not set: the audit trail cannot say where its keyed part starts, so verify-chain cannot detect rows removed before it',
+    });
   }
 
   // Required env vars (Phase 4: REDIS_HOST removed — Redis retired)
@@ -363,14 +392,19 @@ export function checkEnvironment(): SubCheck[] {
     checks.push({ name: 'PORT', status: 'WARN', found: '3000', message: 'Not set — listening on the 3000 default' });
   }
 
-  // CORS check
-  const origins = process.env.ALLOWED_ORIGINS ?? process.env.CORS_ORIGIN ?? '';
+  // CORS check. Reads what app.ts reads: ALLOWED_ORIGINS only (INF-12). This check used to fall back to a legacy
+  // CORS_ORIGIN that nothing else reads, and called an unset value "will default to *": the app refuses to start in
+  // production without it, and dev uses its localhost list.
+  const origins = process.env.ALLOWED_ORIGINS ?? '';
   if (isProd && (origins.includes('localhost') || origins.includes('5175') || origins.includes('5173'))) {
-    checks.push({ name: 'CORS_ORIGIN', status: 'WARN', message: 'Contains localhost — update for production', found: origins });
+    checks.push({ name: 'ALLOWED_ORIGINS', status: 'WARN', message: 'Contains localhost — update for production', found: origins });
   } else if (origins) {
-    checks.push({ name: 'CORS_ORIGIN', status: 'PASS', found: origins });
+    checks.push({ name: 'ALLOWED_ORIGINS', status: 'PASS', found: origins });
   } else {
-    checks.push({ name: 'CORS_ORIGIN', status: 'WARN', message: 'Not set — will default to *' });
+    checks.push({
+      name: 'ALLOWED_ORIGINS', status: isProd ? 'FAIL' : 'WARN',
+      message: isProd ? 'Not set — the API refuses to start in production without it' : 'Not set — dev uses the localhost defaults',
+    });
   }
 
   // NODE_ENV

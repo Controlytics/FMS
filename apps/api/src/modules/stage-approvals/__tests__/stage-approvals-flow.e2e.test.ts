@@ -540,7 +540,8 @@ describe('a FINAL gated stage with nothing after it: the approval completes the 
     const c = await atFinalWashOut('FIN');
     const res = await signed(`/api/stage-approvals/${c.approvalId}/approve`, apr1H, { remarks: 'final wash ok' });
     expect(res.statusCode).toBe(200);
-    expect(ahuGate.calls).toEqual([{ filterId: c.f, set: undefined }]);
+    // AZ-07 (2026-12-10): checked BEFORE the signature, and again by approve() itself: the same arguments twice.
+    expect(ahuGate.calls).toEqual([{ filterId: c.f, set: undefined }, { filterId: c.f, set: undefined }]);
 
     expect(await prisma.cleaningCycle.findUnique({ where: { id: c.cycleId } })).toMatchObject({ status: 'COMPLETED' });
     expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: c.f } }))
@@ -595,7 +596,8 @@ describe('a FINAL gated stage with nothing after it: the approval completes the 
     expect((row!.detailsSnapshot as any).completionFilterSet).toBe('SET_B');
     const ok = await signed(`/api/stage-approvals/${chose.approvalId}/approve`, apr1H, APPROVE);
     expect(ok.statusCode).toBe(200);
-    expect(ahuGate.calls).toEqual([{ filterId: chose.f, set: 'SET_B' }]);
+    // AZ-07 (2026-12-10): checked BEFORE the signature, and again by approve() itself: the same arguments twice.
+    expect(ahuGate.calls).toEqual([{ filterId: chose.f, set: 'SET_B' }, { filterId: chose.f, set: 'SET_B' }]);
     expect(await prisma.cleaningCycle.findUnique({ where: { id: chose.cycleId } })).toMatchObject({ status: 'COMPLETED' });
 
     // Control: no choice on the advance → the whole roster → the SET_A sibling blocks.
@@ -603,6 +605,7 @@ describe('a FINAL gated stage with nothing after it: the approval completes the 
     const none = await atFinalWashOut('SETNONE', { ahu, ownSet: 'SET_A' });
     const refused = await signed(`/api/stage-approvals/${none.approvalId}/approve`, apr1H, APPROVE);
     expect([refused.statusCode, refused.json().error]).toEqual([422, 'AHU_INTERLOCK_PENDING']);
+    // AZ-07: refused before the signature, so the gate ran once and no password was spent
     expect(ahuGate.calls).toEqual([{ filterId: none.f, set: undefined }]);
     expect(await prisma.cleaningCycle.findUnique({ where: { id: none.cycleId } })).toMatchObject({ status: 'IN_PROGRESS' });
   });
@@ -622,7 +625,8 @@ describe('a FINAL gated stage with nothing after it: the approval completes the 
     expect(row).toMatchObject({ status: 'PENDING', stageKey: 'WASH_OUT', requestedBy: op.id });
     expect((row.detailsSnapshot as any).completionFilterSet).toBe('SET_B');
     expect((await signed(`/api/stage-approvals/${row.id}/approve`, apr1H, APPROVE)).statusCode).toBe(200);
-    expect(ahuGate.calls).toEqual([{ filterId: f, set: 'SET_B' }]);
+    // AZ-07 (2026-12-10): checked BEFORE the signature, and again by approve() itself: the same arguments twice.
+    expect(ahuGate.calls).toEqual([{ filterId: f, set: 'SET_B' }, { filterId: f, set: 'SET_B' }]);
     expect(await prisma.cleaningCycle.findUnique({ where: { id: cycleId } })).toMatchObject({ status: 'COMPLETED' });
     expect(await prisma.filterEvent.count({ where: { cycleId, eventType: 'CYCLE_COMPLETED' } })).toBe(1);
   });

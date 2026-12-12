@@ -57,7 +57,7 @@ const fp = (file: string) => new X509Certificate(readFileSync(file, 'utf8').matc
 
 type Result = {
   ok: boolean; reason?: string; subject?: string; names?: string[]; rootSubject?: string;
-  tabletRoot?: string | null; checkOnly?: boolean; namesOnly?: boolean;
+  tabletRoot?: string | null; checkOnly?: boolean; namesOnly?: boolean; openAt?: string;
 };
 
 /** A process, awaited: a blocked worker (spawnSync) cannot answer vitest's own messages. */
@@ -76,7 +76,9 @@ function spawnWait(cmd: string, args: string[], opts: Parameters<typeof spawn>[2
  */
 async function run(dataRoot: string, args: Record<string, string | true>, opts: { password?: boolean; env?: Record<string, string> } = {}) {
   const result = join(dataRoot, `result-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-  const parts = Object.entries({ ...args, DataRoot: dataRoot, NodeExe: process.execPath, OpenSsl: OPENSSL!, Yes: true, ResultFile: result })
+  // InstallDir = the throwaway data root: the script's default is the folder above
+  // scripts\, i.e. the repository (its DigiLog.url shortcut lives there on a server).
+  const parts = Object.entries({ ...args, DataRoot: dataRoot, InstallDir: dataRoot, NodeExe: process.execPath, OpenSsl: OPENSSL!, Yes: true, ResultFile: result })
     .map(([k, v]) => (v === true ? `-${k}` : `-${k} '${v}'`));
   if (opts.password) parts.push('-Password (ConvertTo-SecureString $env:T_PW -AsPlainText -Force)');
   const log = join(dataRoot, 'run.log');
@@ -216,6 +218,21 @@ describe.skipIf(process.platform !== 'win32' || !OPENSSL)('set-certificate.ps1: 
     expect(r.json?.ok, r.out).toBe(true);
     expect(r.json!.names).toEqual(['fms.company.test']);
     expect(r.json!.namesOnly).toBe(true);
+    // Where to open FMS: the server's own name, never the certificate's pattern
+    // (2026-12-08: "https://*.granulesindia.com:443" was printed).
+    expect(r.json!.openAt).toBe('https://fms.company.test:39999');
+    expect(r.out).toMatch(/must use https:\/\/fms\.company\.test:39999 - not an IP address/);
+  }, 120_000);
+
+  it('a WILDCARD certificate: FMS opens at the server name it covers, not at the pattern', async () => {
+    makeLeaf('wild', 'inter', 'DNS:*.company.test,DNS:company.test');
+    cat('wild-chain.pem', 'wild.crt', 'inter.pem');
+    const named = newDataRoot('wild-root', 39999, ['10.9.8.7', 'glsfms.company.test']);
+    const r = await run(named, { CheckOnly: true, RootCa: f('root.pem'), CertFile: f('wild-chain.pem'), KeyFile: f('wild.key') });
+    expect(r.json?.ok, r.out).toBe(true);
+    expect(r.json!.openAt).toBe('https://glsfms.company.test:39999');
+    expect(r.out).toMatch(/must use https:\/\/glsfms\.company\.test:39999 - not an IP address/);
+    expect(r.out).not.toMatch(/https:\/\/\*\./);
   }, 120_000);
 
   it('no copy of a certificate or key is left behind by a check (all of the above ran)', () => {
@@ -299,18 +316,25 @@ Start-Process -FilePath '${process.execPath}' -ArgumentList @('"${join(dataRoot,
   }, 300_000);
 
   it('switches, proves the server serves the new certificate, and names the root the tablets need', async () => {
+    // The Start-menu / desktop shortcut Setup made (localhost: the FMS's own certificate names it).
+    const urlFile = join(dataRoot, 'DigiLog.url');
+    writeFileSync(urlFile, `[InternetShortcut]\r\nURL=https://localhost:${port}\r\n`);
     const r = await run(dataRoot, args());
     expect(r.timedOut, r.out).toBe(false);
     expect(r.code, r.out).toBe(0);
     expect(r.json!.ok).toBe(true);
     expect(r.json!.checkOnly).toBe(false);
     const newCert = envKey('TLS_CERT_PATH')!;
-    expect(newCert).toMatch(/custom-cert\\\d{8}-\d{6}\\server\.crt$/);
+    // <time>-<8 random hex>: a name nobody can create in advance (INF-01, 2026-12-10).
+    expect(newCert).toMatch(/custom-cert\\\d{8}-\d{6}-[0-9a-f]{8}\\server\.crt$/);
     expect(fp(newCert)).toBe(fp(f('leaf.crt')));
     expect(r.json!.tabletRoot).toBe(join(newCert, '..', 'root-ca.pem'));
     expect(fp(r.json!.tabletRoot!)).toBe(fp(f('root.pem')));
     // Only what FMS uses stays: the conversion's working copies are gone.
     expect(readdirSync(join(newCert, '..')).sort()).toEqual(['root-ca.pem', 'server.crt', 'server.key']);
     expect(readFileSync(join(dataRoot, 'logs', 'certificate-changes.log'), 'utf8')).toMatch(/result=OK/);
+    // The new certificate does not name localhost: the shortcut follows it to an address it covers.
+    expect(r.json!.openAt).toBe(`https://10.9.8.7:${port}`);
+    expect(readFileSync(urlFile, 'utf8')).toMatch(new RegExp(`^URL=https://10\\.9\\.8\\.7:${port}\\r?$`, 'm'));
   }, 300_000);
 });

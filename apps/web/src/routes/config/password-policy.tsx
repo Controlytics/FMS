@@ -45,7 +45,8 @@ export function PasswordPolicyPage() {
     setError('');
     setSuccess('');
     await reauth.execute('UPDATE_PASSWORD_POLICY', async (password?) => {
-      if (password) await apiClient.put('/api/config/password-policy', { ...formData, _currentPassword: password });
+      // The password in the header AND the body, like every other signed save (putWithReauth).
+      if (password) await apiClient.putWithReauth('/api/config/password-policy', formData, password);
       else await apiClient.put('/api/config/password-policy', formData);
       mutate('/api/config/password-policy');
       setSuccess('Settings updated successfully');

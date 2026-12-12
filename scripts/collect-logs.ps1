@@ -60,9 +60,16 @@ Write-Host ""
 
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
+# Since 2026-12-10 (INF-03) the database folder, and with it the PostgreSQL log, is
+# SYSTEM + Administrators only: without "Run as administrator" it cannot be read, and
+# Test-Path then answers "not there". Say which.
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) { Write-Host "  Not running as Administrator: the PostgreSQL log (and the other locked folders) cannot be read. Right-click > Run as administrator for a complete bundle." -ForegroundColor Yellow }
+
 function Copy-Tree($label, $source, $destName) {
   if (-not (Test-Path $source)) {
-    Write-Host "  [skip] $label - not found at $source" -ForegroundColor DarkGray
+    $hint = if ($isAdmin) { '' } else { ' (or not readable without Run as administrator)' }
+    Write-Host "  [skip] $label - not found at $source$hint" -ForegroundColor DarkGray
     return
   }
   $dest = Join-Path $staging $destName

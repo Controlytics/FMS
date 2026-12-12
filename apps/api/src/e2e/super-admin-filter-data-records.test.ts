@@ -568,7 +568,10 @@ describe('POST /filter-data/retirements/:id/unretire', () => {
     expect((row?.afterValue as any)._sideEffects.replacementFilterDeleted).toBeUndefined();
   });
 
-  it('a replaced filter: the replacement (and its cycles, events, tags) is destroyed, its parent inherited, the cascade audited', async () => {
+  // DB-12 (operator 2026-12-12, "Refuse them"): Unretire used to destroy the replacement's
+  // cycles, filter events and tag with it. It is now refused while they exist; with none, the
+  // replacement filter alone is deleted.
+  it('a replaced filter whose replacement has history: refused (409 HAS_HISTORY), then with none the replacement is deleted, its parent inherited, audited', async () => {
     const id = await retiredFilter('UNR-REP', null);
     const repl = await newFilter('UNR-REPL', h.ahuId);
     const c = await cycle(repl, 'COMPLETED', 'UNR-REPL-C');
@@ -582,15 +585,26 @@ describe('POST /filter-data/retirements/:id/unretire', () => {
       afterValue: { oldFilterId: id, newFilterId: repl },
     });
 
+    const refused = await call('POST', `/api/super-admin/filter-data/retirements/${id}/unretire`, { _changeReason: REASON });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ error: 'HAS_HISTORY', blockers: { cycles: 1, events: 1, identifiers: 1 } });
+    expect(refused.json().message).toContain('which still has 1 cleaning cycle, 1 filter event, 1 RFID/identifier tag.');
+    expect((await prisma.assetInstance.findUnique({ where: { id } }))?.status).toBe('Retired');
+    expect(await prisma.assetInstance.count({ where: { id: repl } })).toBe(1);
+    expect(await prisma.cleaningCycle.count({ where: { filterId: repl } })).toBe(1);
+    expect(await prisma.filterEvent.count({ where: { filterId: repl } })).toBe(1);
+    expect(await prisma.assetIdentifier.count({ where: { assetId: repl } })).toBe(1);
+
+    await prisma.filterEvent.deleteMany({ where: { filterId: repl } });
+    await prisma.cleaningCycle.deleteMany({ where: { filterId: repl } });
+    await prisma.assetIdentifier.deleteMany({ where: { assetId: repl } });
+    const replName = (await prisma.assetInstance.findUniqueOrThrow({ where: { id: repl } })).name;
     const res = await call('POST', `/api/super-admin/filter-data/retirements/${id}/unretire`, { _changeReason: REASON });
     expect(res.statusCode).toBe(200);
     expect(await prisma.assetInstance.count({ where: { id: repl } })).toBe(0);
-    expect(await prisma.cleaningCycle.count({ where: { filterId: repl } })).toBe(0);
-    expect(await prisma.filterEvent.count({ where: { filterId: repl } })).toBe(0);
-    expect(await prisma.assetIdentifier.count({ where: { assetId: repl } })).toBe(0);
     expect((await prisma.assetInstance.findUnique({ where: { id } }))?.parentId).toBe(h.ahuId);
     const se = ((await lastAudit(id, 'MANUAL_RECORD_UPDATED'))?.afterValue as any)._sideEffects;
-    expect(se.replacementFilterDeleted).toEqual({ replacementFilterId: repl, deletedCleaningCycles: 1, deletedFilterEvents: 1, deletedIdentifiers: 1 });
+    expect(se.replacementFilterDeleted).toEqual({ replacementFilterId: repl, name: replName });
   });
 
   it('a replacement that no longer exists and no parent anywhere: restores parentless, nothing else destroyed', async () => {

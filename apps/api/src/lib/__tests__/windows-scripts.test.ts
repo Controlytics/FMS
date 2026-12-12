@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { FMS_TASKS, FMS_RESTART_TASKS } from '../../modules/services/windows-control.js';
 
@@ -229,12 +230,15 @@ describe('Database accounts typed in Setup', () => {
     const lock = install.indexOf('Protect-DigilogPath -Path $configDir -Folder');
     expect(lock).toBeGreaterThan(0);
     expect(lock, 'lock the folder BEFORE digilog.env is written into it').toBeLessThan(install.indexOf('Set-Content -Path $envFile'));
-    expect(withoutComments(read('scripts/upgrade.ps1'))).toContain('Protect-DigilogPath -Path $configDir -Folder');
+    // upgrade.ps1 locks config\, both keys and db\ in one loop (2026-12-10, INF-03).
+    const upgrade = withoutComments(read('scripts/upgrade.ps1'));
+    expect(upgrade).toContain('@{ Path = $configDir; Folder = $true }');
+    expect(upgrade).toContain('Protect-DigilogPath -Path $p.Path -Folder:$p.Folder');
     const cert = withoutComments(read('scripts/issue-lan-cert.ps1'));
     expect(cert).toMatch(/foreach \(\$k in @\(\$caKey, \$srvKey\)\)[\s\S]{0,80}Protect-DigilogPath -Path \$k/);
     const helper = withoutComments(read('scripts/secure-paths.ps1'));
     expect(helper).toContain("'/inheritance:r'");
-    expect(helper).toMatch(/\*S-1-5-18:\$grant" "\*S-1-5-32-544:\$grant"/);
+    expect(helper).toContain('Set-DigilogLockedAcl -Path $Path -Grants @("*S-1-5-18:$grant", "*S-1-5-32-544:$grant") -Folder:$Folder');
   });
 });
 
@@ -308,4 +312,66 @@ describe('Backup and report-copy folders (D:\\FMS-backups, D:\\FMS-reports)', ()
     // Pruning happens only after the new dump was written and checked.
     expect(b.indexOf('Select-DigilogStaleNightlyBackups')).toBeGreaterThan(b.search(/pg_dump/));
   });
+});
+
+// 2026-12-10 (found while wiring INJ-06): `else` after a foreach's closing brace is
+// not a syntax error in PowerShell. It parses as a COMMAND named "else" and throws
+// when that line runs. restore-database.ps1 had one in its failure handler from
+// 84d5593 (2026-10-22) to 2026-12-10: every failed restore that moved the data back
+// threw there, so the API stayed stopped and Disabled and no FAIL line was written.
+// Only the PowerShell parser sees it; a regex over the text cannot.
+const PARSE_SCAN = [
+  '$root = $env:FMS_REPO_ROOT',
+  "$files = @(Get-ChildItem -Path (Join-Path $root 'scripts'), (Join-Path $root 'installer') -Recurse -Include *.ps1, *.psm1 -File | Where-Object { $_.FullName -notlike '*node_modules*' })",
+  "'FILES ' + $files.Count",
+  'foreach ($f in $files) {',
+  '  $t = $null; $e = $null',
+  '  $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e)',
+  "  foreach ($x in $e) { 'PARSE ' + $f.Name + ':' + $x.Extent.StartLineNumber + ' ' + $x.Message }",
+  "  $hits = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and @('else', 'elseif', 'catch', 'finally', 'until') -contains $n.GetCommandName() }, $true)",
+  "  foreach ($h in $hits) { 'KEYWORD ' + $f.Name + ':' + $h.Extent.StartLineNumber + ' ' + $h.GetCommandName() }",
+  '}',
+].join('\n');
+
+describe.skipIf(process.platform !== 'win32')('every PowerShell script parses, and no keyword is run as a command', () => {
+  it('scripts/ and installer/: no parse error, no else / elseif / catch / finally / until parsed as a command', () => {
+    const out = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-EncodedCommand', Buffer.from(PARSE_SCAN, 'utf16le').toString('base64')],
+    { encoding: 'utf8', env: { ...process.env, FMS_REPO_ROOT: REPO }, timeout: 120_000 });
+    expect(out.status, out.stderr).toBe(0);
+    const lines = out.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const files = Number(lines.find((l) => l.startsWith('FILES '))?.slice(6));
+    expect(files).toBeGreaterThan(30); // the scan really ran over the scripts
+    expect(lines.filter((l) => !l.startsWith('FILES '))).toEqual([]);
+  });
+});
+
+// INJ-06 (security audit 2026-12-10): the console restore loads a pg_dump archive as
+// the database owner, with the archive's own schema, and re-creates nothing itself.
+describe('restore-database.ps1 checks the database protections (INJ-06)', () => {
+  const ps = withoutComments(read('scripts/restore-database.ps1'));
+  const helper = read('scripts/restore-database-helper.mjs');
+
+  it('reads them from the live database before the safety backup; checks them after the load and migrations, before the audit carry-over', () => {
+    const before = ps.indexOf("Invoke-Helper @('schema-guards', '--out', $guardsFile) -AppCode");
+    const after = ps.indexOf("Invoke-Helper @('schema-guards', '--before', $guardsFile) -AppCode");
+    expect(before).toBeGreaterThan(ps.indexOf('$preFp = Get-Fingerprint'));
+    expect(before).toBeLessThan(ps.indexOf("Log '[5/9] Safety backup"));
+    expect(ps.slice(before, before + 300)).toMatch(/if \(-not \$guardsBefore\.ok\) \{ Fail /);
+    expect(after).toBeGreaterThan(ps.indexOf("& (Join-Path $PSScriptRoot 'apply-schema.ps1')"));
+    expect(after).toBeLessThan(ps.indexOf('Invoke-Helper $carryArgs -AppCode'));
+    // A failed check and a lost protection both Fail: the catch moves the data back.
+    const check = ps.slice(after, after + 600);
+    expect(check).toMatch(/if \(-not \$guards\.ok\) \{ Fail /);
+    expect(check).toMatch(/if \(@\(\$guards\.refuse\)\.Count\) \{ Fail "The restore was stopped: /);
+    // What the live database already lacked goes on the BACKUP_RESTORED row.
+    expect(ps).toMatch(/schemaProtectionsChecked = \$true; schemaProblemsRemaining = \$schemaProblemsRemaining/);
+  });
+
+  it("the helper runs the app's own reading and comparison, never a copy of them", () => {
+    expect(helper).toMatch(/'schema-guards': schemaGuards,/);
+    expect(helper).toMatch(/const \{ readSchemaGuards, compareSchemaGuards \} = await mod\('modules\/backup\/required-schema'\);/);
+    expect(helper).not.toMatch(/pg_trigger|pg_rewrite|pg_proc/);
+  });
+
 });

@@ -35,7 +35,9 @@ const target = randomUUID();
 
 beforeAll(async () => {
   app = await buildApp([{ plugin: filterEventsRoutes, prefix: '/api/filters' }]); // audit routes are built in
-  const role = await fx.role('RD', ['AUDIT_READ', 'ASSET_READ', 'EVENT_READ']);
+  // AUDIT_EXPORT: `exactTotal=true` is part of an export, so only a role that may
+  // export the Audit Trail asks for it (DB-05, security audit 2026-12-10).
+  const role = await fx.role('RD', ['AUDIT_READ', 'AUDIT_EXPORT', 'ASSET_READ', 'EVENT_READ']);
   const u = await fx.user('reader', role);
   headers = await fx.login(app, u.username);
 

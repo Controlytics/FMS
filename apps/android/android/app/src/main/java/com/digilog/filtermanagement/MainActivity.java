@@ -23,8 +23,9 @@ public class MainActivity extends BridgeActivity {
         if (bridge != null) {
             WebView webView = bridge.getWebView();
             if (webView != null) {
-                // Enable mixed content (HTTP API from HTTPS page)
-                webView.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                // No http content inside the https app (FE-01, 2026-12-10). This was
+                // ALWAYS_ALLOW for an http API; the API is https-only now.
+                webView.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
                 // Allow DOM storage for offline cache
                 webView.getSettings().setDomStorageEnabled(true);
             }

@@ -397,6 +397,49 @@ describe('audit-helpers — NOTIFICATION_TEST_SENT', () => {
   });
 });
 
+// INJ-04 (security audit 2026-12-10): "Get Latest Values" on the equipment group page records each typed address.
+describe('audit-helpers — INSTRUMENT_URL_TESTED', () => {
+  const row = (url: string, afterValue: Record<string, unknown>) => ({
+    action: 'INSTRUMENT_URL_TESTED', userId: 'sup1', targetType: 'instrument_reading_url', targetId: url, afterValue,
+  });
+  it('names the address and the outcome, with no placeholder left', () => {
+    const ok = getAuditSummary(row('http://10.0.0.9/r?api_key=[redacted]', { url: 'http://10.0.0.9/r?api_key=[redacted]', success: true, keys: 3 }), T);
+    expect(ok).toBe('Instrument reading address "http://10.0.0.9/r?api_key=[redacted]" tested by sup1 — succeeded');
+    const bad = getAuditSummary(row('http://10.0.0.9:81/x', { url: 'http://10.0.0.9:81/x', success: false }), T);
+    expect(bad).toBe('Instrument reading address "http://10.0.0.9:81/x" tested by sup1 — failed');
+    expect(bad).not.toMatch(/\{[a-zA-Z]+\}/);
+  });
+});
+
+// AZ-06 (security audit 2026-12-10): every saved server copy of a downloaded report is recorded.
+describe('audit-helpers — REPORT_COPY_SAVED', () => {
+  it('names the report type and who saved the copy, with no placeholder left', () => {
+    const exp = getAuditSummary({
+      action: 'REPORT_COPY_SAVED', userId: 'qa1', targetType: 'Deviations', targetId: '6f1c…',
+      afterValue: { file: 'Deviations/x.pdf', sha256: 'ab'.repeat(32), bytes: 120, format: 'PDF', exportId: '6f1c…', part: 1 },
+    }, T);
+    expect(exp).toBe('Server copy of the Deviations report saved by qa1');
+    const rev = getAuditSummary({
+      action: 'REPORT_COPY_SAVED', userId: 'qa1', targetType: 'Report Reviews', targetId: 'r1',
+      afterValue: { file: 'Report Reviews/y.pdf', sha256: 'cd'.repeat(32), bytes: 99, format: 'PDF', reviewId: 'r1' },
+    }, T);
+    expect(rev).toBe('Server copy of the Report Reviews report saved by qa1');
+    expect(rev).not.toMatch(/\{[a-zA-Z]+\}/);
+  });
+});
+
+// AUTH-04 (security audit 2026-12-10): a session ended by the system after repeated wrong passwords.
+describe('audit-helpers — SESSION_ENDED_PASSWORD_FAILURES', () => {
+  it('says the system ended the session, not that the user logged out', () => {
+    const text = getAuditSummary({
+      action: 'SESSION_ENDED_PASSWORD_FAILURES', userId: 'sa1', targetType: 'session', targetId: 's-1',
+      afterValue: { username: 'sa1', wrongPasswords: 3, attemptedFor: 'UPDATE_ROLE_CONFIG' },
+    }, T);
+    expect(text).toBe('Session of "sa1" ended by the system after repeated wrong passwords');
+    expect(text).not.toMatch(/\{[a-zA-Z]+\}/);
+  });
+});
+
 // 2026-12-01 (operator: "whatever date and time format is configured must come in
 // all pages"). The inline changes, the detail modal's change list and its full
 // record printed stored values: `2026-10-08T00:00:00.000Z`. Value shapes below are

@@ -22,6 +22,8 @@ const m = vi.hoisted(() => ({
   runPgRestore: vi.fn(),
   auditLog: vi.fn(async () => 'audit-row-id'),
   clearReferenceListCache: vi.fn(),
+  readSchemaGuards: vi.fn(),
+  realReadSchemaGuards: undefined as unknown as (tx?: unknown) => Promise<unknown>,
 }));
 vi.mock('../../../lib/prisma.js', () => ({ prisma: m.prisma }));
 // P-1 (2026-12-03): a restore must drop the in-process copies of the reference lists.
@@ -39,9 +41,20 @@ vi.mock('../pg-tools.js', async (importOriginal) => ({
   runPgDump: m.runPgDump,
   runPgRestore: m.runPgRestore,
 }));
+// INJ-06 (2026-12-10): the JSON restore runs the REAL readSchemaGuards on its fake transaction (the
+// fake answers its queries); the pg_dump restore reads in a transaction of its own, which the fake
+// prisma does not run, so wireDump replaces the reading with a recording fake. The comparison that
+// decides is always the real one.
+vi.mock('../required-schema.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../required-schema.js')>();
+  m.realReadSchemaGuards = real.readSchemaGuards as (tx?: unknown) => Promise<unknown>;
+  return { ...real, readSchemaGuards: m.readSchemaGuards };
+});
 
 import { restoreFromBackup, preserveUnbackedAuditRows } from '../backup.repository.js';
+import { REQUIRED_SCHEMA_QUERY, type SchemaGuardState } from '../required-schema.js';
 import { restoreDump } from '../backup.service.js';
+import { AUDIT_CHAIN_GUARD_STATEMENTS, USER_INDEX_STATEMENTS } from '../schema-guards.js';
 import { PgToolError } from '../pg-tools.js';
 import { LIFT_QUERY_TIMEOUTS_SQL } from '../../../lib/query-timeouts.js';
 import { BUMP_ALL_CACHE_VERSIONS_SQL } from '../../../lib/reference-list-cache.js';
@@ -77,8 +90,10 @@ const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0
 const TABLES = ['users', 'password_history', 'asset_instances', 'audit_trail', 'deviations'];
 
 /** A fake catalog + a transaction client that records every statement. */
-function wire(opts: { keepCount?: number; keepCols?: string[]; dbCols?: Record<string, string[]> } = {}) {
+function wire(opts: { keepCount?: number; keepCols?: string[]; dbCols?: Record<string, string[]>; guardRows?: string[][] } = {}) {
   const log: Array<{ kind: 'q' | 'x'; sql: string; args: unknown[] }> = [];
+  /** INJ-06: each reading of the protections answers the next list of problem lines (none by default). */
+  const guardRows = [...(opts.guardRows ?? [])];
   const dbCols = opts.dbCols ?? {
     users: ['id', 'username', 'password_hash'],
     password_history: ['id', 'user_id', 'password_hash'],
@@ -95,6 +110,11 @@ function wire(opts: { keepCount?: number; keepCols?: string[]; dbCols?: Record<s
   const tx = {
     $queryRawUnsafe: vi.fn(async (sql: string, ...args: unknown[]) => {
       log.push({ kind: 'q', sql, args });
+      // INJ-06: the four statements of readSchemaGuards (before the pg_trigger case: its query reads pg_trigger too).
+      if (sql.includes("current_setting('search_path')")) return [{ prev: '"public"' }];
+      if (sql.includes("set_config('search_path'")) return [{ set_config: String(args[0]) }];
+      if (sql === REQUIRED_SCHEMA_QUERY) return (guardRows.shift() ?? []).map(line => ({ '?column?': line }));
+      if (sql.includes('pg_catalog.md5(')) return [{ name: 'block_audit_trail_delete', body: 'b1' }];
       if (sql.includes('FROM pg_trigger')) return [
         { relname: 'audit_trail', tgname: 'audit_trail_no_delete' },
         { relname: 'asset_instances', tgname: 'trg_mirror_asset_instance_iud' },
@@ -156,6 +176,7 @@ beforeEach(() => {
   m.prisma.$transaction.mockImplementation(batchOr(async () => undefined));
   m.prisma.$executeRawUnsafe.mockImplementation(async () => 0);
   m.auditLog.mockImplementation(async () => 'audit-row-id');
+  m.readSchemaGuards.mockImplementation((tx?: unknown) => m.realReadSchemaGuards(tx));
 });
 
 describe('restoreFromBackup — inside the transaction', () => {
@@ -278,6 +299,43 @@ describe('restoreFromBackup — inside the transaction', () => {
     await restoreFromBackup(b, { force: true, ...withAudit });
     expect(w.all(s => s.includes("'audit_trail_chain_position_seq'"))).toHaveLength(1);
   });
+
+  // INJ-06 (security audit 2026-12-10): the protections are read before the restore touches anything
+  // and again before its audit row; a loss rolls the whole transaction back.
+  it('INJ-06: reads the protections after the chain lock and before any trigger is disabled, again after the resync and before the BACKUP_RESTORED row', async () => {
+    const w = wire();
+    const auditEntry = vi.fn(restoredEntry);
+    await restoreFromBackup(fullBackup(), { force: true, auditEntry });
+    const reads = w.log.map((e, i) => (e.sql === REQUIRED_SCHEMA_QUERY ? i : -1)).filter(i => i >= 0);
+    expect(reads).toHaveLength(2);
+    expect(reads[0]).toBeGreaterThan(w.idx(s => s === CHAIN_LOCK));
+    expect(reads[0]).toBeLessThan(w.idx(s => s.includes('DISABLE TRIGGER')));
+    expect(reads[1]).toBeGreaterThan(w.log.map(e => e.sql).findLastIndex(s => s.includes(' ENABLE TRIGGER') && !s.includes('DISABLE')));
+    expect(reads[1]).toBeGreaterThan(w.log.map(e => e.sql).findLastIndex(s => s.includes('setval')));
+    expect(reads[1]).toBeLessThan(w.idx(s => s === 'AUDIT BACKUP_RESTORED'));
+    // pg_catalog first for each reading, and the search path put back after it
+    const paths = w.all(s => s.includes("set_config('search_path'")).map(e => e.args[0]);
+    expect(paths).toEqual(['pg_catalog, public', '"public"', 'pg_catalog, public', '"public"']);
+    expect(auditEntry).toHaveBeenCalledWith(2, { schemaProblemsRemaining: [] });
+  });
+
+  it('INJ-06: a protection lost by the end (a trigger left disabled) refuses the restore before its audit row; nothing after it runs', async () => {
+    const w = wire({ guardRows: [[], ['REQUIRED trigger audit_trail_no_delete: present but DISABLED (tgenabled=D)']] });
+    const err = await restoreFromBackup(fullBackup(), { force: true, ...withAudit }).catch(e => e);
+    expect(err).toMatchObject({ statusCode: 400, code: 'RESTORE_REMOVES_PROTECTIONS' });
+    expect(err.message).toContain('REQUIRED trigger audit_trail_no_delete: present but DISABLED (tgenabled=D)');
+    expect(w.all(s => s.startsWith('AUDIT '))).toHaveLength(0);
+    expect(w.all(s => s === END_ALL_SESSIONS_SQL)).toHaveLength(0);
+    expect(w.all(s => s === BUMP_ALL_CACHE_VERSIONS_SQL)).toHaveLength(0);
+  });
+
+  it('INJ-06: what the database already lacked is recorded on the row, never refused', async () => {
+    const pre = ['REQUIRED trigger trg_cache_version_blocks: MISSING from the migrated schema'];
+    wire({ guardRows: [pre, pre] });
+    const auditEntry = vi.fn(restoredEntry);
+    await restoreFromBackup(fullBackup(), { force: true, auditEntry });
+    expect(auditEntry).toHaveBeenCalledWith(2, { schemaProblemsRemaining: pre });
+  });
 });
 
 describe('restoreFromBackup — before the transaction', () => {
@@ -290,6 +348,26 @@ describe('restoreFromBackup — before the transaction', () => {
     expect(err.message).toBe(
       'Backup omits 1 table(s) that exist in this database: deviations. Restore truncates every table, so these would be permanently emptied. '
       + 'Re-export a full backup, or pass force=true to accept the data loss.',
+    );
+    expect(m.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  // AUTH-03 / DB-11 (2026-12-10): the live schema refuses two User IDs that differ
+  // only in case, so such a backup is refused before anything is touched.
+  it('a backup with two User IDs differing only in case, or two accounts on one directory entry, is refused up front, naming them', async () => {
+    wire();
+    const b = fullBackup();
+    b.data.users.push(
+      { id: 'u-live-upper', username: 'LIVE', password_hash: SENTINEL },
+      { id: 'u-dn-a', username: 'dna', password_hash: SENTINEL, ldap_dn: 'CN=Shared,DC=corp' },
+      { id: 'u-dn-b', username: 'dnb', password_hash: SENTINEL, ldap_dn: 'cn=shared,dc=corp' },
+    );
+    const err = await restoreFromBackup(b, { ...withAudit, force: true }).catch(e => e);
+    expect(err).toMatchObject({ statusCode: 400, code: 'BACKUP_USER_ID_CLASH' });
+    expect(err.message).toBe(
+      'This backup holds accounts that differ only in upper / lower case, or share one directory entry: '
+      + 'User IDs LIVE, live; one directory entry for dna, dnb. '
+      + 'This version allows one account per User ID whatever its case. Nothing was restored.',
     );
     expect(m.prisma.$transaction).not.toHaveBeenCalled();
   });
@@ -342,8 +420,14 @@ describe('buildSqlScript (the .sql export) over a fake catalog', () => {
     expect(sqlContent).toContain('-- Self-referencing FKs, applied once every row exists (1 rows).');
     expect(sqlContent).toContain(`UPDATE "asset_instances" SET "parent_id" = 'p1' WHERE "id" = 'c1';`);
     expect(sqlContent).toContain(`'{"DEVICE_ONLINE","DEVICE_OFFLINE"}'::"NotificationEventType"[]`);
-    // the fix-ups run after every INSERT, inside the one transaction
-    expect(sqlContent.indexOf('UPDATE "asset_instances"')).toBeGreaterThan(sqlContent.lastIndexOf('INSERT INTO'));
+    // the fix-ups run after every data row (a quoted table name), inside the one transaction
+    expect(sqlContent.indexOf('UPDATE "asset_instances"')).toBeGreaterThan(sqlContent.lastIndexOf('INSERT INTO "'));
+    // DB-08 part 2: then the audit chain numbering is raised to the loaded trail, never lowered,
+    // before the triggers are re-armed.
+    const headAt = sqlContent.indexOf('INSERT INTO audit_chain_head');
+    expect(headAt).toBeGreaterThan(sqlContent.lastIndexOf('INSERT INTO "'));
+    expect(sqlContent).toContain('GREATEST(audit_chain_head.last_position, EXCLUDED.last_position)');
+    expect(sqlContent.lastIndexOf('ENABLE TRIGGER')).toBeGreaterThan(headAt);
     expect(sqlContent.indexOf('BEGIN;')).toBeLessThan(sqlContent.indexOf('TRUNCATE'));
     expect(sqlContent.trimEnd().endsWith('COMMIT;')).toBe(true);
   });
@@ -387,6 +471,9 @@ describe('preserveUnbackedAuditRows', () => {
 });
 
 describe('restoreDump (pg_dump archive restore)', () => {
+  /** How a reading of the protections (INJ-06) shows in the recorded order. */
+  const READ_GUARDS = 'READ PROTECTIONS';
+  const CLEAN: SchemaGuardState = { problems: [], bodies: { block_audit_trail_delete: 'b1' } };
   const sa = { userId: 'cov-sa', userSub: 's', userRole: 'SUPER_ADMIN', ipAddress: '127.0.0.1', userAgent: 'vitest', sessionId: 'sess' } as any;
   const archive = Buffer.concat([Buffer.from('PGDMP'), Buffer.alloc(64)]);
   let order: string[];
@@ -406,9 +493,12 @@ describe('restoreDump (pg_dump archive restore)', () => {
   }
 
   /** SHOW server_version, the keep-schema DDL and the reset all go through $executeRawUnsafe / $queryRawUnsafe. */
-  function wireDump(opts: { restoreFails?: number; rollbackFails?: boolean; dumpFails?: boolean; preserveFails?: boolean; liveParks?: string[]; archiveParks?: string[] } = {}) {
+  function wireDump(opts: { restoreFails?: number; rollbackFails?: boolean; dumpFails?: boolean; preserveFails?: boolean; liveParks?: string[]; archiveParks?: string[]; guardReadings?: SchemaGuardState[] } = {}) {
     order = [];
     park = '';
+    // INJ-06: each reading of the protections (before, after) answers the next state given (clean by default).
+    const readings = [...(opts.guardReadings ?? [])];
+    m.readSchemaGuards.mockImplementation(async () => { order.push(READ_GUARDS); return readings.shift() ?? CLEAN; });
     schemas = new Set(opts.liveParks ?? []);
     let restoreCalls = 0;
     m.prisma.$queryRawUnsafe.mockImplementation(async (sql: string) => {
@@ -456,6 +546,8 @@ describe('restoreDump (pg_dump archive restore)', () => {
     // 2026-12-02 (F-03): the trail copy and the schema reset each run in one
     // transaction with the database time limits lifted.
     expect(order).toEqual([
+      // INJ-06: the protections are read before anything is touched ...
+      READ_GUARDS,
       'pg_dump safety',
       `CREATE SCHEMA ${park}`,
       LIFT,
@@ -465,6 +557,8 @@ describe('restoreDump (pg_dump archive restore)', () => {
       'CREATE SCHEMA public',
       'pg_restore upload',
       'preserve audit rows',
+      // ... and again after the load, while a refusal can still roll back to the safety dump.
+      READ_GUARDS,
       `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
       // A12 (2026-12-03): every session ends right after the load.
       END_ALL_SESSIONS_SQL,
@@ -477,7 +571,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     expect(m.runPgDump.mock.calls[0][1]).toEqual({ serverMajor: 18 });
     expect(m.auditLog).toHaveBeenCalledWith(expect.objectContaining({
       action: 'BACKUP_RESTORED', userId: 'cov-sa',
-      afterValue: expect.objectContaining({ format: 'dump', bytes: archive.length, auditRowsPreserved: 7 }),
+      afterValue: expect.objectContaining({ format: 'dump', bytes: archive.length, auditRowsPreserved: 7, schemaProtectionsChecked: true, schemaProblemsRemaining: [] }),
     }));
     // the temp dir (archive + safety dump) is removed
     const uploadPath = m.runPgRestore.mock.calls[0][0] as string;
@@ -522,6 +616,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
         if (q.includes('table_schema = $1')) { keepQueries.push(args); return [{ column_name: 'id' }, { column_name: 'chain_position' }]; }
         if (q.includes("table_name = 'audit_trail'")) return [{ column_name: 'id' }, { column_name: 'chain_position' }];
         if (q.includes('COUNT(*)')) return [{ n: 3 }];
+        if (q.includes('GROUP BY lower(username)')) return []; // the user-index clash check (schema-guards.ts)
         throw new Error(`unexpected tx query: ${q}`);
       }),
       $executeRawUnsafe: vi.fn(async () => 0),
@@ -533,6 +628,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     expect(keepQueries).toEqual([[first, 'audit_trail']]);
     // the archive's parks are untrusted: dropped, never carried over
     expect(order.slice(order.indexOf('preserve audit rows') + 1).sort()).toEqual([
+      READ_GUARDS, // INJ-06: the reading after the load
       `DROP SCHEMA IF EXISTS "${first}" CASCADE`,
       'DROP SCHEMA IF EXISTS "digilog_keep" CASCADE',
       'DROP SCHEMA IF EXISTS "digilog_keep_0123456789abcdef" CASCADE',
@@ -557,6 +653,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       if (q.includes("table_name = 'audit_trail'")) return [{ column_name: 'id' }, { column_name: 'chain_position' }];
       if (q.includes('COUNT(*)')) return [{ n: 2 }];
       if (q.includes('to_regclass')) return [{ ok: true }];
+      if (q.includes('GROUP BY lower(username)')) return []; // the user-index clash check (schema-guards.ts)
       throw new Error(`unexpected tx query: ${q}`);
     }),
     $executeRawUnsafe: vi.fn(async (q: string) => {
@@ -620,6 +717,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       $queryRawUnsafe: vi.fn(async (q: string) => {
         if (q.includes("table_name = 'audit_trail'") || q.includes('table_schema = $1')) return [{ column_name: 'id' }, { column_name: 'chain_position' }];
         if (q.includes('COUNT(*)')) return [{ n: 2 }];
+        if (q.includes('GROUP BY lower(username)')) return []; // the user-index clash check (schema-guards.ts)
         throw new Error(`unexpected tx query: ${q}`);
       }),
       $executeRawUnsafe: vi.fn(async (q: string) => { sql.push(q); return 0; }),
@@ -635,6 +733,14 @@ describe('restoreDump (pg_dump archive restore)', () => {
     expect(setvalAt).toBeGreaterThan(insertAt);
     expect(sql[setvalAt]).toContain('COALESCE((SELECT MAX(chain_position) FROM "audit_trail"), 0) + 1, false');
     expect(m.auditLog).toHaveBeenCalledWith(expect.objectContaining({ afterValue: expect.objectContaining({ auditRowsPreserved: 2 }) }));
+    // 2026-12-10 (DECISIONS #62): an archive from before the security fixes lacks the
+    // counter, its function, the TRUNCATE guard and the User ID indexes. They are put
+    // back first in the same transaction, before any audit row comes back.
+    const guardIdx = [...AUDIT_CHAIN_GUARD_STATEMENTS, ...USER_INDEX_STATEMENTS].map((g) => sql.indexOf(g));
+    expect(guardIdx.every((i) => i > 0)).toBe(true);
+    expect(Math.max(...guardIdx)).toBeLessThan(insertAt);
+    const headAt = sql.findIndex(s => s.startsWith('INSERT INTO "audit_chain_head"'));
+    expect(headAt).toBeGreaterThan(Math.max(...guardIdx));
   });
 
   it('when the rollback fails too → RESTORE_FAILED_NO_ROLLBACK, and the safety copy is KEPT on disk', async () => {
@@ -673,6 +779,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     }));
     await expect(restoreDump(archive, sa, { reason: 'Unit test restore reason' })).rejects.toThrow('No space left on device');
     expect(order).toEqual([
+      READ_GUARDS,
       'pg_dump safety',
       `CREATE SCHEMA ${park}`,
       LIFT,
@@ -691,11 +798,57 @@ describe('restoreDump (pg_dump archive restore)', () => {
     await rm(err.keepDir, { recursive: true, force: true });
   });
 
+  // INJ-06 (security audit 2026-12-10): the archive runs as the database owner.
+  it('INJ-06: an archive that removed an audit protection is refused and rolled back from the safety dump; nothing audited', async () => {
+    const LOST = 'REQUIRED trigger audit_trail_no_delete: MISSING from the migrated schema';
+    wireDump({ guardReadings: [CLEAN, { problems: [LOST], bodies: CLEAN.bodies }] });
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
+    expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
+    // The operator is told what the archive would have removed (an AppError's text, never Prisma's).
+    expect(err.message).toBe(`The restore was stopped: it would remove database protections the audit trail and records rely on (${LOST}). The database was rolled back to its pre-restore state.`);
+    expect(order[0]).toBe(READ_GUARDS);
+    const second = order.lastIndexOf(READ_GUARDS);
+    expect(second).toBeGreaterThan(order.indexOf('preserve audit rows'));
+    expect(order.slice(second + 1, second + 5)).toEqual([LIFT, 'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety']);
+    expect(order.at(-1)).toBe(`DROP SCHEMA IF EXISTS "${park}" CASCADE`);
+    expect(m.auditLog).not.toHaveBeenCalled();
+    expect(order).not.toContain(BUMP);
+    expect(order).not.toContain(END_ALL_SESSIONS_SQL);
+  });
+
+  it('INJ-06: what the database already lacked is recorded on BACKUP_RESTORED, not refused', async () => {
+    const pre: SchemaGuardState = { problems: ['REQUIRED trigger trg_cache_version_blocks: MISSING from the migrated schema'], bodies: CLEAN.bodies };
+    wireDump({ guardReadings: [pre, pre] });
+    await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
+    const row = (m.auditLog.mock.calls[0] as any[])[0];
+    expect(row.afterValue).toMatchObject({ schemaProtectionsChecked: true, schemaProblemsRemaining: pre.problems });
+    expect(row.afterValue).not.toHaveProperty('userIndexesNotRecreated');
+  });
+
+  it('INJ-06: the User ID indexes skipped on purpose (restored accounts clash) do not refuse the restore; the row names the accounts', async () => {
+    const MISSING_IDX = 'REQUIRED index users_username_lower_key: MISSING from the migrated schema';
+    wireDump({ guardReadings: [CLEAN, { problems: [MISSING_IDX], bodies: CLEAN.bodies }] });
+    const tx = {
+      $queryRawUnsafe: vi.fn(async (q: string) => {
+        if (q.includes('GROUP BY lower(username)')) return [{ names: 'User IDs Ann, ann' }]; // schema-guards.ts clash check
+        if (q.includes('table_schema = $1') || q.includes("table_name = 'audit_trail'")) return [{ column_name: 'id' }, { column_name: 'chain_position' }];
+        if (q.includes('COUNT(*)')) return [{ n: 0 }];
+        throw new Error(`unexpected tx query: ${q}`);
+      }),
+      $executeRawUnsafe: vi.fn(async () => 0),
+    };
+    m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tx); }));
+    await restoreDump(archive, sa, { reason: 'Unit test restore reason' });
+    expect((m.auditLog.mock.calls[0] as any[])[0].afterValue).toMatchObject({
+      schemaProblemsRemaining: [MISSING_IDX], userIndexesNotRecreated: ['User IDs Ann, ann'],
+    });
+  });
+
   it('a pg_dump that cannot run stops before anything destructive; the temp dir is removed', async () => {
     wireDump({ dumpFails: true });
     const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toBeInstanceOf(PgToolError);
-    expect(order).toEqual(['pg_dump safety']);
+    expect(order).toEqual([READ_GUARDS, 'pg_dump safety']);
     expect(m.runPgRestore).not.toHaveBeenCalled();
     expect(existsSync(dirname(m.runPgDump.mock.calls[0][0] as string))).toBe(false);
   });

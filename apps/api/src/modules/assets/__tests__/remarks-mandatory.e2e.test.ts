@@ -317,7 +317,8 @@ describe('D03-09: refused before the signature even with a valid reason', () => 
     since = new Date();
     const owned = await mgr.call('PUT', `/api/assets/instances/${f}`, { body: { status: 'Retired', reason: 'site renumbering' }, pw: PASSWORD });
     expect(owned.status, JSON.stringify(owned.body)).toBe(409);
-    expect(owned.body.error).toBe('FILTER_STATUS_LIFECYCLE_OWNED');
+    // AZ-01 (2026-12-10): this route no longer takes a filter at all.
+    expect(owned.body.error).toBe('USE_FILTER_EDIT');
     expect(await signatures(mgr.username, since)).toBe(0);
   });
 

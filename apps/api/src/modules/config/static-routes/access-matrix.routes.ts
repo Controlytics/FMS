@@ -7,7 +7,8 @@ import { prisma } from '../../../lib/prisma.js';
 // Stored shape: { [moduleKey: string]: string[] }  — role names allowed to open each module
 export async function accessMatrixRoutes(app: FastifyInstance) {
   app.get('/access-matrix', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (security audit 2026-12-10): its page is SUPER_ADMIN-only, so is this read (the write already was).
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Config'], summary: 'Get configuration access matrix' },
   }, async () => {
     const row = await prisma.systemConfig.findUnique({ where: { configKey: 'access-matrix' } });

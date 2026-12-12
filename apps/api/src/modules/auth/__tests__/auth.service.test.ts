@@ -19,6 +19,8 @@ const {
     getRolePermissions: vi.fn(),
     findUserByEmail: vi.fn(),
     updateUser: vi.fn(),
+    incrementFailedLoginAttempts: vi.fn(),
+    lockAccountIfNotLocked: vi.fn(),
     updateUserProfile: vi.fn(),
     findActiveSessions: vi.fn(),
     findActiveSessionsByIp: vi.fn(),
@@ -98,6 +100,10 @@ describe('authService', () => {
     });
     mockRepo.transaction.mockImplementation((fn: (tx: unknown) => unknown) => fn(TX));
     mockRepo.updateUser.mockResolvedValue({ id: 'user-1' });
+    // AUTH-01 (2026-12-10): the count is moved in one statement that returns the
+    // new total; the lock is conditional and says whether THIS call made it.
+    mockRepo.incrementFailedLoginAttempts.mockResolvedValue(1);
+    mockRepo.lockAccountIfNotLocked.mockResolvedValue(true);
     mockRepo.createSession.mockResolvedValue({ id: 'sess-tx' });
     mockRepo.terminateSession.mockResolvedValue({});
     mockRepo.terminateActiveSessions.mockResolvedValue({ count: 0, sessionIds: [] });
@@ -158,17 +164,63 @@ describe('authService', () => {
     });
 
     // Audit 2026-09-24 (F7): account state must not be disclosed to a caller
-    // who has not proved the password — a wrong password on a DISABLED /
-    // LOCKED / EXPIRED account answers exactly like a wrong password on a
-    // healthy one, and takes no lockout bookkeeping either.
-    it.each(['DISABLED', 'LOCKED', 'EXPIRED'])('wrong password on a %s account answers INVALID_CREDENTIALS, not the state', async (status) => {
-      const future = new Date(Date.now() + 60000);
-      mockRepo.findUserByUsername.mockResolvedValue(makeUser({ status, lockoutUntil: status === 'LOCKED' ? future : null }));
+    // who has not proved the password — a wrong password on an EXPIRED account
+    // answers exactly like a wrong password on a healthy one, and takes no
+    // lockout bookkeeping either. (LOCKED: G-02 below; DISABLED: AUTH-02 below.)
+    it.each(['EXPIRED'])('wrong password on a %s account answers INVALID_CREDENTIALS, not the state', async (status) => {
+      mockRepo.findUserByUsername.mockResolvedValue(makeUser({ status, lockoutUntil: null }));
       mockVerifyPassword.mockResolvedValue(false);
 
       await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined))
         .rejects.toThrow('User ID or password is incorrect.');
       expect(mockRepo.updateUser).not.toHaveBeenCalled();
+    });
+
+    // G-02 (security audit 2026-12-10): under F7 a LOCKED account answered "incorrect" to a wrong password and
+    // "locked" to the right one, which told a guesser when they were right. Every password now gets "locked";
+    // a wrong one is still recorded and never counted.
+    it.each([
+      ['the right password', true],
+      ['a wrong password', false],
+    ])('a LOCKED account answers 403 ACCOUNT_LOCKED to %s (no password oracle)', async (_label, right) => {
+      mockRepo.findUserByUsername.mockResolvedValue(makeUser({ status: 'LOCKED', failedLoginAttempts: 3 }));
+      mockVerifyPassword.mockResolvedValue(right);
+
+      await expect(authService.login('admin', 'whatever', '127.0.0.1', undefined))
+        .rejects.toMatchObject({ statusCode: 403, code: 'ACCOUNT_LOCKED' });
+      expect(mockVerifyPassword).toHaveBeenCalled(); // same work either way
+      expect(mockRepo.updateUser).not.toHaveBeenCalled();
+      expect(mockRepo.createSession).not.toHaveBeenCalled();
+      const failedRows = mockAuditLog.mock.calls.filter((c) => c[0]?.action === 'LOGIN_FAILED');
+      expect(failedRows).toHaveLength(right ? 0 : 1);
+    });
+
+    // AUTH-02 (security audit 2026-12-10, operator 2026-12-11 "Same answer always"): under F7 a DISABLED account
+    // answered "incorrect" to a wrong password and "disabled" to the right one, uncounted: an unlimited oracle.
+    it.each([
+      ['the right password', true, 'OPERATOR'],
+      ['a wrong password', false, 'OPERATOR'],
+      ['a wrong password (SUPER_ADMIN too)', false, 'SUPER_ADMIN'],
+    ])('a DISABLED account answers 403 ACCOUNT_DISABLED to %s (no password oracle)', async (_label, right, role) => {
+      mockRepo.findUserByUsername.mockResolvedValue(makeUser({ status: 'DISABLED', role, failedLoginAttempts: 3 }));
+      mockVerifyPassword.mockResolvedValue(right);
+
+      await expect(authService.login('admin', 'whatever', '127.0.0.1', undefined))
+        .rejects.toMatchObject({ statusCode: 403, code: 'ACCOUNT_DISABLED' });
+      expect(mockVerifyPassword).toHaveBeenCalled(); // same work either way
+      expect(mockRepo.updateUser).not.toHaveBeenCalled();
+      expect(mockRepo.incrementFailedLoginAttempts).not.toHaveBeenCalled();
+      expect(mockRepo.createSession).not.toHaveBeenCalled();
+      const failedRows = mockAuditLog.mock.calls.filter((c) => c[0]?.action === 'LOGIN_FAILED');
+      expect(failedRows).toHaveLength(right ? 0 : 1);
+    });
+
+    it('a LOCKED SUPER_ADMIN still answers INVALID_CREDENTIALS to a wrong password (it unlocks itself on the right one)', async () => {
+      mockRepo.findUserByUsername.mockResolvedValue(makeUser({ role: 'SUPER_ADMIN', username: 'superadmin', status: 'LOCKED' }));
+      mockVerifyPassword.mockResolvedValue(false);
+
+      await expect(authService.login('superadmin', 'wrong', '127.0.0.1', undefined))
+        .rejects.toMatchObject({ statusCode: 401, code: 'INVALID_CREDENTIALS' });
     });
 
     // 2026-12-02 (operator): a lock never lifts by itself. This used to assert
@@ -198,7 +250,12 @@ describe('authService', () => {
       await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined))
         .rejects.toThrow('User ID or password is incorrect.');
 
-      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, expect.objectContaining({ failedLoginAttempts: 1 }));
+      // AUTH-01: counted by the atomic increment, never as a value computed from
+      // the row read before the password check.
+      expect(mockRepo.incrementFailedLoginAttempts).toHaveBeenCalledTimes(1);
+      expect(mockRepo.incrementFailedLoginAttempts).toHaveBeenCalledWith(user.id);
+      expect(mockRepo.updateUser.mock.calls.some((c) => 'failedLoginAttempts' in (c[1] ?? {}))).toBe(false);
+      expect(mockRepo.lockAccountIfNotLocked).not.toHaveBeenCalled();
     });
 
     it('locks account after max failed attempts', async () => {
@@ -206,17 +263,35 @@ describe('authService', () => {
       mockRepo.findUserByUsername.mockResolvedValue(user);
       mockVerifyPassword.mockResolvedValue(false);
       mockRepo.updateUser.mockResolvedValue(user);
+      mockRepo.incrementFailedLoginAttempts.mockResolvedValue(5);
 
       await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined))
         .rejects.toThrow('locked');
 
       // 2026-12-03: the attempt is counted on its own commit; the LOCK and its
       // ACCOUNT_LOCKED row then commit together.
-      expect(mockRepo.updateUser).toHaveBeenNthCalledWith(1, user.id, { failedLoginAttempts: 5 });
-      expect(mockRepo.updateUser).toHaveBeenNthCalledWith(2, user.id, expect.objectContaining({ status: 'LOCKED' }), TX);
+      expect(mockRepo.incrementFailedLoginAttempts).toHaveBeenCalledWith(user.id);
+      expect(mockRepo.lockAccountIfNotLocked).toHaveBeenCalledWith(user.id, TX);
       expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'ACCOUNT_LOCKED' }), TX);
-      // 2026-12-02: no expiry is written — the lock lasts until an admin unlocks it.
-      expect(mockRepo.updateUser.mock.calls[1][1]).not.toHaveProperty('lockoutUntil');
+      expect(mockCreateNotification).toHaveBeenCalled();
+    });
+
+    // AUTH-01 (2026-12-10): in a burst of wrong passwords several requests cross
+    // the threshold; only the one whose conditional lock changed the row writes
+    // ACCOUNT_LOCKED and sends the notices. The others answer as any wrong
+    // password on an already-locked account (F7).
+    it('a request whose lock finds the account already locked writes no lock record and no notice', async () => {
+      const user = makeUser({ failedLoginAttempts: 0 });
+      mockRepo.findUserByUsername.mockResolvedValue(user);
+      mockVerifyPassword.mockResolvedValue(false);
+      mockRepo.incrementFailedLoginAttempts.mockResolvedValue(9);
+      mockRepo.lockAccountIfNotLocked.mockResolvedValue(false);
+
+      await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined))
+        .rejects.toMatchObject({ statusCode: 401 });
+      expect(mockRepo.lockAccountIfNotLocked).toHaveBeenCalledWith(user.id, TX);
+      expect(mockAuditLog.mock.calls.some((c) => c[0]?.action === 'ACCOUNT_LOCKED')).toBe(false);
+      expect(mockCreateNotification).not.toHaveBeenCalled();
     });
 
     it('a failed ACCOUNT_LOCKED audit write leaves the attempt counted but sends no lock notification', async () => {
@@ -226,9 +301,10 @@ describe('authService', () => {
       mockAuditLog.mockImplementation(async (entry: { action: string }) => {
         if (entry.action === 'ACCOUNT_LOCKED') throw new Error('audit down');
       });
+      mockRepo.incrementFailedLoginAttempts.mockResolvedValue(5);
 
       await expect(authService.login('admin', 'wrong', '127.0.0.1', undefined)).rejects.toThrow('audit down');
-      expect(mockRepo.updateUser).toHaveBeenCalledWith(user.id, { failedLoginAttempts: 5 });
+      expect(mockRepo.incrementFailedLoginAttempts).toHaveBeenCalledWith(user.id);
       expect(mockCreateNotification).not.toHaveBeenCalled();
     });
 
@@ -245,6 +321,8 @@ describe('authService', () => {
         .rejects.toThrow('incorrect');
       // Never marked LOCKED.
       expect(mockRepo.updateUser.mock.calls.some((c) => c[1]?.status === 'LOCKED')).toBe(false);
+      expect(mockRepo.incrementFailedLoginAttempts).not.toHaveBeenCalled();
+      expect(mockRepo.lockAccountIfNotLocked).not.toHaveBeenCalled();
       expect(mockRepo.transaction).not.toHaveBeenCalled();
     });
 
@@ -596,7 +674,7 @@ describe('authService', () => {
       await expect(authService.changePassword('u1', 'WrongCurrent', 'NewPass@1', '127.0.0.1', 'agent', 'sess-1'))
         .rejects.toThrow(/current password is incorrect/i);
       // The failed attempt was recorded (increment), so repeated guesses eventually lock.
-      expect(mockRepo.updateUser).toHaveBeenCalledWith('u1', expect.objectContaining({ failedLoginAttempts: 1 }));
+      expect(mockRepo.incrementFailedLoginAttempts).toHaveBeenCalledWith('u1');
     });
   });
 });

@@ -40,9 +40,27 @@
  * Audit rows are never cleaned up: `audit_trail` is delete-protected by trigger.
  * They accumulate in `digilog_test_db` (as they do for every e2e login in this
  * suite). Re-runnability comes from the per-run SUFFIX, not from deleting them.
+ *
+ * DB-12 (operator 2026-12-12, "Refuse them"): Unretire no longer destroys the
+ * replacement's cycles, filter events and tag. It is refused (409 HAS_HISTORY)
+ * while the replacement has any history, a child included, so the happy path
+ * seeds a replacement with none, test 1b holds the refusal, and test 2 makes the
+ * history check blind (the one mock in this file) so the request still reaches
+ * the final delete and its FK fault. What test 2 rolls back is now the retired
+ * filter's restore, its new relationships and the replacement's removed ones.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
+
+const blind = vi.hoisted(() => ({ historyCheck: false }));
+vi.mock('../lib/history-links.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/history-links.js')>();
+  return {
+    ...actual,
+    assertNoHistoryLinks: async (...args: Parameters<typeof actual.assertNoHistoryLinks>) =>
+      (blind.historyCheck ? undefined : actual.assertNoHistoryLinks(...args)),
+  };
+});
 import cors from '@fastify/cors';
 import authPlugin from '../plugins/auth.js';
 import rbacPlugin from '../plugins/rbac.js';
@@ -96,7 +114,7 @@ interface Scenario {
   parentId: string;
   retiredFilterId: string;
   replacementId: string;
-  cycleId: string;
+  cycleId: string | null;
   identifierValue: string;
   childId: string | null;
 }
@@ -116,8 +134,10 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
    *
    * `withFault` adds a child AssetInstance under the replacement, which makes
    * the handler's final delete trip asset_instances_parent_id_fkey (RESTRICT).
+   * `withHistory` gives the replacement a tag, a cleaning cycle and a filter
+   * event (DB-12: Unretire is then refused).
    */
-  async function seedScenario(tag: string, withFault: boolean): Promise<Scenario> {
+  async function seedScenario(tag: string, withFault: boolean, withHistory = false): Promise<Scenario> {
     const tpl = await prisma.assetTemplate.create({
       data: { name: `Unretire Tmpl ${tag}`, category: 'Filter', templateKind: 'FILTER' },
     });
@@ -165,9 +185,11 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
     });
 
     const identifierValue = `RFID-UNRET-${tag}`;
-    await prisma.assetIdentifier.create({
-      data: { assetId: replacement.id, identifierType: 'RFID', identifierValue },
-    });
+    if (withHistory) {
+      await prisma.assetIdentifier.create({
+        data: { assetId: replacement.id, identifierType: 'RFID', identifierValue },
+      });
+    }
 
     // cleaning_cycles.profile_id → filter_cleaning_profiles(id) RESTRICT, so a
     // real profile row is required.
@@ -182,7 +204,7 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
     });
     created.profileIds.push(profile.id);
 
-    const cycle = await prisma.cleaningCycle.create({
+    const cycle = withHistory ? await prisma.cleaningCycle.create({
       data: {
         cycleCode: `UNRET-${tag}`,
         filterId: replacement.id,
@@ -193,25 +215,25 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
         cleaningReasonKey: 'ROUTINE',
         cleaningReasonLabel: 'Routine',
       },
-    });
-    // filter_details.current_cycle_id → cleaning_cycles(id) is ON DELETE SET
-    // NULL, so the handler deleting the cycle before clearing the pointer is
-    // safe; set it so the fixture mirrors a real in-service filter.
-    await prisma.filterDetails.update({
-      where: { assetInstanceId: replacement.id },
-      data: { currentCycleId: cycle.id },
-    });
+    }) : null;
+    if (cycle) {
+      // Set it so the fixture mirrors a real in-service filter.
+      await prisma.filterDetails.update({
+        where: { assetInstanceId: replacement.id },
+        data: { currentCycleId: cycle.id },
+      });
 
-    await prisma.filterEvent.create({
-      data: {
-        filterId: replacement.id,
-        cycleId: cycle.id,
-        eventType: 'CYCLE_STARTED',
-        performedBy: saUserId,
-        checksum: 'unretire-test-fixture-checksum',
-        ipAddress: '127.0.0.1',
-      },
-    });
+      await prisma.filterEvent.create({
+        data: {
+          filterId: replacement.id,
+          cycleId: cycle.id,
+          eventType: 'CYCLE_STARTED',
+          performedBy: saUserId,
+          checksum: 'unretire-test-fixture-checksum',
+          ipAddress: '127.0.0.1',
+        },
+      });
+    }
 
     await auditLog({
       userId: saUserId,
@@ -255,7 +277,7 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
       parentId: parent.id,
       retiredFilterId: retired.id,
       replacementId: replacement.id,
-      cycleId: cycle.id,
+      cycleId: cycle?.id ?? null,
       identifierValue,
       childId,
     };
@@ -368,13 +390,10 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
     });
     expect(rels.map((r) => r.relationshipType).sort()).toEqual(['CONTAINED_IN', 'CONTAINS']);
 
-    // Positive control: the replacement and ALL its child data are gone. This
-    // proves the destruction statements ran and that control flow reached the
-    // final tx.assetInstance.delete — which is what test 2 then rolls back.
+    // Positive control: the replacement and its relationships are gone. This
+    // proves control flow reached the final tx.assetInstance.delete — which is
+    // what test 2 then rolls back.
     expect(await prisma.assetInstance.findUnique({ where: { id: s.replacementId } })).toBeNull();
-    expect(await prisma.assetIdentifier.count({ where: { assetId: s.replacementId } })).toBe(0);
-    expect(await prisma.filterEvent.count({ where: { filterId: s.replacementId } })).toBe(0);
-    expect(await prisma.cleaningCycle.count({ where: { filterId: s.replacementId } })).toBe(0);
     expect(
       await prisma.assetRelationship.count({
         where: { OR: [{ sourceAssetId: s.replacementId }, { targetAssetId: s.replacementId }] },
@@ -387,6 +406,19 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
     expect(await prisma.auditTrail.count({ where: auditWhere })).toBe(auditBefore);
   });
 
+  // ── 1b. DB-12: a replacement with history is not destroyed ─────────
+  it('refuses (409 HAS_HISTORY) while the replacement has a tag, a cycle and a filter event, and changes nothing', async () => {
+    const s = await seedScenario(`hist${SUFFIX}`, false, true);
+    const res = await unretire(s.retiredFilterId);
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body)).toMatchObject({ error: 'HAS_HISTORY', blockers: { cycles: 1, events: 1, identifiers: 1 } });
+    expect((await prisma.assetInstance.findUnique({ where: { id: s.retiredFilterId } }))?.status).toBe('Retired');
+    expect(await prisma.assetInstance.findUnique({ where: { id: s.replacementId } })).not.toBeNull();
+    expect(await prisma.assetIdentifier.count({ where: { assetId: s.replacementId } })).toBe(1);
+    expect(await prisma.filterEvent.count({ where: { filterId: s.replacementId } })).toBe(1);
+    expect(await prisma.cleaningCycle.count({ where: { filterId: s.replacementId } })).toBe(1);
+  });
+
   // ── 2. Atomicity — the load-bearing test ───────────────────────────
   it('rolls back every write when the transaction fails at the final delete', async () => {
     // Identical fixture to test 1 plus a child under the replacement, which
@@ -395,7 +427,9 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
     const s = await seedScenario(`fail${SUFFIX}`, true);
     expect(s.childId).not.toBeNull();
 
-    const res = await unretire(s.retiredFilterId);
+    // The child is history (DB-12): blind the check so the FK fault is reached.
+    blind.historyCheck = true;
+    const res = await unretire(s.retiredFilterId).finally(() => { blind.historyCheck = false; });
 
     // Must be 500 specifically, not merely non-2xx: the handler doesn't catch, so
     // the Prisma FK error carries no statusCode and the error handler defaults it
@@ -408,13 +442,10 @@ describe('POST /api/super-admin/filter-data/retirements/:id/unretire', () => {
     expect(res.statusCode).toBe(500);
 
     // ── The rollback proof ──
-    // These four row-sets are deleted EARLY in the destruction block, before
-    // the statement that fails. Under the old non-transactional code they were
-    // already committed and unrecoverable by the time the 500 was raised. Their
-    // survival is the direct evidence of mid-transaction rollback.
-    expect(await prisma.assetIdentifier.count({ where: { assetId: s.replacementId } })).toBe(1);
-    expect(await prisma.filterEvent.count({ where: { filterId: s.replacementId } })).toBe(1);
-    expect(await prisma.cleaningCycle.count({ where: { filterId: s.replacementId } })).toBe(1);
+    // The replacement's relationships are deleted before the statement that
+    // fails. Under the old non-transactional code they were already committed
+    // and unrecoverable by the time the 500 was raised. Their survival is the
+    // direct evidence of mid-transaction rollback.
     expect(
       await prisma.assetRelationship.count({
         where: { OR: [{ sourceAssetId: s.replacementId }, { targetAssetId: s.replacementId }] },

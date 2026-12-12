@@ -121,15 +121,17 @@ describe('Services page API', () => {
     ]) expect(r.statusCode).toBe(403);
   });
 
-  it('lists the API process, the database, the 5 jobs and the start-up checks', async () => {
+  it('lists the API process, the database, the 6 jobs and the start-up checks', async () => {
     const r = await get('/api/services');
     expect(r.statusCode).toBe(200);
     const b = r.json();
     expect(b.api.pid).toBe(process.pid);
     expect(b.database.connected).toBe(true);
     expect(b.database.version).toMatch(/^\d+/);
-    expect(b.jobs.map((j: { id: string }) => j.id)).toEqual(['session_sweep', 'password_expiry_check', 'pm_overdue_check', 'log_retention', 'photo_orphan_sweep']);
-    expect(b.startupSteps).toHaveLength(3);
+    // 2026-12-11: + history_reference_check (DB-12, security audit LOW decisions).
+    expect(b.jobs.map((j: { id: string }) => j.id)).toEqual(['session_sweep', 'password_expiry_check', 'pm_overdue_check', 'log_retention', 'photo_orphan_sweep', 'history_reference_check']);
+    // 2026-12-12: + config_secret_scramble (DB-10, the stored passwords scrambled at start).
+    expect(b.startupSteps.map((s: { id: string }) => s.id)).toEqual(['notification_retry_recovery', 'stage_approval_orphans', 'removed_guest_audit_purge', 'config_secret_scramble']);
     // nothing registered in this test app: shown, not offered
     expect(b.jobs[0]).toMatchObject({ available: false, stopped: null, nextRunAt: null });
   });

@@ -304,6 +304,33 @@ describe('generic 401 = session expired', () => {
     expect(loc.href).toBe('/login'); // no returnUrl
   });
 
+  // FE-05: logout always dropped the offline-replay grant; the forced sign-out kept its
+  // localStorage copy, valid for up to 24 h on a shared tablet.
+  it('drops both copies of the offline-replay grant with the session', async () => {
+    stubLocation('/m');
+    seedSession();
+    sessionStorage.setItem('offline_replay_token', 'g');
+    sessionStorage.setItem('offline_replay_expires', 'e');
+    localStorage.setItem('offline_replay_token_backup', 'g');
+    localStorage.setItem('offline_replay_expires_backup', 'e');
+    mockApi([{ path: '/api/x', status: 401, body: { error: 'SESSION_EXPIRED', message: 'Session ended' } }]);
+    await apiClient.get('/api/x').catch(() => undefined);
+    for (const k of ['offline_replay_token', 'offline_replay_expires']) expect(sessionStorage.getItem(k)).toBeNull();
+    for (const k of ['offline_replay_token_backup', 'offline_replay_expires_backup']) expect(localStorage.getItem(k)).toBeNull();
+  });
+
+  it('a refused credential or a wrong sign-in password is not a sign-out: the grant stays', async () => {
+    stubLocation('/m');
+    localStorage.setItem('offline_replay_token_backup', 'g');
+    mockApi([
+      { method: 'POST', path: '/api/x', status: 401, body: { error: 'REAUTH_FAILED', message: 'Incorrect password' } },
+      { method: 'POST', path: '/api/auth/login', status: 401, body: { error: 'INVALID_CREDENTIALS' } },
+    ]);
+    await apiClient.post('/api/x', {}).catch(() => undefined);
+    await apiClient.post('/api/auth/login', { username: 'u', password: 'p' }).catch(() => undefined);
+    expect(localStorage.getItem('offline_replay_token_backup')).toBe('g');
+  });
+
   it('redirects a tablet page (/m...) to /m/login', async () => {
     const loc = stubLocation('/m');
     seedSession();

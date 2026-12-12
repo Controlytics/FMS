@@ -109,8 +109,11 @@ export async function findServer(opts: FindOptions = {}): Promise<FindResult> {
   const health = opts.health ?? httpsHealth;
   if (!scan) return { found: null, reason: 'not-native', checked: 0 };
 
-  const current = parseBase(opts.base ?? getApiBase());
-  const scheme = current?.scheme ?? 'https';
+  // https only (FE-01, 2026-12-10): an http address is not searched from, and
+  // every candidate is checked over https, so its certificate must be trusted.
+  const parsed = parseBase(opts.base ?? getApiBase());
+  const current = parsed?.scheme === 'https' ? parsed : null;
+  const scheme = 'https';
   const port = current?.port ?? 3000;
   // The native side always adds the tablet's own /24; the saved address's /24 is
   // added here because the server may still be on it while the tablet is not.

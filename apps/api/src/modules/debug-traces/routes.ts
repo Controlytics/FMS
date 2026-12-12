@@ -5,7 +5,8 @@ import { auditVisibilityScope } from '../../lib/audit-visibility.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
 import { auditLog } from '../../lib/audit.js';
-import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
+import { cappedCount, cappedTotalPages, type CappedTotal } from '../../lib/capped-count.js';
+import { isPiecedPage, pagePieceRows, sendPiecedPage } from '../../lib/page-pieces.js';
 
 /**
  * Debug Traces — repointed onto audit_trail (2026-06-12).
@@ -80,7 +81,7 @@ export default async function debugTraceRoutes(app: FastifyInstance) {
         },
       },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const q = req.query as Record<string, string | undefined>;
     const page = Math.max(1, parseInt(q.page ?? '1', 10) || 1);
     const limit = Math.max(1, parseInt(q.pageSize ?? '20', 10) || 20); // no page-size cap (operator decision 2026-09-04): callers get the size they ask for
@@ -134,25 +135,42 @@ export default async function debugTraceRoutes(app: FastifyInstance) {
     // decision 2026-10-22). This page polls every 10 s and, with no date range,
     // its exact COUNT(*) walked the whole audit trail on every poll (2026-12-02,
     // F-14: 7.4 M rows at one year). Below the cap the total is exact.
-    const [rows, counted] = await Promise.all([
-      prisma.auditTrail.findMany({
-        where: scopedWhere,
-        orderBy: { chainPosition: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      // orderBy: P-4 (2026-12-03), lib/capped-count.ts - never let the capped count walk the uuid primary key.
-      cappedCount((take) => prisma.auditTrail.count({ where: scopedWhere, take, orderBy: { timestamp: 'desc' } })),
-    ]);
-
-    return {
-      data: (rows as AuditRow[]).map(toTrace),
+    // orderBy: P-4 (2026-12-03), lib/capped-count.ts - never let the capped count walk the uuid primary key.
+    const count = () => cappedCount((take) => prisma.auditTrail.count({ where: scopedWhere, take, orderBy: { timestamp: 'desc' } }));
+    const orderBy = { chainPosition: 'desc' } as const;
+    const offset = (page - 1) * limit;
+    const totals = (counted: CappedTotal, rowsOnPage: number) => ({
       total: counted.total,
       totalCapped: counted.totalCapped,
       page,
       limit,
-      totalPages: Math.max(1, cappedTotalPages(counted, page, limit, rows.length)),
-    };
+      totalPages: Math.max(1, cappedTotalPages(counted, page, limit, rowsOnPage)),
+    });
+
+    // DB-06 (2026-12-10, DECISIONS #62): a page larger than one piece is read and
+    // sent 1,000 rows at a time (lib/page-pieces.ts); the same JSON as below.
+    if (isPiecedPage(limit)) {
+      const firstTake = pagePieceRows();
+      const [first, counted] = await Promise.all([
+        prisma.auditTrail.findMany({ where: scopedWhere, orderBy, skip: offset, take: firstTake }),
+        count(),
+      ]);
+      return sendPiecedPage(reply, {
+        first,
+        firstTake,
+        limit,
+        next: (last, take) => prisma.auditTrail.findMany({ where: scopedWhere, orderBy, cursor: { id: last.id }, skip: 1, take }),
+        render: async (rows) => (rows as AuditRow[]).map((r) => JSON.stringify(toTrace(r))),
+        tail: (sent) => totals(counted, sent),
+      });
+    }
+
+    const [rows, counted] = await Promise.all([
+      prisma.auditTrail.findMany({ where: scopedWhere, orderBy, skip: offset, take: limit }),
+      count(),
+    ]);
+
+    return { data: (rows as AuditRow[]).map(toTrace), ...totals(counted, rows.length) };
   });
 
   // Stats — derived from audit_trail. All audited actions are successes.

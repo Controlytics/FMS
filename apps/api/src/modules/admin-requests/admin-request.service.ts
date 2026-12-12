@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { storedUsername } from '../../lib/username.js';
 import { auditLog, type AuditTx } from '../../lib/audit.js';
 import { stripHtml } from '../../lib/sanitize.js';
 import { AppError, NotFoundError, ValidationError } from '../../lib/errors.js';
@@ -142,13 +143,15 @@ export function subjectFields(requestType: string, data: Record<string, any>) {
  * record. Returns null when the ID matches no user (legacy rows, typos) — the
  * audit clause degrades to the id alone rather than asserting something false.
  */
-async function resolveRequesterRole(employeeId: string | null | undefined, db: Pick<AuditTx, 'user'> = prisma): Promise<string | null> {
+async function resolveRequesterRole(employeeId: string | null | undefined, db: Pick<AuditTx, 'user' | '$queryRaw'> = prisma): Promise<string | null> {
   const id = (employeeId ?? '').trim();
   if (!id) return null;
   // 2026-12-04: no longer catches. Inside the approval's transaction a swallowed
   // failure would leave Postgres refusing every later statement with an unrelated
   // message; a database that cannot answer this cannot record the decision either.
-  const user = await db.user.findUnique({ where: { username: id }, select: { role: true } });
+  // The typed Employee ID, whatever its case (AUTH-03, lib/username.ts).
+  const stored = await storedUsername(db, id);
+  const user = stored == null ? null : await db.user.findUnique({ where: { username: stored }, select: { role: true } });
   return user?.role ?? null;
 }
 
@@ -170,8 +173,9 @@ async function validateRoleChangeRequest(raw: Record<string, unknown>): Promise<
   }
   if (!username) throw new ValidationError('Employee ID of the account to modify is required');
   if (!newRole) throw new ValidationError('New role is required');
-  const user = await prisma.user.findUnique({ where: { username }, select: { role: true } });
-  if (!user) throw new ValidationError(`Employee ID "${username}" does not exist`);
+  const stored = await storedUsername(prisma, username);
+  const user = stored == null ? null : await prisma.user.findUnique({ where: { username: stored }, select: { role: true } });
+  if (!user || stored == null) throw new ValidationError(`Employee ID "${username}" does not exist`);
   // A SUPER_ADMIN account is never the subject of, nor the result of, a public request.
   if (user.role === 'SUPER_ADMIN' || newRole === 'SUPER_ADMIN') {
     throw new ValidationError('This role change cannot be requested here');
@@ -179,7 +183,8 @@ async function validateRoleChangeRequest(raw: Record<string, unknown>): Promise<
   const role = await prisma.role.findUnique({ where: { name: newRole }, select: { isActive: true } });
   if (!role?.isActive) throw new ValidationError(`Role "${newRole}" is not an active role`);
   if (newRole === user.role) throw new ValidationError('The new role must differ from the current role');
-  return { username, modifyField: 'role', currentRole: user.role, newValue: newRole };
+  // The stored spelling, so the approval finds the same account (and the record names it as it is).
+  return { username: stored, modifyField: 'role', currentRole: user.role, newValue: newRole };
 }
 
 export const adminRequestService = {
@@ -200,7 +205,8 @@ export const adminRequestService = {
     // whatever the caller typed.
     let requesterName = stripHtml(data.requesterName);
     if (data.requesterEmployeeId) {
-      const known = await prisma.user.findUnique({ where: { username: stripHtml(data.requesterEmployeeId) }, select: { fullName: true } });
+      const knownName = await storedUsername(prisma, stripHtml(data.requesterEmployeeId));
+      const known = knownName == null ? null : await prisma.user.findUnique({ where: { username: knownName }, select: { fullName: true } });
       if (known?.fullName) requesterName = known.fullName;
     }
     if (data.requestType === 'MODIFY_USER') {
@@ -275,7 +281,9 @@ export const adminRequestService = {
     await notifyAfterCommit({
       type: 'USER_CREATION_REQUEST_SUBMITTED',
       title: `New ${formatRequestType(request.requestType)} Request`,
-      message: `${request.requesterName} submitted a ${formatRequestType(request.requestType).toLowerCase()} request.`,
+      // G-04 (security audit 2026-12-10): the request is public, so the name on it
+      // is a claim. The admins' notice says so, like the Admin Requests page.
+      message: `${request.requesterName} submitted a ${formatRequestType(request.requestType).toLowerCase()} request. Identity not verified: confirm with the person before approving.`,
       forRole: 'SUPER_ADMIN',
       metadata: { requestId: request.id, requestType: request.requestType },
     });
@@ -333,11 +341,16 @@ export const adminRequestService = {
     // 2026-12-02: nor for a LOCKED account (409 ACCOUNT_LOCKED_USE_UNLOCK) — a
     // reset would lift the lock, and Unlock is the only way out of one.
     if (action === 'approve' && request.requestType === 'FORGOT_PASSWORD') {
-      const target = await userRepository.findByUsername(String(((request.requestData ?? {}) as Record<string, unknown>).username ?? '').trim());
-      if (target) {
-        assertNotLocked(target);
-        await assertNotDirectoryManaged(target);
-      }
+      // AZ-07 (security audit 2026-12-10): the target must exist and be one the approver may manage, checked here
+      // like the lock and the directory (it was found missing / out of reach only after the signature).
+      const { user: target } = await loadManageableTarget((request.requestData ?? {}) as Record<string, any>, ctx);
+      assertNotLocked(target as Parameters<typeof assertNotLocked>[0]);
+      await assertNotDirectoryManaged(target as Parameters<typeof assertNotDirectoryManaged>[0]);
+    }
+    // AZ-07: Unlock / Enable / Disable name an account the approver must be allowed to manage; the approval
+    // refused a missing or higher-ranked one only after the signature.
+    if (action === 'approve' && ['UNLOCK', 'ENABLE_ACCOUNT', 'DISABLE_ACCOUNT'].includes(request.requestType)) {
+      await loadManageableTarget((request.requestData ?? {}) as Record<string, any>, ctx);
     }
     // 2026-12-01: a new-account request submitted before department became
     // mandatory cannot be approved (userService.create would refuse it AFTER the
@@ -347,6 +360,13 @@ export const adminRequestService = {
       && !isDepartmentValid(((request.requestData ?? {}) as Record<string, unknown>).department)) {
       throw new AppError(400, 'DEPARTMENT_REQUIRED',
         'This new-account request has no department, which is now required. Reject it and ask for a new request with the department.');
+    }
+    // AZ-07: everything creating the account would refuse (no role, a role the approver may not give or that does
+    // not exist, a User ID that is taken or breaks the User ID rules), checked before the signature by the same
+    // function userService.create runs.
+    if (action === 'approve' && request.requestType === 'CREATE_USER') {
+      const account = await newAccountFrom(request);
+      await userService.assertCanCreate({ ...account, password: await generateTempPassword() }, ctx);
     }
     return request;
   },
@@ -546,43 +566,10 @@ async function executeApproval(
   const why = `${adminRemarks} — Approved admin request (${formatRequestType(request.requestType)}) ${request.id}`;
   switch (request.requestType) {
     case 'CREATE_USER': {
-      // Email is optional (no longer mandatory on the contact-admin form).
-      const email = String(data.email ?? '').trim();
-      const fullName = String(data.fullName ?? request.requesterName).trim();
-      const requestedRole = String(data.requestedRole ?? '').trim();
-      const department = data.department ? String(data.department).trim() : undefined;
-      if (!requestedRole) throw new ValidationError('Request is missing requested role');
-
-      // Username: prefer the requester-supplied User ID (collected on the
-      // contact-admin form). Legacy requests submitted before that field
-      // existed have no `username` → fall back to an email-derived handle.
-      const requestedUsername = String(data.username ?? '').trim();
-      let username: string;
-      if (requestedUsername) {
-        if (requestedUsername.length < 6 || requestedUsername.length > 50) {
-          throw new ValidationError('Requested User ID must be 6–50 characters');
-        }
-        const existing = await userRepository.findByUsername(requestedUsername);
-        if (existing) throw new ValidationError(`User ID "${requestedUsername}" is already taken`);
-        username = requestedUsername;
-      } else {
-        username = await generateUniqueUsername(email);
-      }
+      const account = await newAccountFrom(request);
       const temporaryPassword = await generateTempPassword();
-
-      await userService.create(
-        {
-          username,
-          fullName,
-          email: email || undefined,
-          department,
-          role: requestedRole,
-          password: temporaryPassword,
-        },
-        ctx,
-        inTx,
-      );
-      return { username, temporaryPassword, message: `User "${username}" created.` };
+      await userService.create({ ...account, password: temporaryPassword }, ctx, inTx);
+      return { username: account.username, temporaryPassword, message: `User "${account.username}" created.` };
     }
 
     case 'UNLOCK': {
@@ -663,15 +650,13 @@ async function executeApproval(
     }
 
     case 'FORGOT_PASSWORD': {
-      const targetUsername = String(data.username ?? '').trim();
-      if (!targetUsername) throw new ValidationError('Request is missing User ID');
-      const user = await userRepository.findByUsername(targetUsername);
-      if (!user) throw new NotFoundError(`User "${targetUsername}" not found`);
+      // The same target rule as assertCanProcess (AZ-07): exists, and the approver may manage it.
+      const { user, targetUsername } = await loadManageableTarget(data, ctx);
       // 2026-12-02: refused for a LOCKED account and for a company-directory
       // account (also before the signature, in assertCanProcess); resetPassword
       // refuses both again.
-      assertNotLocked(user);
-      await assertNotDirectoryManaged(user);
+      assertNotLocked(user as Parameters<typeof assertNotLocked>[0]);
+      await assertNotDirectoryManaged(user as Parameters<typeof assertNotDirectoryManaged>[0]);
       const temporaryPassword = await generateTempPassword();
       await userService.resetPassword(user.id, temporaryPassword, ctx, why, inTx);
       return { username: targetUsername, temporaryPassword, message: `Password reset for "${targetUsername}".` };
@@ -717,6 +702,37 @@ async function loadManageableTarget(data: Record<string, any>, ctx: RequestConte
   if (!user) throw new NotFoundError(`User "${targetUsername}" not found`);
   await assertCanManageTarget(ctx.userRole, (user as any).role);
   return { user: user as any as { id: string; status: string; role: string; authSource: string }, targetUsername };
+}
+
+/**
+ * The account an approved CREATE_USER request makes. ONE builder for the check before the signature
+ * (assertCanProcess, AZ-07) and the approval itself, so the two cannot disagree.
+ */
+async function newAccountFrom(request: { requesterName: string; requestData: unknown }) {
+  const data = (request.requestData ?? {}) as Record<string, any>;
+  // Email is optional (no longer mandatory on the contact-admin form).
+  const email = String(data.email ?? '').trim();
+  const fullName = String(data.fullName ?? request.requesterName).trim();
+  const requestedRole = String(data.requestedRole ?? '').trim();
+  const department = data.department ? String(data.department).trim() : undefined;
+  if (!requestedRole) throw new ValidationError('Request is missing requested role');
+
+  // Username: prefer the requester-supplied User ID (collected on the
+  // contact-admin form). Legacy requests submitted before that field
+  // existed have no `username` → fall back to an email-derived handle.
+  const requestedUsername = String(data.username ?? '').trim();
+  let username: string;
+  if (requestedUsername) {
+    if (requestedUsername.length < 6 || requestedUsername.length > 50) {
+      throw new ValidationError('Requested User ID must be 6–50 characters');
+    }
+    const existing = await userRepository.findByUsername(requestedUsername);
+    if (existing) throw new ValidationError(`User ID "${requestedUsername}" is already taken`);
+    username = requestedUsername;
+  } else {
+    username = await generateUniqueUsername(email);
+  }
+  return { username, fullName, email: email || undefined, department, role: requestedRole };
 }
 
 async function generateUniqueUsername(email: string): Promise<string> {

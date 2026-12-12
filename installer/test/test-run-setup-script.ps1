@@ -143,12 +143,18 @@ $names = @(
 $keyPem = Join-Path $WorkDir 'bundle-with-key.pem'; $keyDer = Join-Path $WorkDir 'cert.der'
 Set-Content $keyPem "-----BEGIN CERTIFICATE-----`nAAAA`n-----END CERTIFICATE-----`n-----BEGIN ENCRYPTED PRIVATE KEY-----`nAAAA`n-----END ENCRYPTED PRIVATE KEY-----" -Encoding ascii
 [IO.File]::WriteAllBytes($keyDer, [byte[]](0x30, 0x82, 0x01, 0x0a, 0x02, 0x82, 0x00, 0xff, 0x00))
+# INF-01(c): Setup's "was FMS installed here?" (FmsInstallRecordedFor) against the
+# scripts' (secure-paths.ps1 Test-DigilogInstallRecord), for the real data root and two
+# others. Both read the same registry keys, so they must agree on THIS computer,
+# whatever it holds.
+. (Join-Path (Split-Path (Split-Path $here -Parent) -Parent) 'scripts\secure-paths.ps1')
+$recordRoots = @('C:\ProgramData\DigiLog', 'C:\ProgramData\DigiLog\', (Join-Path $WorkDir 'not-a-data-root'))
 $inFile = Join-Path $WorkDir 'rules-in.txt'; $outFile = Join-Path $WorkDir 'rules-answers.txt'
 Remove-Item $outFile -ErrorAction SilentlyContinue
-Set-Content $inFile -Encoding ascii -Value (@($names | ForEach-Object { "names`t$($_.v)" }) + "key`t$keyPem" + "key`t$keyDer")
+Set-Content $inFile -Encoding ascii -Value (@($names | ForEach-Object { "names`t$($_.v)" }) + "key`t$keyPem" + "key`t$keyDer" + @($recordRoots | ForEach-Object { "record`t$_" }))
 $null = Start-Process -FilePath (Join-Path $rOut 'setup-rules-harness.exe') -Wait -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/In=`"$inFile`"", "/Out=`"$outFile`"")
 $answers = @(Get-Content $outFile -ErrorAction SilentlyContinue)
-Check ($answers.Count -eq ($names.Count + 2)) "rules harness answered every line ($($answers.Count) of $($names.Count + 2))"
+Check ($answers.Count -eq ($names.Count + 2 + $recordRoots.Count)) "rules harness answered every line ($($answers.Count) of $($names.Count + 2 + $recordRoots.Count))"
 for ($i = 0; $i -lt $names.Count; $i++) {
   $n = $names[$i]; $a = "$($answers[$i])" -split "`t"
   $setupOk = ($a.Count -ge 3) -and ($a[2] -eq '')
@@ -164,6 +170,11 @@ for ($i = 0; $i -lt $names.Count; $i++) {
 }
 Check ("$($answers[$names.Count])".EndsWith("`tTrue")) 'a PEM bundle with its key: the key box may stay empty'
 Check ("$($answers[$names.Count + 1])".EndsWith("`tFalse")) 'a DER certificate holds no key: the key box must be filled'
+for ($i = 0; $i -lt $recordRoots.Count; $i++) {
+  $a = "$($answers[$names.Count + 2 + $i])" -split "`t"
+  $ps = Test-DigilogInstallRecord -DataRoot $recordRoots[$i]
+  Check (($a.Count -ge 3) -and ($a[2] -eq "$ps")) "install record for '$($recordRoots[$i])': Setup says $(if ($a.Count -ge 3) { $a[2] } else { '(no answer)' }), the scripts say $ps"
+}
 
 Write-Host ""
 if ($failures.Count -gt 0) { Write-Host "$($failures.Count) check(s) FAILED" -ForegroundColor Red; exit 1 }

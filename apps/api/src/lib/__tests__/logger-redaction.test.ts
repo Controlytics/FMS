@@ -73,6 +73,35 @@ describe('logger redaction', () => {
     expect(out).not.toContain('Admin@123');
   });
 
+  // LOG-01 (security audit 2026-12-10): the names the first list missed, at every level a
+  // context object can put them (top, inside a field, inside a field's field).
+  it.each([
+    '_currentPassword', 'clientSecret', 'bindPassword', 'twilioAuthToken', 'vonageApiSecret',
+    'httpGatewayUrl', 'httpGatewayBodyTemplate', 'httpGatewayHeaders',
+    'password', 'currentPassword', 'newPassword', 'confirmPassword', 'passwordHash',
+    'token', 'accessToken', 'refreshToken', 'secret',
+  ])('LOG-01: redacts %s at the top level, one level down and two levels down', (key) => {
+    for (const ctx of [{ [key]: 'leak-value-0' }, { body: { [key]: 'leak-value-1' } }, { req: { body: { [key]: 'leak-value-2' } } }]) {
+      const out = capture(() => log.info(ctx, 'attempt'));
+      expect(out, `${key} in ${JSON.stringify(Object.keys(ctx))}`).not.toMatch(/leak-value-\d/);
+      expect(out).toContain('[redacted]');
+    }
+  });
+
+  it('LOG-01: redacts the offline replay grant header, and the sign-in headers one level down', () => {
+    const out = capture(() => log.warn({
+      headers: { 'x-offline-replay-token': 'grant-leak-1' },
+      req: { headers: { authorization: 'Bearer leak-2', 'x-reauth-password': 'leak-3', 'x-offline-replay-token': 'grant-leak-4' } },
+    }, 'request'));
+    for (const v of ['grant-leak-1', 'leak-2', 'leak-3', 'grant-leak-4']) expect(out).not.toContain(v);
+  });
+
+  it('LOG-01: a settings object inside a context field keeps its harmless fields', () => {
+    const out = capture(() => log.info({ setting: { email: { host: 'smtp.example.com', clientSecret: 'cs-leak', port: 587 } } }, 'saved'));
+    expect(out).not.toContain('cs-leak');
+    expect(out).toContain('smtp.example.com');
+  });
+
   it('leaves ordinary diagnostic context untouched', () => {
     // Over-redacting is its own failure: the point of the file is to say what
     // happened to which record.

@@ -163,8 +163,9 @@ export const instanceService = {
     if (!template) throw new ValidationError('Template not found');
 
     // Check for duplicate entity name (case-insensitive)
+    // `in: [x]` (LOWER(col) IN (LOWER(x))), never `equals` + insensitive: that is an unescaped ILIKE, where `_` and `%` match anything (2026-12-10).
     const existingByName = await prisma.assetInstance.findFirst({
-      where: { name: { equals: data.name, mode: 'insensitive' }, isActive: true },
+      where: { name: { in: [data.name], mode: 'insensitive' }, isActive: true },
     });
     if (existingByName) throw new ValidationError(`An entity with the name "${data.name}" already exists`);
 
@@ -335,6 +336,22 @@ export const instanceService = {
     const template = await templateRepository.findById(existing.templateId);
     const isFilterKind = (template as any)?.templateKind === 'FILTER';
 
+    // AZ-01 (security audit 2026-12-10): a FILTER is edited only through
+    // PUT /api/hierarchy/filters/:id (and a Super Admin's console edit). This
+    // generic door skipped the approved-record rule (DECISIONS #58: an approved
+    // filter edited under REAPPROVE goes back for approval and stops being
+    // operable), the upload-role check, the cleaning-in-progress refusal and the
+    // APPROVED_RECORD_CHANGED row: a Shift Officer renamed an approved filter
+    // here and it stayed APPROVED. No screen sends a filter here (the web uses it
+    // for Block / Area / AHU only). Refused before the AHU gate and the signature.
+    // The filter-only checks below stay for safety but no longer fire.
+    if (isFilterKind) {
+      throw new ConflictError(
+        'A filter is edited from the Filters page (PUT /api/hierarchy/filters/:id), which applies the approval rules. This route edits a Block, Area or AHU.',
+        'USE_FILTER_EDIT',
+      );
+    }
+
     assertFilterStatusNotEdited(existing, isFilterKind, data.status);
     if (isFilterKind && !existing.isActive) {
       throw new ConflictError(
@@ -410,7 +427,7 @@ export const instanceService = {
     // Check for duplicate entity name on rename (case-insensitive)
     if (data.name !== undefined && data.name.toLowerCase() !== existing.name.toLowerCase()) {
       const existingByName = await prisma.assetInstance.findFirst({
-        where: { name: { equals: data.name, mode: 'insensitive' }, isActive: true, id: { not: id } },
+        where: { name: { in: [data.name], mode: 'insensitive' }, isActive: true, id: { not: id } },
       });
       if (existingByName) throw new ValidationError(`An entity with the name "${data.name}" already exists`);
     }
@@ -896,8 +913,21 @@ export const instanceService = {
         where: { assetId: { in: allIds } },
       });
       await tx.assetIdentifier.deleteMany({ where: { assetId: { in: allIds } } });
+      // Audit 2026-09-24 (A-F7, closed 2026-09-25): equipment groups are
+      // CONFIGURATION of a block, not evidence, and they cannot be deleted
+      // first by hand (the group service refuses to remove a block's last
+      // active group) — so deactivate them with the block. PM schedules and
+      // replacement entries are RECORDS and are deliberately left in place;
+      // their task readers now ignore inactive AHUs instead.
+      const groups = await tx.equipmentGroup.updateMany({
+        where: { blockId: { in: allIds }, isActive: true },
+        data: { isActive: false },
+      });
+
       // In-tx: the identifier rows are destroyed here, so the audit must commit
-      // or roll back with the delete that destroys them.
+      // or roll back with the delete that destroys them. DB-08 (2026-12-10): the
+      // audit rows after every write above - an audit row rolled back keeps its
+      // chain position used.
       for (const ident of cascadedIdentifiers) {
         await auditLog({
           userId: ctx.userId, userRole: ctx.userRole,
@@ -919,17 +949,6 @@ export const instanceService = {
       // removed with data-ingestion removal — tables no longer exist.
       // qrCode / latestTelemetry cascades removed 2026-07-01 — both orphaned
       // tables dropped (QR module gone 2026-06-06; telemetry pipeline gone Phase 7).
-
-      // Audit 2026-09-24 (A-F7, closed 2026-09-25): equipment groups are
-      // CONFIGURATION of a block, not evidence, and they cannot be deleted
-      // first by hand (the group service refuses to remove a block's last
-      // active group) — so deactivate them with the block. PM schedules and
-      // replacement entries are RECORDS and are deliberately left in place;
-      // their task readers now ignore inactive AHUs instead.
-      const groups = await tx.equipmentGroup.updateMany({
-        where: { blockId: { in: allIds }, isActive: true },
-        data: { isActive: false },
-      });
 
       // §1.1: the audit row joins the transaction that deactivates the rows.
       await auditLog({

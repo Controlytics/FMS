@@ -6,7 +6,9 @@ import { requireChangeReason, changeReasonSchemaProp } from '../../../lib/change
 
 export async function rolesConfigRoutes(app: FastifyInstance) {
   app.get('/roles', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (2026-12-10): read on the page that edits it, Config -> Roles & Access (/config/roles), whose route
+    // guard and saves are ROLE_MANAGE. Was CONFIG_READ, which let any config reader see it.
+    preHandler: [app.requirePermission('ROLE_MANAGE')],
     schema: {
       tags: ['Config'],
       summary: 'List all role configurations',
@@ -31,7 +33,9 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
   });
 
   app.get('/roles/:role', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (2026-12-10): read on the page that edits it, Config -> Roles & Access (/config/roles), whose route
+    // guard and saves are ROLE_MANAGE. Was CONFIG_READ, which let any config reader see it.
+    preHandler: [app.requirePermission('ROLE_MANAGE')],
     schema: {
       tags: ['Config'],
       summary: 'Get role configuration',
@@ -110,7 +114,9 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
 
   // User-specific overrides
   app.get('/users/:userId', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (2026-12-10): read on the page that edits it, Config -> Roles & Access (/config/roles), whose route
+    // guard and saves are ROLE_MANAGE. Was CONFIG_READ, which let any config reader see it.
+    preHandler: [app.requirePermission('ROLE_MANAGE')],
     schema: {
       tags: ['Config'],
       summary: 'Get user-specific configuration',
@@ -134,6 +140,8 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
     },
   }, async (req) => {
     const { userId } = req.params as { userId: string };
+    // AZ-08: a hidden account is 404 (the user list's rule), a higher-ranked one 403.
+    await configService.assertMayConfigureUser(buildContext(req), userId);
     return configService.getUserConfig(userId);
   });
 
@@ -172,6 +180,8 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
     // only when permissions changed) — a sidebar save and "Reset to role
     // default" (an empty sidebar list) included. Checked before the signature.
     const reason = requireChangeReason(req.body);
+    // AZ-08 (2026-12-10): whose overrides the caller may save, BEFORE the signature (D03-09).
+    await configService.assertMayConfigureUser(buildContext(req), (req.params as { userId: string }).userId, { mustExist: true });
     // OD-01 (2026-10-22): per-user permission overrides are permission changes —
     // always signed, for every caller incl. SUPER_ADMIN.
     const { ok } = await enforceReauthAlways('UPDATE_USER_CONFIG', req, reply);

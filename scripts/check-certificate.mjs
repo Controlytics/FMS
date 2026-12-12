@@ -16,6 +16,11 @@
 //   node check-certificate.mjs served --port 3000
 //     Prints the certificate the server on 127.0.0.1:<port> is serving right now.
 //
+//   node check-certificate.mjs covers --cert <server.crt> --names a,b,c
+//     Prints which of the names the certificate covers ({ ok, namesMatched }), by the
+//     same rule as `check`. The file is leaf-first, as --out writes it (TLS_CERT_PATH).
+//     apply-addresses.ps1 points the FMS shortcut at a covered name (2026-12-08).
+//
 // What "usable" means, and why each rule exists:
 //   - the key belongs to the certificate (a mismatch stops the API from starting);
 //   - it is a server certificate, not a CA, valid today, made for servers (EKU);
@@ -197,6 +202,19 @@ function buildChain(leaf, fileCerts, sources) {
   return { chain, root: null, missingIssuer: oneLine(current.issuer), tooDeep: true };
 }
 
+/**
+ * Where the tablets get the root from. A .pfx exported "with all certificates" carries
+ * the root itself, so the chain ends in the file ('file') even when the root is a public
+ * authority every Android tablet already trusts (2026-12-08, Granules: GlobalSign Root
+ * CA R3 inside the .pfx, told "the tablets must trust this root ONCE"). Same certificate
+ * as one in the public list = 'public'.
+ */
+function rootSourceFor(root, rootSource, sources) {
+  if (rootSource !== 'file') return rootSource;
+  const isPublic = sources.some((s) => s.source === 'public' && s.cert.fingerprint256 === root.fingerprint256);
+  return isPublic ? 'public' : 'file';
+}
+
 function check(opts) {
   const errors = [];
   const warnings = [];
@@ -260,7 +278,7 @@ function check(opts) {
     if (now > new Date(c.validTo).getTime()) err('CHAIN_EXPIRED', `The intermediate certificate "${oneLine(c.subject)}" expired on ${new Date(c.validTo).toISOString()}.`);
   }
   if (built.root) {
-    result.root = { ...describe(built.root), source: built.rootSource };
+    result.root = { ...describe(built.root), source: rootSourceFor(built.root, built.rootSource, sources) };
     if (built.rootSource === 'leaf') err('SELF_SIGNED', 'The certificate is self-signed. Tablets cannot be told to trust it safely; use one issued by the company CA.');
     if (now > new Date(built.root.validTo).getTime()) err('ROOT_EXPIRED', `The root certificate "${result.root.subject}" expired on ${result.root.validTo}.`);
   } else if (built.missingIsIntermediate) {
@@ -306,6 +324,14 @@ function check(opts) {
   return result;
 }
 
+function covers(opts) {
+  const certs = readCerts(opts.cert);
+  if (!certs.length) throw new Error('no certificate in ' + opts.cert);
+  const leafSans = sans(certs[0]);
+  const names = String(opts.names || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return { ok: true, namesMatched: names.filter((n) => leafSans.some((s) => nameMatches(s, n))) };
+}
+
 function served(port) {
   return new Promise((resolve) => {
     const s = tls.connect({ host: '127.0.0.1', port: Number(port), rejectUnauthorized: false, timeout: 5000 }, () => {
@@ -329,12 +355,15 @@ if (isMain) {
         'allow-unmatched-names': a['allow-unmatched-names'], current: a.current, out: a.out, 'warn-days': a['warn-days'] });
       process.stdout.write(JSON.stringify(r) + '\n');
       process.exitCode = r.ok ? 0 : 2;
+    } else if (a._[0] === 'covers') {
+      if (!a.cert) throw new Error('--cert is required');
+      process.stdout.write(JSON.stringify(covers({ cert: a.cert, names: a.names })) + '\n');
     } else if (a._[0] === 'served') {
       const r = await served(a.port);
       process.stdout.write(JSON.stringify(r) + '\n');
       process.exitCode = r.ok ? 0 : 2;
     } else {
-      throw new Error('usage: check-certificate.mjs check --cert <file> [--key <file>] ... | served --port <n>');
+      throw new Error('usage: check-certificate.mjs check --cert <file> [--key <file>] ... | served --port <n> | covers --cert <file> --names a,b');
     }
   } catch (e) {
     process.stdout.write(JSON.stringify({ ok: false, fatal: String(e?.message ?? e) }) + '\n');
@@ -342,4 +371,4 @@ if (isMain) {
   }
 }
 
-export { check, buildChain, sans, nameMatches };
+export { check, buildChain, sans, nameMatches, rootSources, rootSourceFor, covers };

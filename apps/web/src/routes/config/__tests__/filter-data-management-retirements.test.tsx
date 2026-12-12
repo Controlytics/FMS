@@ -242,6 +242,8 @@ describe('Filter Data Management — delete a retirement record', () => {
     await click(within(row('FLT-002')).getByRole('button', { name: /Delete/ }));
     const dlg = modal('Delete retirement record');
     expect(dlg).toHaveTextContent('Its FILTER_RETIRED audit record is kept');
+    // DB-12 (2026-12-12): refused while any history points to the filter.
+    expect(dlg).toHaveTextContent('Refused while any history still points to the filter (cleaning cycles, filter events, tags, stage approvals, FCR items, block change or replacement records, child records).');
     typeReason(dlg, 'Duplicate import');
     await click(within(dlg).getByRole('button', { name: 'Delete permanently' }));
     const [del] = await waitForCalls(api, 'DELETE', `${RET}/r2`, 1);
@@ -250,13 +252,15 @@ describe('Filter Data Management — delete a retirement record', () => {
   });
 
   it('409 HAS_HISTORY is surfaced verbatim so the operator learns what is attached', async () => {
-    renderFdm([{ method: 'DELETE', path: `${RET}/r1`, status: 409, body: { error: 'HAS_HISTORY', message: 'Filter still has 3 cleaning cycles, 12 filter events and 1 identifier' } }]);
+    // The API's own wording (DB-12, history-gates.ts).
+    const message = '"FLT-001" cannot be deleted — it still has 3 cleaning cycles, 12 filter events, 1 stage approval. Delete or reassign those first, or use Unretire instead.';
+    renderFdm([{ method: 'DELETE', path: `${RET}/r1`, status: 409, body: { error: 'HAS_HISTORY', message, blockers: { cycles: 3, events: 12, stageApprovals: 1 } } }]);
     await screen.findByText('FLT-001');
     await click(within(row('FLT-001')).getByRole('button', { name: /Delete/ }));
     const dlg = modal('Delete retirement record');
     typeReason(dlg, 'Remove dup');
     await click(within(dlg).getByRole('button', { name: 'Delete permanently' }));
-    expect(await ackMessage('Failed')).toContain('Filter still has 3 cleaning cycles, 12 filter events and 1 identifier');
+    expect(await ackMessage('Failed')).toContain(message);
   });
 
   it('signed delete sends the password in header and body', async () => {
@@ -282,6 +286,9 @@ describe('Filter Data Management — restore (unretire)', () => {
     await click(within(row('FLT-001')).getByRole('button', { name: /Restore/ }));
     const dlg = modal('Restore Filter');
     expect(dlg).toHaveTextContent('Original parent: AHU-01 — will be auto-restored');
+    // DB-12 (2026-12-12): Unretire deletes the replacement filter, and is refused while it has history.
+    expect(within(dlg).getByTestId('unretire-replacement-note')).toHaveTextContent(
+      'If a replacement filter was fitted in its place, that replacement filter is deleted. Refused while the replacement has any history (cleaning cycles, filter events, a tag, approvals or other records).');
     const go = within(dlg).getByRole('button', { name: 'Restore Filter' });
     expect(go).toBeDisabled();
     expect(go).toHaveAttribute('title', 'Enter a reason for restoring this filter');
@@ -314,6 +321,18 @@ describe('Filter Data Management — restore (unretire)', () => {
     await click(within(dlg).getByRole('button', { name: 'Restore Filter' }));
     expect(await ackMessage('Error')).toContain('Original parent AHU-01 is deactivated');
     // Dialog stays for another attempt.
+    expect(screen.getByRole('heading', { name: 'Restore Filter' })).toBeInTheDocument();
+  });
+
+  it('DB-12: a replacement with history refuses the restore (409 HAS_HISTORY); the message is shown as sent and the dialog stays', async () => {
+    const message = '"FLT-001" cannot be unretired — Unretire deletes its replacement filter "FLT-009", which still has 2 cleaning cycles, 1 RFID/identifier tag. History must not point to a record that no longer exists.';
+    renderFdm([{ method: 'POST', path: `${RET}/r1/unretire`, status: 409, body: { error: 'HAS_HISTORY', message, blockers: { cycles: 2, identifiers: 1 } } }]);
+    await screen.findByText('FLT-001');
+    await click(within(row('FLT-001')).getByRole('button', { name: /Restore/ }));
+    const dlg = modal('Restore Filter');
+    typeReason(dlg, 'Bring it back');
+    await click(within(dlg).getByRole('button', { name: 'Restore Filter' }));
+    expect(await ackMessage('Error')).toContain(message);
     expect(screen.getByRole('heading', { name: 'Restore Filter' })).toBeInTheDocument();
   });
 

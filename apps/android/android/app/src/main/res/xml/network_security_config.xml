@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <!-- FE-01 (2026-12-10): https only. Passwords are sent at sign-in and at every
+         signature; over plain http anyone on the network could read them. -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <!-- Trust system CAs -->
             <certificates src="system" />

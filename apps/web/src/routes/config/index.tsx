@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { useMemo } from 'react';
 import useSWR from 'swr';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { useAuth } from '@/hooks/use-auth';
@@ -288,15 +289,21 @@ export function ConfigIndexPage() {
     customPagePath: string | null; settings: any[];
   }>>('/api/config/registry/manifest', { revalidateOnMount: true, dedupingInterval: 5000 });
 
-  // Configuration access matrix — { [moduleKey]: [roleNames] }
-  // If a module has an entry, only listed roles (plus SUPER_ADMIN) see it.
-  // If a module is NOT in the matrix, it remains visible to all (backwards compat).
-  const { data: accessMatrix } = useSWR<Record<string, string[]>>(
-    '/api/config/access-matrix',
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+
+  // The config modules THIS role is granted on Configuration Access. A module not granted is hidden
+  // (default-deny, canAccessConfigModule); a Super Admin sees every card and needs no list. AZ-08 (security
+  // audit 2026-12-10): the whole matrix (GET /api/config/access-matrix) is SUPER_ADMIN-only, like its page, so
+  // everyone else reads only their own grants. Shaped as { [moduleKey]: [role] }, the form the checks below read.
+  const { data: myModules } = useSWR<{ role: string | null; allowed: string[] }>(
+    user && !isSuperAdmin ? '/api/config/access-matrix/my-modules' : null,
     { revalidateOnMount: true, dedupingInterval: 5000 },
   );
-
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const accessMatrix = useMemo<Record<string, string[]> | undefined>(() => {
+    const role = myModules?.role;
+    if (!role) return undefined;
+    return Object.fromEntries((myModules.allowed ?? []).map((k) => [k, [role]]));
+  }, [myModules]);
 
   // Task 8 — AHU Interlock enforcement warning
   // Fetch the current AHU completion mode; when it's not NONE, also fetch the

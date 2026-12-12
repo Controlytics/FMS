@@ -175,6 +175,20 @@ export const AUDIT_ACTIONS = {
   // channel, to whom, whether it worked - never the error or a config value.
   // SEC-03, 2026-10-22 (the manual POST /send was removed the same day).
   NOTIFICATION_TEST_SENT: 'NOTIFICATION_TEST_SENT',
+  // An instrument reading address typed on the equipment group page was test-fetched: who, which address, whether
+  // it answered (INJ-04, security audit 2026-12-10).
+  INSTRUMENT_URL_TESTED: 'INSTRUMENT_URL_TESTED',
+  // The server copy of a downloaded report was saved: who sent it, for which export (REPORT_GENERATED row) or
+  // report review, the file and the SHA-256 of the bytes kept (AZ-06, security audit 2026-12-10).
+  REPORT_COPY_SAVED: 'REPORT_COPY_SAVED',
+  // A signed-in session was ended by the system after the Password Policy's number of wrong passwords in a row
+  // (re-auth, /verify, change-password, offline-grant), a Super Admin's too: how many, typed for what (AUTH-04,
+  // security audit 2026-12-10). Not a lock: the account stays usable.
+  SESSION_ENDED_PASSWORD_FAILURES: 'SESSION_ENDED_PASSWORD_FAILURES',
+  // The stored passwords of the e-mail, SMS and directory settings that were still plain text were scrambled
+  // with this server's CONFIG_SECRET_KEY, at API start or after a restore, by the system: which settings and
+  // fields, never a value (DB-10, security audit 2026-12-10).
+  CONFIG_SECRETS_SCRAMBLED: 'CONFIG_SECRETS_SCRAMBLED',
 
   // Help
   HELP_ARTICLE_CREATED: 'HELP_ARTICLE_CREATED',

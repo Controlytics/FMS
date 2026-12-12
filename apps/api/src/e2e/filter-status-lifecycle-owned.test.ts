@@ -9,6 +9,9 @@
  * Retirement List (status='Retired' AND isActive=false) while it stayed
  * deactivated. Both now refuse; editing a retired filter is refused until it is
  * restored. P4-09: an unknown filter on PUT /api/hierarchy/filters/:id is 404.
+ * AZ-01 (security audit 2026-12-10): the generic edit no longer takes a filter
+ * at all (409 USE_FILTER_EDIT, before any other check); a filter is renamed
+ * through PUT /api/hierarchy/filters/:id.
  *
  * Real Fastify + auth + Prisma on digilog_test_db; own SUPER_ADMIN and own
  * BLOCK -> AHU -> FILTER fixture, removed in afterAll.
@@ -81,7 +84,7 @@ describe('filter status is lifecycle-owned (P5-01)', () => {
   it('generic edit cannot set a retired filter back to Active', async () => {
     const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${retiredId}`, headers: headers(), payload: { status: 'Active', reason: 'qa p5-01 edit' } });
     expect(res.statusCode).toBe(409);
-    expect(res.json().error).toBe('FILTER_STATUS_LIFECYCLE_OWNED');
+    expect(res.json().error).toBe('USE_FILTER_EDIT');
     expect(await statusOf(retiredId)).toMatchObject({ status: 'Retired', isActive: false });
   });
 
@@ -95,21 +98,22 @@ describe('filter status is lifecycle-owned (P5-01)', () => {
   it('an active filter cannot be marked Retired by an edit (retire() owns that)', async () => {
     const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${activeId}`, headers: headers(), payload: { status: 'Retired', reason: 'qa p5-01 edit' } });
     expect(res.statusCode).toBe(409);
+    expect(res.json().error).toBe('USE_FILTER_EDIT');
     expect(await statusOf(activeId)).toMatchObject({ status: 'Active', isActive: true });
   });
 
   it('a retired filter cannot be edited on either edit path', async () => {
     const generic = await app.inject({ method: 'PUT', url: `/api/assets/instances/${retiredId}`, headers: headers(), payload: { name: `${PREFIX}-RENAMED`, reason: 'qa p5-01 edit' } });
     expect(generic.statusCode).toBe(409);
-    expect(generic.json().error).toBe('FILTER_INACTIVE');
+    expect(generic.json().error).toBe('USE_FILTER_EDIT');
     const typed = await app.inject({ method: 'PUT', url: `/api/hierarchy/filters/${retiredId}`, headers: headers(), payload: { name: `${PREFIX}-RENAMED`, reason: 'qa p5-01 edit' } });
     expect(typed.statusCode).toBe(409);
     expect(typed.json().error).toBe('FILTER_INACTIVE');
     expect((await statusOf(retiredId))?.name).toBe(`${PREFIX}-RETIRED`);
   });
 
-  it('unchanged behaviour: an active filter still renames, and sending its own status is a no-op', async () => {
-    const res = await app.inject({ method: 'PUT', url: `/api/assets/instances/${activeId}`, headers: headers(), payload: { name: `${PREFIX}-ACTIVE2`, status: 'Active', reason: 'qa p5-01 edit' } });
+  it('unchanged behaviour: an active filter still renames (through the filter edit)', async () => {
+    const res = await app.inject({ method: 'PUT', url: `/api/hierarchy/filters/${activeId}`, headers: headers(), payload: { name: `${PREFIX}-ACTIVE2`, reason: 'qa p5-01 edit' } });
     expect(res.statusCode).toBe(200);
     expect(await statusOf(activeId)).toMatchObject({ name: `${PREFIX}-ACTIVE2`, status: 'Active', isActive: true });
   });

@@ -32,6 +32,7 @@ import { SWRConfig, mutate as globalMutate } from 'swr';
 import { vi } from 'vitest';
 import { swrConfig } from '@/lib/swr-config';
 import { ToastProvider } from '@/components/toast-provider';
+import { testSessionToken } from './session-token';
 
 export interface MockRequest {
   method: string;
@@ -158,15 +159,27 @@ export function forgetSignedInUser(): void {
   localStorage.removeItem('digilog_cached_user');
 }
 
+/**
+ * The Authorization header a request of the signed-in test user carries (`renderPage` with
+ * `user`). The token names that user (FE-06), so a test compares with this, not with fixed text.
+ */
+export function signedInBearer(): string {
+  const token = sessionStorage.getItem('access_token');
+  if (!token) throw new Error('signedInBearer(): no one is signed in (renderPage without `user`)');
+  return `Bearer ${token}`;
+}
+
 /** Renders `ui` under the real SWR config, ToastProvider and a MemoryRouter. */
 export function renderPage(ui: React.ReactElement, opts: RenderPageOptions = {}): RenderResult & { api: MockApi } {
   const api = opts.api ?? mockApi();
   if (opts.user) {
-    sessionStorage.setItem('access_token', 'test-token');
     const me = {
       id: 'u-test', username: 'tester', fullName: 'Test User', status: 'ENABLED', permissions: [],
       ...opts.user,
     };
+    // The token names the signed-in user, like the API's: offline work is owned by the session
+    // the token names (FE-06, lib/local-context.ts readSessionUserIdentity).
+    sessionStorage.setItem('access_token', testSessionToken(String(me.id), String(me.username)));
     api.routes.push({ path: '/api/auth/me', body: me });
   } else {
     sessionStorage.removeItem('access_token');

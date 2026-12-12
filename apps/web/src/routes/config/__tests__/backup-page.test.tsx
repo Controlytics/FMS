@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { screen, fireEvent, waitFor, act, within, configure } from '@testing-library/react';
-import { mockApi, renderPage, type MockRoute } from '@/test-utils/page-harness';
+import { mockApi, renderPage, type MockRoute, signedInBearer } from '@/test-utils/page-harness';
 import { BackupRestorePage } from '../backup';
 import { SUPER_ADMIN, commonRoutes, reauthRequired, resetEnv, signReauth, cancelReauth } from './config-test-helpers';
 import { spyConsoleError, expectSilentCancel } from './reauth-cancel-assertions';
@@ -110,7 +110,7 @@ describe('Backup - export', () => {
     await waitFor(() => expect(downloads).toHaveLength(1));
     expect(downloads[0].download).toBe('digilog_2026-10-21.json');
     expect(api.calls('GET', EXPORT)[0].query.get('format')).toBe('json');
-    expect(api.calls('GET', EXPORT)[0].headers.authorization).toBe('Bearer test-token');
+    expect(api.calls('GET', EXPORT)[0].headers.authorization).toBe(signedInBearer());
     expect(api.calls('GET', EXPORT)[0].headers['x-reauth-password']).toBeUndefined();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:backup');
     expect(exportBtn()).not.toBeDisabled();
@@ -184,6 +184,45 @@ describe('Backup - export', () => {
     expect(exportBtn()).toBeDisabled();
     expect(exportBtn()).toHaveAttribute('title', 'BACKUP_MANAGE permission required');
   });
+
+  // DB-01 (security audit 2026-12-10): a DUMP carries the stored password hashes,
+  // so the API refuses it to anyone but a Super Admin. The page never offers it
+  // to another role, and a configured DUMP default starts such a user on JSON.
+  it('a non-Super-Admin is not offered DUMP; a DUMP default preselects JSON and the export asks for JSON', async () => {
+    const { api } = setup({
+      user: { role: 'ADMIN', permissions: ['BACKUP_EXPORT'] },
+      format: { defaultFormat: 'dump' },
+      extra: [{ path: EXPORT, body: { ok: true } }],
+    });
+    await waitFor(() => expect(exportBtn()).toHaveTextContent('Download JSON Backup'));
+    expect(screen.queryByText('DUMP', { selector: 'p.font-semibold' })).not.toBeInTheDocument();
+    expect(formatCard('JSON')).toBeInTheDocument();
+    expect(screen.getByText(/a full dump is for a Super Admin only; JSON is preselected/)).toBeInTheDocument();
+    fireEvent.click(exportBtn());
+    await waitFor(() => expect(api.calls('GET', EXPORT)).toHaveLength(1));
+    expect(api.calls('GET', EXPORT)[0].url).toContain('format=json');
+  });
+
+  it('a Super Admin is still offered DUMP and keeps a DUMP default', async () => {
+    setup({ format: { defaultFormat: 'dump' } });
+    await waitFor(() => expect(exportBtn()).toHaveTextContent('Download DUMP Backup'));
+    expect(formatCard('DUMP')).toBeInTheDocument();
+    expect(screen.queryByText(/a full dump is for a Super Admin only/)).not.toBeInTheDocument();
+  });
+
+  // The API lets a role other than Super Admin restore only a server-signed JSON /
+  // BAK file, so the restore picker offers only those to it (2026-12-10).
+  it('restore: a non-Super-Admin is offered only .json / .bak', async () => {
+    setup({ user: { role: 'ADMIN', permissions: ['BACKUP_EXPORT', 'BACKUP_RESTORE'] } });
+    await waitFor(() => expect(screen.getByText('Supported formats: .json, .bak (a backup downloaded from this server)')).toBeInTheDocument());
+    expect(document.querySelector('input[type="file"]')).toHaveAttribute('accept', '.json,.bak');
+  });
+
+  it('restore: a Super Admin is offered every format', async () => {
+    setup({});
+    await waitFor(() => expect(screen.getByText('Supported formats: .dump (full restore), .json, .bak, .sql, .zip (CSV)')).toBeInTheDocument());
+    expect(document.querySelector('input[type="file"]')).toHaveAttribute('accept', '.dump,.json,.bak,.sql,.zip');
+  });
 });
 
 describe('Backup - validate a file', () => {
@@ -200,7 +239,7 @@ describe('Backup - validate a file', () => {
     expect(screen.getByText('2.0 KB')).toBeInTheDocument();
     expect(await screen.findByText('Backup file is valid')).toBeInTheDocument();
     expect(screen.getByText('VALID')).toBeInTheDocument();
-    expect(api.calls('POST', VALIDATE)[0].headers.authorization).toBe('Bearer test-token');
+    expect(api.calls('POST', VALIDATE)[0].headers.authorization).toBe(signedInBearer());
     expect(screen.getByText('superadmin')).toBeInTheDocument();
     expect(screen.getByText('12,345')).toBeInTheDocument();
     // Known tables get labels; unknown keys show raw.

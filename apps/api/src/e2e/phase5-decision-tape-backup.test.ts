@@ -425,7 +425,9 @@ describe('Phase 5 — Decision Tape + Dynamic Backup + Filter-Data-Mgmt + Sync',
       // contains the `users` count from the export.
       expect(body.tableSummary).toHaveProperty('users');
       expect(typeof body.tableSummary.users).toBe('number');
-    });
+      // Export + validate of the whole shared test DB (158k audit rows on
+      // 2026-12-10) takes ~35 s; the 30 s default timed out on unchanged code.
+    }, 120_000);
   });
 
   // ── 5. Filter-data-management cycles list ──────────────────────────

@@ -11,7 +11,8 @@ import { prisma } from '../../../lib/prisma.js';
 export async function reportSignatoriesRoutes(app: FastifyInstance) {
   // Read the raw config matrix (for the config page).
   app.get('/report-signatories', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (security audit 2026-12-10): its page is SUPER_ADMIN-only, so is this read (the write already was).
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Config'], summary: 'Get the per-report signatory role matrix' },
   }, async () => {
     const row = await prisma.systemConfig.findUnique({ where: { configKey: 'report-signatories' } });

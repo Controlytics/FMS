@@ -26,7 +26,7 @@ export default async function backupRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Backup'],
       summary: 'Export database backup',
-      description: 'Generates a backup of the database. Formats: **dump** (pg_dump custom archive — full SCHEMA + data, the only true full backup and the only format pgAdmin\'s Restore dialog accepts), **json** (data-only, restorable in-app), **bak** (gzip-compressed JSON, ~7x smaller), **sql** (data-only PostgreSQL script, replayable with `psql -v ON_ERROR_STOP=1 -f`), **csv** (ZIP of per-table CSVs, export only). JSON and BAK include a SHA-256 checksum.',
+      description: 'Generates a backup of the database. Formats: **dump** (pg_dump custom archive — full SCHEMA + data, the only true full backup and the only format pgAdmin\'s Restore dialog accepts; **Super Admin only** since 2026-12-10, 403 BACKUP_DUMP_SUPER_ADMIN_ONLY for any other role, as it is the one format that carries the stored password hashes), **json** (data-only, restorable in-app), **bak** (gzip-compressed JSON, ~7x smaller), **sql** (data-only PostgreSQL script, replayable with `psql -v ON_ERROR_STOP=1 -f`), **csv** (ZIP of per-table CSVs, export only). JSON and BAK include a SHA-256 checksum.',
       querystring: {
         type: 'object',
         properties: {
@@ -35,11 +35,16 @@ export default async function backupRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    const { format = 'dump' } = req.query as { format?: string };
+    // DB-01 (2026-12-10): a dump carries the stored password hashes — Super
+    // Admin only, refused BEFORE the signature (D03-09). The default format is
+    // `dump`, so another role must ask for json / bak / sql / csv by name.
+    if (format === 'dump') backupService.assertCanExportDump(req.user.role);
+
     const { ok } = await enforceReauth('EXPORT_BACKUP', req, reply);
     if (!ok) return;
 
     const ctx = buildContext(req);
-    const { format = 'dump' } = req.query as { format?: string };
 
     // BackupTooLargeError is thrown by fetchAllTablesRaw when any table
     // exceeds BACKUP_MAX_ROWS_PER_TABLE — closes the silent OOM mode of

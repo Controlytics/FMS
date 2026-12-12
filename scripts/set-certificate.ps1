@@ -20,9 +20,9 @@
        at a trusted root (this PC's, or -RootCa), names none of this server's
        addresses (digilog-addresses.ini + this PC's IP; -Force accepts), or that
        Node cannot load.
-    3. Copies the key + chain into C:\ProgramData\DigiLog\custom-cert\<time>\
-       (SYSTEM + Administrators only), with root-ca.pem = the root the tablets
-       must trust.
+    3. Copies the key + chain into C:\ProgramData\DigiLog\custom-cert\<time>-<random>\
+       (SYSTEM + Administrators only, like custom-cert itself), with root-ca.pem =
+       the root the tablets must trust.
     4. Points TLS_KEY_PATH / TLS_CERT_PATH in digilog.env at them (backup first),
        restarts DigiLogAPI, and checks FMS answers AND serves the new certificate.
        Otherwise it puts digilog.env back, restarts, and says so.
@@ -85,6 +85,7 @@ $env:OPENSSL_CONF = Join-Path (Split-Path $OpenSsl) 'openssl.cnf'
 $env:OPENSSL_MODULES = Join-Path (Split-Path $OpenSsl) 'ossl-modules'
 . (Join-Path $PSScriptRoot 'address-config.ps1')
 . (Join-Path $PSScriptRoot 'health-probe.ps1')
+. (Join-Path $PSScriptRoot 'secure-paths.ps1')
 
 $configDir  = Join-Path $DataRoot 'config'
 $envFile    = Join-Path $configDir 'digilog.env'
@@ -97,6 +98,10 @@ $customRoot = Join-Path $DataRoot 'custom-cert'
 $logFile    = Join-Path $DataRoot 'logs\certificate-changes.log'
 $checker    = Join-Path $PSScriptRoot 'check-certificate.mjs'
 $stamp      = Get-Date -Format 'yyyyMMdd-HHmmss'
+# The work folder's name ends in 8 random hex digits (INF-01, 2026-12-10): with the
+# time alone, any Windows user could create custom-cert\<a future time> in advance,
+# stay its owner, and read the company's private key once it was copied there.
+$workName   = '{0}-{1}' -f $stamp, ([guid]::NewGuid().ToString('N').Substring(0, 8))
 
 function Write-Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Write-Warn($m) { Write-Host "!!  $m" -ForegroundColor Yellow }
@@ -172,9 +177,22 @@ function ConvertTo-PemCerts([string]$in, [string]$out) {
 function Protect-Folder([string]$dir) {
   # SYSTEM (the DigiLogAPI service account) + Administrators + whoever runs this.
   # Not the inherited ProgramData ACL, under which every local user can read.
+  # INF-01 (2026-12-10): a folder that is a junction / symbolic link is refused, and
+  # Administrators become its owner first (whoever made a folder in advance stays
+  # its owner otherwise, and an owner can always give itself access again). The
+  # owner change needs Administrator, which every switch has ($needsAdmin).
+  if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    Fail "$dir is a junction or symbolic link (it points to another place). Remove it and try again. Nothing was changed."
+  }
+  if ($needsAdmin) {
+    $null = Invoke-Native 'icacls.exe' @($dir, '/setowner', '*S-1-5-32-544', '/T', '/Q')
+    if ($LASTEXITCODE -ne 0) { Fail "Administrators could not be made the owner of $dir (icacls exit $LASTEXITCODE). Nothing was changed." }
+  }
+  # Every entry already there goes, one set by hand included (secure-paths.ps1,
+  # Set-DigilogLockedAcl): /inheritance:r + /grant:r alone kept those.
   $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $null = Invoke-Native 'icacls.exe' @($dir, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*${me}:(OI)(CI)F")
-  if ($LASTEXITCODE -ne 0) { Write-Warn "Could not restrict access to $dir (icacls exit $LASTEXITCODE)." }
+  $problem = Set-DigilogLockedAcl -Path $dir -Grants @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*${me}:(OI)(CI)F") -Folder
+  if ($problem) { Write-Warn "Could not restrict access to $dir. $problem" }
 }
 
 # --- 0. What to do ----------------------------------------------------------------
@@ -252,8 +270,10 @@ if ($UseBuiltIn) {
   $newCrt = $builtInCrt; $newKey = $builtInKey
 } else {
   New-Item -ItemType Directory -Force -Path $customRoot | Out-Null
-  $work = Join-Path $customRoot $stamp
-  New-Item -ItemType Directory -Force -Path $work | Out-Null
+  # custom-cert itself first (INF-01): once locked, no other user can create anything in it.
+  Protect-Folder $customRoot
+  $work = Join-Path $customRoot $workName
+  New-Item -ItemType Directory -Path $work | Out-Null
   Protect-Folder $work
   if ($Pfx) {
     if (-not (Test-Path $OpenSsl)) { Fail "openssl.exe not found at $OpenSsl (needed to open a .pfx)." }
@@ -360,7 +380,7 @@ $tablet = @()
 if ($r.root -and $r.root.source -eq 'public') { $tablet += 'Issued by a public authority that Android already trusts: nothing to install on the tablets.' }
 elseif ($r.rootChanged -eq $false) { $tablet += 'Same root as the certificate in use now: NOTHING to do on the tablets.' }
 elseif ($CheckOnly) {
-  $tablet += "The tablets must trust the root ""$($r.root.subject)"" ONCE. After the switch its file is root-ca.pem in $customRoot\<time>\."
+  $tablet += "The tablets must trust the root ""$($r.root.subject)"" ONCE. After the switch its file is root-ca.pem in $customRoot\<time>-<random>\."
 } else {
   $rootFile = if ($UseBuiltIn) { $ownRootCa } else { Join-Path $work 'root-ca.pem' }
   $tablet += "The tablets must trust this root ONCE: $rootFile"
@@ -370,9 +390,15 @@ if ($r.serverIdChanged -and $r.rootChanged -eq $false) {
   $tablet += 'Tablets keep working at the same address. If the server''s IP also changes before a tablet reconnects,'
   $tablet += '  press "Find server" on the tablet and confirm "Use this server".'
 }
+# Where to open FMS with this certificate: one of THIS server's names it covers (from
+# digilog-addresses.ini), never the certificate's own pattern - it printed
+# "https://*.granulesindia.com:443" (2026-12-08). The FMS's own certificate names localhost.
+$openHost = if ($UseBuiltIn) { 'localhost' } else { Select-DigilogOpenHost @($r.namesMatched) }
+$openAt = Get-DigilogHttpsUrl $openHost $apiPort
 $ipSans = @($r.leaf.sans | Where-Object { $_ -match '^[\d.]+$' -or $_ -match ':' })
 if (-not $ipSans.Count) {
-  $tablet += "This certificate names only server NAMES. Tablets and browsers must use https://$((@($r.leaf.sans) | Select-Object -First 1)):$apiPort - not an IP address."
+  $where = if ($openHost -ne 'localhost') { $openAt } else { "a server NAME the certificate covers ($(@($r.leaf.sans) -join ', '))" }
+  $tablet += "This certificate names only server NAMES. Tablets and browsers must use $where - not an IP address."
 }
 Write-Host ''
 Write-Host 'Tablets:' -ForegroundColor Cyan
@@ -385,7 +411,7 @@ if (-not $CheckOnly -and -not ($r.root -and $r.root.source -eq 'public') -and $r
 }
 $summary = @{ ok = $true; checkOnly = [bool]$CheckOnly; subject = "$($r.leaf.subject)"; validTo = "$($r.leaf.validTo)";
               names = @($r.leaf.sans); rootSubject = "$($r.root.subject)"; rootSource = "$($r.root.source)";
-              tabletRoot = $tabletRoot; namesOnly = (-not $ipSans.Count); tablet = @($tablet) }
+              tabletRoot = $tabletRoot; namesOnly = (-not $ipSans.Count); openAt = $openAt; tablet = @($tablet) }
 
 if ($CheckOnly) {
   if ($work) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
@@ -428,6 +454,16 @@ if ($healthy -and $after -and $after.ok -and $after.fingerprint256 -eq $r.leaf.f
   Write-Host ''
   Write-Host "Done. FMS is serving the new certificate on port $apiPort." -ForegroundColor Green
   if ($curCrt -and ($curCrt -ne $newCrt)) { Write-Host "  The previous certificate files were kept ($(Split-Path $curCrt))." -ForegroundColor Gray }
+  # The FMS shortcut opens where this certificate works (apply-addresses.ps1 keeps it
+  # there): localhost on a company certificate opened on a certificate warning. Only an
+  # existing shortcut is updated (Setup makes it); none is created anywhere else.
+  $urlFile = Join-Path $InstallDir 'DigiLog.url'
+  if (Test-Path $urlFile) {
+    try {
+      Set-Content -Path $urlFile -Encoding ascii -Value @('[InternetShortcut]', "URL=$openAt")
+      Write-Host "  The FMS shortcut now opens $openAt" -ForegroundColor Gray
+    } catch { Write-Warn "The FMS shortcut could not be updated ($($_.Exception.Message))." }
+  }
   Write-Host '  Browsers: refresh the page (users may need to sign in again).' -ForegroundColor Gray
   exit 0
 }
@@ -439,6 +475,6 @@ $back = $false
 try { Restart-Api; $back = Wait-DigilogHealth -Port $apiPort -Seconds 120 }
 catch { Write-Warn "$ApiService could not be restarted on the previous certificate either ($($_.Exception.Message))." }
 Write-ChangeLog "$what result=FAILED reason=""$why"" rolledBack=$back $newDesc $oldDesc"
-if ($work -and (Test-Path $work)) { Rename-Item $work "$stamp-FAILED" -ErrorAction SilentlyContinue }
+if ($work -and (Test-Path $work)) { Rename-Item $work "$workName-FAILED" -ErrorAction SilentlyContinue }
 if ($back) { Fail "Switch failed ($why). FMS is back on the previous certificate. Check $DataRoot\logs\app\error." }
 Fail "Switch failed ($why) and FMS did not come back on the previous certificate either. digilog.env is restored; check $DataRoot\logs\app\error and the DigiLogAPI service."

@@ -6,6 +6,8 @@ import { errorResponses } from '../../lib/error-schemas.js';
 import { UPLOADS_ROOT } from '../../lib/uploads-dir.js';
 import { getLogger } from '../../lib/logger.js';
 import { servedCertificateInfo, CERTIFICATE_WARN_DAYS } from '../../lib/served-certificate.js';
+import { lastHistoryReferenceCheck } from '../../lib/history-reference-check.js';
+import { unreadableConfigSecrets } from '../../lib/config-secrets.js';
 
 const log = getLogger('system-health', 'services');
 
@@ -275,6 +277,87 @@ const systemHealthRoutes: FastifyPluginAsync = async (app) => {
         database: dbStats,
         timestamp: new Date().toISOString(),
       };
+    },
+  );
+
+  // GET /api/system-health/history-references — the last result of the daily history link check
+  // (DB-12, security audit 2026-12-10; operator 2026-12-11 "Daily check + warning"). SUPER_ADMIN only,
+  // like the dashboard banner that reads it. `result` is null until the first check of this API process
+  // has finished (it runs at start and daily at 00:15; Services page: "History link check").
+  app.get(
+    '/history-references',
+    {
+      preHandler: [app.requireRole('SUPER_ADMIN')],
+      schema: {
+        tags: ['System Health'],
+        summary: 'Last result of the daily history link check',
+        description: 'History rows (cleaning, PM, FCR, replacement) that point to a filter, AHU, cleaning cycle or PM visit that no longer exists. `warning` is true when any were found. SUPER_ADMIN only.',
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              result: {
+                type: 'object',
+                nullable: true,
+                properties: {
+                  checkedAt: { type: 'string' },
+                  total: { type: 'integer' },
+                  broken: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: { id: { type: 'string' }, label: { type: 'string' }, count: { type: 'integer' } },
+                    },
+                  },
+                },
+              },
+              warning: { type: 'boolean' },
+            },
+          },
+          ...errorResponses,
+        },
+      },
+    },
+    async () => {
+      const result = lastHistoryReferenceCheck();
+      return { result, warning: Boolean(result && result.total > 0) };
+    },
+  );
+
+  // GET /api/system-health/config-secrets — the stored e-mail / SMS / directory passwords this server cannot read
+  // (DB-10, security audit 2026-12-10): scrambled with another server's key (a backup restored here) or while
+  // this server has none. Each counts as empty until it is typed again on its page. SUPER_ADMIN only, like the
+  // dashboard banner that reads it. Names only, never a value.
+  app.get(
+    '/config-secrets',
+    {
+      preHandler: [app.requireRole('SUPER_ADMIN')],
+      schema: {
+        tags: ['System Health'],
+        summary: 'Stored passwords this server cannot read',
+        description: 'E-mail, SMS and directory (LDAP) passwords stored scrambled with a key this server does not have. `warning` is true when any were found; each `label` names what to type again, `page` where. SUPER_ADMIN only.',
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              keyed: { type: 'boolean' },
+              warning: { type: 'boolean' },
+              unreadable: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { configKey: { type: 'string' }, field: { type: 'string' }, label: { type: 'string' }, page: { type: 'string' } },
+                },
+              },
+            },
+          },
+          ...errorResponses,
+        },
+      },
+    },
+    async () => {
+      const { keyed, unreadable } = await unreadableConfigSecrets();
+      return { keyed, warning: unreadable.length > 0, unreadable };
     },
   );
 

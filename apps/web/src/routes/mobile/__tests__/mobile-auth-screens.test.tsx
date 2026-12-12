@@ -7,7 +7,7 @@
  * different-user conflict and a refused force login.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react';
 import { mockApi, renderPage, type MockRequest, type MockRoute } from '@/test-utils/page-harness';
 import { MobileLoginPage } from '../mobile-login';
 import { MobileForgotPasswordPage } from '../mobile-forgot-password';
@@ -309,6 +309,22 @@ describe('tablet login — form controls', () => {
     renderLogin([]);
     expect(screen.getByRole('link', { name: 'Change server address' })).toHaveAttribute('href', '/m/server-config');
     await flush();
+  });
+
+  // FE-01 (security assessment 2026-12-10): the operator sees which server gets the password.
+  it('inside the tablet app the login shows the server it signs in to; a browser shows none', async () => {
+    localStorage.setItem('digilog.serverUrl', 'https://192.168.1.53:3000');
+    try {
+      renderLogin([]);
+      expect(screen.queryByTestId('tablet-server-address')).toBeNull();
+      cleanup();
+      vi.stubGlobal('Capacitor', { isNativePlatform: () => true });
+      renderLogin([]);
+      expect(screen.getByTestId('tablet-server-address')).toHaveTextContent('Server: https://192.168.1.53:3000');
+      await flush();
+    } finally {
+      localStorage.removeItem('digilog.serverUrl');
+    }
   });
 });
 

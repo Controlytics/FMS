@@ -17,7 +17,7 @@ node apps/api/dist/app.js
 - Source: `apps/api/src/`
 - Compiled: `apps/api/dist/`
 - Entry: `apps/api/src/app.ts`
-- Prisma schema: `apps/api/prisma/schema.prisma` (**65 models, 24 enums** — verified `grep` 2026-12-04; the root `CLAUDE.md` System Stats line lists every change since 2026-07-06). Step 1 added the `TemplateKind` lookup model; MT removal (2026-04-30) dropped `Organization` + 11 `organizationId` columns + 2 `orgId` columns; **Step 6 (2026-05-01)** split filter-specific cycle state (`filterProfileId`, `currentLifecycleState`, `currentCycleId`, `filterSet`) off `AssetInstance` into a 1:1 `FilterDetails` sidecar; **Phase A.3 (2026-05-01)** added the `FilterProfileVersion` sidecar; **Phase A.4 (2026-05-02)** added the `EquipmentGroupVersion` sidecar; **Step 4 (2026-05-02)** replaced `FilterProfile.applicableTemplates Json` with the `FilterProfileApplicableTemplate` join table; **2026-05-17 dropped 5 models** (`RuleChain`, `RuleChainVersion`, `RuleNode`, `RuleNodeConnection`, `Alarm`); **2026-06-11..2026-06-17 dropped 6 models** (`DeviceCredential`, `UnsMapping`, `ConnectivityStatus`, `DataStream`, `DeadLetterQueue`, `IngestionSystemConfig`) with the data-ingestion tear-out; **2026-07-01 dropped 2 orphaned tables** (`QrCode`, `LatestTelemetry` — both 0 rows; QR module gone 2026-06-06, telemetry pipeline gone Phase 7; migration `20260701071802_drop_qrcode_latesttelemetry`); **2026-07-04 dropped 2 orphaned tables** (`ChecklistReview`, `ElectronicSignature` — both 0 rows, 0 code refs; migration `20260704062157_drop_checklistreview_electronicsignature`); **2026-07-04 dropped 4 models** (`ReportTemplate`, `ReportTemplateVersion`, `ReportInstance`, `ReportSignature`) + 2 enums (`ReportTemplateStatus`, `ReportStatus`) with the reports generate/sign tear-out (migration `20260704121326_drop_reports_generate_sign`; `ReportReview` survives).
+- Prisma schema: `apps/api/prisma/schema.prisma` (**66 models, 24 enums** — verified `grep` 2026-12-10, +`AuditChainHead`; the root `CLAUDE.md` System Stats line lists every change since 2026-07-06). Step 1 added the `TemplateKind` lookup model; MT removal (2026-04-30) dropped `Organization` + 11 `organizationId` columns + 2 `orgId` columns; **Step 6 (2026-05-01)** split filter-specific cycle state (`filterProfileId`, `currentLifecycleState`, `currentCycleId`, `filterSet`) off `AssetInstance` into a 1:1 `FilterDetails` sidecar; **Phase A.3 (2026-05-01)** added the `FilterProfileVersion` sidecar; **Phase A.4 (2026-05-02)** added the `EquipmentGroupVersion` sidecar; **Step 4 (2026-05-02)** replaced `FilterProfile.applicableTemplates Json` with the `FilterProfileApplicableTemplate` join table; **2026-05-17 dropped 5 models** (`RuleChain`, `RuleChainVersion`, `RuleNode`, `RuleNodeConnection`, `Alarm`); **2026-06-11..2026-06-17 dropped 6 models** (`DeviceCredential`, `UnsMapping`, `ConnectivityStatus`, `DataStream`, `DeadLetterQueue`, `IngestionSystemConfig`) with the data-ingestion tear-out; **2026-07-01 dropped 2 orphaned tables** (`QrCode`, `LatestTelemetry` — both 0 rows; QR module gone 2026-06-06, telemetry pipeline gone Phase 7; migration `20260701071802_drop_qrcode_latesttelemetry`); **2026-07-04 dropped 2 orphaned tables** (`ChecklistReview`, `ElectronicSignature` — both 0 rows, 0 code refs; migration `20260704062157_drop_checklistreview_electronicsignature`); **2026-07-04 dropped 4 models** (`ReportTemplate`, `ReportTemplateVersion`, `ReportInstance`, `ReportSignature`) + 2 enums (`ReportTemplateStatus`, `ReportStatus`) with the reports generate/sign tear-out (migration `20260704121326_drop_reports_generate_sign`; `ReportReview` survives).
 - Config definitions: `apps/api/src/modules/config/defs/` (**39 files**, verified `ls` 2026-12-07 — `approved-record-edit.def` added 2026-12-07 (DECISIONS #58); `uns.def` + `retention.def` removed 2026-06-17; `ahu-completion-process.def` added 2026-07-01; `export-limit.def` added 2026-07-14; `backup-format.def` added 2026-08-08)
 - Route modules: `apps/api/src/modules/` (**35 modules**, verified `ls` 2026-12-04 — +`ahu-state`/`fcr` 2026-12-01, −`guest` 2026-12-03, +`services` 2026-12-04; `org-admin`/`tenant-admin` deleted in MT removal; `rule-chain` deleted 2026-05-17; `qr-code` deleted 2026-06-06; **`data-ingestion`, `uns`, `connectivity`, `queries` deleted 2026-06-11..2026-06-17** with the ingestion tear-out; **`reports`, `report-templates` deleted 2026-07-04** with the reports generate/sign tear-out (`report-reviews` survives); `debug-traces` re-added 2026-06-12 reading from `audit_trail` instead of dropped `ts_pipeline_traces`)
 - Config routes: monolith split into `apps/api/src/modules/config/static-routes/<surface>.routes.ts` per tab; top-level `routes.ts` is just a registration loop (~170 LOC, was 1003)
@@ -36,7 +36,7 @@ admin-requests, ahu-state, assets, audit, auth, backup, block-change-requests, c
 **Removed in 2026 cleanups**: `org-admin` + `tenant-admin` (MT removal, 2026-04-30), `rule-chain` (alarm tear-out, 2026-05-17), `qr-code` (placeholder, 2026-06-06), **`data-ingestion` + `uns` + `connectivity` + `queries` (ingestion tear-out, 2026-06-11..2026-06-17)**, **`reports` + `report-templates` (reports generate/sign tear-out, 2026-07-04 — `report-reviews` survives)**.
 
 ## Databases
-- **digilog_db** (PostgreSQL 18 via Prisma) — application data (**65 models, 24 enums**)
+- **digilog_db** (PostgreSQL 18 via Prisma) — application data (**66 models, 24 enums**)
 - ~~`digilog_tsdb`~~ — **DROPPED 2026-06-11** with the data-ingestion tear-out. All 6 hypertables removed (`ts_telemetry`, `ts_attributes`, `ts_checklist_responses`, `ts_device_events`, `ts_binary_data`, `ts_pipeline_traces`).
 - `digilog_test_db` — **the vitest suite runs entirely against this DB** (since 2026-07-02). `vitest.env.ts` forces `DATABASE_URL` onto it before Prisma connects, so e2e/integration writes never pollute `digilog_db`'s immutable, hash-chained `audit_trail` (21 CFR §11). Same schema as `digilog_db` (migration-driven); seed it once with `DATABASE_URL=…/digilog_test_db INITIAL_ADMIN_PASSWORD=Admin@123 npx tsx prisma/seed.ts`.
 
@@ -82,6 +82,16 @@ admin-requests, ahu-state, assets, audit, auth, backup, block-change-requests, c
   it is the only thing WinSW can capture before this module loads.
 - `log-format.ts` — pino JSON → one readable plain-text block. Pure, unit-tested.
 - `log-dir.ts` — `LOG_DIR` resolution (mirrors `uploads-dir.ts`) + per-channel dirs.
+- Security audit LOW (2026-12-11, DECISIONS #64): `session-password-guard.ts` (every password checked inside a
+  session; N wrong in a row end it), `prisma-error-log.ts` (the logger's `err` serializer: Prisma text never logged),
+  `system-error-notice.ts` (SYSTEM_ERROR e-mail / SMS variables), `admin-regex.ts` (administrator patterns in vm +
+  timeout), `read-capped.ts` (bounded response reads), `tls-policy.ts`, `example-secrets.ts`,
+  `web-static-options.ts` (no `.map`), `hash-chain.ts` `auditChainKeyProblem` (production refuses to start without
+  the chain key).
+- Security audit decisions (2026-12-12, DECISIONS #65): `config-secrets.ts` (the e-mail / SMS / LDAP passwords stored
+  scrambled, AES-256-GCM, key `CONFIG_SECRET_KEY` in digilog.env; every write seals, every use opens, every page read
+  masks: `config-secrets-boundary.test.ts`), `history-links.ts` (a delete that would orphan history answers 409
+  `HAS_HISTORY`), `history-reference-check.ts` (the daily history link check, DB-12).
 - `log-retention.ts` — keeps the newest **7 dates** per channel. Runs at boot and
   at 00:05. Deliberately replaces pino-roll's `limit`, which only prunes during a
   midnight roll (never fires on a PC powered off overnight) and is off by one.
@@ -153,7 +163,17 @@ has a **pre-existing intermittent flake** (unrelated to this change — passes
 in isolation and in most full runs; absent `[Config] Validation failed`
 warning rules out data corruption); single-fork masks it in practice.
 
-**Latest full run** (2026-12-04 evening, single-fork, branch `RFID`, Setup 1.1.0
+**Latest full run** (security audit #60–#65, uncommitted, branch `RFID`): API 2026-12-12, single-fork, 20 chunks of
+25 files: **6076 passed, 3 failed, 15 skipped (478 files)**. The 3 were one file, `e2e/super-admin-data-console.test.ts`,
+still pinning the cycle / PM-visit delete that DB-12 (#65) now refuses; updated to the refusal, that file reran
+**32/32** (so 6079 / 0 / 15).
+
+Previous full run (security audit fixes #60–#63, uncommitted, branch `RFID`): API 2026-12-10, single-fork, 19
+chunks: **5717 passed, 0 failed, 15 skipped (452 files)**. It ran before #63's script edits; the 8 API files
+that touch those scripts reran green after (128/128). Web 2026-12-11 on the final tree, 4 shards of 2 workers
+(the one-process run was stopped for low memory): **5896/5896 (404 files)**; web `tsc -b` clean.
+
+Previous full run (2026-12-04 evening, single-fork, branch `RFID`, Setup 1.1.0
 rebuild): **5527 passed, 2 failed, 15 skipped (433 files)**. Both failures were
 `lib/__tests__/db-limits-wiring.test.ts`, red since the Services page commit
 `cc6c9b0` (it pinned the old boot-run code) plus the URL-encoded install

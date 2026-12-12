@@ -38,7 +38,7 @@ const parsed = () => (mockRestoreFromBackup.mock.calls.at(-1) as any[])[0];
  * so the service itself writes no row: build it as the repository would (with the
  * preserved count the mock returns, 4) and assert on it.
  */
-const restoredRow = (preserved = 4) => ((mockRestoreFromBackup.mock.calls.at(-1) as any[])[1]).auditEntry(preserved);
+const restoredRow = (preserved = 4) => ((mockRestoreFromBackup.mock.calls.at(-1) as any[])[1]).auditEntry(preserved, { schemaProblemsRemaining: [] });
 
 beforeEach(() => {
   mockRestoreFromBackup.mockClear();

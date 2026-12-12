@@ -544,7 +544,8 @@ export function FilterDataManagementPage() {
   // lifecycle STEP is a filter event shown inside the Cleaning Cycles tab, so the
   // tab rule sent DELETE /data/cleaning-cycles/<eventId> (404 at best, the wrong
   // row if ids ever collided). The step's delete names the event endpoint.
-  const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string; endpoint?: string } | null>(null);
+  // `note`: when the API refuses the delete (DB-12, 2026-12-12: 409 HAS_HISTORY while history points to the record).
+  const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string; endpoint?: string; note?: string } | null>(null);
   // Edit-row modal for cycles/events tabs. Shows only the columns that live
   // ON the underlying DB row (vs. the derived display columns in the table).
   // For cleaning_cycles: cycleCode, status, cleaningReasonLabel, startedAt,
@@ -859,14 +860,16 @@ export function FilterDataManagementPage() {
   };
 
   // Deleting a retirement record deletes the retired filter asset itself. The
-  // API refuses (409 HAS_HISTORY) when the filter still has cleaning cycles,
-  // filter events, tags or children, and names them — surfaced verbatim here so
-  // the operator learns what is attached instead of a generic failure.
+  // API refuses (409 HAS_HISTORY) while any history still points to the filter
+  // (DB-12, 2026-12-12: cycles, filter events, tags, children, stage approvals,
+  // FCR items, block change and replacement records), before the password, and
+  // names them — surfaced verbatim here so the operator learns what is attached
+  // instead of a generic failure.
   const handleDeleteRetirement = (id: string, name: string) => {
     askReason({
       title: 'Delete retirement record',
       danger: true,
-      body: <><strong>{name}</strong> will be permanently removed. Its FILTER_RETIRED audit record is kept. Refused if the filter still has cleaning cycles, events or tags.</>,
+      body: <><strong>{name}</strong> will be permanently removed. Its FILTER_RETIRED audit record is kept. Refused while any history still points to the filter (cleaning cycles, filter events, tags, stage approvals, FCR items, block change or replacement records, child records).</>,
       confirmLabel: 'Delete permanently',
       run: async (reason) => {
         await gated('SUPER_ADMIN_DATA_EDIT', (pw) => pw
@@ -1899,7 +1902,7 @@ export function FilterDataManagementPage() {
                             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                             Edit
                           </button>
-                          <button onClick={() => { setChangeReason(''); setConfirmDelete({ id: c.id, name: c.cycleCode ?? c.filterName ?? 'Cycle' }); }}
+                          <button onClick={() => { setChangeReason(''); setConfirmDelete({ id: c.id, name: c.cycleCode ?? c.filterName ?? 'Cycle', note: 'Refused while the cycle still has filter events (its steps) or a stage approval. A filter event can be deleted on its own, in the Lifecycle panel.' }); }}
                             className="inline-flex items-center gap-1 px-2 py-1 text-red-500 text-[11px] font-medium rounded-lg hover:bg-red-50 opacity-60 group-hover:opacity-100 transition-opacity">
                             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                             Delete
@@ -2040,7 +2043,7 @@ export function FilterDataManagementPage() {
                         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                         Edit
                       </button>
-                      <button onClick={() => { setChangeReason(''); setConfirmDelete({ id: entry.id, name: `${PM_MONTHS[(entry.month ?? 1) - 1]} entry` }); }}
+                      <button onClick={() => { setChangeReason(''); setConfirmDelete({ id: entry.id, name: `${PM_MONTHS[(entry.month ?? 1) - 1]} entry`, note: 'Refused while a cleaning cycle, a deviation or a PM execution record points to this visit.' }); }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-red-500 text-[11px] font-medium rounded-lg hover:bg-red-50">
                         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                         Delete
@@ -2430,6 +2433,9 @@ export function FilterDataManagementPage() {
                 <p className="text-[13px] text-red-800">
                   <strong>{confirmDelete.name}</strong> will be permanently removed. A record of the deletion, including the row's contents, is kept in the audit trail.
                 </p>
+                {confirmDelete.note && (
+                  <p className="text-[12px] text-red-700 mt-1.5" data-testid="confirm-delete-note">{confirmDelete.note}</p>
+                )}
               </div>
               <ReasonBox value={changeReason} onChange={setChangeReason} danger />
               <div className="flex gap-3 mt-4">
@@ -2927,6 +2933,9 @@ export function FilterDataManagementPage() {
                     Original parent: <strong>{unretireDialog.preRetireParentName}</strong> — will be auto-restored
                   </p>
                 )}
+                <p className="text-[12px] text-emerald-700 mt-1.5" data-testid="unretire-replacement-note">
+                  If a replacement filter was fitted in its place, that replacement filter is deleted. Refused while the replacement has any history (cleaning cycles, filter events, a tag, approvals or other records).
+                </p>
               </div>
               <ReasonBox value={changeReason} onChange={setChangeReason} />
               <div className="flex gap-3 mt-4">

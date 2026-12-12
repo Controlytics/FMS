@@ -5,6 +5,7 @@
  * (`rawCalls`) instead — a known harness gap for non-JSON bodies.
  */
 import { describe, it, expect } from 'vitest';
+import { signedInBearer } from '@/test-utils/page-harness';
 import { screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { usePageTestLifecycle, role, passReauth } from './fm-test-kit';
 import { setupApi, renderFilters, openBlock, openFiltersTab, rawCalls, card, waitForReauthConfig } from './filter-list-fixtures';
@@ -51,7 +52,7 @@ describe('Filters page — Bulk Upload', () => {
     expect((fd.get('file') as File).name).toBe('filters.xlsx');
     expect(fd.get('blockId')).toBe('b1');
     expect(fd.get('ahuId')).toBeNull();
-    expect(rawCalls('/bulk-upload-filters/validate')[0].init.headers).toMatchObject({ Authorization: 'Bearer test-token' });
+    expect(rawCalls('/bulk-upload-filters/validate')[0].init.headers).toMatchObject({ Authorization: signedInBearer() });
     // Change file → back to the picker
     fireEvent.click(within(d).getByRole('button', { name: 'Change file' }));
     expect(within(d).getByText('Click to select an .xlsx file')).toBeInTheDocument();

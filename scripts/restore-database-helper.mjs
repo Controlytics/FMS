@@ -20,6 +20,9 @@
  *   verify-chain [--from-position N] [--window N]
  *                                          app's verifyAuditChain, windowed (overlap by one)
  *   chain-tip                              highest chain_position + its checksum
+ *   schema-guards (--out FILE | --before FILE)
+ *                                          app's readSchemaGuards: save the live database's
+ *                                          protections, or compare the restored ones with them
  *   write-restored-row --payload FILE      app's auditLog(BACKUP_RESTORED)
  *
  * App-code commands take: --api-src DIR (apps/api/src, dev, run under tsx) or
@@ -28,7 +31,7 @@
  * overrides it, and the connected database is checked against --expect-db before
  * anything is read or written.
  */
-import { createReadStream, readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { createReadStream, readFileSync, writeFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -362,8 +365,10 @@ async function chainTip() {
 }
 
 /**
- * The app's verifyAuditChain loads every requested row at once, which does not fit
- * at production volume (7.4 M rows at one year). Walk it in row windows that OVERLAP
+ * Written when the app's verifyAuditChain loaded every requested row at once, which
+ * does not fit at production volume (7.4 M rows at one year). Since DB-07 (2026-12-10)
+ * it reads 5,000 positions per query itself; this outer walk stays correct and
+ * unchanged (a ranged call never reports UNCHAINED_ROW). Walk it in row windows that OVERLAP
  * BY ONE ROW: the verifier treats the first row of each call as a genesis (no link
  * or gap check), so window k+1 starts AT the last row of window k and that row's
  * successor link is checked inside window k+1. Same technique as
@@ -397,7 +402,14 @@ async function verifyChain() {
         'SELECT chain_position::text AS p FROM audit_trail WHERE chain_position >= $1 ORDER BY chain_position OFFSET $2 LIMIT 1',
         BigInt(lo), windowSize - 1);
       const hi = hiRow[0] ? Number(hiRow[0].p) : last;
-      const r = await verifyAuditChain({ fromPosition: lo, toPosition: hi });
+      // DB-02 (2026-12-10): the first window starts at the REQUESTED position and
+      // the last one has no end, so the app's own start check (the keyed chain must
+      // begin at AUDIT_CHAIN_KEYED_FROM) and tail check (the trail must reach
+      // audit_chain_head) run here too. Same rows either way.
+      const r = await verifyAuditChain({
+        fromPosition: windows === 0 ? fromPosition : lo,
+        toPosition: hi >= last ? undefined : hi,
+      });
       windows++;
       totalRows += r.totalRowsChecked - (windows > 1 ? 1 : 0);
       if (r.highestPosition != null) highest = r.highestPosition;
@@ -515,6 +527,37 @@ async function signerProbe() {
   }
 }
 
+/**
+ * INJ-06 (security audit 2026-12-10): the database protections the audit trail and
+ * records rely on, read by the app's own readSchemaGuards (pg_catalog first, so an
+ * object in public cannot answer for a catalog). `--out FILE` saves the reading of
+ * the LIVE database, before the load; `--before FILE` reads the restored one and
+ * compares with the app's compareSchemaGuards: `refuse` = what the backup removes,
+ * `remaining` = what is still missing (recorded on BACKUP_RESTORED). The script
+ * decides; this prints both.
+ */
+async function schemaGuards() {
+  const out = arg('--out');
+  const beforeFile = arg('--before');
+  if (!out === !beforeFile) throw new Error('give exactly one of --out / --before');
+  const before = beforeFile ? JSON.parse(readFileSync(beforeFile, 'utf8')) : null;
+  const { prisma, mod } = await loadApp();
+  try {
+    const { readSchemaGuards, compareSchemaGuards } = await mod('modules/backup/required-schema');
+    const state = await readSchemaGuards();
+    if (out) {
+      writeFileSync(out, JSON.stringify(state), 'utf8');
+      done({ ok: true, problems: state.problems });
+      return;
+    }
+    // This restore re-creates nothing itself, so no protection is excused.
+    const { refuse, remaining } = compareSchemaGuards(before, state, { userIndexesSkipped: false });
+    done({ ok: true, refuse, remaining });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
 async function writeRestoredRow() {
   const payload = JSON.parse(readFileSync(arg('--payload'), 'utf8'));
   const { prisma, mod } = await loadApp();
@@ -545,6 +588,7 @@ const commands = {
   load,
   'carry-over': carryOver,
   'chain-tip': chainTip,
+  'schema-guards': schemaGuards,
   'verify-chain': verifyChain,
   'write-restored-row': writeRestoredRow,
   'verify-signer': verifySigner,

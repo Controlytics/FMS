@@ -233,6 +233,19 @@ export function matchesPublicPath(url: string, prefixes: string[]): boolean {
 }
 
 
+/**
+ * A path the API itself answers (never handed out as a web asset): /api,
+ * /uploads, and /docs while the docs are served. Prefix test, as before the
+ * AZ-03 fix; it is now applied to the matched route pattern too.
+ */
+function isServerSurface(path: string): boolean {
+  return (
+    path.startsWith('/api') ||
+    path.startsWith('/uploads') ||
+    (isApiDocsEnabled() && path.startsWith('/docs'))
+  );
+}
+
 const PUBLIC_PATHS = [
   '/api/auth/login', '/api/auth/forgot-password', '/api/auth/beacon-logout',
   '/api/health',
@@ -287,12 +300,21 @@ async function authPlugin(app: FastifyInstance) {
     // while every other unknown path fell through to the SPA — a difference that
     // tells an attacker this server knows about /docs, reintroducing the very
     // leak the fail-closed gate removed. Gated, /docs is just another SPA path.
+    //
+    // AZ-03 (security audit 2026-12-10): the decision is taken on the route the
+    // router MATCHED as well as on the raw URL. find-my-way decodes the path
+    // before matching, so `GET /%61pi/ahu-state/running-map` IS
+    // `/api/ahu-state/running-map`, yet its raw URL does not start with '/api':
+    // every GET without a route-level permission answered with no user at all,
+    // and `/%75ploads/...` reached the uploads route (only the file lookup, which
+    // reads the raw URL, happened to fail). `routeOptions.url` is the matched
+    // pattern, already set in onRequest; it is undefined when nothing matched,
+    // and the not-found handler only ever answers index.html or a 404.
     if (
       process.env.SERVE_WEB === 'true' &&
       (req.method === 'GET' || req.method === 'HEAD') &&
-      !req.url.startsWith('/api') &&
-      !req.url.startsWith('/uploads') &&
-      !(isApiDocsEnabled() && req.url.startsWith('/docs'))
+      !isServerSurface(req.url) &&
+      !(req.routeOptions?.url !== undefined && isServerSurface(req.routeOptions.url))
     ) {
       return;
     }

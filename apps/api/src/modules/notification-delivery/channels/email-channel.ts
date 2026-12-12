@@ -12,6 +12,7 @@ import { hardenedFetch, checkOutboundHost } from '../../../lib/ssrf.js';  // SAS
 import { escapeHtml, unescapeHtml } from '../template-engine.js';
 import { getLogger } from '../../../lib/logger.js';
 import { prisma } from '../../../lib/prisma.js';
+import { sealConfigSecrets } from '../../../lib/config-secrets.js';
 
 /** Log type 6 — the raw SMTP / token-endpoint error lives here, never in a response. */
 const mailLog = getLogger('email-channel', 'services');
@@ -160,7 +161,8 @@ async function fetchOAuth2Token(config: EmailConfig): Promise<string> {
           val.accessToken = data.access_token;
           val.tokenExpiresAt = Date.now() + (data.expires_in * 1000);
           if (data.refresh_token) val.refreshToken = data.refresh_token;
-          await prisma.systemConfig.update({ where: { configKey: 'notification-email' }, data: { configValue: val as any } });
+          // DB-10: the new tokens are stored scrambled (the stored fields stay as they are).
+          await prisma.systemConfig.update({ where: { configKey: 'notification-email' }, data: { configValue: sealConfigSecrets('notification-email', val) as any } });
         }
       } catch (err) {
         // Not fatal: this send already holds a valid access token; the next one

@@ -79,6 +79,22 @@ describe('tablet login — session conflict asks first', () => {
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  // FE-05: the grant is bound to its session on the server, so an earlier session's grant is no
+  // use to this one; it used to stay behind whenever this sign-in minted none.
+  it('drops an earlier session\'s offline-replay grant at sign-in, even when a password change comes first', async () => {
+    localStorage.clear();
+    sessionStorage.setItem('offline_replay_token', 'old');
+    localStorage.setItem('offline_replay_token_backup', 'old');
+    localStorage.setItem('offline_replay_expires_backup', 'old-e');
+    post.mockResolvedValueOnce({ token: 'tok', user: { forcePasswordChange: true } });
+    signIn();
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/change-password', { replace: true }));
+    expect(post).toHaveBeenCalledTimes(1); // no grant minted before the password change
+    expect(sessionStorage.getItem('offline_replay_token')).toBeNull();
+    expect(localStorage.getItem('offline_replay_token_backup')).toBeNull();
+    expect(localStorage.getItem('offline_replay_expires_backup')).toBeNull();
+  });
+
   it('a role without tablet access is refused at login, no confirm, no force (2026-10-13 unchanged)', async () => {
     const e: any = new Error('denied'); e.status = 403; e.code = 'TABLET_ACCESS_DENIED';
     post.mockRejectedValueOnce(e);

@@ -50,6 +50,10 @@ function routes(opts: { cards?: Record<string, string[]>; stats?: unknown; brand
     { path: '/api/filters/dashboard-stats', body: opts.stats ?? STATS },
     // SUPER_ADMIN's certificate-expiry banner (components/certificate-expiry-banner.tsx): not due here.
     { path: '/api/system-health/certificate', body: { certificate: { subject: 'CN=x', validTo: '2036-01-01T00:00:00.000Z', daysLeft: 3000 }, warnDays: 14, warning: false } },
+    // SUPER_ADMIN's history link check banner (components/history-reference-banner.tsx, DB-12): nothing found here.
+    { path: '/api/system-health/history-references', body: { result: { checkedAt: '2026-12-11T00:15:00.000Z', total: 0, broken: [] }, warning: false } },
+    // SUPER_ADMIN's stored passwords banner (components/config-secrets-banner.tsx, DB-10): every one readable here.
+    { path: '/api/system-health/config-secrets', body: { keyed: true, warning: false, unreadable: [] } },
     { path: '/api/hierarchy/filters', body: { data: FILTERS, total: FILTERS.length } },
     { path: '/api/hierarchy/ahus', body: { data: AHUS, total: AHUS.length } },
     // Role display names for the welcome banner (A2, 2026-12-03).

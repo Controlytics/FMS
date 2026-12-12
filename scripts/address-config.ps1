@@ -103,6 +103,32 @@ function Read-DigilogAddresses([string]$Path, [int]$DefaultApiPort = 3000) {
 }
 
 <#
+  The https address of a host on a port, as a browser writes it: no ':443' (the
+  https default - a browser's Origin header never carries it, so an origin
+  'https://name:443' matches nothing, 2026-12-08), IPv6 in brackets.
+#>
+function Get-DigilogHttpsUrl([string]$HostName, [int]$Port) {
+  $h = if ($HostName.Contains(':')) { "[$HostName]" } else { $HostName }
+  if ($Port -eq 443) { return "https://$h" }
+  return "https://${h}:$Port"
+}
+
+<#
+  The host the FMS shortcut and the "open FMS at" messages use with a COMPANY
+  certificate: the first server NAME it covers, else the first covered IP, else
+  localhost. $Matched = check-certificate.mjs namesMatched, in digilog-addresses.ini
+  order. (The FMS's own certificate names localhost; a company one does not, so
+  localhost would open on a certificate warning - 2026-12-08, Granules.)
+#>
+function Select-DigilogOpenHost([string[]]$Matched) {
+  $m = @($Matched | Where-Object { $_ })
+  $name = @($m | Where-Object { (Test-DigilogHost $_) -eq 'dns' }) | Select-Object -First 1
+  if ($name) { return $name }
+  if ($m.Count) { return $m[0] }
+  return 'localhost'
+}
+
+<#
   Browser origins allowed to call the API (ALLOWED_ORIGINS, comma-separated, no
   spaces - app.ts splits on ',' without trimming). Same shape the installer
   always wrote, generalised to every listed address and both ports.
@@ -111,9 +137,8 @@ function Get-DigilogAllowedOrigins($Config, [string[]]$Extra = @()) {
   $hosts = @('localhost') + $Config.Addresses
   $origins = New-Object System.Collections.Generic.List[string]
   foreach ($h in $hosts) {
-    $hh = if ($h.Contains(':')) { "[$h]" } else { $h }
     foreach ($p in @($Config.ApiPort, $Config.WebPort) | Where-Object { $_ }) {
-      $o = "https://${hh}:$p"
+      $o = Get-DigilogHttpsUrl $h $p
       if (-not $origins.Contains($o)) { $origins.Add($o) }
     }
   }
@@ -162,6 +187,7 @@ function New-DigilogAddressFile([string]$Path, [string[]]$Addresses, [int]$ApiPo
   $server = ($Addresses | Where-Object { $_ } | ForEach-Object { "address = $_" }) -join "`r`n"
   $webLine = if ($WebPort) { "web = $WebPort        ; the web page (dev only)" } else { "; web = (not used - the app is served by the API on the api port)" }
   $first = ($Addresses | Where-Object { $_ } | Select-Object -First 1)
+  $tabletUrl = if ($first) { Get-DigilogHttpsUrl $first $ApiPort } else { "https://<this server>:$ApiPort" }
   $body = @"
 ; =============================================================================
 ; DigiLog server addresses - THE place to change the server's IP, name or port.
@@ -185,7 +211,7 @@ $webLine
 
 [tablet]
 ; Reference only - the tablet keeps its own Server Address.
-; Use: https://${first}:$ApiPort
+; Use: $tabletUrl
 ; The tablet app also finds the server by itself after an IP change on the same
 ; network, and has a "Find server" button on its Server Address screen.
 

@@ -234,7 +234,8 @@ describe('User ID configuration page', () => {
         { method: 'POST', path: VALIDATE, times: 1, body: { valid: true } },
         { method: 'POST', path: VALIDATE, times: 1, body: { valid: false, errors: ['Must start with EMP-', 'Must be 7 characters'] } },
         { method: 'POST', path: VALIDATE, times: 1, body: { valid: false } },
-        { method: 'POST', path: VALIDATE, status: 500, body: { error: 'INTERNAL', message: 'boom' } },
+        { method: 'POST', path: VALIDATE, times: 1, status: 400, body: { error: 'VALIDATION_ERROR', message: 'body/userId must NOT have more than 50 characters' } },
+        { method: 'POST', path: VALIDATE, status: 500, body: {} },
       ],
     });
     await loaded();
@@ -261,9 +262,21 @@ describe('User ID configuration page', () => {
     expect(await screen.findByText('Invalid User ID')).toBeInTheDocument();
     expect(screen.queryByRole('listitem')).toBeNull();
 
+    // INJ-07: a refused check shows the server's reason (was always "Validation failed");
+    // with no reason in the reply, the API client's own text
     fireEvent.change(input, { target: { value: 'X3' } });
     await act(async () => { fireEvent.click(validate()); });
-    expect(await screen.findByText('Validation failed')).toBeInTheDocument();
+    expect(await screen.findByText('body/userId must NOT have more than 50 characters')).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'X4' } });
+    await act(async () => { fireEvent.click(validate()); });
+    expect(await screen.findByText('Request failed: 500')).toBeInTheDocument();
+  });
+
+  it('INJ-07: the test box takes at most 50 characters, the longest User ID there can be', async () => {
+    setup();
+    await loaded();
+    expect(screen.getByPlaceholderText('Enter User ID to test')).toHaveAttribute('maxLength', '50');
   });
 
   it('Cancel goes back in browser history', async () => {

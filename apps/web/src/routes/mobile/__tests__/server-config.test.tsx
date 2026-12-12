@@ -38,6 +38,18 @@ describe('ServerConfigPage', () => {
     expect(localStorage.getItem('digilog.serverUrl')).toBeNull();
   });
 
+  // FE-01 (security assessment 2026-12-10): https only.
+  it('refuses a plain http address before hitting the network and saves nothing', async () => {
+    const f = vi.fn();
+    vi.stubGlobal('fetch', f);
+    render(<ServerConfigPage />);
+    fireEvent.change(screen.getByPlaceholderText(/https:\/\//i), { target: { value: 'http://192.168.1.55:3000' } });
+    fireEvent.click(screen.getByRole('button', { name: /connect/i }));
+    await waitFor(() => expect(screen.getByText(/only over https/i)).toBeInTheDocument());
+    expect(f).not.toHaveBeenCalled();
+    expect(localStorage.getItem('digilog.serverUrl')).toBeNull();
+  });
+
   it('rejects a URL with no scheme before hitting the network', async () => {
     const f = vi.fn();
     vi.stubGlobal('fetch', f);

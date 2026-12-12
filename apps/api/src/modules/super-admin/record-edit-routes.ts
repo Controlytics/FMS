@@ -13,7 +13,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { auditLog } from '../../lib/audit.js';
+import { auditLog, lockAuditChain } from '../../lib/audit.js';
 import { buildContext } from '../../lib/build-context.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/errors.js';
 import { filterService } from '../assets/services/filter.service.js';
@@ -149,9 +149,28 @@ export default async function recordEditRoutes(app: FastifyInstance) {
       // Decide BEFORE writing anything, so a conflict leaves the row untouched.
       const live = decideLiveTag(plan, { latestForNew, latestForOld, existingByNew, existingByOld, targetOtherTag, targetFilterName });
 
-      // Meta-audit row FIRST, inside the same transaction: it preserves the
-      // original values and says, in the chain itself, that this row was
-      // rewritten - the chain break that follows is then explained, not hidden.
+      // Live tag correction. Written directly (no ASSET_IDENTIFIER_* row): the
+      // edited row IS the record of this assignment; a fresh Assigned/Removed
+      // row would show up as a second, phantom event on the very page being
+      // corrected. The meta-audit row below carries `_liveTag` for the trail.
+      if (live.kind === 'update') {
+        await tx.assetIdentifier.update({ where: { id: live.identifierId }, data: { identifierValue: live.identifierValue, assetId: live.assetId, updatedBy: u?.sub } });
+      } else if (live.kind === 'create') {
+        await tx.assetIdentifier.create({ data: { assetId: live.assetId, identifierType: 'RFID', identifierValue: live.identifierValue, isPrimary: true, createdBy: u?.sub } });
+      } else if (live.kind === 'delete') {
+        await tx.assetIdentifier.deleteMany({ where: { id: { in: live.identifierIds } } });
+      }
+
+      // DB-08 (security audit 2026-12-10): the audit_trail row is edited and the
+      // meta-audit row written LAST, after the tag writes above, which can still
+      // be refused (a unique tag number): an audit row rolled back keeps its
+      // chain position used, and verify-chain then reports a deletion that never
+      // happened. The audit-chain lock before the audit_trail row (F-24 order).
+      // The meta-audit row preserves the original values and says, in the chain
+      // itself, that this row was rewritten - the chain break is then
+      // explained, not hidden.
+      await lockAuditChain(tx);
+      await tx.auditTrail.update({ where: { id }, data: plan.data as any });
       await auditLog({
         userId: u?.username, userName: u?.username, userRole: u?.role, // username, not uuid (compliance F3)
         action: 'AUDIT_RECORD_UPDATED',
@@ -163,19 +182,6 @@ export default async function recordEditRoutes(app: FastifyInstance) {
         signatureMeaning: `RFID track record ${id} edited in place from the RFID Track Record page; audit hash chain broken at this position`,
         ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: u?.sessionId,
       }, tx);
-      await tx.auditTrail.update({ where: { id }, data: plan.data as any });
-
-      // Live tag correction. Written directly (no ASSET_IDENTIFIER_* row): the
-      // edited row IS the record of this assignment; a fresh Assigned/Removed
-      // row would show up as a second, phantom event on the very page being
-      // corrected. The meta-audit row above carries `_liveTag` for the trail.
-      if (live.kind === 'update') {
-        await tx.assetIdentifier.update({ where: { id: live.identifierId }, data: { identifierValue: live.identifierValue, assetId: live.assetId, updatedBy: u?.sub } });
-      } else if (live.kind === 'create') {
-        await tx.assetIdentifier.create({ data: { assetId: live.assetId, identifierType: 'RFID', identifierValue: live.identifierValue, isPrimary: true, createdBy: u?.sub } });
-      } else if (live.kind === 'delete') {
-        await tx.assetIdentifier.deleteMany({ where: { id: { in: live.identifierIds } } });
-      }
       return live;
     });
 

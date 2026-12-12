@@ -12,6 +12,11 @@
 import type { SmsConfig, NotificationPayload, DeliveryResult, NotificationChannel as IChannel } from '../types.js';
 import { getSmsConfig } from '../config-loader.js';
 import { hardenedFetch } from '../../../lib/ssrf.js';  // SAST-01
+import { getLogger } from '../../../lib/logger.js';
+import { testAdminRegex, adminPatternProblem, SMS_PATTERN_TIMEOUT_MS } from '../../../lib/admin-regex.js';
+import { readCappedBody } from '../../../lib/read-capped.js';
+
+const smsLog = getLogger('sms-channel', 'services');
 
 /**
  * Normalize phone number by adding country code if missing.
@@ -126,29 +131,81 @@ export function detectUnambiguousGatewayFailure(bodyText: string): string | null
  *      send) and we fall through.
  *   3. no matcher → still catch an unambiguous JSON failure body; otherwise SENT.
  * Pure + exported for unit testing.
+ *
+ * INJ-03 (security audit 2026-12-10): `error` (what the test button, the delivery log and its page show) never
+ * carries the gateway's REPLY. The gateway address is typed by an administrator and may be any host on the LAN,
+ * so echoing 200 characters of whatever it answered let the settings page read other LAN systems (admin panels,
+ * printers, internal APIs). The status code stays: it is what diagnoses a wrong address or password. The reply
+ * itself is `detail`, which only the server's `services` log receives.
  */
 export function interpretHttpGatewayResult(
   httpOk: boolean,
   status: number,
   bodyText: string,
   successRegex?: string,
-): { ok: true } | { ok: false; error: string } {
+): { ok: true } | { ok: false; error: string; detail: string } {
+  const reply = (bodyText ?? '').substring(0, 500);
   if (!httpOk) {
-    return { ok: false, error: `HTTP Gateway error (${status}): ${bodyText.substring(0, 200)}` };
+    return { ok: false, error: `HTTP Gateway error (${status}). The gateway's reply is in the server's services log.`, detail: reply };
   }
   const pattern = successRegex?.trim();
   if (pattern) {
-    let re: RegExp | null = null;
-    try { re = new RegExp(pattern); } catch { re = null; } // invalid config → skip, don't fail the send on it
-    if (re) {
-      return re.test(bodyText)
-        ? { ok: true }
-        : { ok: false, error: `HTTP Gateway 2xx but body did not match success pattern /${pattern}/: ${bodyText.substring(0, 200)}` };
+    // INJ-07 (security audit 2026-12-10): an administrator's pattern runs with a time limit
+    // (lib/admin-regex.ts). An invalid pattern, or one stopped at the limit, is skipped like
+    // before - never fails the send, which would retry it and send the SMS twice - and the
+    // check below still runs.
+    const result = testAdminRegex(pattern, bodyText, SMS_PATTERN_TIMEOUT_MS);
+    if (result === 'timeout') {
+      smsLog.warn({ setting: 'notification-sms.httpGatewaySuccessRegex', patternLength: pattern.length, replyLength: bodyText.length, limitMs: SMS_PATTERN_TIMEOUT_MS },
+        'SMS success pattern ran past its time limit and was skipped; simplify it on the SMS settings page');
+    }
+    if (result === 'match') return { ok: true };
+    if (result === 'no-match') {
+      return { ok: false, error: `HTTP Gateway answered ${status}, but its reply did not match the success pattern /${pattern}/. The reply is in the server's services log.`, detail: reply };
     }
   }
   const failure = detectUnambiguousGatewayFailure(bodyText);
-  if (failure) return { ok: false, error: `HTTP Gateway reported failure: ${failure.substring(0, 200)}` };
+  if (failure) return { ok: false, error: "HTTP Gateway reported a failure in its reply. The reply is in the server's services log.", detail: `${failure.substring(0, 200)} | ${reply}` };
   return { ok: true };
+}
+
+/** At most this much of a gateway's reply is read (as the instrument fetch); the rest is cancelled. */
+export const SMS_REPLY_MAX_BYTES = 64 * 1024;
+/**
+ * The success pattern is checked on save against probe texts this long. Real replies are far
+ * shorter; longer probes would refuse ordinary patterns such as .*success.* (its cost grows with
+ * the square of the length: refused at 4 KiB, measured 2026-12-11), while a catastrophic one is
+ * caught at 30 characters already.
+ */
+export const SMS_PATTERN_PROBE_LENGTH = 1024;
+
+/** INJ-07: checked when the success pattern is SAVED, before the signature. 'invalid' | 'timeout' | null. */
+export function smsSuccessPatternProblem(pattern: string): 'invalid' | 'timeout' | null {
+  return adminPatternProblem(pattern, SMS_PATTERN_PROBE_LENGTH, SMS_PATTERN_TIMEOUT_MS);
+}
+
+/** The Content-Type the gateway request is sent with (header names are case-insensitive). */
+function contentTypeOf(headers: Record<string, string>): string {
+  const hit = Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type');
+  return (hit?.[1] ?? '').toLowerCase();
+}
+
+/**
+ * INJ-07 (security audit 2026-12-10): {message} is notification text, which carries what users
+ * typed (filter names, remarks). Pasted raw into the body template, a quote, backslash or newline
+ * broke a JSON body and an & or = added form fields of its own. It is encoded for the body's
+ * Content-Type: JSON string content (the template supplies the quotes), a form value, or XML text;
+ * any other type gets it as is. Plain text is unchanged in a JSON body (same bytes as before).
+ * {phone} is NOT encoded: smsChannel.send checks it against ^\+[1-9]\d{6,14}$ first, so it cannot
+ * change a body's structure, and encoding would only turn its + into %2B for gateways that work today.
+ */
+export function encodeMessageForBody(message: string, contentType: string): string {
+  if (contentType.includes('json')) return JSON.stringify(message).slice(1, -1);
+  if (contentType.includes('x-www-form-urlencoded')) return encodeURIComponent(message);
+  if (contentType.includes('xml')) {
+    return message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  }
+  return message;
 }
 
 async function sendViaHttpGateway(config: SmsConfig, to: string, message: string): Promise<DeliveryResult> {
@@ -161,16 +218,21 @@ async function sendViaHttpGateway(config: SmsConfig, to: string, message: string
   let url = httpGatewayUrl;
   let body: string | undefined;
 
-  // Replace placeholders in URL and body template
+  const headers = httpGatewayHeaders ?? { 'Content-Type': 'application/json' };
+
+  // Replace placeholders in URL and body template. A FUNCTION replacement: a string one reads
+  // $& / $' / $1 in the message as replacement patterns (a message holding "$&" put the
+  // placeholder itself back into the body).
   const replacePlaceholders = (str: string) =>
-    str.replace(/\{phone\}/g, to).replace(/\{message\}/g, encodeURIComponent(message));
+    str.replace(/\{phone\}/g, () => to).replace(/\{message\}/g, () => encodeURIComponent(message));
 
   url = replacePlaceholders(url);
 
   if (method === 'POST' && httpGatewayBodyTemplate) {
+    const encoded = encodeMessageForBody(message, contentTypeOf(headers));
     body = httpGatewayBodyTemplate
-      .replace(/\{phone\}/g, to)
-      .replace(/\{message\}/g, message);
+      .replace(/\{phone\}/g, () => to)
+      .replace(/\{message\}/g, () => encoded);
   }
 
   // SAST-01: httpGatewayUrl is admin-typed and server-fetched — the same SSRF
@@ -178,16 +240,21 @@ async function sendViaHttpGateway(config: SmsConfig, to: string, message: string
   // (169.254.169.254) and refuses redirects; on-prem LAN gateways still work.
   const res = await hardenedFetch(url, {
     method,
-    headers: httpGatewayHeaders ?? { 'Content-Type': 'application/json' },
+    headers,
     ...(body ? { body } : {}),
   });
 
   // A 2xx alone is NOT proof of delivery — many gateways return HTTP 200 with an
   // error body. Interpret the body (operator-configured success regex when set,
   // else an unambiguous JSON-failure check) instead of trusting the status code.
-  const text = await res.text();
+  // INJ-07: at most SMS_REPLY_MAX_BYTES of the reply is read; a longer one is judged on that much.
+  const { text, truncated } = await readCappedBody(res, SMS_REPLY_MAX_BYTES);
+  if (truncated) smsLog.warn({ status: res.status, limitBytes: SMS_REPLY_MAX_BYTES }, 'SMS HTTP gateway reply was longer than the limit; judged on its first part');
   const outcome = interpretHttpGatewayResult(res.ok, res.status, text, config.httpGatewaySuccessRegex);
-  if (!outcome.ok) return { success: false, error: outcome.error };
+  if (!outcome.ok) {
+    smsLog.warn({ status: res.status, reply: outcome.detail }, 'SMS HTTP gateway did not accept the message');
+    return { success: false, error: outcome.error };
+  }
 
   return { success: true, messageId: `http-${Date.now()}` };
 }
@@ -220,7 +287,15 @@ export const smsChannel: IChannel = {
     try {
       return await sendViaProvider(config, phone, message);
     } catch (err) {
-      return { success: false, error: `SMS request failed (${config.provider}): ${err instanceof Error ? err.message : String(err)}` };
+      const msg = err instanceof Error ? err.message : String(err);
+      if (config.provider === 'http-gateway') {
+        // INJ-03: a socket error on an administrator-typed LAN address ("connection refused" vs a timeout) tells an
+        // open port from a closed one. Logged; the caller gets one sentence. hardenedFetch's refusal is a fixed
+        // sentence about OUR policy: kept. (Twilio / Vonage are fixed public hosts: their errors stay as they are.)
+        smsLog.warn({ err }, 'SMS HTTP gateway request failed');
+        return { success: false, error: `SMS request failed (http-gateway): ${msg.startsWith('Blocked outbound request:') ? msg : 'could not reach the gateway. The cause is in the server\'s services log.'}` };
+      }
+      return { success: false, error: `SMS request failed (${config.provider}): ${msg}` };
     }
   },
 

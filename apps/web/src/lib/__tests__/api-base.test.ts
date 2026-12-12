@@ -113,12 +113,39 @@ describe('api-base precedence (stored > window > same-origin)', () => {
     expect((window as any).__API_BASE__).toBeUndefined();
   });
 
-  it('normalizeServerUrl accepts http and upper-case schemes; treats null/undefined as empty', () => {
-    expect(normalizeServerUrl('http://a:1')).toBe('http://a:1');
+  it('normalizeServerUrl accepts an upper-case https scheme; treats null/undefined as empty', () => {
     expect(normalizeServerUrl('HTTPS://A:1/')).toBe('HTTPS://A:1');
     expect(() => normalizeServerUrl(undefined as unknown as string)).toThrow();
     expect(() => normalizeServerUrl(null as unknown as string)).toThrow();
     expect(() => normalizeServerUrl('https://')).toThrow();
+  });
+
+  // FE-01 (security assessment 2026-12-10): https only.
+  it('refuses a plain http address with its own message, and stores nothing', () => {
+    expect(() => normalizeServerUrl('http://192.168.1.55:3000')).toThrow(/only over https/);
+    expect(() => normalizeServerUrl('  HTTP://a:1 ')).toThrow(/only over https/);
+    expect(() => setApiBase('http://192.168.1.55:3000')).toThrow(/only over https/);
+    expect(localStorage.getItem('digilog.serverUrl')).toBeNull();
+    expect((window as any).__API_BASE__).toBeUndefined();
+  });
+
+  it('an http Server Address saved by an older version is not used', () => {
+    localStorage.setItem('digilog.serverUrl', 'http://192.168.1.55:3000');
+    expect(getApiBase()).toBe('');
+    initApiBaseFromStorage();
+    expect((window as any).__API_BASE__).toBeUndefined();
+    expect(getApiBase()).toBe('');
+    // Nor is an http window.__API_BASE__ / baked VITE_API_URL: nothing falls through to http.
+    (window as any).__API_BASE__ = 'http://192.168.1.56:3000';
+    expect(getApiBase()).toBe('');
+    delete (window as any).__API_BASE__;
+    vi.stubEnv('VITE_API_URL', 'http://192.168.1.57:3000');
+    try { expect(getApiBase()).toBe(''); } finally { vi.unstubAllEnvs(); }
+    // A saved https address is still used as before.
+    localStorage.setItem('digilog.serverUrl', 'https://192.168.1.55:3000');
+    initApiBaseFromStorage();
+    expect(getApiBase()).toBe('https://192.168.1.55:3000');
+    expect((window as any).__API_BASE__).toBe('https://192.168.1.55:3000');
   });
 
   it('setApiBase still sets window.__API_BASE__ when localStorage.setItem throws (quota)', () => {

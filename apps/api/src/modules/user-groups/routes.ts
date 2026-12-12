@@ -129,6 +129,10 @@ export default async function userGroupRoutes(app: FastifyInstance) {
     // is what silently stops those users' notifications.
     const ctx = buildContext(req);
     await prisma.$transaction(async (tx) => {
+      await tx.userGroup.delete({ where: { id } });
+      // DB-08 (security audit 2026-12-10): the delete BEFORE its audit row, so a
+      // refused delete uses up no audit chain position (positions come from a
+      // sequence; a rolled-back row left a gap verify-chain reports as a deletion).
       await auditLog({
         action: 'USER_GROUP_DELETED', targetType: 'UserGroup', targetId: id,
         beforeValue: {
@@ -140,7 +144,6 @@ export default async function userGroupRoutes(app: FastifyInstance) {
         userId: ctx.userId, userRole: ctx.userRole,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
-      await tx.userGroup.delete({ where: { id } });
     });
     return { success: true };
   });
@@ -253,10 +256,14 @@ export default async function userGroupRoutes(app: FastifyInstance) {
     const membership = await prisma.userGroupMember.findUnique({ where: { groupId_userId: { groupId: id, userId } } });
     if (!membership) throw new NotFoundError('User is not a member of this group');
 
-    // Removing a QA user from a group silently stops their alerts — audit-first
+    // Removing a QA user from a group silently stops their alerts — audited
     // inside the tx so the removal can't commit unrecorded.
     const ctx = buildContext(req);
     await prisma.$transaction(async (tx) => {
+      await tx.userGroupMember.deleteMany({ where: { groupId: id, userId } });
+      // DB-08 (security audit 2026-12-10): the delete BEFORE its audit row, so a
+      // refused delete uses up no audit chain position (positions come from a
+      // sequence; a rolled-back row left a gap verify-chain reports as a deletion).
       await auditLog({
         action: 'USER_GROUP_MEMBER_REMOVED', targetType: 'UserGroup', targetId: id,
         beforeValue: { groupName: group.name, userId },
@@ -264,7 +271,6 @@ export default async function userGroupRoutes(app: FastifyInstance) {
         userId: ctx.userId, userRole: ctx.userRole,
         ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
       }, tx);
-      await tx.userGroupMember.deleteMany({ where: { groupId: id, userId } });
     });
     return { success: true };
   });

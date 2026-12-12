@@ -58,6 +58,58 @@ describe('formatRecord', () => {
     expect(out).toBe('2026-08-31 14:22:01.184  INFO   [m]  hello\n');
   });
 
+  // LOG-02: a CR typed into the sign-in User ID wrote a forged line into security/ and error/ (Notepad breaks
+  // a line on a lone CR). Only a record's header line may start at column 0, and no raw line break survives.
+  describe('LOG-02: typed text cannot forge a line', () => {
+    const FORGED = 'probe\rLogin SUCCESS: admin';
+    const breakers = ['\r', '\n', '\r\n', '\u0085', '\u2028', '\u2029', '\u000b', '\u000c'];
+    const physicalLines = (out: string) => out.slice(0, -1).split(/\r\n|\r|\n|\u0085|\u2028|\u2029|\u000b|\u000c/);
+
+    it('a CR in the message is escaped, not written', () => {
+      const out = formatRecord({ level: 40, time: T, [MODULE_KEY]: 'security', msg: `Login FAILED: ${FORGED} (INVALID_CREDENTIALS)` });
+      expect(out).not.toContain('\r');
+      expect(physicalLines(out)).toHaveLength(1);
+      expect(out).toContain('Login FAILED: probe\\rLogin SUCCESS: admin (INVALID_CREDENTIALS)');
+    });
+
+    it.each(breakers)('a line breaker (%j) in a context value is escaped and the value quoted', (b) => {
+      const out = formatRecord({ level: 40, time: T, [MODULE_KEY]: 'security', msg: 'Login FAILED', username: `probe${b}FORGED` });
+      expect(physicalLines(out)).toHaveLength(2);
+      expect(physicalLines(out)[1]).toMatch(/^ {4}username="probe\\(r|n|r\\n|u0085|u2028|u2029|u000b|u000c)FORGED"$/);
+    });
+
+    it('a message\'s own \\n lines stay lines, always indented; other breakers inside them are escaped', () => {
+      const out = formatRecord({ level: 30, time: T, [MODULE_KEY]: 'x', msg: 'first\nsecond\u2028third\r\nfourth' });
+      const lines = physicalLines(out);
+      expect(lines).toEqual([
+        expect.stringMatching(/\[x\]  first$/),
+        '    second\\u2028third',
+        '    fourth',
+      ]);
+    });
+
+    it('an error message and its stack cannot reach column 0', () => {
+      const out = formatRecord({
+        level: 50, time: T, [MODULE_KEY]: 'db', msg: 'Query failed',
+        err: { type: 'Error', message: 'line one\nline two\rFORGED', stack: 'Error: line one\nline two\rFORGED\n    at q (db.ts:1)\r    at FORGED (x.ts:2)' },
+      });
+      const lines = physicalLines(out);
+      expect(lines.slice(1).every((l) => l.startsWith('    '))).toBe(true);
+      expect(lines).toEqual([
+        expect.stringMatching(/\[db\]  Query failed$/),
+        '    Error: line one',
+        '        line two\\rFORGED',
+        '        at q (db.ts:1)\\r    at FORGED (x.ts:2)',
+      ]);
+    });
+
+    it('an object value carrying U+2028 / NEL / DEL is escaped too (JSON.stringify leaves them raw)', () => {
+      const out = formatRecord({ level: 30, time: T, [MODULE_KEY]: 'x', msg: 'm', body: { name: 'a\u2028b\u0085c\u007fd' } });
+      expect(physicalLines(out)).toHaveLength(2);
+      expect(out).toContain('body={"name":"a\\u2028b\\u0085c\\u007fd"}');
+    });
+  });
+
   it('renders an error with its type, code and indented stack', () => {
     const out = formatRecord({
       level: 50, time: T, [MODULE_KEY]: 'filter-operations', msg: 'Failed to advance cycle',

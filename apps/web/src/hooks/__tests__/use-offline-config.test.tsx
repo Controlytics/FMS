@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
-import { renderPage, mockApi, type MockRequest } from '@/test-utils/page-harness';
+import { renderPage, mockApi, type MockRequest, signedInBearer } from '@/test-utils/page-harness';
 import { useOfflineConfig } from '../use-offline-config';
 import { getRuntimeOfflineTtlMs, setRuntimeOfflineTtlMs } from '@/lib/offline-store';
 import { getHardCutoffMs, setHardCutoffMs } from '@/lib/hard-cutoff';
@@ -55,7 +55,7 @@ describe('useOfflineConfig', () => {
     expect(getRuntimeOfflineTtlMs()).toBe(6 * H);
     expect(getHardCutoffMs()).toBe(48 * H);
     const call = api.calls('GET', '/api/config/offline-cache/current')[0];
-    expect(call.headers.authorization).toBe('Bearer test-token');
+    expect(call.headers.authorization).toBe(signedInBearer());
     expect(api.unmatched).toEqual([]);
   });
 

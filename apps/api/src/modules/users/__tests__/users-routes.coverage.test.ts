@@ -386,6 +386,38 @@ describe('users routes', () => {
       expect(count.json().count).toBeGreaterThanOrEqual(4);
     });
 
+    // AZ-05 (security audit 2026-12-10): anyone can file a forgot-password request in a SUPER_ADMIN's name without
+    // signing in; the ADMIN list then showed that account's name, e-mail and department, and ADMIN got the notice.
+    it('AZ-05: the list, the pending count and the notice follow hiddenAccountRoles', async () => {
+      const fp = await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { username: SA2 } });
+      expect(fp.statusCode).toBeLessThan(300);
+      const saReq = await prisma.passwordResetRequest.findFirst({ where: { userId: ids.SA2, status: 'PENDING' } });
+      expect(saReq).toBeTruthy();
+      const admReq = (await prisma.passwordResetRequest.create({ data: { userId: ids.ADM } })).id;
+      resetRequestIds.push(saReq!.id, admReq);
+
+      const listed = async (tok: string) => (await authGet(app, '/api/users/reset-requests', tok)).json().data.map((r: any) => r.id);
+      const [sa, adm, mgr] = [await listed(saTok), await listed(admTok), await listed(mgrTok)];
+      expect(sa).toEqual(expect.arrayContaining([saReq!.id, admReq]));
+      expect(adm).toContain(admReq);
+      expect(adm).not.toContain(saReq!.id);
+      expect(mgr).not.toContain(saReq!.id);
+      expect(mgr).not.toContain(admReq);
+      expect(mgr).toContain(reqA);
+
+      const count = async (tok: string) => (await authGet(app, '/api/users/reset-requests/pending', tok)).json().count as number;
+      const pendingFor = async (roles: string[]) => prisma.passwordResetRequest.count({
+        where: { status: 'PENDING', userId: { in: (await prisma.user.findMany({ where: { role: { in: roles } }, select: { id: true } })).map((u) => u.id) } },
+      });
+      const [cSa, cAdm, cMgr] = [await count(saTok), await count(admTok), await count(mgrTok)];
+      expect(cSa - cAdm).toBe(await pendingFor(['SUPER_ADMIN']));
+      expect(cSa - cMgr).toBe(await pendingFor(['SUPER_ADMIN', 'ADMIN']));
+      expect(cSa - cAdm).toBeGreaterThanOrEqual(1);
+
+      const notice = await prisma.notification.findFirst({ where: { type: 'PASSWORD_RESET_REQUEST', targetUserId: SA2 } });
+      expect(notice?.forRole).toBe('SUPER_ADMIN');
+    });
+
     it('validates before approving: unknown id 404, missing / weak password 400, ghost user 404', async () => {
       expect((await authPost(app, '/api/users/reset-requests/00000000-0000-4000-8000-0000000000d1/process', saTok, { action: 'reject', notes: 'unknown id' })).statusCode).toBe(404);
       const noPw = await authPost(app, `/api/users/reset-requests/${reqA}/process`, saTok, { action: 'approve', notes: 'no password' });

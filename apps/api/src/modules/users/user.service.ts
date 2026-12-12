@@ -231,8 +231,9 @@ export const userService = {
       // Name the field as the form labels it: the `username` column IS the User ID
       // (Full Name is a separate field), so "username already exists" read as if
       // the person's name were taken.
-      throw new ConflictError(existing.username === data.username
-        ? `User ID "${data.username}" already exists`
+      // A User ID that differs only in case is the same User ID (DB-11, 2026-12-10).
+      throw new ConflictError(existing.username.toLowerCase() === data.username.toLowerCase()
+        ? `User ID "${existing.username}" already exists`
         : 'Email already exists');
     }
 
@@ -766,15 +767,23 @@ export const userService = {
     });
   },
 
-  async listResetRequests() {
-    const requests = await userRepository.findResetRequests();
+  /**
+   * AZ-05 (security audit 2026-12-10): the list and its count apply `hiddenAccountRoles`, like every other read of
+   * an account. Anyone can file a forgot-password request in a SUPER_ADMIN's name without signing in, and the
+   * ADMIN list then showed that account's name, e-mail and department. A request whose account is gone is kept
+   * (there is no identity left to show).
+   */
+  async listResetRequests(callerRole?: string) {
+    const hidden = hiddenAccountRoles(callerRole);
+    const allRequests = await userRepository.findResetRequests();
     // PasswordResetRequest.userId is a UUID FK to User.id. Previously this
     // looked the IDs up via findUsersByUsernames(), which always missed —
     // so the API returned the UUID in the `userId` field and the operator UI
     // showed the raw UUID instead of the employee/user ID.
-    const userIds = [...new Set(requests.map((r: any) => r.userId))] as string[];
+    const userIds = [...new Set(allRequests.map((r: any) => r.userId))] as string[];
     const users = userIds.length > 0 ? await userRepository.findUsersByIds(userIds) : [];
     const userMap = new Map(users.map((u: any) => [u.id, u]));
+    const requests = allRequests.filter((r: any) => !hidden.includes((userMap.get(r.userId) as any)?.role));
     // 2026-12-02: say which requests are for a company-directory account (their
     // approval is refused); the LDAP config is read only when one could be.
     const ldapConfig = users.some((u: any) => u.authSource === 'ldap') ? await ldapService.getConfig() : { enabled: false };
@@ -801,8 +810,8 @@ export const userService = {
     };
   },
 
-  async getPendingResetRequestCount() {
-    return { count: await userRepository.countPendingResetRequests() };
+  async getPendingResetRequestCount(callerRole?: string) {
+    return { count: await userRepository.countPendingResetRequests(hiddenAccountRoles(callerRole)) };
   },
 
   async processResetRequest(id: string, action: 'approve' | 'reject', newPassword: string | undefined, notesIn: string | undefined, ctx: RequestContext) {

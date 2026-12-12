@@ -5,6 +5,7 @@ import { getApiBase } from './api-base';
 import { isTabletPath } from './tablet-path';
 import { announceSessionEnded } from './session-events';
 import { announceAhuRunning, AHU_RUNNING_CODE } from './ahu-running-events';
+import { clearOfflineReplayGrant } from './offline-replay-grant';
 
 // W4: methods that are refused before they hit the network when the
 // hard-cutoff lockout has fired. GET stays allowed so SWR polling can keep
@@ -150,6 +151,8 @@ class ApiClient {
           localStorage.removeItem('digilog_active_tab_id');
           localStorage.removeItem('digilog_tab_heartbeat');
           localStorage.removeItem('digilog_active_user_id');
+          // FE-05: the offline-replay grant ends with the session (logout always dropped it).
+          clearOfflineReplayGrant();
           announceSessionEnded(); // its dialogs and toasts end with it (D03-14)
           // Redirect to login — use mobile login for /m routes
           const isMobile = isTabletPath(window.location.pathname);

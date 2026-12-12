@@ -222,7 +222,10 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
     // pw=undefined (the always-on reauth gate 401s the WHOLE request before any
     // decision is made, and the REAUTH error re-throws to pop the dialog), then
     // with pw set. Idempotent: the passwordless pass acts on nothing, so the
-    // password-bearing retry can't double-apply.
+    // password-bearing retry can't double-apply. When NOT ONE selected item can be
+    // decided (another role's, the user's own stage, already decided …) the server
+    // answers the per-item failures at once, with no password asked (AZ-07,
+    // 2026-12-10), and the same failure message below is shown.
     reauth.execute(reauthAction, async (pw?: string) => {
       // ONE /bulk-decide request signs + processes the whole selection instead of
       // N sequential POSTs. Per-item failures come back in results[]; REAUTH errors

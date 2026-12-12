@@ -19,8 +19,11 @@ export function isDepartmentValid(value: unknown): boolean {
   return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= DEPARTMENT_MAX;
 }
 
+/** The longest User ID (username). The API refuses a longer one before any configured pattern runs on it (INJ-07). */
+export const USERNAME_MAX_LENGTH = 50;
+
 export const createUserSchema = z.object({
-  username: z.string().min(6, 'Minimum 6 characters').max(50, 'Maximum 50 characters'),
+  username: z.string().min(6, 'Minimum 6 characters').max(USERNAME_MAX_LENGTH, `Maximum ${USERNAME_MAX_LENGTH} characters`),
   fullName: z.string().min(1, 'Full name is required').max(100),
   // Email is optional (not mandatory at creation). Must be a valid email when
   // provided; '' / omitted are both accepted.

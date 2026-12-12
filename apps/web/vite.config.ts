@@ -60,6 +60,8 @@ export default defineConfig({
         // the new bundle's UI and shape changes too.
         skipWaiting: true,
         clientsClaim: true,
+        // G-06: no sw.js.map / workbox-*.js.map either (it would follow build.sourcemap; said here outright).
+        sourcemap: false,
       },
     }),
   ],
@@ -75,7 +77,9 @@ export default defineConfig({
     },
   },
   build: {
-    sourcemap: 'hidden',
+    // G-06 (security audit 2026-12-10): no source maps. 'hidden' still wrote every *.js.map (the original source,
+    // comments included); Setup and the tablet APK shipped them and the API served them without sign-in.
+    sourcemap: false,
     chunkSizeWarningLimit: 800,
     rollupOptions: {
       output: {

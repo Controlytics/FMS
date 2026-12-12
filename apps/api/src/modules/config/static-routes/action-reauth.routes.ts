@@ -11,7 +11,9 @@ import { enforceReauthAlways } from '../../../lib/reauth-check.js';
 export async function actionReauthRoutes(app: FastifyInstance) {
   // GET full config (SUPER_ADMIN via CONFIG_READ)
   app.get('/action-reauth', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (2026-12-10): read on the page that edits it, Config -> Roles & Access (/config/roles), whose route
+    // guard and saves are ROLE_MANAGE. Was CONFIG_READ, which let any config reader see it.
+    preHandler: [app.requirePermission('ROLE_MANAGE')],
     schema: {
       tags: ['Config'],
       summary: 'Get action re-authentication configuration',

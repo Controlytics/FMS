@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fetchReadingObject, isBlockedAddress } from '../instrument-fetch.js';
+import { fetchReadingObject, isBlockedAddress, typedAddressResult, recordableAddress, TYPED_ADDRESS_FAILED } from '../instrument-fetch.js';
 
 // This module had NO test coverage while being one of the few places the server
 // fetches an admin-typed URL. It was refactored 2026-08-18 to consume the shared
@@ -39,5 +39,40 @@ describe('instrument-fetch — SSRF behaviour', () => {
       expect(r.ok).toBe(false);
       if (!r.ok) expect(typeof r.error).toBe('string');
     }
+  });
+});
+
+// INJ-04 (security audit 2026-12-10): what the configuration page's TYPED address test may say and record.
+describe('instrument-fetch — the typed-address answer (INJ-04)', () => {
+  it('every far-side failure is one sentence; refusals about the address itself or our policy are kept', async () => {
+    for (const cause of ['DNS resolution failed', 'Request failed', 'Timed out', 'HTTP 404', 'HTTP 500', 'Response was not valid JSON',
+      'Response too large', 'Redirects are not allowed', 'Response missing a reading object']) {
+      expect(typedAddressResult({ ok: false, error: cause }), cause).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
+    }
+    for (const refusal of ['No URL configured', 'Invalid URL', 'URL must use http or https', 'No host', 'Destination address not allowed']) {
+      expect(typedAddressResult({ ok: false, error: refusal }), refusal).toEqual({ ok: false, error: refusal });
+    }
+    const ok = { ok: true as const, reading: { air: 6.2 }, fetchedAt: '2026-12-11T00:00:00.000Z' };
+    expect(typedAddressResult(ok)).toBe(ok);
+  });
+
+  it('the kept refusals are the exact sentences the guard produces (a rename would silently collapse them)', async () => {
+    const kept = [
+      [undefined, 'No URL configured'], ['not a url', 'Invalid URL'], ['ftp://10.0.0.1/x', 'URL must use http or https'],
+      ['http://169.254.169.254/x', 'Destination address not allowed'], ['http://127.0.0.1:3000/', 'Destination address not allowed'],
+    ] as const;
+    for (const [url, refusal] of kept) {
+      const r = await fetchReadingObject(url as string | undefined);
+      expect(r, String(url)).toEqual({ ok: false, error: refusal });
+      expect(typedAddressResult(r), String(url)).toEqual(r);
+    }
+  });
+
+  it('a recorded address carries no user name, password or credential parameter, and fits target_id', () => {
+    expect(recordableAddress('http://meter:pw123@10.0.0.9:8080/r?api_key=K1&ch=2')).toBe('http://10.0.0.9:8080/r?api_key=[redacted]&ch=2');
+    expect(recordableAddress('  http://10.0.0.9/r?token=abc  ')).toBe('http://10.0.0.9/r?token=[redacted]');
+    expect(recordableAddress('http://10.0.0.9/r')).toBe('http://10.0.0.9/r');
+    expect(recordableAddress('not a url?password=x')).toBe('not a url?password=[redacted]');
+    expect(recordableAddress(`http://10.0.0.9/${'a'.repeat(400)}`)).toHaveLength(255);
   });
 });

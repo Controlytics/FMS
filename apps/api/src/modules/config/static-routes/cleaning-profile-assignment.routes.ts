@@ -6,7 +6,8 @@ import { enforceReauth } from '../../../lib/reauth-check.js';
 
 export async function cleaningProfileAssignmentRoutes(app: FastifyInstance) {
   app.get('/cleaning-profile-assignment', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (security audit 2026-12-10): its page is SUPER_ADMIN-only, so is this read (the write already was).
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Config'],
       summary: 'Get cleaning profile assignment configuration',

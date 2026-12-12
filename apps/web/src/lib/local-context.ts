@@ -681,6 +681,41 @@ export function readCachedUserIdentity(): { userId: string | null; userName: str
   }
 }
 
+/**
+ * WHO the signed-in session is, for the owner of a queued offline operation (FE-06, security
+ * audit 2026-12-10). Read from the session's own token, the one api-client sends and the server
+ * records `performedBy` from at replay, never from the cached profile alone: neither sign-in
+ * clears `digilog_cached_user`, so after an app killed without signing out the PREVIOUS user's
+ * profile stayed there until /me answered. In that window an operation queued by the new user
+ * was stamped as the old one, and the old user's held work counted as the new user's and drained
+ * under their token.
+ *
+ * - The token's expiry is ignored on purpose: an offline shift outlives the 1 h token, which stays
+ *   in storage (only a server 401 or a logout removes it) and is refreshed before a replay.
+ * - The name is the cached profile's when it is the same user, else the token's username. It is
+ *   only for the held-operations notice, never for a decision.
+ * - No token, or one that cannot be read: `null`, and executeOrQueue refuses to queue (an
+ *   operation with no owner would replay under whoever signs in next).
+ */
+export function readSessionUserIdentity(): { userId: string | null; userName: string | null } {
+  const none = { userId: null, userName: null };
+  try {
+    const token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('access_token') : null;
+    const part = token?.split('.')[1];
+    if (!part) return none;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+    const claims = JSON.parse(new TextDecoder().decode(bytes));
+    const userId = typeof claims?.sub === 'string' && claims.sub ? claims.sub : null;
+    if (!userId) return none;
+    const cached = readCachedUserIdentity();
+    const tokenName = typeof claims.username === 'string' && claims.username ? claims.username : null;
+    return { userId, userName: cached.userId === userId ? (cached.userName ?? tokenName) : tokenName };
+  } catch {
+    return none;
+  }
+}
+
 function readCachedUser(): LocalContext['user'] {
   try {
     const raw = typeof localStorage !== 'undefined'

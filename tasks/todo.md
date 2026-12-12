@@ -1,3 +1,243 @@
+# Security audit 2026-12-10: the LOW decisions (operator answers, 2026-12-11, "yes go one by one")
+
+To fix (each with a test that fails on the old code, every touch point tested):
+- [x] D1. AUTH-02: a DISABLED account answers 403 ACCOUNT_DISABLED to ANY password, right or wrong, after the check
+  (like LOCKED since G-02). A wrong one writes LOGIN_FAILED and is never counted. Enable unchanged (keeps the password).
+- [x] D2. INF-05: every Setup.exe and APK build writes `<file>.sha256` beside the file (the "check code" to send
+  separately; the customer compares with Get-FileHash). Code-signing certificate: operator decides later (the build's
+  `-Sign` already works with one).
+- [x] D3. DB-10: the integration secrets (e-mail, directory/LDAP, SMS, OAuth) stored scrambled in `system_config`,
+  key in the server's locked settings file (not in backups); existing values scrambled at upgrade. After a restore on
+  a DIFFERENT server the admin re-types them once. Partly closes DB-01 part 2 (HIGH). Medium change: plan first.
+- [x] D4. DB-12: a daily check for history rows that point to a missing record; warns the Super Admin (dashboard) and
+  the error log. Blocks nothing. (Check BUILT 2026-12-11: `lib/history-reference-check.ts`, 6th background job; docs open.)
+- [x] D4b. DB-12 deletes (operator 2026-12-12, "Refuse them"): the five Super Admin deletes that left history pointing
+  to nothing are REFUSED (409, naming what is linked) while history still points to the record: PM schedule delete,
+  console PM visit delete, console cleaning-cycle delete, console Unretire (deletes the replacement filter), console
+  retired-filter delete. The Audit Trail delete ("Super Admin deletes everything") is NOT affected.
+- [x] R1. Operator report 2026-12-12: Password Policy save answered "Password is required" to the CORRECT password.
+  Cause: PUT /api/config/password-policy runs two gates (policy `enforceReauth`, then always-on `enforceReauthAlways`);
+  the live row UPDATE_PASSWORD_POLICY = [ADMIN], so for a Super Admin the first gate took `_currentPassword` out of the
+  body and returned, and the second found no password (401 REAUTH_REQUIRED). The page sent the body only.
+  Fixed: `lib/reauth-check.ts` `takeBodyPassword` keeps the taken password for later gates of the same request (WeakMap,
+  never on the body); `password-policy.tsx` uses `putWithReauth` (header + body, like datetime). Tests:
+  `e2e/reauth-body-password-two-gates.test.ts` (2/4 fail on old code), `password-policy-page.test.tsx` (+1 test, 2 fail on
+  old page). Only the static config PUT has two gates in one request (checked every route). Docs: CHANGELOG + DECISIONS #65.
+- [x] D3 approved 2026-12-12 ("Yes, build it"), BUILT 2026-12-12 (DECISIONS #65; `lib/config-secrets.ts`, tests
+  `config-secrets.test.ts` 18, `config-secrets-boundary.test.ts` 7, `e2e/db10-config-secrets.test.ts` 8 (6 fail on the old
+  wiring), `config-secret-key-script.test.ts`; dev `.env` has NO key on purpose, ask before adding): AES-256-GCM (node crypto), `CONFIG_SECRET_KEY` in digilog.env (Setup
+  creates, Upgrade adds if missing, never changes; production refuses to start without it), plain values scrambled once
+  at API start with an audit row, pages keep ****, restore on another server = value unreadable = counts as empty +
+  Super Admin dashboard names what to re-type.
+
+Accepted risk / later (operator):
+- INF-06 firewall: leave as is (port open on every network type).
+- INF-07 LocalSystem services: separate project (later Setup version, tested on a spare PC first).
+- INF-10 install CA: leave as is.
+- G-09 dev keys in OneDrive: leave as is.
+- LOG-05 unknown User IDs: 7-day security log only (no audit row) - as now.
+- FE-06 owner-less queued work: keep syncing it under the signed-in user (2026-09-02 decision kept).
+
+# Security audit 2026-12-10: LOW findings (operator "start fixing", 2026-12-11)
+
+The 21 LOW items that need no operator decision, one at a time, each with a test that fails on the old code, touch
+points tested. Operator decides later: AUTH-02 (Enable part), INF-05, INF-06, INF-07, INF-10, DB-10, DB-12, G-09,
+LOG-05 unknown-ID rows, FE-06 second half (hold ownerless queued work + a "this was mine" claim on the tablet).
+
+- [x] 1. LOG-02 control characters in log lines — DONE: `log-format.ts` escapes C0 (not TAB), DEL, C1, U+2028/9 in values, JSON values, message lines, error message + stack, label; a message's own 
+ lines stay indented continuation lines; login route logs at most 100 chars of the typed User ID. 12 tests fail on old code; touch points 173 green
+- [x] 2. G-02 locked account — DONE: LOCKED (not SA) answers 403 ACCOUNT_LOCKED to every password after the check (wrong = LOGIN_FAILED row, never counted, no LDAP sync); reverses F7 for LOCKED only (DISABLED/EXPIRED keep 401). Unit test fails on old code; auth-routes test that pinned the leak updated; 56 touch files green
+- [x] 3. AZ-05 — DONE: reset-request list + pending count apply hiddenAccountRoles(caller); a SA's forgot-password notice goes to forRole SUPER_ADMIN. Test fails on old code (ADMIN saw the SA request); 12 touch files 331 green; web unchanged
+- [x] 4. INF-12 — DONE: `lib/example-secrets.ts` (sha256 of every published 32+ char example: .env.example + LOCAL_SETUP_WINDOWS.md); jwt.ts + offline-replay-token.ts FATAL in production; Deployment Check reports JWT / VERIFICATION / OFFLINE secrets + AUDIT_CHAIN_KEY (+ KEYED_FROM), reads ALLOWED_ORIGINS only (CORS_ORIGIN was read by nothing else; "will default to *" was false). 6 tests fail on old code; 29 touch files 636 green. Boot-fail on a MISSING chain key = item 19 (needs upgrade to add a key)
+- [x] 5. G-06 — DONE: vite `sourcemap: false` (+ workbox); `lib/web-static-options.ts` allowedPath refuses any `.map` (app.ts uses it; `%2Emap` etc. were served before); stage-runtime `/XF *.map` on API, web AND shared dist (API maps unused: no --enable-source-maps); leak scan refuses our maps; apk-checks refuses maps in assets/public. `source-maps-not-shipped.test.ts` 13 (9 fail on old) + release-apk source test. vite build = 0 maps. ⚠ DigiLog-FilterOps.apk still has 104 maps → rebuild in item 22 (release-apk "passes every check" + "site-only" red until then)
+- [x] 6. G-05 — DONE: `lib/tls-policy.ts` (TLS 1.2-1.3, ECDHE + AEAD only, honorCipherOrder) spread into app.ts httpsOptions. `tls-policy.test.ts` 15 (real https server, RSA + ECDSA certs by openssl; 8 fail on old: all 6 weak suites were accepted). Real clients OK on a throwaway server with certs/server.*: Windows curl TLS1.3, PowerShell HttpWebRequest (Server 2016 path) TLS1.2 ECDHE-RSA-AES128-GCM, OpenSSL curl. Dev API picks it up at next restart
+- [x] 7. INF-08 — DONE: install.ps1 locks logs + uploads right after config (warn, never stop); upgrade.ps1 1a loop adds both; `/uploads/` images only (`uploadsStaticOptions`: jpg/jpeg/png/gif/webp; .html/.svg/.js were served before). `logs-uploads-locked.test.ts` 20 (12 fail on old); 26 touch files 451 green; tsc clean. API + tasks run as SYSTEM, tools as Admin: nothing loses access
+- [x] 8. INF-09 — DONE: `Protect-DigilogCertFolder` (secure-paths.ps1): links refused, owner Admins, SYSTEM+Admins (OI)(CI)F, Users (RX) on the folder only + (R) on rootCA.pem (Start-menu tablet-cert shortcut still works, no create). issue-lan-cert.ps1 calls it BEFORE the first genrsa and again after a new rootCA.pem (covers install, upgrade via apply-addresses, cert-check task, set-certificate -UseBuiltIn). `cert-folder-lock.test.ts` 3 (real icacls, only /setowner stubbed; all 3 fail on old); 6 touch files 116 green. NB secure-paths/issue-lan-cert are LF files: grep -c  is unreliable here, count with python
+- [x] 9. INJ-03 — DONE: `interpretHttpGatewayResult` returns a safe `error` (status code + pattern only) and the reply as `detail`, which only the services log gets (`smsLog.warn`); an http-gateway socket error is one sentence (SSRF-guard refusal kept); Twilio/Vonage unchanged (fixed public hosts). Tests: sms-channel + sms-http-gateway updated, + 4 route cases in notification-settings-routes (answer AND delivery-log row carry no reply); 12 fail on old; 8 files 169 green
+- [x] 10. INJ-04 — DONE: `testUrl` records `INSTRUMENT_URL_TESTED` (who, address without user:pass + credential params via `recordableAddress`, success, keys) and answers ONE sentence (`TYPED_ADDRESS_FAILED`) for every far-side failure; policy refusals kept; cause to services log. Live cleaning fetch (stored address) keeps causes. Template + AUDIT_ACTIONS entry (actions 117->118, templates 182->183 — recount at docs time); page cells say 'Not read', reason once in the banner. Tests: instrument-fetch unit +3, equipment-groups e2e (+3 INJ-04, 3 rewritten), defects e2e, web page + audit-helpers; 8 fail on old; api 56 + 238 registry, web 248, shared 65, api tsc clean
+- [x] 11. AZ-07 decide routes: checks before the signature. Report review/approve (`assertCanReview` /
+  `assertCanApprove`), stage approve/reject (`assertCanDecide`; bulk: no signature when no item can be decided,
+  `precheckBulk`), admin requests (target load + rank for UNLOCK/ENABLE/DISABLE/FORGOT_PASSWORD, `newAccountFrom` +
+  `assertCanCreate` for CREATE_USER). Test `e2e/az07-decide-before-sign.test.ts` 25/25; old code 23 fail (each case
+  alone). 3 tests that probed the gate with a made-up id updated. Touch: API 51 files 854 passed, web 24 files 481, tsc clean.
+- [x] 12. AZ-08 SA-only pages SA-only on the API. SA-only GET: access-matrix, audit-templates,
+  cleaning-profile-assignment, export-options, report-page-titles, report-signatories, pm/replacement-schedule-filters,
+  pagination, export-limit, backup-format. ROLE_MANAGE GET (the Roles & Access page + its saves use it; DOCS: record
+  this exception in CLAUDE.md + DECISIONS #64): roles, roles/:role, users/:userId, action-reauth. users/:userId read +
+  save: hidden account 404, higher rank 403, save refuses before the signature (`assertMayConfigureUser`). Web: the
+  Configuration index reads `my-modules` (the full matrix 403s for ADMIN, and its cards are default-deny). Tests:
+  `e2e/az08-config-reads.test.ts` 7/7 (old code 4 fail; 3 are controls), web index test (old page 1 fail);
+  static-routes.coverage updated. Touch: API 31 files 545, web config 67 files 857, both tsc clean. API_REFERENCE done.
+- [x] 13. AZ-06 report copy sha256 recorded; review downloads audited. New audit action `REPORT_COPY_SAVED`
+  (+ template, 'Data & Approvals'): written after every saved copy (`auditReportCopy`, lib/report-copy.ts), bound to
+  the export's REPORT_GENERATED row or the review, afterValue = file, sha256, bytes, format (+ exportId/part or
+  reviewId/title/status). Audit failure = file kept, error log with sha256, 503 REPORT_COPY_NOT_RECORDED; the browser
+  warns "Server copy not recorded" (not "not saved"). Export copy already write-once per export+part; review copies
+  stay one per download (operator, #59), each now recorded. Tests: report-copy.test 24/24 (old 2 fail), web
+  report-export-log 37/37 (old 1 fail), audit-helpers 53/53. Touch: API 23 files 517, shared 27 files 456, web 16
+  files 257, both tsc clean. DOCS: audit actions + templates +1 each (recount); DECISIONS #59: copy = bytes the
+  browser sent, attested by its audit row.
+- [x] 14. INJ-06 restores re-check the database protections. ONE rule, `modules/backup/required-schema.ts`: the drift
+  guard's own `verify-migrations.required.sql` (sync test) + md5 of the 3 protection function bodies, read with
+  `pg_catalog, public` first (an archive's `public.pg_trigger` view / function cannot answer; proven: the old order
+  passes the hostile test). Read BEFORE the restore touches anything and AFTER the load; a protection lost in the
+  restore (REFUSE_IF_LOST: audit triggers + functions, chain head, partial unique indexes, User ID indexes unless
+  skipped for clashes, consistency + mirror triggers), a changed protection function body, or any extra trigger /
+  rule on audit_trail / audit_chain_head = 400 RESTORE_REMOVES_PROTECTIONS; everything else = recorded on
+  BACKUP_RESTORED (`schemaProtectionsChecked`, `schemaProblemsRemaining`). All three paths: in-app pg_dump (refusal
+  inside the safety-dump rollback), JSON/BAK (before the audit row, whole tx rolls back), console
+  `restore-database.ps1` (helper `schema-guards` runs the app's code; step 4 reads, step 7 refuses -> move-back).
+  required.sql also gained the INJ-06 UNEXPECTED trigger/rule lines and accepts the reloaded spelling of
+  `ahus_running_state_check` (PostgreSQL prints it differently after pg_dump/pg_restore: every restored database
+  showed a false "definition differs"; found by the console proof). FOUND + FIXED: `restore-database.ps1` failure
+  handler had `else` after a foreach (= a command named else) since 84d5593 (2026-10-22): every failed restore that
+  moved back cleanly threw there, API left stopped + Disabled, no FAIL history line; new tree-wide PowerShell parser
+  guard in windows-scripts.test (40 scripts; old code fails naming line 1141). Tests: required-schema 16/16 (real DB,
+  rolled back), backup-restore-unit +6 (old code 11 fail), windows-scripts +3 (old 3 fail). Console proof on my own
+  `inj06_live_perf`: archive with audit_trail_no_delete DISABLED -> refused at step 7, moved back, "exactly as it
+  was before", FAIL line written; normal archive -> OK, "Database protections intact", row records []. Drift guard
+  PASS twice (307). Touch: API 21 files 354, tsc clean. OPEN (report, not fixed): the pg_dump path has no audit-chain
+  gate (an archive row with a live row's id replaces it). DOCS: DECISIONS #64.
+- [x] 15. INJ-07 admin regexes (2026-12-11). ALL THREE parts of the finding:
+  (1) regex: new `lib/admin-regex.ts` runs every administrator pattern in node:vm with a timeout (User ID 50 ms,
+  SMS 100 ms; one compiled script + one context; pattern/text are context VALUES, never script source). A length
+  cap alone was NOT enough (29 chars of `(a+)+` = 2 s) and neither is a shape check (`\d*` x12 has no nesting).
+  `validateUserId` refuses > 50 chars first (shared `USERNAME_MAX_LENGTH`, every format) and on a timeout says
+  "takes too long" + warn log; `/user-id/validate` body `maxLength: 50`. Saves check the pattern BEFORE the
+  signature (D03-09): PUT /config/user-id -> 400 USER_ID_PATTERN_INVALID / _TOO_SLOW (probes of 50 chars);
+  PUT /notification-settings/sms -> 400 SMS_SUCCESS_PATTERN_INVALID / _TOO_SLOW (probes of 1 KiB: 4 KiB
+  refused `.*success.*`). At SEND time a slow/invalid success pattern is SKIPPED (default check decides),
+  never a failure (a failure retries = duplicate SMS). User-id 400 schema gained `message` (was stripped).
+  (2) reply size: `lib/read-capped.ts` `readCappedBody` (moved from instrument-fetch, behaviour unchanged there);
+  SMS reads <= 64 KiB, a longer reply is judged on that part + warn log (not failed: duplicate-SMS reason).
+  (3) body encoding: `{message}` encoded by Content-Type (JSON string content / form value / XML text / else
+  as is), plain text byte-identical in JSON. FUNCTION replacements: a message holding `$&` used to put the
+  placeholder back (real bug). `{phone}` deliberately NOT encoded (E.164-checked; %2B would break gateways).
+  Web: user-id test box `maxLength=50` and shows the server's reason (was always "Validation failed").
+  Only 2 non-literal `new RegExp(` sites exist in apps/api/src (grep 2026-12-11; the other 3 are code constants).
+  Tests: lib/__tests__/admin-regex.test.ts (13), e2e/inj07-admin-regex.test.ts (8), + user-id-validator,
+  sms-http-gateway, sms-channel, web user-id-page. Old-code proof: 21 API tests + the helper file + 2 web tests
+  fail on the old code (slow inputs kept <= 27 chars so the old run finishes). Touch points: API 23 files /
+  546, web 6 files / 77, shared 456; API + web tsc clean. Backups: scratchpad az03/low/inj07/*.before.
+- [x] 16. AUTH-04 in-session password checks limited (2026-12-11). New `lib/session-password-guard.ts`
+  `checkSessionPassword` wraps `checkUserPassword` in all FOUR in-session places (re-auth gates, /verify,
+  /change-password, /offline-grant; grep found no fifth). After the Password Policy's `maxFailedAttempts`
+  (3-10, default 5) wrong STORED passwords in a row (`countsTowardLock` only: a directory refusal/outage never
+  counts) the SESSION is ended: row closed (`termination_reason='password_failures'`, conditional on
+  isActive), new audit action SESSION_ENDED_PASSWORD_FAILURES (+template; audit actions 119->120, templates
+  184->185) in the same transaction, auth cache evicted, answer 401 SESSION_ENDED_PASSWORD_FAILURES (not in
+  CREDENTIAL_401_CODES, so web + tablet go back to sign-in by themselves; no web change). A Super Admin too;
+  NOT a lockout (S6 unchanged). ACCOUNT_LOCKED keeps precedence for a local account that locks at the same
+  count. A correct password clears the count. In memory per session id (single process; a restart resets;
+  Restart is always-on signed). Burst: synchronous count after each compare + a check before it -> exactly one
+  request ends the session, later ones (a correct password included) answer 'ended'. NO fifth rate limit on
+  /offline-grant (operator's 'only four limits' decision; the counter covers it) -> DECISIONS. Behaviour
+  change to TELL the operator: N wrong signature passwords in a row now sign a Super Admin out.
+  Tests: lib/__tests__/session-password-guard.test.ts (8), e2e/auth04-session-password-limit.test.ts (7),
+  web audit-helpers (+1). Old-code proof: 6 e2e + the unit file fail on old code. Touch points: 82 API files
+  1455 pass + 1 PRE-EXISTING flake (replacement-schedule workflow-tasks.coverage 'a completed row is frozen':
+  same-millisecond join vs completion, `settleMembers` uses <=; passes alone 2/2; NOT caused by this) ; web 8
+  files 170; shared 456; API + web tsc clean. Backups: scratchpad az03/low/auth04/*.before.
+- [x] 17. LOG-01 logs + SYSTEM_ERROR notice (2026-12-11). CONFIRMED live first: a refused query's value
+  (`createdAt: "MARKER"`, a raw query's uuid text) was copied into `[prisma]` database/error lines.
+  (a) REDACT_PATHS + `_currentPassword`, clientSecret, bindPassword, twilioAuthToken, vonageApiSecret, the SMS
+  gateway url/body/headers, `x-offline-replay-token`, at top / `*.` / `*.*.` (pino supports 2 wildcards; probed).
+  (b) NEW `lib/prisma-error-log.ts`: the logger's `err` serializer (ONE place, every module) prints a Prisma
+  request error as class + P-code + `prisma.x.y()` + source location + argument name + database code + meta
+  NAMES + real stack frames, never Prisma's text; same for an error CAUSED by one; recognised by `name` OR class.
+  Initialization errors keep their text (host/account). `lib/prisma.ts` error event -> `prismaEventTextForLog`.
+  (c) NEW `lib/system-error-notice.ts`: SYSTEM_ERROR e-mail/SMS = class, plain code, ROUTE pattern, request id
+  ('Reference <reqId>: the server's error log has the details'); no message, no query; variable names kept
+  (saved templates). The dispatch-failure warn logs `err: dispatchErr` + reqId, not err.message.
+  Sample generator's fake P2002 made realistic (logs:sample shows the summary). Left as is: the 503
+  database-fault `detail` (last line of a timeout / lock / connection message, no request values) and the
+  dev-only slow-query params (installs run NODE_ENV=production).
+  Tests: e2e/log01-log-values (9, real Prisma errors + real error handler), lib system-error-notice (11),
+  logger-redaction (+19). Old-code proof: 26 fail (passes = the 2 cases that never leaked). Touch points:
+  64 files 1077 pass; tsc clean. Backups: scratchpad az03/low/log01/*.before.
+- [x] 18. LOG-05 directory sign-in failures audited (2026-12-11). `auth.service.ts` `recordLoginPasswordFailure`:
+  LOGIN_FAILED with `reason` DIRECTORY_REFUSED / DIRECTORY_ERROR / NO_LOCAL_PASSWORD (like TABLET_ACCESS_DENIED), also
+  for a LOCKED account's refused password of any kind; nothing counted (directory accounts are never locked by
+  the app); answers unchanged; a wrong LOCAL password keeps its old row (no reason). Not rate-capped: bounded by
+  the 100/min login limit per address, same as a Super Admin's wrong passwords today. Unknown User IDs: still
+  no row (operator decision). Tests: e2e/log05-directory-login-failed (5; 4 fail on old code). Touch points:
+  45 sign-in files 494 pass; tsc clean. Backup: scratchpad az03/low/log05/auth.service.ts.before.
+- [x] 19. DB-09 audit chain key (2026-12-11). ONE rule `lib/hash-chain.ts` `auditChainKeyProblem` (missing, <32,
+  published example, KEYED_FROM not a whole number). app.ts: production / staging REFUSE TO START (FATAL, like
+  ALLOWED_ORIGINS / JWT), dev warns; placed before any route or DB work. The Deployment Check already reported it
+  (INF-12). NEW `scripts/audit-chain-key.ps1` (staged by build-installer): upgrade 1a2 stops BEFORE any DB change
+  on a key that is there but < 32 chars (never replaced: rows signed with it need it); upgrade 5d2, after the
+  migration + with the API stopped, adds a missing key (48 random bytes) + KEYED_FROM = audit_chain_head
+  last_position + 1 (fallback = the migration's own seed expression), or only KEYED_FROM when the key is there.
+  NOT handled by the upgrade: a hand-copied published example key on an installed server (Setup never writes one):
+  the API then refuses to start after the upgrade; the message says why. Setup NOT rebuilt (item 22).
+  Tests: lib/__tests__/audit-chain-key.test.ts (20: rule, 2 REAL production start-ups, the real PS functions on
+  scratch env files, upgrade step order, staging, ASCII); old code: 19/19 fail (old API started and ran until
+  killed; no process left on :3987). Touch points: 48 files 820 pass; PS parser clean; tsc clean.
+  Backups: scratchpad az03/low/db09/*.before.
+- [x] 20. FE-05 offline grant (2026-12-11). ONE function `apps/web/src/lib/offline-replay-grant.ts`
+  `clearOfflineReplayGrant` (both copies + expiry). Called on: the forced sign-out (generic 401 in api-client:
+  was MISSING, the finding), logout (replaces its 4 hand-written lines), web sign-in and tablet sign-in (after a
+  successful login POST: an earlier session's grant is useless to the new one, the server binds it to its session;
+  it used to survive a sign-in that minted none, e.g. a forced password change). Not on a refused credential
+  (REAUTH_FAILED / wrong login password). sync-engine's own expiry clear left as is (protected surface).
+  Tests: lib/__tests__/offline-replay-grant.test.ts (keys = what sync-engine reads + mint writes; no other file
+  removes a grant key by hand), api-client (2), use-auth (2), tablet login (1). Old code: exactly the 4 new
+  behaviour/guard tests fail. Touch points: 78 files 1101 pass; web tsc -b clean.
+  Backups: scratchpad az03/low/fe05/*.before.
+- [x] 21. FE-06 offline ops owner (2026-12-11). ONE reader `lib/local-context.ts` `readSessionUserIdentity`: the
+  session TOKEN's `sub` (sessionStorage access_token, the one api-client sends; expiry ignored on purpose: an
+  offline shift outlives the 1 h token), name from the cached profile only when it is the same user. Used for the
+  stamp in executeOrQueue (the ONE door to queueOperation), the badge count (use-offline) and both drain
+  partitions (sync-engine, identity source swapped on 2 lines, partition logic untouched). No token / unreadable
+  -> executeOrQueue REFUSES before queueOperation (OFFLINE_SIGNED_OUT: 'this step was NOT recorded. Sign in again,
+  then repeat it.'), nothing queued, no optimistic cache write. Also closed: neither sign-in clears the cached
+  profile, so until /me answered after an app killed without signing out, B's work was stamped A and A's held work
+  drained under B's token. NOT done (operator, decided 2026-09-02 the other way): null-owner rows still drain;
+  no new one can be created now. No IDB bump, no performer field sent.
+  Test fixtures: `test-utils/session-token.ts` testSessionToken; page-harness's token now names its user;
+  `signedInBearer()` replaces 11 'Bearer test-token' checks in 7 files; sync-engine-paths token; drying panel.
+  Tests: lib/__tests__/session-user-identity.test.ts (13 incl. a source guard: only the one door queues, nobody
+  reads the cached identity for ownership), use-offline (5), sync-engine (1). Old code: 18/19 new fail (the
+  expired-token guard passes on both, by design). Touch points: 108 offline/filter-op files 2011 pass + the 7
+  bearer files 181 pass; web tsc -b clean. jsdom 'navigation' stderr in page-harness.test is pre-existing
+  (same on the old helper). Backups: scratchpad az03/low/fe06/*.before.
+- [ ] 22. Touch-point tests, full suites (sharded), docs (DECISIONS #64, CHANGELOG, CLAUDE.md, audit §0), memory + REBUILD DigiLog-FilterOps.apk (scripts/build-apk.ps1) after all web edits (G-06)
+
+# Security audit 2026-12-10: MEDIUM findings, Group 2 (operator "fix remaining medium groups also", 2026-12-10)
+
+Operator answers 2026-12-10: G-10 keep 4 (accepted risk); G-04 part 2 "same process" (label only, accepted risk);
+G-03 add 10/min; DB-06 NO cap, send big pages in pieces; DB-08 part 2 yes; DB-03 separate project later;
+FE-01 + INF-04 both (one release APK, one-time reinstall per tablet). G-08 = operator's own action.
+Full API + web suites run ONCE at the end (paused after group 1 of 18: 25 files / 184 tests green).
+
+- [x] 1. G-03 public user-lookup: 10/min per address — DONE (USER_LOOKUP_RATE_LIMIT; policy test = 4 limits; e2e/g03-user-lookup-rate-limit fails on old code; stale "global 5000/min" + "20/15min" comments corrected)
+- [x] 2. DB-08 part 2 gap-free chain positions: `next_audit_chain_position()` bumps the one-row `audit_chain_head` in the caller's transaction (auditLog + the column default); restores realign it; migration `20261210090000`
+- [x] 3. DB-02 `audit_trail_no_truncate` trigger; verify-chain `CHAIN_START_MISSING` (keyed chain must start at AUDIT_CHAIN_KEYED_FROM) + `CHAIN_TAIL_MISSING` (trail below audit_chain_head); SQL backup script raises the counter, restore helper runs both checks
+- [x] 4. AUTH-03 + DB-11 case-insensitive User IDs: `lib/username.ts` (lower(username)=lower($1), exact first, null when ambiguous) on every typed lookup (login, forgot password, admin requests, public lookup, create duplicate); unique `users_username_lower_key` + partial `users_ldap_dn_lower_key` (migration `20261210091000`, RAISE names clashes; upgrade.ps1 pre-flight stops before its backup); LDAP provisioning refuses a 2nd account (409 LDAP_ACCOUNT_EXISTS → login 401); JSON/BAK restore refuses a clashing backup up front (400 BACKUP_USER_ID_CLASH); pg_dump restore re-applies this round's guards (`backup/schema-guards.ts`). Side fix found: 6 `equals`+insensitive (unescaped ILIKE) → `in: [x]`. Tests fail on old code (auth03-username-case 9, ilike-wildcard-names 4, schema-guards 4, restore unit +2); drift guard PASS 307
+- [x] 5. DB-06 audit list + debug traces: no cap; a page above 1,000 rows is read and sent in pieces of 1,000 (`lib/page-pieces.ts`; first piece + count before any byte, Prisma cursor on id after it, one row schema for both deliveries, part-way failure logged). Probe on a quiet test DB: cursor = one read for all 24 sort/direction/offset cases incl. NULL roles/users. `e2e/db06-pieced-pages` 9 tests, 2 fail on old code (one read of 2,500). Touch points 22 files green; fixed stale `list-capped-totals` (DB-05 needs AUDIT_EXPORT)
+- [x] 6. INF-01/02/03 Setup: `secure-paths.ps1` refuses links at/inside a path before any icacls, makes Administrators the owner first (`Find-DigilogReparsePoint`, `$script:DigilogLockProblem`), new `Protect-DigilogProgramFolder` (outside Program Files: SYSTEM/Admins F, Users RX); install.ps1 step 0e (first install: no link, no file in config/db/certs/custom-cert, data root taken over, program folder locked), config + D:\ folders required on a first install, db\ locked after provisioning (3b); upgrade.ps1 locks config, keys, db\, program folder (warnings); set-certificate locks custom-cert itself, owner first, work folder `<time>-<8 hex>`; collect-logs says when it is not elevated. `setup-folder-locks.test.ts` 8 tests (4 run the real scripts), all fail on old code. NOT PROVEN HERE (session not elevated): the owner change and PostgreSQL as SYSTEM on a locked db\. OPEN (operator): INF-01(c) planted digilog.env takes Setup down the upgrade path (HKLM-marker fix can block a legitimate reinstall)
+- [x] 7. FE-01 + INF-04: web https-only (`normalizeServerUrl` refuses http, `getApiBase` ignores http from every source, discovery https-only) + "Server: …" on the tablet login; Android: allowBackup/fullBackupContent off + data_extraction_rules, cleartext off, MIXED_CONTENT_NEVER_ALLOW, allowMixedContent false, WebView debugging off unless FMS_WEBVIEW_DEBUG=1; release signing from ~/fms-signing (key made, ACL locked; cert sha256 0c477238…), `scripts/build-apk.ps1` + `scripts/apk-checks.ps1` (checks the BUILT file), build-site-apk release + base check + same key. DigiLog-FilterOps.apk rebuilt (sha256 7717400b…, release). Tests: web 5 + release-apk 5 + site-apk 1 fail on old code. FE-01 second half (another trusted https server) OPEN = operator.
+- [x] 8. Docs (DECISIONS #62, CHANGELOG, CLAUDE.md, API_REFERENCE, audit report §0)
+- [x] 9. Full API suite (18 groups) then full web suite, one at a time; fix anything red — API DONE (5,717 passed, before item 10's script edits; the 8 API files touching those scripts rerun after: 128/128); full WEB suite 2026-12-11 on the final tree: 5,896 passed in 404 files, 0 failed (4 shards, 2 workers; the first try was stopped for low memory); web tsc clean
+- [x] 10. "fix the open ones also" (DECISIONS #63): INF-01(c) HKLM install record (`Test-DigilogInstallRecord` = `FmsInstallRecordedFor`; Setup PrepareToInstall step 0a, upgrade.ps1 before reading the env, install.ps1 own record only; written at the end of install + every upgrade); lock helper `Set-DigilogLockedAcl` (lock path FIRST, remove stray/deny entries + read back, then /reset /T the contents; a reset-first draft reopened locked secrets for a moment, caught in review); FE-01 site APK trusts only its site (`apps/android/site-apk/network_security_config.xml`, `apk-checks.ps1 -SiteOnlyTrust` + RootCaFile/NscFile, `is-public-root.mjs` refuses a public root or one issued by it, proof via the resource table, Gradle copy deleted in finally); `build-apk.ps1` refuses leftover site settings; wipe tool (Downloads) removes the record. DevPC site APK built end to end into scratch (45f34c64…, one trust anchor). Tests fail on old code: setup-folder-locks 6 + order 1, site-apk 5+1, release-apk 2. Setup harness 179/0. NOT rebuilt: Setup.exe, dist\site-apks
+
+# Security audit 2026-12-10: MEDIUM findings, Group 1 (operator "fix", 2026-12-10)
+
+Report: `docs/production-readiness/2026-12-10-security-audit/00-AUDIT-REPORT.md` §3.2. One at a time; each gets a test
+that fails on the old code. Nothing committed until the operator says so. Group 2 (11) waits on operator answers;
+G-08 is the operator's own action.
+
+- [x] 1. AZ-03 encoded `/%61pi/...` path skips the auth hook (carve-out also tests `routeOptions.url`; e2e/az03-encoded-path-auth + coverage test fail on old code; plugins 108/108, swagger 26/26)
+- [x] 2. INJ-05 IPv4-mapped IPv6 passes the SSRF guard (node:net BlockList; also closed long-form `0:0:0:0:0:0:0:1` for LDAP/SMTP hosts; canary e2e + unit fail on old code; 27 files / 391 tests green)
+- [x] 3. INJ-02 report-copy upload read before the ticket check; D: free-space floor 2 GB (`withReportCopyUpload` + `checkReportCopyTarget`, both copy routes; stalled-upload e2e answered nothing for 5 s on old code; 27 files / 512 tests green). Residual: a VALID ticket may still send 100 MB per part, buffered
+- [x] 4. FE-02 e-mail / SMS settings API SUPER_ADMIN only (9 routes; templates + logs keep CONFIG_*; notification-settings e2e moved to SA, re-auth policy snapshotted/restored; FE-02 tests fail on old code; 65/65)
+- [x] 5. G-04 part 1 "Identity not verified" on public admin requests — DONE: amber badge in list + row aria-label + warning note in details (unless manualEntry===true; unknown = public); admins' notification says it; web 44/44, API admin-request 56/56; tests fail on old code
+- [x] 6. DB-04 — OPERATOR DECISION 2026-12-10: Super Admin may delete EVERY audit row, meta rows included (no refusal; DB-04 part 1 accepted risk). DONE: every deletion record (single, bulk, FDM replacement delete) keeps the WHOLE row (deletedRowCopy, lib/audit-redaction.ts) from the row locked in the tx (chain lock -> FOR UPDATE); deleting a deletion record keeps it whole, copy inside. 3 tests fail on old code; 13 related files 288/288
+- [x] 7. DB-05 exact audit count: export holders only, statement limit kept — DONE: exactTotal=true 403 EXACT_TOTAL_EXPORT_ONLY unless SA or AUDIT_EXPORT; exact count no longer lifts the time limits (503 QUERY_TIMEOUT past 30 s); e2e/db05-audit-exact-total.test.ts fails on old code
+- [x] 8. DB-07 verify-chain in windows — DONE: reads 5,000 chain positions per query (min() skips runs of deleted positions), no time-limit lift; redaction records read once, lazily. One-year copy (digilog_perf, read-only): 7,407,660 rows in 268 s, peak 323 MB, intact (was ~8 GB in one read). 2 tests fail on old code; 6 verifier files 114/114
+- [x] 9. DB-08 part 1 no burnt chain position — DONE: every write that can fail now comes BEFORE its audit row (16 sites: 6 console paths, RFID track edit, audit PUT, dashboards x2, notification log/template, user groups x2, RFID assign, hierarchy delete); audit_trail edits take the chain lock first (F-24). Kept on purpose (guard allowlist): audit-row deletes x4, pipeline bypass + approval. Guard lib/__tests__/audit-row-last.test.ts + e2e/db08-refused-delete-no-chain-gap.test.ts fail on old code
+
 # Backups to D:\FMS-backups (7 days) + a server copy of every downloaded report in D:\FMS-reports (operator 2026-12-08)
 
 Answers: server has a local D: (this PC has none) -> fresh install stops if D: is missing / not a fixed disk; keep the

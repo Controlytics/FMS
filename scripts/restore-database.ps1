@@ -808,6 +808,16 @@ SELECT x FROM (
   $preSchemas = @($preFp.Schemas)
   $state.preSchemas = $preSchemas
   Save-State $state
+  # INJ-06 (security audit 2026-12-10): the backup brings its OWN schema and runs as
+  # the database owner, so the protections the audit trail and records rely on are
+  # read now, from the live database, and checked again in step 7.
+  $guardsFile = Join-Path $workDir 'schema-guards-before.json'
+  $guardsBefore = Invoke-Helper @('schema-guards', '--out', $guardsFile) -AppCode
+  if (-not $guardsBefore.ok) { Fail "Could not read the database protections: $($guardsBefore.error). Nothing was changed." }
+  if (@($guardsBefore.problems).Count) {
+    Log "  NOTE: this database already lacks $(@($guardsBefore.problems).Count) protection(s); the restore records them (details in the log)." Yellow
+    foreach ($p in @($guardsBefore.problems)) { LogFileOnly "    $p" }
+  }
 
   # --- 5. Safety backup ------------------------------------------------------
   Log '[5/9] Safety backup of the current database' Cyan
@@ -940,6 +950,17 @@ $check$;
   }
   $missingTables = @($preFp.Counts.Keys | Where-Object { -not $postFp.Counts.Contains($_) })
   if ($missingTables.Count -and $older.Count -eq 0) { Fail "Tables of this program are missing from the restored data: $($missingTables -join ', ')" }
+  # INJ-06: a protection the live database had and the restored one lacks (a trigger
+  # dropped or disabled, a function body changed, an extra trigger or rule on the
+  # audit tables) stops the restore here and the data is moved back. What the live
+  # database already lacked is recorded on the BACKUP_RESTORED row instead. The rule
+  # is the app's (modules/backup/required-schema.ts), run by the helper.
+  $guards = Invoke-Helper @('schema-guards', '--before', $guardsFile) -AppCode
+  if (-not $guards.ok) { Fail "Could not check the database protections after the load: $($guards.error)" }
+  if (@($guards.refuse).Count) { Fail "The restore was stopped: it would remove database protections the audit trail and records rely on ($(@($guards.refuse) -join '; '))." }
+  $schemaProblemsRemaining = @($guards.remaining)
+  if ($schemaProblemsRemaining.Count) { Log "  WARNING: still missing after the restore (recorded on the audit row): $($schemaProblemsRemaining -join '; ')" Yellow }
+  else { Log '  Database protections intact.' }
   LogFileOnly '  table                         before      restored'
   foreach ($k in (@($preFp.Counts.Keys) + @($postFp.Counts.Keys) | Sort-Object -Unique)) {
     LogFileOnly ('  {0,-28} {1,10} {2,12}' -f $k, $preFp.Counts[$k], $postFp.Counts[$k])
@@ -1071,6 +1092,7 @@ $check$;
       auditRowsPreserved = $carry.total; preservedBySource = $carry.perTable
       backupChainTip = $(if ($backupTip) { $backupTip.Position } else { $null })
       migrationsApplied = $migrationsApplied
+      schemaProtectionsChecked = $true; schemaProblemsRemaining = $schemaProblemsRemaining
       chainCheck = [ordered]@{ mode = $ChainCheck; rowsChecked = $chain.totalRows; anomalies = $chain.tamperingCount; newAnomalies = $newCount; forced = $forced }
     }
   }
@@ -1135,10 +1157,10 @@ catch {
       $post = Get-Fingerprint
       $diff = Compare-Fingerprint $preFp $post
       if ($diff.Count -eq 0) { Log 'The database is exactly as it was before the restore (row counts, audit chain tip and schemas verified).' Green; Remove-Item $stateFile -ErrorAction SilentlyContinue }
+      else { Log "WARNING: after moving back, these differ from before: $($diff -join '; '). The safety backup is $safety." Red; $keepWorkDir = $true }
       foreach ($a in ($asides | Where-Object { $_.IsPark })) {
         Log "The audit rows parked by an earlier restore are still in schema $($a.Original) (renamed $($a.Aside) during this attempt); they were not carried over." Yellow
       }
-      else { Log "WARNING: after moving back, these differ from before: $($diff -join '; '). The safety backup is $safety." Red; $keepWorkDir = $true }
     } else {
       $keepWorkDir = $true
       Log "Moving the data back FAILED (psql exit $code). Nothing is lost: the pre-restore data is intact in schema $($asides[0].Aside)." Red

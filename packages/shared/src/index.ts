@@ -66,7 +66,7 @@ export type {
 export { loginSchema, passwordChangeSchema } from './schemas/auth.js';
 export type { LoginInput, PasswordChangeInput } from './schemas/auth.js';
 
-export { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchema, bulkDeleteUsersSchema, departmentSchema, isDepartmentValid, DEPARTMENT_MAX } from './schemas/users.js';
+export { createUserSchema, updateUserSchema, resetPasswordSchema, userQuerySchema, bulkDeleteUsersSchema, departmentSchema, isDepartmentValid, DEPARTMENT_MAX, USERNAME_MAX_LENGTH } from './schemas/users.js';
 export type { CreateUserInput, UpdateUserInput, ResetPasswordInput, UserQueryInput, BulkDeleteUsersInput } from './schemas/users.js';
 
 export { brandingConfigSchema, passwordPolicySchema, PASSWORD_LENGTH_FLOOR, sessionConfigSchema, datetimeConfigSchema, userIdConfigSchema, auditTemplatesSchema, paginationConfigSchema, offlineCacheConfigSchema, exportLimitConfigSchema, EXPORT_LIMIT_DEFAULT_MAX, EXPORT_LIMIT_DEFAULT_MESSAGE, backupFormatConfigSchema, BACKUP_FORMATS, BACKUP_FORMAT_DEFAULT } from './schemas/config.js';

@@ -6,6 +6,25 @@ import { prisma } from './prisma.js';
 // for historical rows. See lib/hash-chain.ts for the full versioning story.
 import { computeChainedChecksumV2, computeChainedChecksumV3, getAuditChainKey } from './hash-chain.js';
 import { getRequestStore } from './request-store.js';
+/**
+ * The next audit chain position (DB-08 part 2, security audit 2026-12-10).
+ *
+ * Positions used to come from the sequence `audit_trail_chain_position_seq`. A
+ * sequence never rolls back, so an audited transaction that failed AFTER its
+ * audit row (a refused delete, a failure at commit) used a number no row has,
+ * and verify-chain reported it as a deleted row - a permanent false tamper
+ * report. The position now comes from the SQL function
+ * `next_audit_chain_position()` (migration 20261210090000), which bumps the
+ * one-row table `audit_chain_head` in the caller's transaction: a rollback gives
+ * the number back. A row deleted later still leaves a gap, as before. The same
+ * function is the column's default, so there is one source of positions.
+ *
+ * Call ONLY with the audit-chain lock held (auditLog takes it first).
+ */
+async function nextChainPosition(tx: Pick<AuditTx, '$queryRaw'>): Promise<bigint> {
+  const [row] = await tx.$queryRaw<Array<{ p: bigint }>>`SELECT next_audit_chain_position() AS p`;
+  return BigInt(row.p);
+}
 
 export interface AuditEntry {
   userId?: string;
@@ -27,7 +46,7 @@ export interface AuditEntry {
    *
    * Chain-safe: the same value is written to the row AND fed to the checksum
    * (`baseFields.timestamp`), and the hash chain is ordered by
-   * `chain_position` (BIGSERIAL), not by time — so a row dated in the past
+   * `chain_position` (from audit_chain_head), not by time — so a row dated in the past
    * still links to the row physically before it. Do NOT use this to disguise
    * when an action was taken; it exists so a manually-entered record of a
    * real-world event carries that event's date.
@@ -258,18 +277,23 @@ async function writeAuditRow(
     : computeChainedChecksumV2(baseFields, previousChecksum);
   const checksumVersion: number | null = chainKey ? 3 : null;
 
+  // DB-08 part 2: the position comes from audit_chain_head in THIS transaction,
+  // never from the column's sequence default (see nextChainPosition).
+  const chainPosition = await nextChainPosition(tx);
+
   // Insert via raw SQL so we can write the new chain columns without
   // depending on a regenerated Prisma client (the dev server may be
-  // holding the engine DLL when migration runs). chain_position is
-  // BIGSERIAL so DEFAULT auto-fills it.
+  // holding the engine DLL when migration runs).
   const inserted = await tx.$queryRaw<Array<{ id: string }>>`
     INSERT INTO audit_trail (
+      chain_position,
       timestamp, user_id, user_name, user_role, action,
       target_type, target_id, before_value, after_value,
       reason, ip_address, user_agent, session_id,
       checksum, previous_checksum, signature_meaning, checksum_version,
       signature_audit_id
     ) VALUES (
+      ${chainPosition},
       ${timestamp},
       ${entry.userId ?? null},
       ${entry.userName ?? null},

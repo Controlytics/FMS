@@ -11,9 +11,10 @@ cd apps/web && npx vite --host         # Dev server on port 5175
 # Build (consumed by the Fastify static-serve at :3000 and by Capacitor for the APK)
 cd apps/web && npx vite build          # Outputs to apps/web/dist/
 
-# Update APK with the latest build
-cd apps/android && npx cap copy android
-cd apps/android/android && ./gradlew assembleDebug
+# Tablet APK: vite build + cap copy + Gradle assembleRelease (FMS release key in
+# %USERPROFILE%\fms-signing, never in the repo) + checks on the built file (INF-04,
+# 2026-12-10). Never ship assembleDebug: a debug build is debuggable.
+powershell -ExecutionPolicy Bypass -File scripts/build-apk.ps1
 ```
 
 ## Testing
@@ -31,6 +32,9 @@ cd apps/web && npx vitest run src/routes/version-history/__tests__/diff.test.ts
   and registers VitePWA, neither of which belongs in a unit-test runner).
 - Setup: `apps/web/src/test-setup.ts` registers `@testing-library/jest-dom`
   matchers for component tests that arrive later.
+- Signed-in page tests: `renderPage(..., { user })` stores a token that NAMES that user
+  (`test-utils/session-token.ts` `testSessionToken`), because offline work is owned by the token's user. Compare a
+  request's Authorization header with `signedInBearer()` (page-harness), never with fixed text.
 - Workspace: `vitest.workspace.ts` at the repo root includes the web project,
   so `npm run test` from root picks it up alongside api / shared / integration.
 - First suite (B7.1, 2026-05-02): `routes/version-history/__tests__/diff.test.ts`
@@ -60,6 +64,9 @@ cd apps/web && npx vitest run src/routes/version-history/__tests__/diff.test.ts
 
 ## Auth Flow
 - Token stored in sessionStorage (not localStorage — for shared workstation security)
+- The token also says WHO owns queued offline work (`readSessionUserIdentity`, `lib/local-context.ts`, FE-06
+  2026-12-11): nothing is queued without it. The offline grant is dropped only by `clearOfflineReplayGrant`
+  (`lib/offline-replay-grant.ts`), on every sign-out and sign-in (FE-05).
 - Always redirect to `/` (dashboard) after login. No `returnUrl` (removed 2026-10-03: logout + the 401 handler stamped the previous user's page onto the login URL, so the next role landed on it or on "Access denied")
 - 30-minute JWT refresh cycle
 - Session timeout warning dialog

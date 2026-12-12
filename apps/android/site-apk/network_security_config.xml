@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The trust settings of a SITE APK (FE-01, security assessment 2026-12-10; operator
+  decision: "Site APK trusts only its site").
+
+  scripts/build-site-apk.ps1 copies this file over
+  apps/android/android/app/src/main/res/xml/network_security_config.xml for the build
+  and puts the general file back afterwards, as it does for res/raw/rootca.pem.
+
+  A site APK trusts ONE authority: the site's own, built in as @raw/rootca. Not
+  Android's public authorities and not one a user installed on the tablet, so a
+  certificate made by any other authority (a network proxy, an app that installs
+  its own) is refused. A site whose authority changes needs a new site APK.
+
+  The general DigiLog-FilterOps.apk keeps the general file (system + user + the
+  inert placeholder), for sites whose server certificate comes from a public
+  authority or that install their authority on each tablet.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="@raw/rootca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

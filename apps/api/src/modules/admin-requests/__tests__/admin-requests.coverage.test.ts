@@ -156,6 +156,8 @@ describe('admin-requests', () => {
       await expectChained(audit);
       const n = await prisma.notification.findFirst({ where: { type: 'USER_CREATION_REQUEST_SUBMITTED', metadata: { path: ['requestId'], equals: id } } });
       expect(n).toMatchObject({ forRole: 'SUPER_ADMIN', title: 'New Create User Request' });
+      // G-04: the notice says nobody verified who sent it.
+      expect(n?.message).toBe('Cov Approver submitted a create user request. Identity not verified: confirm with the person before approving.');
     });
 
     it('an unknown or absent employee ID is recorded as an unverified claim with no role', async () => {

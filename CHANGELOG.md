@@ -6,6 +6,245 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-12 - Security audit: the LOW decisions; history deletes refused; stored passwords scrambled; Password Policy save fixed
+
+On the operator's answers of 2026-12-11 and 2026-12-12 ("Refuse them", "Yes, build it"). Decision record:
+`apps/api/DECISIONS.md` #65. Each change has a test that fails on the old code.
+
+- **Password Policy save asked for the password again (operator report).** Saving the Password Policy as Super Admin
+  answered "Password is required" to the correct password, because that save passes two password checks and the first
+  one used the password up. The password now stays available to every check of the same save, and the page also sends
+  it in the header.
+- **A disabled account gives one answer to every password (AUTH-02).** Right or wrong, the answer is "account
+  disabled", after the check. A wrong password is recorded, never counted. Enable is unchanged.
+- **A check code beside every build (INF-05).** Setup.exe, the APK and every site APK get a `.sha256` file. Send it
+  separately; the customer compares it with `Get-FileHash`.
+- **Daily history link check (DB-12).** A sixth background job (00:15 and at start) looks for history that points to
+  a filter, AHU, cleaning cycle or PM visit that no longer exists. It changes nothing; the Super Admin dashboard warns.
+- **Deletes that would orphan history are refused (DB-12).** Deleting a PM schedule, and in Filter Data Management a
+  PM visit, a cleaning cycle, a retired filter or an Unretire (which deletes the replacement filter), is refused while
+  history still points to the record. The answer names what is linked. Checked before the password and again inside
+  the save. The Audit Trail delete is not affected.
+- **Stored passwords are scrambled (DB-10).** The e-mail password, the OAuth2 client secret and tokens, the Twilio /
+  Vonage secrets, every SMS gateway header value and the directory (LDAP) bind password are stored scrambled
+  (AES-256-GCM) with a key that lives only in the server's `digilog.env` (`CONFIG_SECRET_KEY`), not in the database or
+  in backups. Setup creates the key; an upgrade adds it and never changes it; a production server will not start
+  without it. Passwords still stored as typed are scrambled at the first start, with one audit row. The pages still
+  show ****. After a backup from another server is restored, those passwords cannot be read: each counts as empty and
+  the Super Admin dashboard names what to type again, and where. Back up `digilog.env`. Going back to an older FMS
+  version needs the pre-upgrade backup restored with it (an older version reads the scrambled text as the password).
+  The Deployment Check reports the key (FAIL in production when missing or short).
+- **Kept as they are (operator):** firewall rule (INF-06), install authority (INF-10), development keys in OneDrive
+  (G-09), unknown User IDs in the security log only (LOG-05), owner-less offline work keeps syncing (FE-06). Services
+  as LocalSystem (INF-07) is a separate project.
+
+### 2026-12-11 - Security audit: the LOW findings that need no decision (21 fixed)
+
+On the operator's "start fixing". Decision record: `apps/api/DECISIONS.md` #64. Each fix has a test that fails on
+the old code. Left for the operator: AUTH-02 (Enable part), INF-05, INF-06, INF-07, INF-10, DB-10, DB-12, G-09,
+LOG-05's rows for unknown User IDs, and FE-06's second half.
+
+- **Offline work names the right person (FE-06).** Work queued on a tablet is owned by the signed-in session (read
+  from its token), and nothing is queued when no one is signed in: the operator is told the step was NOT recorded.
+  The same identity decides what a sync sends. Before, a new user's work could be stamped with the previous user's
+  name, and the previous user's held work could be sent under the new user's name.
+- **The offline grant ends with the session (FE-05).** A forced sign-out (session ended elsewhere, timed out) now
+  removes the offline grant too, and every sign-in drops an earlier session's grant.
+- **Wrong signature passwords end the session (AUTH-04).** After the Password Policy's number of wrong passwords in a
+  row inside one session (signatures, offline grant, change password), that session is signed out and the event is
+  audited. This applies to a Super Admin too. It is not a lockout, and no new rate limit was added.
+- **A restore cannot remove the database protections (INJ-06).** Every restore checks the audit-trail triggers,
+  functions and indexes before and after; a restore that would lose or change one is refused and the database is
+  put back. Also fixed: a failed console restore used to leave the API stopped.
+- **The audit trail's key is required (DB-09).** In production the API refuses to start without its audit-chain key,
+  and an upgrade adds a key to a server installed before the key existed.
+- **Report copies are recorded (AZ-06).** Every server copy of a downloaded report writes an audit record with its
+  sha256.
+- **Logs and error notices hold no sent values (LOG-01, LOG-02).** Database error text is summarised (no values),
+  more secrets are hidden in logs, control characters are escaped, and the System Error e-mail / SMS names only the
+  error type, route and a reference.
+- **Sign-in (G-02, LOG-05).** A locked account answers "locked" whatever password is typed. A directory account's
+  failed sign-in is now audited with its reason.
+- **Who sees what (AZ-05, AZ-07, AZ-08).** Password-reset requests of accounts you may not see are hidden; decide
+  buttons check you may decide before asking for the password; Super Admin settings pages are Super Admin only on the
+  server for reading too (Roles & Access reads stay with the Roles & Access permission).
+- **Administrator settings (INJ-03, INJ-04, INJ-07).** SMS gateway and instrument tests no longer return the far
+  side's reply; an instrument test is audited; administrator patterns (User ID format, SMS success pattern) run with a
+  time limit and SMS replies are read up to 64 KiB.
+- **Server files (G-05, G-06, INF-08, INF-09, INF-12).** Stronger TLS settings only; no source maps built or served;
+  logs, uploads and certificate folders are locked; uploads serve images only; published example secrets are refused
+  in production.
+
+Accepted: a Super Admin is signed out after repeated wrong signature passwords; the pg_dump restore has no audit-chain
+gate (reported, not fixed); queued work with no recorded owner still syncs under whoever signs in (operator to
+decide). `DigiLog-FilterOps.apk` and Setup.exe must be rebuilt to carry these changes.
+
+### 2026-12-10 - Security audit: the last two open items closed (INF-01(c), FE-01)
+
+On the operator's "fix the open ones also" (FE-01 answer: "Site APK trusts only its site"). Decision record:
+`apps/api/DECISIONS.md` #63. Each fix has a test that fails on the old code.
+
+- **A planted settings file no longer makes Setup upgrade (INF-01(c)).** Setup, `upgrade.ps1` and `install.ps1` trust a
+  kept `config\digilog.env` only when Windows records that FMS was installed with that data folder
+  (`HKLM\SOFTWARE\Controlytics\FMS`, or Setup's own uninstall entry for an older install). Otherwise Setup stops
+  before it changes anything. Before, any Windows user could create that file and the upgrade registered a database
+  service beside it, running as SYSTEM.
+- **The folder lock removes permissions set by hand.** Found while testing INF-01: an entry the folder's maker had
+  added (for example "Everyone: read" on a pre-created `D:\FMS-backups`) survived the lock. Every lock now closes
+  the path first, then removes every other entry on it, then resets what it holds (`Set-DigilogLockedAcl`); the path
+  is never open in between.
+- **A site APK trusts only its site (FE-01).** `scripts/build-site-apk.ps1` builds it with network rules that trust
+  only the site's own authority (not Android's public ones, not one installed on the tablet), checks the built file,
+  and refuses a public authority. The general `DigiLog-FilterOps.apk` is unchanged, and its build refuses to run while a
+  site's settings are left in the project. Also fixed: every site build
+  since the release-build change failed at its last check (a release build renames `res/raw/rootca.pem`).
+
+Accepted: an install from before this change that was uninstalled with its data kept is refused by Setup until
+support adds the record (DECISIONS #63 gives the command). Existing site APKs must be rebuilt to get the protection;
+Granules needs an operator decision first (its server serves a public GlobalSign certificate).
+
+### 2026-12-10 - Security audit: the remaining MEDIUM findings (group 2)
+
+Group 2 of the MEDIUM findings of the 2026-12-10 security audit, on the operator's "fix remaining medium groups also"
+and their answers. Decision record: `apps/api/DECISIONS.md` #62. Each fix has a test that fails on the old code.
+Accepted by the operator, not changed: G-10 (4-character password minimum), G-04 part 2 (label only). DB-03 is a
+separate project. G-08 is the operator's own action.
+
+- **The public user lookup allows 10 requests a minute per address (G-03).** The fourth rate limit.
+- **Audit chain positions have no gaps (DB-08 part 2).** A position comes from the one-row `audit_chain_head` in
+  the writer's transaction, so a rolled-back audit row gives its number back. Migration `20261210090000`.
+- **The audit trail cannot be emptied with TRUNCATE (DB-02),** and verify-chain reports a trail cut at either end
+  (`CHAIN_START_MISSING`, `CHAIN_TAIL_MISSING`).
+- **User IDs are unique whatever their case (AUTH-03, DB-11).** `Admin` and `admin` are one account; sign-in and
+  every lookup find it by either spelling. Migration `20261210091000` names any clash; an upgrade checks for clashes
+  before its backup; a JSON/BAK restore refuses a backup with clashes (400 `BACKUP_USER_ID_CLASH`); a directory
+  sign-in refuses a second account for one directory entry (409 `LDAP_ACCOUNT_EXISTS`). Found on the way: six exact
+  lookups treated `_` and `%` as wildcards; one could release another retired filter's RFID tag.
+- **No cap on Audit Trail / Debug Traces pages (DB-06).** A page above 1,000 rows is read and sent in pieces of
+  1,000, so a very large page no longer holds the whole answer in memory.
+- **Setup trusts no folder it did not make (INF-01, INF-02, INF-03).** It refuses junctions and symbolic links, makes
+  Administrators the owner before setting permissions, refuses a first install over a data folder that already holds
+  keys, settings or a database, locks the database folder and a program folder outside Program Files, and the
+  certificate tool names its work folder unpredictably.
+- **The tablet speaks https only and shows its server (FE-01).** An `http://` Server Address is refused, a saved one
+  is ignored, and the login shows "Server: https://…".
+- **The tablet app is a release build with its own key (INF-04).** Not debuggable, no backup or device transfer of
+  its data, no WebView debugging, no cleartext. `scripts/build-apk.ps1` builds it and checks the finished file;
+  site APKs are built the same way. **Every tablet must sync, uninstall and reinstall ONCE** (the old app was signed
+  with the debug key); unsynced offline work is lost. Back up `%USERPROFILE%\fms-signing`: without it no tablet can
+  be updated again.
+
+Still open at the time: INF-01(c) and FE-01's second half (both closed the same day, entry above), and proof on an
+elevated install of the folder owner change and the database service on its locked folder.
+
+### 2026-12-10 - Security audit: nine MEDIUM findings fixed (group 1)
+
+Group 1 of the MEDIUM findings of the 2026-12-10 security audit: the nine that needed no operator decision, fixed one
+at a time on the operator's "fix". Decision record: `apps/api/DECISIONS.md` #61. Each fix has a test that fails on
+the old code.
+
+- **An encoded path no longer skips sign-in (AZ-03).** `GET /%61pi/...` reached `/api/...` routes with no user. The
+  auth hook now also judges the route the router matched.
+- **The outbound-address guard refuses IPv4-mapped IPv6 (INJ-05).** `::ffff:127.0.0.1` and the long form
+  `0:0:0:0:0:0:0:1` were let through to instruments, SMS, OAuth, LDAP and SMTP. Checked with Node's `net.BlockList`.
+- **A report copy checks its ticket before reading the file (INJ-02).** A fake ticket used to cost the server the
+  whole upload (up to 100 MB) in memory. The copy drive also keeps 2 GB free for the backups: 503
+  `REPORT_COPY_DISK_LOW`; the user still gets the file.
+- **E-mail / SMS settings are Super Admin only on the API (FE-02),** like their pages. An Admin could read the SMS
+  gateway URL, or point SMTP at its own host and have the stored password sent there.
+- **Requests from the sign-in page say "Identity not verified" (G-04 part 1)** in the Admin Requests list, the
+  details, and the admins' notification.
+- **A deletion record keeps the whole deleted row (DB-04).** Every column, checksum and chain position included,
+  read from the row locked in the transaction. By operator decision a Super Admin may delete any audit row,
+  deletion records included.
+- **The exact Audit Trail count (`exactTotal=true`) is for Super Admin and roles that can export (DB-05),** and runs
+  under the 30 s limit (it used to lift it). Others get 403 `EXACT_TOTAL_EXPORT_ONLY`.
+- **verify-chain reads the trail 5,000 positions at a time (DB-07).** The whole trail used to be read at once (about
+  8 GB at one year). One-year copy: 7.4 million rows in 268 s, peak 323 MB. A row redacted while the check runs is
+  verified against its new record, not reported as tampering. A row with no chain position, which neither read
+  ever checked, is now reported as `UNCHAINED_ROW` on a whole-trail check (informational; does not flip `intact`).
+- **A refused write no longer leaves a false gap in the audit chain (DB-08 part 1).** Positions come from a sequence;
+  an audit row written before a delete the database then refused (a PM visit with an execution) used its number,
+  and verify-chain reported a deleted row. At 16 sites the data write now comes first and the audit row last;
+  the guard `lib/__tests__/audit-row-last.test.ts` holds every transaction to that order.
+
+Still open: group 2 (eleven findings that wait on operator answers), G-08 (the operator's own action) and DB-08
+part 2 (gap-free chain positions).
+
+### 2026-12-10 - Security audit: four HIGH findings fixed (AUTH-01, DB-01 part 1, AZ-01, AZ-02)
+
+Four of the six HIGH findings of the 2026-12-10 security audit (`docs/production-readiness/2026-12-10-security-audit/`),
+on the operator's "go ahead and fix 2, 3, 5 and 6". Decision record: `apps/api/DECISIONS.md` #60.
+
+- **Parallel wrong passwords no longer slip past the 3-strike lock (AUTH-01).** The failed-login count was read,
+  increased and written back, so wrong passwords sent at once all read the same count: in the audit, 30 sent at once
+  left the account open with 1 strike. The count is now one atomic increment, and the lock is a conditional update: the account locks at the
+  configured count, with exactly one `ACCOUNT_LOCKED` row and one notice (`auth.repository.ts`, `auth.service.ts`).
+- **A full database dump is Super Admin only (DB-01, part 1).** `format=dump` holds every stored password hash.
+  Anyone else gets 403 `BACKUP_DUMP_SUPER_ADMIN_ONLY` before the password is asked. The Backup page offers the DUMP
+  card only to a Super Admin and starts everyone else on JSON. JSON / BAK / SQL / CSV already strip the hashes; an
+  e2e test now holds that. The Admin role loses the dump format. The Restore box now offers another role only the
+  files the server lets it restore (`.json`, `.bak` signed by this server); it listed `.dump`, `.sql` and `.zip` too.
+- **An approved filter can no longer be changed through the generic edit (AZ-01).** `PUT /api/assets/instances/:id`
+  refuses a FILTER (409 `USE_FILTER_EDIT`) before the AHU check and the signature. A filter is edited on the Filters
+  page (`PUT /api/hierarchy/filters/:id`), which applies the approved-record setting. Moving a filter to another AHU
+  is now done only in Filter Data Management (Super Admin).
+- **A PM schedule's new version can no longer change an approved visit (AZ-02).** `PUT /api/pm-schedules/:id` only adds
+  visits and removes visits with no approval or record:
+  - a date already on the schedule must be sent exactly as stored (409 `PM_VISIT_CHANGE_NOT_ALLOWED`);
+  - a new date needs the upload role and goes through the approval workflow;
+  - only the active version can be replaced (409 `PM_SCHEDULE_NOT_ACTIVE`);
+  - the check runs again on locked rows inside the transaction, the upload-role check included;
+  - the audit row lists the visits added and removed (it held only the version numbers), and which deviations,
+    executions and cleaning cycles moved to the new version.
+- **A visit's deviation follows it to the new version.** Found while fixing AZ-02: only executions were moved, so the
+  next overdue sweep opened a second deviation for the same visit. The deviation and the cleaning-cycle link now move
+  with the visit.
+
+Tests:
+- `e2e/auth01-parallel-lockout.test.ts`: new. It fails on the old code.
+- `e2e/backup-routes.test.ts`: dump refused unsigned; no hash in any format an Admin can take. The bak test's
+  timeout was raised to 120 s: it took about 32 s on unchanged code against the 158k-row test DB.
+- `instances.e2e.test.ts` AZ-01: fails on the old code.
+- `pm-schedules-crud-routes.test.ts`: AZ-02, the new-submission case and the deviation-follows-visit case, all
+  failing on the old code.
+- Ported filter cases: `assets-defects`, `ahu-running-gate`, `audit-in-transaction`, `remarks-mandatory`,
+  `filter-status-lifecycle-owned`, and `ahu-gate-in-transaction` (the in-transaction AHU check on a move now runs on
+  the Super Admin edit, the one door that still moves a filter, and proves the refusal came after the signature).
+- Web: `backup-page.test.tsx`.
+- Full runs, single fork: API 5628 passed, 1 failed, 15 skipped (440 files); the failure was the
+  `ahu-gate-in-transaction` move test above, ported afterwards (that file 13/13). Web 5873 passed (403 files),
+  before the two restore-picker tests were added (`backup-page.test.tsx` 37/37 after). The browser check of the
+  Backup page as Admin and Super Admin ran on a throwaway copy of the demo database, now dropped.
+
+### 2026-12-08 (night) - Company certificate on port 443: right tablet message, right address, no ":443", shortcut opens the name
+
+Found on the first customer server (company wildcard certificate from GlobalSign, FMS moved to port 443 so it opens
+at `https://<name>` with no port). The server worked; four things it printed or wrote were wrong:
+
+- **"The tablets must trust this root ONCE"** for a PUBLIC root. A `.pfx` exported "with all certificates" carries the
+  root itself, so the chain ended in the file and the root was never compared with the public list. Now a root in the
+  file that is also a public authority is `public`: "nothing to install on the tablets"; no tablet root file is named
+  (`check-certificate.mjs` `rootSourceFor`; also fixes Setup's note, which reads the same answer).
+- **"Tablets and browsers must use https://\*.granulesindia.com:443"**: the certificate's own pattern plus the default
+  port. Now the first server NAME from `digilog-addresses.ini` that the certificate covers, as a browser writes it
+  (`https://glsfms.granulesindia.com`); the result carries it as `openAt` and Setup's note uses it.
+- **`ALLOWED_ORIGINS` held `https://<name>:443`.** A browser's `Origin` never carries the default port, so those
+  entries matched nothing (harmless while the app and the API share one origin, wrong for any other caller). One
+  helper, `Get-DigilogHttpsUrl` (`address-config.ps1`), writes every https address: origins, the shortcut, the
+  printed tablet addresses and the `[tablet]` note of a new address file. No `:443` anywhere.
+- **The FMS shortcut opened `https://localhost` on a company certificate**, which never names localhost: a certificate
+  warning. A successful switch now points an existing shortcut at the address it covers, and **Apply server addresses**
+  keeps it there (`check-certificate.mjs covers`: the same name rule as the switch). With a company certificate,
+  Apply lists only the addresses it covers for the tablets. The FMS's own certificate keeps `localhost`.
+
+Tests: `check-certificate-script.test.ts` (public root in the file, `covers`), `set-certificate-script.test.ts` (a
+wildcard opens at the server name; a real switch moves the shortcut; the tests now pass their own `-InstallDir`),
+`scripts/test-address-config.ps1` (port 443: origins, URLs, IPv6, the open-host rule). An Apply dry run with a
+wildcard certificate on 443 gave `ALLOWED_ORIGINS=https://localhost,https://172.28.32.10,https://glsfms.company.test,…`
+and shortcut `https://glsfms.company.test`. Installed servers get the four scripts copied into
+`C:\Program Files\DigiLog\scripts\` (no reinstall); the next Setup carries them.
+
 ### 2026-12-08 (later) - Backups in D:\FMS-backups (7 days); a server copy of every downloaded report in D:\FMS-reports
 
 Operator request; DECISIONS #59. A **fresh install** needs a local fixed disk D:.
@@ -1496,6 +1735,90 @@ gate, filter slots, replacement coverage, start-cycle, AHU completion).
 - **New finding, older than this fix.** On the one-year copy, a My Tasks date range in the past
   takes 5–10 s, the same before and after. The cleaning fetch has a lower date bound and no upper one,
   so a range a year back loads every cleaning since then.
+
+### 2026-11-17 (later) - Performance / reliability audit at HEAD: 100 users regressed (report only, no code changed)
+
+Report: `docs/production-readiness/2026-11-17-delta/README.md`. The appendices are A/B (page → API map), C (backend static) and D (every measurement). The scope was "Standard", chosen by the operator. Only disposable databases were used.
+
+`digilog_perf` and `digilog_day1_perf` were migrated to HEAD; every migration only adds enum values or adds/drops indexes. Nothing in the application changed. The operator picks fixes from §5 of the report.
+
+- **F-01 (CRITICAL): capacity regression.**
+  - At HEAD, 100 users abort the run (p95 > 10 s). This happens with today's client model and with the 10-17 one.
+  - The 19 Oct build `4ddd2cd`, on the same PC, data and scenario, passes: 0 errors, p95 1.9 s.
+  - HEAD passes too when `GET /api/pm-schedules/due` is left out: 0 errors, p95 1.35 s.
+  - `/due` costs about 2.3× more per call since `43eb1a9` ("Qty follows the AHU"): `settlePmVisits` re-reads filters, lineage and cycles that `getDueTasks` already holds.
+  - 50 users pass at HEAD.
+- **F-02 / F-03.**
+  - An Audit Trail search with no date range (the page default) takes 37–100 s at one year of data.
+  - 12 such searches held the 9-connection pool for about 90 s: 8 got 503 after 11 s, and `/api/health` hit 10 s or 503, so tablets would go offline.
+  - There is still no `statement_timeout`, request timeout or pinned pool. The pool pin was condition 3 of 10-17 and is still open.
+- **F-04 (static):** when `batch-states` fails, each tablet falls back to about 3,000 sequential `/current-state` calls, and the full sync has no in-flight guard.
+- **F-05:** the uncapped page size lets one request build a 424 MB cycles response in 57–69 s. This is an operator decision of 2026-09-04.
+- **F-06:** API logs inside the OneDrive-synced repo cost a full CPU. The 50-user run aborted with logs in OneDrive and passed with logs outside.
+- **Verified in a browser:**
+  - Audit Trail, My Tasks, Notifications and the Replacement List show "no records" when their load fails (F-07).
+  - `/api/hierarchy/tree` is cached in two shapes, which crashes `/hierarchy-preview` ↔ `/filter-list` (F-08).
+  - The route error panel never resets on navigation (F-09).
+- **Failure tests:** the API survives a 60 s database outage, a database restart and a kill, and recovers by itself. During an outage, requests answer 500 (not 503) after up to 10–17 s (F-16).
+- **Perf tooling broken by the move (F-23):**
+  - `throwaway-pg.mjs` does nothing when run from a path with spaces;
+  - `restart-under-load.ps1` hangs after the restart;
+  - `start-perf-api.ps1` logs into OneDrive.
+
+### 2026-11-17 - Repo moved into OneDrive; two dev-launcher bugs found while checking it
+
+The dev checkout moved from `C:\Users\hello\21cfrlogbook-DigitalFMS` to
+`...\OneDrive - CONTROLYTICS AI PRIVATE LIMITED\SIVA_M_WORK\21cfrlogbook-DigitalFMS`.
+
+**No live tracked file referred to the old location** (code, config, scripts, active docs), so nothing in git
+needed changing for the move itself. Dated records that do name it were left as history on purpose:
+`tasks/RESUME-STATE-*`, `tasks/COMPACT-*`, `docs/superpowers/plans/2026-07-16-*`, and the scratchpad paths in
+`test-results/*.md`. What broke lives outside git and was re-pointed on the machine:
+- the 4 npm workspace junctions under `node_modules` (`@digilog/{api,shared,web}`, `android`);
+- the 5 archived worktrees (`git worktree repair`).
+
+Verified afterwards from the new path:
+- Builds: shared, API `tsc`, and web `tsc -b && vite build` all pass.
+- `start-digilog.bat`: `/api/health` 200.
+- `db:verify-migrations` PASS.
+- Tests: web 5210/5210 (362 files), shared 427/427, and the path-sensitive API files 1196/1196.
+- `gradlew assembleDebug` BUILD SUCCESSFUL: 134 tasks rebuilt, including Capacitor build output past 260 characters,
+  with `LongPathsEnabled=0`.
+
+Not tested: `build-installer.ps1`, which uses Windows PowerShell 5.1 to copy `dist\pg-extract\pgAdmin 4`. The root
+is now 93 characters, so if that build reports a path too long, the move is the cause.
+
+The two launcher bugs below have nothing to do with the move.
+- **Bug: `start-digilog.bat` set the ports to `Copyright` and `(C)`** (since `fd6b7a5`, 2026-10-13). The
+  `print-ports.ps1` call had lost its backslashes: `"%REPO_ROOT%scriptsprint-ports.ps1"`, and REPO_ROOT has no
+  trailing backslash. PowerShell then printed its "file does not exist" error plus its banner on stdout, and the
+  `for /f` took the first two words of the banner as the API and web ports. The servers still started on the right
+  ports, but the launcher:
+  - polled `https://localhost:Copyright/api/health` for its full 120 s and printed "API did not respond";
+  - opened the browser at an invalid URL;
+  - titled the windows "Port Copyright".
+
+  It now calls `"%REPO_ROOT%\scripts\print-ports.ps1"` (`3000 5175`).
+- **Bug: `stop-digilog.bat` stopped nothing on Windows 11.** It killed `WINDOWTITLE eq DigiLog Web*` /
+  `DigiLog API*`. Windows Terminal (the default console host) gives each cmd window no window of its own
+  (`MainWindowHandle=0`), so the filter matched no process and both servers kept running. It now finds the cmd
+  windows by the `title DigiLog Web` / `title DigiLog API` marker that `start-digilog.bat` puts in their command
+  line, and kills each whole tree with `/T`. Killing only the process that holds the port is not enough: the API's
+  port belongs to tsx's child process, and `tsx watch` would restart it on the next save. Tested: ports
+  3000/5175 released, and no node process from the repo left.
+- **Bug: both launchers still managed Redis and the MQTT broker** (operator: "fix that one"). DigiLog dropped
+  Redis on 2026-05-01 and MQTT on 2026-06-17.
+  - `start-digilog.bat` still started Memurai when it was down. Its Mosquitto step told you a deleted
+    `mqtt-auth-routes.ts` was "still wired", and it printed a `Mosquitto: tcp://localhost:1883` line.
+  - `stop-digilog.bat` ran `taskkill /IM redis-server.exe /F` and `C:\Users\hello\emqx\bin\emqx.cmd stop`, which
+    stopped them for every other project on the PC. This PC has Memurai running and EMQX installed.
+
+  All of those steps are gone, and the steps are renumbered: start `[0/3]`-`[3/3]`, stop `[1/2]`-`[2/2]`. No code,
+  dependency or `.env` setting uses any of them (comments and the retained audit-action names only), and
+  `LOCAL_SETUP_WINDOWS.md` already described the launcher as "no Redis, no MQTT broker". Tested:
+  - start brings up the API (health 200) and Vite in about 17 s;
+  - stop releases 3000/5175 and leaves no node process;
+  - the Memurai service and process (same PID), the Redis service and EMQX are unchanged across start and stop.
 
 ### 2026-10-31 (later) - IP and SSL certificate changes need no one at the tablets (operator: "do best plan")
 

@@ -81,7 +81,9 @@ export default async function authRoutes(app: FastifyInstance) {
     //
     // The password is never touched. It is also covered by the logger's redact
     // paths (lib/logger.ts) so it cannot leak through a future context object.
-    const attempted = parsed.data.username;
+    // Anyone can type anything here (LOG-02): the log line carries at most 100 characters of it (the formatter
+    // escapes control characters; the `username` field is cut at 300 by the formatter itself).
+    const attempted = parsed.data.username.length > 100 ? `${parsed.data.username.slice(0, 100)}…` : parsed.data.username;
     try {
       const result = await authService.login(parsed.data.username, parsed.data.password, req.ip, req.headers['user-agent'], parsed.data.force, parsed.data.client);
       securityLog.info(
@@ -369,7 +371,7 @@ export default async function authRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'VALIDATION', message: 'Password is required' });
     }
 
-    const verificationToken = await authService.verify(req.user.sub, body.password, req.ip, req.headers['user-agent']);
+    const verificationToken = await authService.verify(req.user.sub, body.password, req.ip, req.headers['user-agent'], req.user.sessionId);
     return { success: true, verificationToken };
   });
 
@@ -469,9 +471,16 @@ export default async function authRoutes(app: FastifyInstance) {
     // (password-check.ts) — a directory account proves itself to the directory.
     // It compared with the stored hash, so an LDAP operator could never take
     // the tablet offline.
-    const { checkUserPassword, countsTowardLock } = await import('./password-check.js');
-    const check = await checkUserPassword(user, password);
-    if (!check.ok) {
+    const { countsTowardLock } = await import('./password-check.js');
+    // AUTH-04 (security audit 2026-12-10): counted per session; the session ends after the
+    // policy's number of wrong passwords in a row, a Super Admin's too (lib/session-password-guard.ts).
+    const { checkSessionPassword, endSessionAfterPasswordFailures, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE } = await import('../../lib/session-password-guard.js');
+    const guard = await checkSessionPassword(user, password, req.user.sessionId);
+    if (guard.kind === 'ended' || guard.kind === 'accepted-but-ended') {
+      return reply.code(401).send({ error: SESSION_ENDED_PASSWORD_FAILURES, message: SESSION_ENDED_MESSAGE });
+    }
+    if (guard.kind === 'refused') {
+      const check = guard.check;
       // A wrong local password counts toward the SAME lockout as login/reauth, so a
       // stolen-session holder can't use this endpoint as a non-locking brute-force
       // oracle. A directory refusal does not count (countsTowardLock says why).
@@ -495,6 +504,15 @@ export default async function authRoutes(app: FastifyInstance) {
         ipAddress: req.ip, userAgent: req.headers['user-agent'],
         sessionId: req.user.sessionId,
       });
+      if (guard.endsSessionNow) {
+        await endSessionAfterPasswordFailures({
+          sessionId: req.user.sessionId, user, failures: guard.failures, attemptedFor: 'GRANT_OFFLINE_REPLAY',
+          ipAddress: req.ip, userAgent: req.headers['user-agent'],
+        });
+      }
+      if (guard.sessionEnded && !locked) {
+        return reply.code(401).send({ error: SESSION_ENDED_PASSWORD_FAILURES, message: SESSION_ENDED_MESSAGE });
+      }
       if (locked) {
         return reply.code(403).send({
           error: 'ACCOUNT_LOCKED',

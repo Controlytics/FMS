@@ -1,7 +1,8 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from './prisma.js';
 import { applyFailedPasswordAttempt } from '../modules/auth/auth.service.js';
-import { checkUserPassword, countsTowardLock } from '../modules/auth/password-check.js';
+import { countsTowardLock } from '../modules/auth/password-check.js';
+import { checkSessionPassword, endSessionAfterPasswordFailures, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE } from './session-password-guard.js';
 import type { ActionReauthConfig } from '@digilog/shared';
 import { getLogger } from './logger.js';
 import { auditLog } from './audit.js';
@@ -52,8 +53,14 @@ async function verifyReauthPassword(
   const user = await prisma.user.findUnique({ where: { id: req.user.sub } });
   if (!user) return { error: 'REAUTH_FAILED', message: 'User not found.' };
   const userAgent = req.headers['user-agent'];
-  const check = await checkUserPassword(user, password);
-  if (!check.ok) {
+  // AUTH-04 (security audit 2026-12-10): the session ends after the policy's number of
+  // wrong passwords in a row, a Super Admin's too (lib/session-password-guard.ts).
+  const guard = await checkSessionPassword(user, password, req.user.sessionId);
+  if (guard.kind === 'ended' || guard.kind === 'accepted-but-ended') {
+    return { error: SESSION_ENDED_PASSWORD_FAILURES, message: SESSION_ENDED_MESSAGE };
+  }
+  if (guard.kind === 'refused') {
+    const check = guard.check;
     const { locked } = countsTowardLock(check)
       ? await applyFailedPasswordAttempt(user, req.ip, userAgent)
       : { locked: false };
@@ -77,10 +84,15 @@ async function verifyReauthPassword(
       },
       'Re-authentication FAILED',
     );
-    return locked
-      ? { error: 'ACCOUNT_LOCKED', message: 'Account locked due to multiple failed attempts. Contact administrator.' }
-      // One answer whatever the reason (no oracle, SEC-08); the reason is on the audit row.
-      : { error: 'REAUTH_FAILED', message: 'Incorrect password. Please try again.' };
+    if (guard.endsSessionNow) {
+      await endSessionAfterPasswordFailures({
+        sessionId: req.user.sessionId, user, failures: guard.failures, attemptedFor: action, ipAddress: req.ip, userAgent,
+      });
+    }
+    if (locked) return { error: 'ACCOUNT_LOCKED', message: 'Account locked due to multiple failed attempts. Contact administrator.' };
+    if (guard.sessionEnded) return { error: SESSION_ENDED_PASSWORD_FAILURES, message: SESSION_ENDED_MESSAGE };
+    // One answer whatever the reason (no oracle, SEC-08); the reason is on the audit row.
+    return { error: 'REAUTH_FAILED', message: 'Incorrect password. Please try again.' };
   }
   // Clear the consecutive-failure streak on a successful password proof
   // (guarded so the common already-zero case pays no write). failedLoginAttempts
@@ -308,16 +320,30 @@ export async function enforceReauth(
 }
 
 /**
+ * The body password a gate has already taken, per request, for the request's later gates.
+ * 2026-12-12 (operator report: Password Policy refused the correct password as "Password is
+ * required"): a handler with TWO gates (config/routes.ts: the policy-driven `enforceReauth`, then
+ * the always-on `enforceReauthAlways`) lost a body-only password, because the first gate removed it
+ * from the body and returned at `!needed`, and the second then found none. Kept off the body and
+ * off `req` (a WeakMap), so no handler can read or persist it.
+ */
+const takenBodyPasswords = new WeakMap<FastifyRequest, string>();
+
+/**
  * Remove `_currentPassword` from the request body and return it. Runs at the
  * top of BOTH gates, unconditionally, so no handler downstream can ever see —
- * let alone persist — the field.
+ * let alone persist — the field. A later gate in the same request gets the
+ * password an earlier gate took.
  */
 function takeBodyPassword(req: FastifyRequest): string | undefined {
   const body = req.body as Record<string, unknown> | undefined;
-  if (!body || typeof body !== 'object') return undefined;
-  const pw = body._currentPassword;
-  if (pw !== undefined) delete body._currentPassword;
-  return typeof pw === 'string' ? pw : undefined;
+  if (body && typeof body === 'object' && body._currentPassword !== undefined) {
+    const pw = body._currentPassword;
+    delete body._currentPassword;
+    if (typeof pw === 'string') takenBodyPasswords.set(req, pw);
+    else takenBodyPasswords.delete(req);
+  }
+  return takenBodyPasswords.get(req);
 }
 
 /**

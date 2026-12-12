@@ -1,5 +1,21 @@
 apply plugin: 'com.android.application'
 
+// Release signing (INF-04, security assessment 2026-12-10). Tablets get the RELEASE build only:
+// a debug build is debuggable, so with brief USB access `adb run-as` reads the signed-in session
+// and the offline queue of cleaning records. scripts/build-apk.ps1 builds and checks it.
+// The key lives OUTSIDE the repo and outside OneDrive (OneDrive would upload it):
+//   %USERPROFILE%\fms-signing\fms-release.properties  (storeFile, storePassword, keyAlias, keyPassword)
+// or the file named by FMS_SIGNING_PROPERTIES. storeFile may be relative to that file's folder.
+// LOSE THAT KEY AND NO INSTALLED TABLET CAN BE UPDATED AGAIN (each would have to uninstall,
+// losing work not yet synced): keep a backup of the whole folder.
+def fmsSigningFile = new File(System.getenv('FMS_SIGNING_PROPERTIES') ?: "${System.getProperty('user.home')}/fms-signing/fms-release.properties")
+def fmsSigning = new Properties()
+if (fmsSigningFile.isFile()) { fmsSigningFile.withInputStream { fmsSigning.load(it) } }
+def fmsStoreFile = { ->
+    def f = new File(fmsSigning.getProperty('storeFile', ''))
+    f.isAbsolute() ? f : new File(fmsSigningFile.parentFile, fmsSigning.getProperty('storeFile', ''))
+}
+
 android {
     namespace = "com.digilog.filtermanagement"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -16,9 +32,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (fmsSigningFile.isFile()) {
+                storeFile fmsStoreFile()
+                storePassword fmsSigning.getProperty('storePassword')
+                keyAlias fmsSigning.getProperty('keyAlias')
+                keyPassword fmsSigning.getProperty('keyPassword')
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
+            debuggable false
+            signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
@@ -43,6 +71,16 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+
+// A release build without the key would be unsigned (or fail later with a vaguer message).
+gradle.taskGraph.whenReady { graph ->
+    def wantsRelease = graph.allTasks.any { it.project == project && it.name.toLowerCase().contains('release') }
+    if (wantsRelease && !(fmsSigningFile.isFile() && fmsStoreFile().isFile())) {
+        throw new GradleException("FMS release signing key not found (${fmsSigningFile}). " +
+            "Restore the fms-signing folder from its backup, or set FMS_SIGNING_PROPERTIES. " +
+            "Never make a new key while tablets run the app: they could not be updated.")
+    }
+}
 
 try {
     def servicesJSON = file('google-services.json')

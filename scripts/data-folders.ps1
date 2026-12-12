@@ -44,11 +44,16 @@ function Get-DigilogDriveProblem([string]$Path) {
   }
 }
 
-<# Create $Path if needed and lock it to SYSTEM + Administrators. $true = done. #>
-function Initialize-DigilogDataFolder([string]$Path, [string]$What, [switch]$DryRun) {
+<# Create $Path if needed and lock it to SYSTEM + Administrators. $true = done.
+   -Required (a FIRST install, INF-01 2026-12-10): a folder that cannot be created or
+   locked stops the install. D:\FMS-backups may have been made in advance by any
+   Windows user, who would then read every backup; a junction there would send the
+   backups, and the lock, to another folder. An upgrade keeps the warning. #>
+function Initialize-DigilogDataFolder([string]$Path, [string]$What, [switch]$DryRun, [switch]$Required) {
   if ($DryRun) { Write-Host "[dry-run] create $Path ($What) and lock it to SYSTEM + Administrators" -ForegroundColor Yellow; return $true }
   New-Item -ItemType Directory -Force -Path $Path -ErrorAction SilentlyContinue | Out-Null
   if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+    if ($Required) { Write-Host "FATAL: could not create $Path ($What). Nothing was installed." -ForegroundColor Red; exit 1 }
     Write-Host "WARN: could not create $Path ($What)." -ForegroundColor Yellow
     return $false
   }
@@ -56,7 +61,11 @@ function Initialize-DigilogDataFolder([string]$Path, [string]$What, [switch]$Dry
     Write-Host "==> $What`: $Path (SYSTEM + Administrators only)" -ForegroundColor Cyan
     return $true
   }
-  Write-Host "WARN: could not restrict access to $Path (icacls failed). Every local user may read it; restrict it to SYSTEM + Administrators by hand." -ForegroundColor Yellow
+  if ($Required) {
+    Write-Host "FATAL: $Path ($What) could not be locked to SYSTEM + Administrators: $script:DigilogLockProblem Delete or rename that folder, or choose another one, and run Setup again. Nothing was installed." -ForegroundColor Red
+    exit 1
+  }
+  Write-Host "WARN: could not restrict access to $Path ($script:DigilogLockProblem). Every local user may read it; restrict it to SYSTEM + Administrators by hand." -ForegroundColor Yellow
   return $false
 }
 

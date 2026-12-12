@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
     user: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
+    // lib/username.ts: the typed User ID's stored spelling (AUTH-03 / DB-11, 2026-12-10).
+    $queryRaw: vi.fn(),
     userConfig: { deleteMany: vi.fn() },
     session: { updateMany: vi.fn(), findMany: vi.fn() },
     role: { findUnique: vi.fn() },
@@ -49,9 +51,21 @@ describe('user.repository', () => {
 
   describe('findByUsername', () => {
     it('returns user by username', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([{ username: 'admin' }]);
       mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1', username: 'admin' });
       const result = await userRepository.findByUsername('admin');
       expect(result?.username).toBe('admin');
+    });
+
+    it('a User ID typed in another case finds the stored spelling; none answers null without a read (DB-11)', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([{ username: 'admin' }]);
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1', username: 'admin' });
+      await userRepository.findByUsername('Admin');
+      expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({ where: { username: 'admin' } });
+      mockPrisma.user.findUnique.mockClear();
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+      expect(await userRepository.findByUsername('nobody')).toBeNull();
+      expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
     });
   });
 

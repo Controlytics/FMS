@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { type FastifyInstance } from 'fastify';
 import { buildContext } from '../../lib/build-context.js';
 import { AppError } from '../../lib/errors.js';
-import { detectReportFormat, readReportCopyUpload, saveReportCopy } from '../../lib/report-copy.js';
+import { checkReportCopyTarget, detectReportFormat, withReportCopyUpload, saveReportCopy, auditReportCopy } from '../../lib/report-copy.js';
 import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { remarkSchemaProp } from '../../lib/remarks.js';
 import { reportReviewService as svc, hasDecisionRemarks, DECISION_REMARKS_MESSAGE } from './service.js';
@@ -93,17 +93,27 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
       consumes: ['multipart/form-data'],
       params: idParams,
     },
-  }, async (req) => {
+  }, async (req) => withReportCopyUpload(req, async ({ readBytes }) => {
+    // INJ-02: the review, the folder and the free space are checked before the
+    // file is read; a refused upload is drained and dropped, never buffered.
     const { id } = req.params as { id: string };
     const review = await svc.getById(buildContext(req), id);
-    const { bytes } = await readReportCopyUpload(req);
-    if (detectReportFormat(bytes) !== 'PDF') throw new AppError(400, 'REPORT_COPY_FORMAT', 'A report review is downloaded as a PDF; this file is not one.');
-    const saved = await saveReportCopy({
+    const target = {
       reportType: 'Report Reviews', label: review.title, format: 'PDF',
-      username: req.user.username, at: new Date(), key: randomUUID(), bytes,
+      username: req.user.username, at: new Date(), key: randomUUID(),
+    } as const;
+    await checkReportCopyTarget(target);
+    const bytes = await readBytes();
+    if (detectReportFormat(bytes) !== 'PDF') throw new AppError(400, 'REPORT_COPY_FORMAT', 'A report review is downloaded as a PDF; this file is not one.');
+    const saved = await saveReportCopy({ ...target, bytes });
+    // AZ-06: every download of a review keeps its own copy (DECISIONS #59), and each one is recorded: who, which
+    // review at which status, the file and its SHA-256.
+    await auditReportCopy(req, {
+      reportType: 'Report Reviews', targetId: id, saved, format: 'PDF',
+      details: { reviewId: id, reviewTitle: review.title, reviewStatus: review.status },
     });
     return { saved: true, file: saved.file };
-  });
+  }));
 
   // Stage 2 — reviewer approves (assigns approver) or rejects. Reauth required.
   app.post('/:id/review', {
@@ -127,10 +137,12 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
     if (!hasDecisionRemarks((req.body as { remarks?: unknown })?.remarks)) {
       return reply.code(400).send({ error: 'VALIDATION', message: DECISION_REMARKS_MESSAGE });
     }
-    const { ok } = await enforceReauthAlways('REVIEW_REPORT', req, reply);
-    if (!ok) return;
     const { id } = req.params as { id: string };
     const b = req.body as any;
+    // AZ-07: status, assignee, separation of duties and the approver to send it to, BEFORE the signature.
+    await svc.assertCanReview(buildContext(req), id, b.action, b.remarks, b.assigneeUserId, b.assigneeRole);
+    const { ok } = await enforceReauthAlways('REVIEW_REPORT', req, reply);
+    if (!ok) return;
     const row = await svc.review(buildContext(req), id, b.action, b.remarks, b.assigneeUserId, b.assigneeRole);
     return { id: row.id, status: row.status };
   });
@@ -155,10 +167,12 @@ export default async function reportReviewRoutes(app: FastifyInstance) {
     if (!hasDecisionRemarks((req.body as { remarks?: unknown })?.remarks)) {
       return reply.code(400).send({ error: 'VALIDATION', message: DECISION_REMARKS_MESSAGE });
     }
-    const { ok } = await enforceReauthAlways('APPROVE_REPORT', req, reply);
-    if (!ok) return;
     const { id } = req.params as { id: string };
     const b = req.body as any;
+    // AZ-07: status, assignee and separation of duties BEFORE the signature.
+    await svc.assertCanApprove(buildContext(req), id, b.remarks);
+    const { ok } = await enforceReauthAlways('APPROVE_REPORT', req, reply);
+    if (!ok) return;
     const row = await svc.approve(buildContext(req), id, b.action, b.remarks);
     return { id: row.id, status: row.status };
   });

@@ -6,8 +6,14 @@ import { prisma } from '../../lib/prisma.js';
 import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
 import { enforceReauthAlways } from '../../lib/reauth-check.js';
 import { readSuperAdminApiEnabledUncached, setSuperAdminApiEnabled, invalidateSuperAdminApiCache } from '../../lib/super-admin-lock.js';
-import { auditLog, type AuditTx } from '../../lib/audit.js';
+import { auditLog, lockAuditChain, type AuditTx } from '../../lib/audit.js';
+import { deletedRowCopy, type RawAuditRow } from '../../lib/audit-redaction.js';
 import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot } from './manual-change.js';
+import {
+  historyGatePreHandler, assertRetiredFilterHasNoHistory, assertReplacementFilterHasNoHistory,
+  assertCycleHasNoHistory, assertPmVisitHasNoHistory,
+} from './history-gates.js';
+import { sendHistoryLinksError } from '../../lib/history-links.js';
 import recordEditRoutes from './record-edit-routes.js';
 import { computeChecksum } from '../filter-operations/helpers.js';
 import { assertSeparation } from '../pm-schedules/pm-separation-guard.js';
@@ -358,21 +364,10 @@ export default async function superAdminRoutes(app: FastifyInstance) {
 
     const actor = req.user as any;
     const updated = await prisma.$transaction(async (tx) => {
-      if (retireRow) {
-        // Same contract as the replacement edit below: meta-audit row FIRST,
-        // preserving the original values; no checksum recompute - the break
-        // stays visible in verify-chain by design.
-        await auditLog({
-          userId: actor?.username, userName: actor?.username, userRole: actor?.role, // username, not uuid (compliance F3)
-          action: 'AUDIT_RECORD_UPDATED', targetType: 'audit_trail', targetId: retireRow.id,
-          beforeValue: { timestamp: retireRow.timestamp, userId: retireRow.userId, userName: retireRow.userName, afterValue: retireRow.afterValue, action: retireRow.action },
-          afterValue: { timestamp: rowData.timestamp ?? retireRow.timestamp, userId: rowData.userId ?? retireRow.userId, userName: rowData.userName ?? retireRow.userName, afterValue: rowData.afterValue ?? retireRow.afterValue },
-          reason,
-          signatureMeaning: `Retirement record ${retireRow.id} (filter "${filter.name}") edited in place; audit hash chain broken at this position`,
-          ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: actor?.sessionId,
-        }, tx);
-        await tx.auditTrail.update({ where: { id: retireRow.id }, data: rowData });
-      }
+      // DB-08 (security audit 2026-12-10): every write that can fail comes
+      // BEFORE the audit rows. chain_position comes from a sequence, so an audit
+      // row inserted and then rolled back used up its number for good, and
+      // verify-chain reported the gap as a deleted row.
       // filterSet now lives on FilterDetails (Step 6) - route to the sidecar.
       if (body.filterSet !== undefined) {
         await tx.filterDetails.upsert({
@@ -384,6 +379,24 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       const u = Object.keys(data).length > 0
         ? await tx.assetInstance.update({ where: { id }, data })
         : await tx.assetInstance.findUnique({ where: { id } });
+      if (retireRow) {
+        // The retirement record itself is an audit_trail row. Same contract as
+        // the replacement edit below: the audit-chain lock BEFORE the row (F-24
+        // order), the edit, then the meta-audit row preserving the original
+        // values; no checksum recompute - the break stays visible in
+        // verify-chain by design.
+        await lockAuditChain(tx);
+        await tx.auditTrail.update({ where: { id: retireRow.id }, data: rowData });
+        await auditLog({
+          userId: actor?.username, userName: actor?.username, userRole: actor?.role, // username, not uuid (compliance F3)
+          action: 'AUDIT_RECORD_UPDATED', targetType: 'audit_trail', targetId: retireRow.id,
+          beforeValue: { timestamp: retireRow.timestamp, userId: retireRow.userId, userName: retireRow.userName, afterValue: retireRow.afterValue, action: retireRow.action },
+          afterValue: { timestamp: rowData.timestamp ?? retireRow.timestamp, userId: rowData.userId ?? retireRow.userId, userName: rowData.userName ?? retireRow.userName, afterValue: rowData.afterValue ?? retireRow.afterValue },
+          reason,
+          signatureMeaning: `Retirement record ${retireRow.id} (filter "${filter.name}") edited in place; audit hash chain broken at this position`,
+          ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: actor?.sessionId,
+        }, tx);
+      }
       // filterSet lives on the sidecar, so it is captured separately on both
       // sides - otherwise a filterSet-only edit would audit as a no-op.
       await auditManualChange(req, {
@@ -521,8 +534,15 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // one click erase cleaning cycles and filter events, which are the §11
   // evidence the retirement record exists to close out. The 409 names exactly
   // what is attached so the operator can go clear it deliberately.
+  // DB-12 (2026-12-12): every kind of history counts (stage approvals, FCR items,
+  // block change requests, replacement records too: history-links.ts), and the
+  // refusal comes BEFORE the signature (D03-09).
   app.delete('/filter-data/retirements/:id', {
-    preHandler: [app.requireRole('SUPER_ADMIN'), requireDataEditReauth],
+    preHandler: [
+      app.requireRole('SUPER_ADMIN'),
+      historyGatePreHandler((req) => assertRetiredFilterHasNoHistory((req.params as { id: string }).id)),
+      requireDataEditReauth,
+    ],
     schema: {
       tags: ['Super Admin'],
       summary: 'Delete a retired filter record (refused when it has history)',
@@ -535,25 +555,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     if (!reason) return;
     const filter = await prisma.assetInstance.findFirst({ where: { id, status: 'Retired' } });
     if (!filter) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Retired filter not found' });
-
-    const [cycles, events, identifiers, children] = await Promise.all([
-      prisma.cleaningCycle.count({ where: { filterId: id } }),
-      prisma.filterEvent.count({ where: { filterId: id } }),
-      prisma.assetIdentifier.count({ where: { assetId: id } }),
-      prisma.assetInstance.count({ where: { parentId: id } }),
-    ]);
-    const blockers: string[] = [];
-    if (cycles) blockers.push(`${cycles} cleaning cycle${cycles === 1 ? '' : 's'}`);
-    if (events) blockers.push(`${events} filter event${events === 1 ? '' : 's'}`);
-    if (identifiers) blockers.push(`${identifiers} RFID/identifier tag${identifiers === 1 ? '' : 's'}`);
-    if (children) blockers.push(`${children} child record${children === 1 ? '' : 's'}`);
-    if (blockers.length > 0) {
-      return reply.code(409).send({
-        error: 'HAS_HISTORY',
-        message: `"${filter.name}" cannot be deleted — it still has ${blockers.join(', ')}. Delete or reassign those first, or use Unretire instead.`,
-        blockers: { cycles, events, identifiers, children },
-      });
-    }
+    // The history refusal ran before the signature (preHandler) and runs again below.
 
     // Everything that Postgres will CASCADE away with this row. Verified against
     // information_schema: the inbound FKs to asset_instances.id are
@@ -578,6 +580,14 @@ export default async function superAdminRoutes(app: FastifyInstance) {
 
     try {
       await prisma.$transaction(async (tx) => {
+        // DB-12: the check again, after locking the filter's row the way every
+        // cycle write does first, so history written since the preHandler is seen.
+        await tx.$queryRaw`SELECT asset_instance_id FROM filter_details WHERE asset_instance_id = ${id}::uuid FOR UPDATE`;
+        await assertRetiredFilterHasNoHistory(id, tx);
+        await tx.filterDetails.deleteMany({ where: { assetInstanceId: id } });
+        await tx.assetInstance.delete({ where: { id } });
+        // DB-08: the audit row LAST - a refused delete (a RESTRICT reference)
+        // must not use up a chain position.
         await auditManualChange(req, {
           verb: 'DELETED', targetType: 'retired_filter', targetId: id, label: 'Retired filter', reason,
           before: filter,
@@ -589,10 +599,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
             cascadedEntityAssignments: doomedAssignments,
           },
         }, tx);
-        await tx.filterDetails.deleteMany({ where: { assetInstanceId: id } });
-        await tx.assetInstance.delete({ where: { id } });
       });
     } catch (e: any) {
+      if (sendHistoryLinksError(reply, e)) return reply;
       return reply.code(400).send({ error: 'DELETE_FAILED', message: e instanceof AppError ? e.message : 'Could not delete retired filter.' });
     }
     // FCR (2026-12-01): the place left its AHU at retirement; reconcile that AHU
@@ -611,6 +620,14 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       ahuGatePreHandler(async (req) => {
         const t = await resolveUnretire((req.params as { id: string }).id, (req.body as { parentId?: string } | null)?.parentId);
         return t ? [t.restoreParentId, t.replacementParentId] : [];
+      }),
+      // DB-12 (operator 2026-12-12, "Refuse them"): Unretire deletes the replacement
+      // filter, so it is refused while history points to that filter (its cycles,
+      // filter events, RFID tag, stage approvals, ...). It used to delete them with it.
+      historyGatePreHandler(async (req) => {
+        const id = (req.params as { id: string }).id;
+        const t = await resolveUnretire(id, (req.body as { parentId?: string } | null)?.parentId);
+        if (t) await assertReplacementFilterHasNoHistory(id, t.replacementFilterId);
       }),
       requireDataEditReauth,
     ],
@@ -662,74 +679,76 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const cleanedCustom = { ...customAttrs };
     delete cleanedCustom._preRetireParentId;
 
-    // The replacement filter (if any) is about to be destroyed along with its
-    // cycles, events and tags. Snapshot the scale of that before it is gone -
-    // an audit row saying only "filter unretired" would hide the demolition.
-    const replacementCascade = replacementFilterId
-      ? {
-          replacementFilterId,
-          deletedCleaningCycles: await prisma.cleaningCycle.count({ where: { filterId: replacementFilterId } }),
-          deletedFilterEvents: await prisma.filterEvent.count({ where: { filterId: replacementFilterId } }),
-          deletedIdentifiers: await prisma.assetIdentifier.count({ where: { assetId: replacementFilterId } }),
+    // The replacement filter (if any) is about to be deleted. DB-12 (2026-12-12):
+    // only a replacement filter with NO history is (the preHandler refused one with
+    // cycles, events, a tag, ...; checked again below), so nothing else goes with it.
+    const replacementName = replacementFilterId
+      ? (await prisma.assetInstance.findUnique({ where: { id: replacementFilterId }, select: { name: true } }))?.name ?? null
+      : null;
+
+    try {
+      await prisma.$transaction(async (tx) => {
+        // AHU ON/OFF, repeated in the transaction (2026-12-02): the preHandler refused a
+        // running AHU before the signature; an ON approval landing since is caught
+        // here. First statement: filter_details rows, then the AHUs, then the audit
+        // chain — the lock order of every cycle write. The AHUs: the one the filter returns to and the one
+        // whose replacement filter is removed.
+        await lockFiltersAndAssertAhusOffTx(tx, [id, replacementFilterId], [restoreParentId, resolved.replacementParentId]);
+        // DB-12: the history check again, under the filter_details locks (a cycle
+        // write on the replacement filter takes the same lock first).
+        await assertReplacementFilterHasNoHistory(id, replacementFilterId, tx);
+        await tx.assetInstance.update({
+          where: { id },
+          data: {
+            status: 'Active',
+            isActive: true,
+            parentId: restoreParentId,
+            customAttributes: cleanedCustom,
+          },
+        });
+        // currentLifecycleState moved to FilterDetails (Step 6).
+        await tx.filterDetails.upsert({
+          where: { assetInstanceId: id },
+          update: { currentLifecycleState: null },
+          create: { assetInstanceId: id, currentLifecycleState: null },
+        });
+
+        // Restore parent relationship
+        if (restoreParentId) {
+          await tx.assetRelationship.createMany({
+            data: [
+              { sourceAssetId: restoreParentId, targetAssetId: id, relationshipType: 'CONTAINS' },
+              { sourceAssetId: id, targetAssetId: restoreParentId, relationshipType: 'CONTAINED_IN' },
+            ],
+            skipDuplicates: true,
+          });
         }
-      : undefined;
 
-    await prisma.$transaction(async (tx) => {
-      // AHU ON/OFF, repeated in the transaction (2026-12-02): the preHandler refused a
-      // running AHU before the signature; an ON approval landing since is caught
-      // here. First statement: filter_details rows, then the AHUs, then the audit
-      // chain — the lock order of every cycle write. The AHUs: the one the filter returns to and the one
-      // whose replacement filter is removed.
-      await lockFiltersAndAssertAhusOffTx(tx, [id, replacementFilterId], [restoreParentId, resolved.replacementParentId]);
-      await auditManualChange(req, {
-        verb: 'UPDATED', targetType: 'retired_filter', targetId: id, label: 'Retired filter', reason,
-        before: filter,
-        after: { ...filter, status: 'Active', isActive: true, parentId: restoreParentId, customAttributes: cleanedCustom },
-        sideEffects: { unretired: true, ...(replacementCascade ? { replacementFilterDeleted: replacementCascade } : {}) },
-      }, tx);
-      await tx.assetInstance.update({
-        where: { id },
-        data: {
-          status: 'Active',
-          isActive: true,
-          parentId: restoreParentId,
-          customAttributes: cleanedCustom,
-        },
+        // If this filter was replaced, delete the replacement filter. It has no
+        // history (checked above): only its relationships go with it (its
+        // filter_details row and entity assignments by foreign-key cascade).
+        if (replacementFilterId) {
+          await tx.assetRelationship.deleteMany({
+            where: { OR: [{ sourceAssetId: replacementFilterId }, { targetAssetId: replacementFilterId }] },
+          });
+          await tx.assetInstance.delete({ where: { id: replacementFilterId } });
+        }
+        // DB-08 (security audit 2026-12-10): the audit row LAST, after every write
+        // that can fail - an audit row rolled back still uses up its chain position.
+        await auditManualChange(req, {
+          verb: 'UPDATED', targetType: 'retired_filter', targetId: id, label: 'Retired filter', reason,
+          before: filter,
+          after: { ...filter, status: 'Active', isActive: true, parentId: restoreParentId, customAttributes: cleanedCustom },
+          sideEffects: {
+            unretired: true,
+            ...(replacementFilterId ? { replacementFilterDeleted: { replacementFilterId, name: replacementName } } : {}),
+          },
+        }, tx);
       });
-      // currentLifecycleState moved to FilterDetails (Step 6).
-      await tx.filterDetails.upsert({
-        where: { assetInstanceId: id },
-        update: { currentLifecycleState: null },
-        create: { assetInstanceId: id, currentLifecycleState: null },
-      });
-
-      // Restore parent relationship
-      if (restoreParentId) {
-        await tx.assetRelationship.createMany({
-          data: [
-            { sourceAssetId: restoreParentId, targetAssetId: id, relationshipType: 'CONTAINS' },
-            { sourceAssetId: id, targetAssetId: restoreParentId, relationshipType: 'CONTAINED_IN' },
-          ],
-          skipDuplicates: true,
-        });
-      }
-
-      // If this filter was replaced, delete the replacement filter and all its traces
-      if (replacementFilterId) {
-        await tx.assetRelationship.deleteMany({
-          where: { OR: [{ sourceAssetId: replacementFilterId }, { targetAssetId: replacementFilterId }] },
-        });
-        await tx.assetIdentifier.deleteMany({ where: { assetId: replacementFilterId } });
-        await tx.filterEvent.deleteMany({ where: { filterId: replacementFilterId } });
-        await tx.cleaningCycle.deleteMany({ where: { filterId: replacementFilterId } });
-        // Clear currentCycleId if set (FilterDetails â€” Step 6).
-        await tx.filterDetails.updateMany({ where: { assetInstanceId: replacementFilterId }, data: { currentCycleId: null } });
-        // Its cycles are gone: a still-PENDING stage approval of the replacement
-        // filter can never be decided — closed here (supersede.ts, 2026-12-02).
-        await supersedeOrphanedApprovalsTx(tx, [replacementFilterId], buildContext(req));
-        await tx.assetInstance.delete({ where: { id: replacementFilterId } });
-      }
-    });
+    } catch (e) {
+      if (sendHistoryLinksError(reply, e)) return reply;
+      throw e;
+    }
 
     // FCR (2026-12-01): the replacement filter left the AHU it was in; reconcile
     // that AHU and the one the filter returns to (best-effort, never throws).
@@ -794,9 +813,14 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     // We do not recompute: a row's checksum cannot be repaired without
     // recomputing every downstream row, which is exactly the rewrite the
     // tamper-evidence exists to prevent. The break stays visible in
-    // GET /api/audit/verify-chain, and the meta-audit row below - written
-    // FIRST, in the same transaction - preserves the original field values.
+    // GET /api/audit/verify-chain, and the meta-audit row below - written in the
+    // same transaction - preserves the original field values.
     await prisma.$transaction(async (tx) => {
+      // DB-08 (security audit 2026-12-10): the edit BEFORE the meta-audit row,
+      // so a failed edit uses up no chain position; the chain lock before the
+      // audit_trail row (F-24 order).
+      await lockAuditChain(tx);
+      await tx.auditTrail.update({ where: { id }, data });
       await auditLog({
         userId: (req.user as any)?.username, // username, not uuid (compliance F3)
         userName: (req.user as any)?.username,
@@ -812,7 +836,6 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         userAgent: req.headers['user-agent'],
         sessionId: (req.user as any)?.sessionId,
       }, tx);
-      await tx.auditTrail.update({ where: { id }, data });
     });
     return { success: true, chainBroken: true };
   });
@@ -921,6 +944,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     if (!record) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Replacement record not found' });
 
     await prisma.$transaction(async (tx) => {
+      // DB-04 (security audit 2026-12-10): the record keeps the WHOLE row, from
+      // the row locked here (chain lock first, then the row, as /api/audit does).
+      await lockAuditChain(tx);
+      const locked = (await tx.$queryRaw<RawAuditRow[]>`
+        SELECT * FROM audit_trail WHERE id = ${id}::uuid AND action = 'FILTER_REPLACED' FOR UPDATE
+      `)[0];
+      if (!locked) throw new AppError(404, 'NOT_FOUND', 'Replacement record not found');
       await auditLog({
         userId: (req.user as any)?.username, // username, not uuid (compliance F3)
         userName: (req.user as any)?.username,
@@ -928,7 +958,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         action: 'AUDIT_RECORD_DELETED',
         targetType: 'audit_trail',
         targetId: id,
-        beforeValue: { id: record.id, action: record.action, timestamp: record.timestamp, userId: record.userId, userName: record.userName, targetType: record.targetType, targetId: record.targetId, afterValue: record.afterValue },
+        beforeValue: deletedRowCopy(locked),
         reason,
         signatureMeaning: `Replacement record ${id} PHYSICALLY DELETED; hash chain broken at this position`,
         ipAddress: req.ip,
@@ -959,7 +989,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // moves it to) is refused (409 AHU_RUNNING) BEFORE requireDataEditReauth
   // signs. A cycle's status drives the filter's live state. The console's pure
   // record corrections (retirement / replacement records, …) are not gated.
-  const filterRecordPreHandler = (model: 'cleaningCycle' | 'filterEvent') => [
+  // `historyGate` (DB-12): a delete's history refusal, after the AHU check and
+  // before the signature.
+  const filterRecordPreHandler = (model: 'cleaningCycle' | 'filterEvent', historyGate?: ReturnType<typeof historyGatePreHandler>) => [
     app.requireRole('SUPER_ADMIN'),
     ahuGatePreHandler(async (req) => {
       const id = (req.params as { id?: string } | undefined)?.id;
@@ -969,6 +1001,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
           : await prisma.filterEvent.findUnique({ where: { id }, select: { filterId: true } });
       return ahuIdsOfFilters([existing?.filterId, (req.body as { filterId?: string } | null)?.filterId]);
     }),
+    ...(historyGate ? [historyGate] : []),
     requireDataEditReauth,
   ];
   // 2026-08-27: mutations here ARE audited (MANUAL_RECORD_*), so the old
@@ -1099,12 +1132,17 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // while it was still in the database. A genuinely-absent row is the one
   // tolerable case, and it is a 404 (P2025), not a success.
   //
-  // 2026-08-27: also reads the row FIRST. Without it the audit row could only
-  // say "something was deleted" — `beforeValue` needs the record while it still
-  // exists. The read doubles as the 404 check, so a missing row never reaches
-  // the delete. The audit write shares the delete's transaction: if one fails
-  // neither happens, so there can be no unaudited deletion and no audit row
-  // for a deletion that did not occur.
+  // 2026-08-27: also reads the row FIRST, as the 404 check, so a missing row
+  // never reaches the delete. The audit write shares the delete's transaction:
+  // if one fails neither happens, so there can be no unaudited deletion and no
+  // audit row for a deletion that did not occur.
+  //
+  // DB-08 (security audit 2026-12-10): the audit row is written LAST. It used to
+  // come first, and chain_position comes from a sequence: a delete refused
+  // after it (a PM visit with an execution, a RESTRICT reference) rolled the
+  // row back but kept its number used, and verify-chain reported "interior row
+  // deletion detected" though nothing was deleted. Its `beforeValue` is the
+  // row the delete itself returns - exactly what was removed.
   const REQUEST_MODELS_WITH_NOTIFICATIONS = new Set(['adminRequest', 'blockChangeRequest']);
   const deleteRecord = async (
     modelName: 'notification' | 'adminRequest' | 'blockChangeRequest' | 'pmScheduleEntry' | 'filterEvent',
@@ -1122,6 +1160,13 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         // A filter event's delete is AHU-gated (filterRecordPreHandler): the check
         // again, first, in the transaction (2026-12-02; lock order as above).
         if (modelName === 'filterEvent') await lockFiltersAndAssertAhusOffTx(tx, [existing.filterId]);
+        // DB-12 (2026-12-12): a PM visit is refused while history points to it
+        // (its route refused before the signature); again here, with the visit
+        // locked as a PM execution start locks it.
+        if (modelName === 'pmScheduleEntry') {
+          await tx.$queryRaw`SELECT id FROM pm_schedule_entries WHERE id = ${id}::uuid FOR UPDATE`;
+          await assertPmVisitHasNoHistory(id, tx);
+        }
         // A request's notifications point at it through metadata.requestId (an
         // admin request's "submitted" notice; a block change's REQUESTED /
         // APPROVED / REJECTED). Deleting the request alone left them asking an
@@ -1134,22 +1179,21 @@ export default async function superAdminRoutes(app: FastifyInstance) {
               select: { id: true, type: true, title: true, forRole: true, forUserId: true, createdAt: true },
             })
           : null;
-        // Audit FIRST, inside the same tx: `beforeValue` needs the row while it
-        // still exists, and if the delete then fails the audit row rolls back
-        // with it — no record of a deletion that never happened.
+        if (linkedNotifications?.length) {
+          await tx.notification.deleteMany({ where: { id: { in: linkedNotifications.map((n) => n.id) } } });
+        }
+        const deleted = await (tx as any)[modelName].delete({ where: { id } });
+        // The audit row LAST (DB-08, above).
         await auditManualChange(req, {
-          verb: 'DELETED', targetType, targetId: id, label, reason, before: existing,
+          verb: 'DELETED', targetType, targetId: id, label, reason, before: deleted,
           ...(linkedNotifications
             ? { sideEffects: { deletedNotifications: linkedNotifications, deletedNotificationCount: linkedNotifications.length } }
             : {}),
         }, tx);
-        if (linkedNotifications?.length) {
-          await tx.notification.deleteMany({ where: { id: { in: linkedNotifications.map((n) => n.id) } } });
-        }
-        await (tx as any)[modelName].delete({ where: { id } });
       });
       return { success: true };
     } catch (e: any) {
+      if (sendHistoryLinksError(reply, e)) return reply;
       rethrowAhuRunning(e);
       if (e?.code === 'P2025') {
         return reply.code(404).send({ error: 'NOT_FOUND', message: `${label} not found.` });
@@ -1276,47 +1320,48 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     }
   });
 
-  // Not routed through `deleteRecord` — this delete CASCADES (filter events go
-  // with the cycle, and any FilterDetails pointing at it is cleared). The audit
-  // row records that blast radius in `_sideEffects`; a row saying only "cycle
-  // deleted" would understate what the operator actually destroyed.
-  app.delete('/data/cleaning-cycles/:id', { preHandler: filterRecordPreHandler('cleaningCycle'), schema: { ...dataSchema('Delete cleaning cycle'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  // Not routed through `deleteRecord` — any FilterDetails pointing at the cycle
+  // is cleared with it, and the audit row records that in `_sideEffects`.
+  // DB-12 (operator 2026-12-12, "Refuse them"): refused while history points to
+  // the cycle - its own filter events (steps) included, which this delete used to
+  // remove with it - and its stage approvals. Before the signature, and again in
+  // the transaction.
+  app.delete('/data/cleaning-cycles/:id', {
+    preHandler: filterRecordPreHandler('cleaningCycle', historyGatePreHandler((req) => assertCycleHasNoHistory((req.params as { id: string }).id))),
+    schema: { ...dataSchema('Delete cleaning cycle (refused while history points to it)'), params: idParam, body: mutationBody() },
+  }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;
     const existing = await prisma.cleaningCycle.findUnique({ where: { id } });
     if (!existing) return reply.code(404).send({ error: 'NOT_FOUND' });
-    const doomedEvents = await prisma.filterEvent.findMany({
-      where: { cycleId: id },
-      select: { id: true, eventType: true, fromState: true, toState: true, performedAt: true },
-    });
     const affectedDetails = await prisma.filterDetails.findMany({ where: { currentCycleId: id }, select: { assetInstanceId: true, currentLifecycleState: true } });
     try {
       await prisma.$transaction(async (tx) => {
         // 2026-12-02: the filter_details rows, then the AHU, FIRST — before the
         // audit row below takes the audit-chain lock. This delete used to take the
         // chain lock and only then write filter_details, the reverse of every
-        // cycle write (C §8.4). The audit row still precedes the destruction and
-        // records exactly what it did before.
+        // cycle write (C §8.4). DB-08 (2026-12-10): the audit rows come after
+        // every write that can fail, and record the cycle row the delete returned.
         await lockFiltersAndAssertAhusOffTx(tx, [existing.filterId, ...affectedDetails.map((d) => d.assetInstanceId)]);
+        // DB-12: the history check again, under the filter_details lock every cycle
+        // write takes first (an event or a stage approval written since is seen).
+        // With no events and no stage approvals there is nothing else to remove or
+        // to close (the 2026-12-02 supersede of its PENDING approvals has nothing to do).
+        await assertCycleHasNoHistory(id, tx);
+        // Clear currentCycleId/currentLifecycleState on FilterDetails (Step 6).
+        await tx.filterDetails.updateMany({ where: { currentCycleId: id }, data: { currentCycleId: null, currentLifecycleState: null } });
+        const deleted = await tx.cleaningCycle.delete({ where: { id } });
         await auditManualChange(req, {
           verb: 'DELETED', targetType: 'cleaning_cycle', targetId: id, label: 'Cleaning cycle', reason,
-          before: existing,
+          before: deleted,
           sideEffects: {
-            deletedFilterEvents: doomedEvents,
-            deletedFilterEventCount: doomedEvents.length,
             clearedFilterDetails: affectedDetails,
           },
         }, tx);
-        await tx.filterEvent.deleteMany({ where: { cycleId: id } });
-        // Clear currentCycleId/currentLifecycleState on FilterDetails (Step 6).
-        await tx.filterDetails.updateMany({ where: { currentCycleId: id }, data: { currentCycleId: null, currentLifecycleState: null } });
-        // The deleted cycle's still-PENDING stage approvals can never be decided
-        // now — closed here, by this write (supersede.ts, 2026-12-02).
-        await supersedeOrphanedApprovalsTx(tx, [existing.filterId, ...affectedDetails.map((d) => d.assetInstanceId)], buildContext(req));
-        await tx.cleaningCycle.delete({ where: { id } });
       });
     } catch (e: any) {
+      if (sendHistoryLinksError(reply, e)) return reply;
       rethrowAhuRunning(e);
       req.log.error({ err: e }, 'Filter Data Management cycle delete failed');
       return reply.code(400).send({ error: 'DELETE_FAILED', message: e instanceof AppError ? e.message : 'Could not delete cleaning cycle.' });
@@ -1872,7 +1917,17 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     }
   });
 
-  app.delete('/data/pm-entries/:id', { preHandler: dataMutationPreHandler, schema: { ...dataSchema('Delete PM schedule entry'), params: idParam, body: mutationBody() } }, async (req, reply) => {
+  // DB-12 (operator 2026-12-12, "Refuse them"): refused while history points to
+  // the visit (PM execution records, a deviation, cleaning cycles), before the
+  // signature; deleteRecord checks again in its transaction.
+  app.delete('/data/pm-entries/:id', {
+    preHandler: [
+      app.requireRole('SUPER_ADMIN'),
+      historyGatePreHandler((req) => assertPmVisitHasNoHistory((req.params as { id: string }).id)),
+      requireDataEditReauth,
+    ],
+    schema: { ...dataSchema('Delete PM schedule entry (refused while history points to it)'), params: idParam, body: mutationBody() },
+  }, async (req, reply) => {
     const { id } = req.params as any;
     const reason = readChangeReason(req, reply);
     if (!reason) return;

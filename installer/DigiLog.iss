@@ -163,6 +163,13 @@ begin
   Result := ExpandConstant('{commonappdata}\DigiLog\config\install-incomplete');
 end;
 
+{ INF-01(c) (security assessment 2026-12-10): Windows' record that FMS was installed
+  with this data root (setup-rules.iss FmsInstallRecordedFor says which keys). }
+function FmsInstallRecorded: Boolean;
+begin
+  Result := FmsInstallRecordedFor(SetupDataRoot);
+end;
+
 { An install is an UPGRADE iff the data-root env file already exists. That file
   holds the generated secrets + DB connection and only ever exists after a prior
   successful install; it lives in ProgramData and survives program replacement. }
@@ -683,6 +690,24 @@ var
   ResultCode: Integer;
 begin
   Result := '';
+
+  { 0a. INF-01(c) (security assessment 2026-12-10): a kept digilog.env makes this an
+        UPGRADE only when Windows has a record that FMS was installed here
+        (FmsInstallRecorded). Every Windows user may create
+        C:\ProgramData\DigiLog\config\digilog.env before FMS is installed; the upgrade
+        would use its secrets and database address and register the db\ folder beside
+        it as the DigiLogDB service, which runs as SYSTEM. Refused before anything is
+        copied; upgrade.ps1 checks the same again. }
+  if IsUpgradeFlag and not FmsInstallRecorded then
+  begin
+    Result := 'The folder ' + SetupDataRoot + ' holds FMS settings, but Windows has no record ' +
+              'that FMS was ever installed on this computer.' + #13#10#13#10 +
+              'FMS does not use settings it did not write: anyone who can sign in to this ' +
+              'computer could have put them there.' + #13#10#13#10 +
+              'If FMS was never installed here, delete the folder ' + SetupDataRoot +
+              ' and run Setup again. If it was, delete nothing and contact Controlytics support.';
+    Exit;
+  end;
 
   { 0. A first install that stopped before its database was complete leaves
        digilog.env behind, so this run would be taken as an UPGRADE: upgrade.ps1

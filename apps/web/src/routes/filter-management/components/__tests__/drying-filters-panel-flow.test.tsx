@@ -507,6 +507,8 @@ describe('DryingFiltersPanel - a wrong password in the sign-once prompt', () => 
     const executeOrQueue = vi.fn(async () => ({ executed: true }));
     renderPage(<DryingFiltersPanel filters={[{ id: 'f1', name: 'FLT-1' }]} online variant="desktop" executeOrQueue={executeOrQueue}
       getCache={vi.fn(async () => null) as any} cacheData={vi.fn()} onSuccess={vi.fn()} onError={vi.fn()} />, { user: OPERATOR, api });
+    const signedInToken = sessionStorage.getItem('access_token');
+    expect(signedInToken).toBeTruthy();
     await waitFor(() => expect(screen.getByText('1 of 1 ready filter(s) selected')).toBeInTheDocument());
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
     fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '60' } });
@@ -514,7 +516,7 @@ describe('DryingFiltersPanel - a wrong password in the sign-once prompt', () => 
     await passReauth('typo-password');
     await waitFor(() => expect(api.calls('POST', '/api/auth/verify')).toHaveLength(1));
     expect(await screen.findByText('Incorrect password. Please try again.')).toBeInTheDocument();
-    expect(sessionStorage.getItem('access_token')).toBe('test-token');
+    expect(sessionStorage.getItem('access_token')).toBe(signedInToken);
     expect(executeOrQueue).not.toHaveBeenCalled();
   });
 });

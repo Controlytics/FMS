@@ -6,6 +6,8 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
+import { webStaticOptions, uploadsStaticOptions } from './lib/web-static-options.js';
+import { TLS_SERVER_OPTIONS } from './lib/tls-policy.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerSwagger, isApiDocsEnabled } from './lib/swagger.js';
@@ -15,6 +17,9 @@ import { recordServedCertificate, servedCertificateInfo, CERTIFICATE_WARN_DAYS }
 import { rootLogger, getLogger, initFileLogging, flushLogs, LOG_PATHS } from './lib/logger.js';
 import { pruneAllLogs, retentionDays, logDirSizeBytes, formatBytes } from './lib/log-retention.js';
 import { JWT_MAX_EXPIRY_HOURS } from './lib/jwt.js';
+import { auditChainKeyProblem } from './lib/hash-chain.js';
+import { configSecretKeyProblem, scrambleStoredSecrets } from './lib/config-secrets.js';
+import { isProductionLikeEnv } from './lib/example-secrets.js';
 import authPlugin from './plugins/auth.js';
 import rbacPlugin from './plugins/rbac.js';
 import superAdminRoutes from "./modules/super-admin/routes.js";
@@ -64,6 +69,7 @@ import notificationRulesRoutes from './modules/notification-rules/routes.js';
 // node-cron below is the ONLY in-app scheduler. The one scheduler outside the
 // app is the Windows Scheduled Task the installer registers for DB backups.
 import { registerJob, runJob, scheduleBackgroundJobs, stopBackgroundJobSchedules } from './lib/background-jobs.js';
+import { runHistoryReferenceCheck } from './lib/history-reference-check.js';
 import { sweepOverdueDeviations } from './modules/pm-schedules/pm-deviations.js';
 import { sweepExpiredSessions } from './modules/auth/session-sweep.js';
 import { sweepPasswordExpiryNotifications } from './modules/auth/password-expiry-sweep.js';
@@ -72,6 +78,7 @@ import { failStrandedRetries } from './modules/notification-delivery/delivery.se
 import { supersedeExistingOrphans } from './modules/stage-approvals/supersede.js';
 import { purgeRemovedGuestAuditRecords } from './modules/audit/purge-removed-guest-records.js';
 import { buildErrorHandler } from './lib/error-handler.js';
+import { systemErrorNoticeVariables } from './lib/system-error-notice.js';
 import { registerRequestLogging } from './lib/request-logging.js';
 import { dispatchNotification } from './modules/notification-delivery/notification-dispatcher.js';
 import cleaningProfileRoutes from './modules/cleaning-profiles/routes.js';import checklistProfileRoutes from './modules/checklist-profiles/routes.js';import filterProfileRoutes from './modules/filter-profiles/routes.js';
@@ -112,13 +119,13 @@ const tlsCertPath = process.env.TLS_CERT_PATH ?? path.join(defaultCertDir, 'serv
 // upgrade, an OpenSSL config, or a different host could silently move it. On a
 // validated system the floor must be an explicit, reviewable property of the
 // app. TLS 1.0/1.1 are deprecated (RFC 8996); 1.2 is the floor, 1.3 is used
-// whenever the client supports it.
+// whenever the client supports it. G-05 (security audit 2026-12-10): the cipher
+// suites are pinned too, ECDHE + AEAD only. Both live in lib/tls-policy.ts.
 const httpsOptions = process.env.API_HTTPS === 'true'
   ? {
       key: fs.readFileSync(tlsKeyPath),
       cert: fs.readFileSync(tlsCertPath),
-      minVersion: 'TLSv1.2' as const,
-      maxVersion: 'TLSv1.3' as const,
+      ...TLS_SERVER_OPTIONS,
     }
   : null;
 const SERVER_ID = serverIdFromCertPem(httpsOptions?.cert);
@@ -184,6 +191,28 @@ app.addHook('onRequest', async (req, reply) => {
 
 // Swagger API docs (register before routes)
 await registerSwagger(app);
+
+// DB-09 (security audit 2026-12-10): the audit trail's key. Without it (or with the published
+// example) the trail is chained so that anyone with database access can rewrite it; that used to
+// be silent. Production refuses to start, like a missing JWT secret; development only warns.
+const chainKeyProblem = auditChainKeyProblem();
+if (chainKeyProblem) {
+  if (isProductionLikeEnv()) {
+    throw new Error(`FATAL: ${chainKeyProblem} Setup writes it; on an upgraded server, run Setup again: the upgrade adds it.`);
+  }
+  getLogger('startup', 'application').warn(`${chainKeyProblem} (refused in production)`);
+}
+
+// DB-10 (security audit 2026-12-10): the key the e-mail, SMS and directory passwords are stored scrambled with
+// (lib/config-secrets.ts). Without it they would be stored as typed. Production refuses to start; development
+// warns and keeps them as typed.
+const configKeyProblem = configSecretKeyProblem();
+if (configKeyProblem) {
+  if (isProductionLikeEnv()) {
+    throw new Error(`FATAL: ${configKeyProblem} Setup writes it; on an upgraded server, run Setup again: the upgrade adds it.`);
+  }
+  getLogger('startup', 'application').warn(`${configKeyProblem} (refused in production)`);
+}
 
 // Core middleware
 const corsOrigins = process.env.ALLOWED_ORIGINS;
@@ -275,6 +304,8 @@ app.addHook('onSend', async (_req, reply, payload) => {
 // makes the plugin enforce only routes that declare one. Those three are the
 // only brake on guessing the SUPER_ADMIN password — it is exempt from account
 // lockout — so do not remove them without that decision being made again.
+// 2026-12-10 (operator, G-03): a fourth, the public employee lookup
+// (GET /api/admin-requests/user-lookup, 10/min), against harvesting names.
 await app.register(rateLimit, {
   global: false,
   keyGenerator: rateLimitKeyGenerator,
@@ -290,11 +321,8 @@ await app.register(multipart, {
 // Serve uploaded files. UPLOADS_ROOT honors UPLOAD_DIR (customer install points
 // it at C:\ProgramData\DigiLog\uploads) — must match the photo writer in
 // modules/uploads/routes.ts or served photos 404.
-await app.register(fastifyStatic, {
-  root: UPLOADS_ROOT,
-  prefix: '/uploads/',
-  decorateReply: false,
-});
+// INF-08: images only (lib/web-static-options.ts).
+await app.register(fastifyStatic, uploadsStaticOptions(UPLOADS_ROOT));
 
 // Plugins
 await app.register(authPlugin);
@@ -316,18 +344,14 @@ app.setErrorHandler(buildErrorHandler({
       dispatchNotification({
         eventType: 'SYSTEM_ERROR',
         context: {},
-        variables: {
-          errorType: err.constructor?.name ?? 'Error',
-          errorMessage: err.message ?? 'Unknown error',
-          url: _req.url ?? 'N/A',
-          timestamp: new Date().toISOString(),
-        },
+        // LOG-01: no error text and no query string go out by e-mail / SMS; a request id does.
+        variables: systemErrorNoticeVariables(err, _req),
       }).catch((dispatchErr) => {
         // Log but do not rethrow — rethrowing would re-enter the error handler
         // and cause an infinite loop (the SYSTEM_ERROR notification itself
         // failing would generate another SYSTEM_ERROR notification).
         app.log.warn(
-          { dispatchErr, originalErr: err.message, url: _req.url },
+          { err: dispatchErr, originalErrType: err.constructor?.name ?? 'Error', reqId: _req.id, url: _req.url },
           'Failed to dispatch SYSTEM_ERROR notification — original error is still returned to the caller.',
         );
       });
@@ -477,12 +501,8 @@ if (process.env.SERVE_WEB === 'true') {
   } else {
     // Second @fastify/static instance — this one OWNS reply.sendFile (the
     // uploads instance above set decorateReply:false precisely so this can).
-    await app.register(fastifyStatic, {
-      root: webDir,
-      prefix: '/',
-      wildcard: false,       // serve real files; unmatched paths fall to notFound
-      index: ['index.html'],
-    });
+    // G-06: never a source map (lib/web-static-options.ts).
+    await app.register(fastifyStatic, webStaticOptions(webDir));
 
     // SPA fallback: a GET that didn't match an API/docs/uploads/health route and
     // isn't a real static file returns index.html so React Router can resolve
@@ -630,9 +650,12 @@ try {
     // M55 (QA 2026-10-19): remove profile-photo files nothing references (replaced
     // or never-saved uploads). Only generator-named files older than 24 h.
     registerJob('photo_orphan_sweep', () => sweepOrphanPhotos());
+    // DB-12 (security audit 2026-12-10): counts history rows that point to a missing record; changes nothing.
+    registerJob('history_reference_check', runHistoryReferenceCheck);
     registerJob('notification_retry_recovery', failStrandedRetries);
     registerJob('stage_approval_orphans', supersedeExistingOrphans);
     registerJob('removed_guest_audit_purge', purgeRemovedGuestAuditRecords);
+    registerJob('config_secret_scramble', () => scrambleStoredSecrets('start-up'));
 
     // Log retention runs at BOOT and daily at 00:05 (see pruneLogs above).
     if (fileLogging.enabled) await runJob('log_retention', 'start-up');
@@ -647,9 +670,13 @@ try {
     // chained AUDIT_RECORDS_BULK_DELETED record, when migration 20261203120000 left its marker (operator
     // decision; modules/audit/purge-removed-guest-records.ts). No marker = nothing to do.
     await runJob('removed_guest_audit_purge', 'start-up');
+    // DB-10 (security audit 2026-12-10): stored e-mail / SMS / directory passwords still in plain text (an older
+    // install, a restored older backup) are scrambled with this server's CONFIG_SECRET_KEY, with one audit row.
+    // Nothing to do = nothing written. Without a key (development only) it only warns.
+    await runJob('config_secret_scramble', 'start-up');
 
     // session_sweep */5 min, password_expiry_check 00:00, pm_overdue_check 03:00,
-    // log_retention 00:05, photo_orphan_sweep 00:10 (BACKGROUND_JOB_DEFS).
+    // log_retention 00:05, photo_orphan_sweep 00:10, history_reference_check 00:15 (BACKGROUND_JOB_DEFS).
     scheduleBackgroundJobs();
     // F-25 (2026-12-02): password_expiry_check and pm_overdue_check also run once at
     // BOOT, like log_retention - on a PC that is off at 00:00 / 03:00 they otherwise
@@ -661,13 +688,14 @@ try {
     // restarts in a day send one warning. runJob's in-flight guard keeps a boot run
     // and a cron tick from overlapping. NOT awaited: a slow sweep must not hold up
     // serving after a restart. A STOPPED job is skipped here too.
-    for (const id of ['password_expiry_check', 'pm_overdue_check'] as const) {
+    // history_reference_check (DB-12, 2026-12-11) runs at boot too, so the dashboard has a result after a restart.
+    for (const id of ['password_expiry_check', 'pm_overdue_check', 'history_reference_check'] as const) {
       runJob(id, 'start-up').catch((e) => servicesLog.error({ job: id, err: e }, `${id} boot run FAILED`));
     }
 
     jobRunnerStatus = 'running';
     servicesLog.info(
-      { jobs: ['session_sweep (*/5m)', 'password_expiry_check (00:00 + boot)', 'pm_overdue_check (03:00 + boot)', 'log_retention (00:05 + boot)', 'photo_orphan_sweep (00:10)'] },
+      { jobs: ['session_sweep (*/5m)', 'password_expiry_check (00:00 + boot)', 'pm_overdue_check (03:00 + boot)', 'log_retention (00:05 + boot)', 'photo_orphan_sweep (00:10)', 'history_reference_check (00:15 + boot)'] },
       'in-process node-cron scheduler started',
     );
   } catch (runnerErr) {

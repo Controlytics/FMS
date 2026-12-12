@@ -126,6 +126,12 @@ if ($DryRun) {
 }
 
 New-Item -ItemType Directory -Force -Path $CertDir | Out-Null
+# INF-09 (security audit 2026-12-10): the folder is locked BEFORE any key is written into it,
+# so a new key inherits SYSTEM + Administrators from its first byte (it used to carry the
+# folder's "Users: read" until the lock below). Users keep list + read rootCA.pem only
+# (secure-paths.ps1, Protect-DigilogCertFolder). A warning, never a stop, as before.
+. (Join-Path $PSScriptRoot 'secure-paths.ps1')
+if (-not (Protect-DigilogCertFolder $CertDir)) { Write-Host "WARN: could not lock $CertDir ($script:DigilogLockProblem). A new private key may be readable by local users until it is locked on its own below." -ForegroundColor Yellow }
 $lines = @(
   'authorityKeyIdentifier=keyid,issuer'
   'basicConstraints=CA:FALSE'
@@ -145,15 +151,16 @@ if ($newCa) {
   if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: openssl genrsa (CA) failed." -ForegroundColor Red; exit 1 }
   Invoke-Ssl req -x509 -new -nodes -key $caKey -sha256 -days 3650 -subj "/CN=DigiLog Local CA" -out $caPem
   if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: openssl CA cert failed." -ForegroundColor Red; exit 1 }
+  # The new rootCA.pem inherited SYSTEM + Administrators only: Users get read again (tablet shortcut).
+  if (-not (Protect-DigilogCertFolder $CertDir)) { Write-Host "WARN: $script:DigilogLockProblem" -ForegroundColor Yellow }
 }
 if (-not (Test-Path $srvKey)) {
   Invoke-Ssl genrsa -out $srvKey 2048
   if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: openssl genrsa (server) failed." -ForegroundColor Red; exit 1 }
 }
-# The two private keys: SYSTEM + Administrators only (2026-12-04). The certs folder
-# itself stays readable - rootCA.pem is what every tablet is given. A readable
-# rootCA.key let any local user mint a certificate the tablets trust.
-. (Join-Path $PSScriptRoot 'secure-paths.ps1')
+# The two private keys: SYSTEM + Administrators only (2026-12-04), each on its own too
+# (they already inherit that from the locked folder; this holds if the folder lock failed).
+# A readable rootCA.key let any local user mint a certificate the tablets trust.
 foreach ($k in @($caKey, $srvKey)) {
   if (-not (Protect-DigilogPath -Path $k)) { Write-Host "WARN: could not restrict access to $k (icacls failed); every local user can read it." -ForegroundColor Yellow }
 }

@@ -7,7 +7,8 @@ import { configService } from '../config.service.js';
 
 export async function auditTemplatesRoutes(app: FastifyInstance) {
   app.get('/audit-templates', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (security audit 2026-12-10): its page is SUPER_ADMIN-only, so is this read (the write already was).
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Config'],
       summary: 'Get audit text templates',

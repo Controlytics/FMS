@@ -234,6 +234,19 @@ describe('SERVE_WEB (the API also serves the SPA)', () => {
     expect((await get('/uploads/private.bin')).statusCode).toBe(401);
   });
 
+  it('AZ-03: an encoded /api or /uploads path is not a web asset (the router decodes it)', async () => {
+    process.env.SERVE_WEB = 'true';
+    // '/%61pi/stub' IS '/api/stub' to the router; '/%75ploads/...' IS '/uploads/...'.
+    for (const url of ['/%61pi/stub', '/%75ploads/private.bin']) {
+      for (const method of ['GET', 'HEAD'] as const) {
+        const res = await app.inject({ method, url });
+        expect(res.statusCode, `${method} ${url}`).toBe(401);
+      }
+    }
+    // A real SPA path still loads without a token.
+    expect((await get('/spa')).json()).toEqual({ spa: true });
+  });
+
   it('with docs off, /docs is just another SPA path', async () => {
     process.env.SERVE_WEB = 'true';
     delete process.env.API_DOCS;

@@ -261,8 +261,12 @@ export const reportReviewService = {
     });
   },
 
-  /** Stage 2 — reviewer approves (→ PENDING_APPROVAL, assigns the approver) or rejects. */
-  async review(ctx: RequestContext, id: string, action: 'approve' | 'reject', remarks: string | undefined, nextUserId?: string, nextRole?: string) {
+  /**
+   * Every refusal a review decision can give (AZ-07, security audit 2026-12-10). The route runs it BEFORE the
+   * always-on signature (D03-09: a decision that will be refused costs no password and leaves no REAUTH_* row);
+   * review() runs the same function again (the conditional update in decideIfStill still settles a race).
+   */
+  async assertCanReview(ctx: RequestContext, id: string, action: 'approve' | 'reject', remarks: string | undefined, nextUserId?: string, nextRole?: string) {
     const row = await prisma.reportReview.findUnique({ where: { id } });
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Report not found.');
     if (row.status !== 'PENDING_REVIEW') throw new AppError(400, 'INVALID_STATUS', 'This report is not awaiting review.');
@@ -272,6 +276,14 @@ export const reportReviewService = {
       throw new AppError(403, 'SELF_REVIEW', 'You cannot review a report you generated (separation of duties).');
     }
     if (!hasDecisionRemarks(remarks)) throw new AppError(400, 'REMARKS_REQUIRED', DECISION_REMARKS_MESSAGE);
+    // Sending it on for approval needs the approver (a user or a role).
+    const assignee = action === 'approve' ? requireOneAssignee(nextUserId, nextRole) : null;
+    return { row, remarks: remarks as string, assignee };
+  },
+
+  /** Stage 2 — reviewer approves (→ PENDING_APPROVAL, assigns the approver) or rejects. */
+  async review(ctx: RequestContext, id: string, action: 'approve' | 'reject', remarksIn: string | undefined, nextUserId?: string, nextRole?: string) {
+    const { row, remarks, assignee } = await this.assertCanReview(ctx, id, action, remarksIn, nextUserId, nextRole);
 
     if (action === 'reject') {
       const updated = await this.decideAndSign(ctx, id, 'PENDING_REVIEW', {
@@ -282,7 +294,6 @@ export const reportReviewService = {
       return updated;
     }
     // approve → move to approval stage, assign approver
-    const assignee = requireOneAssignee(nextUserId, nextRole);
     const updated = await this.decideAndSign(ctx, id, 'PENDING_REVIEW', {
       status: 'PENDING_APPROVAL', reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(),
       reviewRemarks: remarks.trim(), ...assignee,
@@ -291,8 +302,8 @@ export const reportReviewService = {
     return updated;
   },
 
-  /** Stage 3 — approver approves (→ APPROVED) or rejects. */
-  async approve(ctx: RequestContext, id: string, action: 'approve' | 'reject', remarks: string | undefined) {
+  /** Every refusal an approval decision can give, before the signature and again in approve() (AZ-07). */
+  async assertCanApprove(ctx: RequestContext, id: string, remarks: string | undefined) {
     const row = await prisma.reportReview.findUnique({ where: { id } });
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Report not found.');
     if (row.status !== 'PENDING_APPROVAL') throw new AppError(400, 'INVALID_STATUS', 'This report is not awaiting approval.');
@@ -302,6 +313,12 @@ export const reportReviewService = {
       throw new AppError(403, 'SELF_APPROVE', 'You cannot approve a report you generated or reviewed (separation of duties).');
     }
     if (!hasDecisionRemarks(remarks)) throw new AppError(400, 'REMARKS_REQUIRED', DECISION_REMARKS_MESSAGE);
+    return { row, remarks: remarks as string };
+  },
+
+  /** Stage 3 — approver approves (→ APPROVED) or rejects. */
+  async approve(ctx: RequestContext, id: string, action: 'approve' | 'reject', remarksIn: string | undefined) {
+    const { row, remarks } = await this.assertCanApprove(ctx, id, remarksIn);
 
     if (action === 'reject') {
       const updated = await this.decideAndSign(ctx, id, 'PENDING_APPROVAL', {

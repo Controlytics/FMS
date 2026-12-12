@@ -15,7 +15,9 @@ vi.mock('./prisma.js', () => ({
 // just passed config through unchanged, which broke the "no config in DB"
 // case where the impl needs zod-applied defaults to populate cfg.format.
 
-import { validateUserId } from './user-id-validator.js';
+import * as validator from './user-id-validator.js';
+
+const { validateUserId } = validator;
 
 // ── Helpers ─────────────────────────────────────────────────
 
@@ -205,6 +207,55 @@ describe('validateUserId', () => {
       const result = await validateUserId('123456');
       expect(result.valid).toBe(false);
       expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('2 letters + 4 digits')]));
+    });
+  });
+
+  // ── INJ-07 (security audit 2026-12-10): an administrator's pattern runs with a time limit ──
+  // Slow inputs stay at 27 characters or fewer: without the fix they finish in about a second.
+  describe('INJ-07: time limit and length cap', () => {
+    it('a User ID longer than 50 characters is refused before the configuration is even read', async () => {
+      mockConfig({ format: 'CUSTOM_PATTERN', customPattern: '.*' });
+      const result = await validateUserId('a'.repeat(51));
+      expect(result).toEqual({ valid: false, errors: ['User ID must be at most 50 characters'] });
+      expect(mockFindUnique).not.toHaveBeenCalled();
+      // 50 is allowed through to the rules
+      expect((await validateUserId('a'.repeat(50))).valid).toBe(true);
+    });
+
+    it('the length cap applies to every format, not only the custom pattern', async () => {
+      mockConfig({ length: 8, format: 'LETTERS_NUMBERS' });
+      expect((await validateUserId('a'.repeat(51))).errors).toEqual(['User ID must be at most 50 characters']);
+    });
+
+    it('a catastrophic custom pattern is stopped at its limit and says so (not "does not match")', async () => {
+      mockConfig({ format: 'CUSTOM_PATTERN', customPattern: '(a+)+', customPatternDescription: 'only a' });
+      const t = Date.now();
+      const result = await validateUserId('a'.repeat(26) + '!');
+      expect(Date.now() - t).toBeLessThan(1000);
+      expect(result.valid).toBe(false);
+      expect(result.errors).toEqual(['The configured User ID pattern takes too long to check. Ask an administrator to simplify it.']);
+    });
+
+    it('the same pattern still accepts and refuses ordinary User IDs, anchored at both ends', async () => {
+      mockConfig({ format: 'CUSTOM_PATTERN', customPattern: '(a+)+', customPatternDescription: 'only a' });
+      expect(await validateUserId('aaaaaa')).toEqual({ valid: true, errors: [] });
+      expect(await validateUserId('aaabaa')).toEqual({ valid: false, errors: ['only a'] });
+      mockConfig({ format: 'CUSTOM_PATTERN', customPattern: '[A-Z]{2}\\d{4}' });
+      expect((await validateUserId('XAB1234')).valid).toBe(false); // ^...$ kept
+    });
+
+    it('an invalid pattern keeps its own message', async () => {
+      mockConfig({ format: 'CUSTOM_PATTERN', customPattern: '[A-Z' });
+      expect((await validateUserId('ABCDEF')).errors).toEqual(['Invalid custom pattern configured']);
+    });
+
+    it('userIdPatternProblem (the check on save) refuses slow and invalid patterns and passes ordinary ones', () => {
+      expect(typeof validator.userIdPatternProblem).toBe('function');
+      expect(validator.userIdPatternProblem('(a+)+')).toBe('timeout');
+      expect(validator.userIdPatternProblem('(\\w+\\s?)*')).toBe('timeout');
+      expect(validator.userIdPatternProblem('[A-Z')).toBe('invalid');
+      expect(validator.userIdPatternProblem('[A-Z]{2}\\d{4}')).toBeNull();
+      expect(validator.userIdPatternProblem('(EMP|CON)-\\d{3,6}')).toBeNull();
     });
   });
 

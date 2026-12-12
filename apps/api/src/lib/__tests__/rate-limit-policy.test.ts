@@ -8,7 +8,8 @@ import rateLimit from '@fastify/rate-limit';
  * Rate-limit policy (operator decision 2026-10-10): NO global limit and no
  * per-route limits, EXCEPT the three password endpoints — login, re-auth
  * verify, change-password. SUPER_ADMIN is exempt from account lockout, so those
- * three are the only brake on guessing its password.
+ * three are the only brake on guessing its password. 2026-12-10 (operator,
+ * G-03): plus the public employee lookup, against harvesting names and roles.
  */
 const SRC = join(__dirname, '..', '..');
 
@@ -21,7 +22,7 @@ function routeFiles(dir: string): string[] {
 }
 
 describe('rate-limit policy', () => {
-  it('only the three password endpoints declare a route rate limit', () => {
+  it('only the three password endpoints and the public employee lookup declare a route rate limit', () => {
     const hits: string[] = [];
     for (const f of routeFiles(join(SRC, 'modules'))) {
       const lines = readFileSync(f, 'utf8').split(/\r?\n/);
@@ -29,8 +30,9 @@ describe('rate-limit policy', () => {
         if (/rateLimit:\s*\{/.test(l)) hits.push(`${relative(SRC, f).replace(/\\/g, '/')}:${i + 1}`);
       });
     }
-    expect(hits.every((h) => h.startsWith('modules/auth/routes.ts:'))).toBe(true);
-    expect(hits).toHaveLength(3);
+    expect(hits.filter((h) => h.startsWith('modules/auth/routes.ts:'))).toHaveLength(3);
+    expect(hits.filter((h) => h.startsWith('modules/admin-requests/routes.ts:'))).toHaveLength(1);
+    expect(hits).toHaveLength(4);
 
     const auth = readFileSync(join(SRC, 'modules', 'auth', 'routes.ts'), 'utf8');
     for (const url of ['/login', '/verify', '/change-password']) {
@@ -38,6 +40,10 @@ describe('rate-limit policy', () => {
       expect(at, url).toBeGreaterThan(-1);
       expect(auth.slice(at, at + 600), url).toMatch(/rateLimit:\s*\{/);
     }
+    const requests = readFileSync(join(SRC, 'modules', 'admin-requests', 'routes.ts'), 'utf8');
+    const lookup = requests.indexOf(`app.get('/user-lookup'`);
+    expect(lookup).toBeGreaterThan(-1);
+    expect(requests.slice(lookup, lookup + 400)).toMatch(/rateLimit:\s*\{ \.\.\.USER_LOOKUP_RATE_LIMIT, keyGenerator: rateLimitKeyGenerator \}/);
   });
 
   it('app.ts registers the plugin with global: false (no app-wide limit)', () => {

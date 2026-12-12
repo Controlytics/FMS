@@ -4,6 +4,7 @@ import path from 'node:path';
 import type SonicBoom from 'sonic-boom';
 import { formatLine, CHANNEL_KEY, MODULE_KEY } from './log-format.js';
 import { channelBaseName, channelDir, APP_LOG_ROOT, LOG_ROOT } from './log-dir.js';
+import { makeErrSerializer } from './prisma-error-log.js';
 
 /**
  * The application's one logger.
@@ -241,6 +242,28 @@ const REDACT_PATHS = [
   'req.headers["x-reauth-password"]',
   'headers.authorization',
   'headers["x-reauth-password"]',
+  // LOG-01 (security audit 2026-12-10): the names the list above missed, and a second
+  // level (`{ req: { body: { password } } }`, a settings object inside a context field).
+  // Nothing logs these today; the list makes a future call site safe by default.
+  // `_currentPassword` = the re-auth body field; the offline replay grant travels as a header;
+  // the rest are the LDAP / e-mail (OAuth2) / SMS secrets, and the SMS gateway's address /
+  // body / headers, where gateways put their API key.
+  ...[
+    'password', 'currentPassword', '_currentPassword', 'newPassword', 'confirmPassword', 'passwordHash',
+    'token', 'accessToken', 'refreshToken', 'secret', 'clientSecret', 'bindPassword',
+    'twilioAuthToken', 'vonageApiSecret', 'httpGatewayUrl', 'httpGatewayBodyTemplate', 'httpGatewayHeaders',
+  ].flatMap((key) => (
+    ['password', 'currentPassword', 'newPassword', 'passwordHash', 'token', 'secret'].includes(key)
+      ? [`*.*.${key}`] // top level and one level down are listed above
+      : ['confirmPassword', 'accessToken', 'refreshToken'].includes(key)
+        ? [`*.${key}`, `*.*.${key}`]
+        : [key, `*.${key}`, `*.*.${key}`]
+  )),
+  'req.headers["x-offline-replay-token"]',
+  'headers["x-offline-replay-token"]',
+  '*.headers.authorization',
+  '*.headers["x-reauth-password"]',
+  '*.headers["x-offline-replay-token"]',
 ];
 
 /**
@@ -280,7 +303,8 @@ export const rootLogger: Logger = pino(
     // record and we never print them.
     base: undefined,
     redact: { paths: REDACT_PATHS, censor: '[redacted]' },
-    serializers: { err: pino.stdSerializers.err },
+    // LOG-01: a Prisma request error is logged without its own text (lib/prisma-error-log.ts).
+    serializers: { err: makeErrSerializer(pino.stdSerializers.err) },
     // SEC-12: a URL's credentials are redacted where EVERY line passes, so no
     // call site (request-logging.ts, the error handler, a future one) can leak
     // them by logging `req.url`. The `url` field here, the sentence and any

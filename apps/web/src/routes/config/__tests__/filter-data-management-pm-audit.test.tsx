@@ -171,6 +171,9 @@ describe('PM Entries tab', () => {
     await click(within(pmCard(/^Apr/)).getByRole('button', { name: /Delete/ }));
     const dlg = modal('Permanent Deletion');
     expect(dlg).toHaveTextContent('Apr entry will be permanently removed');
+    // DB-12 (2026-12-12): the confirmation says when the server refuses it.
+    expect(within(dlg).getByTestId('confirm-delete-note')).toHaveTextContent(
+      'Refused while a cleaning cycle, a deviation or a PM execution record points to this visit.');
     typeReason(dlg, 'Duplicate visit');
     await click(within(dlg).getByRole('button', { name: 'Delete Forever' }));
     const [del] = await waitForCalls(api, 'DELETE', `${PM}/pm2`, 1);

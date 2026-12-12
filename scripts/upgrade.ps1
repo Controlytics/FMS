@@ -78,6 +78,22 @@ Write-Host ""
 if (-not (Test-Path $envFile)) {
   Write-Host "FATAL: no existing $envFile - this is not an upgrade. Run install.ps1 (fresh)." -ForegroundColor Red; exit 1
 }
+# 1. (continued) INF-01(c) (security assessment 2026-12-10): a digilog.env is FMS's
+#    own only when Windows' install record says FMS was installed with this data root
+#    (secure-paths.ps1, Test-DigilogInstallRecord: FMS's record, or Setup's own
+#    uninstall entry for an install made before the record). Any Windows user may
+#    create one before FMS is installed, and this script would use its secrets and
+#    database address and register the db\ folder beside it as the DigiLogDB service,
+#    which runs as SYSTEM. Checked before anything is read from it, dry run included.
+. (Join-Path $PSScriptRoot 'secure-paths.ps1')
+if (-not (Test-DigilogInstallRecord -DataRoot $DataRoot)) {
+  Write-Host "FATAL: $envFile exists, but FMS was never installed with this data folder (Windows has no record of it). FMS does not use settings it did not write. Nothing was changed." -ForegroundColor Red
+  Write-Host "       If FMS was never installed on this computer, delete the folder $DataRoot and run Setup again. If it was, contact Controlytics support." -ForegroundColor Red
+  exit 1
+}
+if ($DryRun) { Write-Host "[dry-run] write the install record (HKLM\$($script:DigilogInstallRecordKey))" -ForegroundColor Yellow }
+elseif (-not (Set-DigilogInstallRecord -DataRoot $DataRoot)) { Write-Host "WARN: $($script:DigilogRecordProblem)" -ForegroundColor Yellow }
+
 if (-not (Test-Path (Join-Path $dbDir 'PG_VERSION'))) {
   Write-Host "FATAL: no initialised DB cluster at $dbDir - cannot upgrade. Manual review needed." -ForegroundColor Red; exit 1
 }
@@ -98,14 +114,25 @@ $dbUser = [uri]::UnescapeDataString($Matches[1]); $dbPass = [uri]::UnescapeDataS
 #     password) and the certificate private keys to SYSTEM + Administrators
 #     (2026-12-04; installs made before then left them readable by every local user).
 #     secure-paths.ps1 says why nothing legitimate loses access. A warning, never
-#     a reason to stop the upgrade.
-. (Join-Path $PSScriptRoot 'secure-paths.ps1')
-if ($DryRun) { Write-Host "[dry-run] lock $configDir and certs\*.key to SYSTEM + Administrators" -ForegroundColor Yellow }
+#     a reason to stop the upgrade. (secure-paths.ps1 is dot-sourced in step 1.)
+#     2026-12-10 (security assessment): the owner becomes Administrators and links are
+#     refused first (INF-01, secure-paths.ps1); the database folder - files and server
+#     log - is locked too (INF-03), and a program folder outside Program Files
+#     (INF-02). The database service runs as SYSTEM, which keeps full access.
+#     INF-08 (security audit 2026-12-10): logs\ and uploads\ too (every local user read the
+#     logs and could drop a file into uploads\, which the server served). The API service
+#     and the scheduled tasks run as SYSTEM.
+if ($DryRun) { Write-Host "[dry-run] lock $configDir, certs\*.key, $dbDir, logs, uploads and (outside Program Files) $InstallDir" -ForegroundColor Yellow }
 else {
-  $locked = Protect-DigilogPath -Path $configDir -Folder
-  foreach ($k in @('server.key', 'rootCA.key')) { $locked = (Protect-DigilogPath -Path (Join-Path (Join-Path $DataRoot 'certs') $k)) -and $locked }
-  if ($locked) { Write-Host "==> $configDir and the certificate keys locked to SYSTEM + Administrators" -ForegroundColor Cyan }
-  else { Write-Host "WARN: could not restrict access to $configDir or a certificate key (icacls failed); every local user may still read them." -ForegroundColor Yellow }
+  $problems = @()
+  foreach ($p in @(@{ Path = $configDir; Folder = $true }, @{ Path = (Join-Path (Join-Path $DataRoot 'certs') 'server.key'); Folder = $false },
+                   @{ Path = (Join-Path (Join-Path $DataRoot 'certs') 'rootCA.key'); Folder = $false }, @{ Path = $dbDir; Folder = $true },
+                   @{ Path = (Join-Path $DataRoot 'logs'); Folder = $true }, @{ Path = (Join-Path $DataRoot 'uploads'); Folder = $true })) {
+    if (-not (Protect-DigilogPath -Path $p.Path -Folder:$p.Folder)) { $problems += $script:DigilogLockProblem }
+  }
+  if (-not (Protect-DigilogProgramFolder $InstallDir)) { $problems += $script:DigilogLockProblem }
+  if ($problems.Count -eq 0) { Write-Host "==> $configDir, the certificate keys, $dbDir, logs and uploads locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+  else { foreach ($m in $problems) { Write-Host "WARN: not locked to SYSTEM + Administrators, every local user may still read it: $m" -ForegroundColor Yellow } }
 }
 
 # 1a2. The backups and report-copy folders (operator 2026-12-08). An install from
@@ -117,12 +144,35 @@ else {
 . (Join-Path $PSScriptRoot 'address-config.ps1')
 . (Join-Path $PSScriptRoot 'data-folders.ps1')
 $folders = Set-DigilogDataFolders -EnvFile $envFile -DataRoot $DataRoot -DryRun:$DryRun
+# DB-09: a key that is there but unusable is never replaced (rows signed with it need it) and the
+# new API refuses to start with it: stop before any change to the database.
+. (Join-Path $PSScriptRoot 'audit-chain-key.ps1')
+$chainKeyProblem = Get-DigilogAuditChainKeyProblem -EnvFile $envFile
+if ($chainKeyProblem) {
+  Write-Host "FATAL: $chainKeyProblem. FMS would refuse to start with it, and it cannot be replaced without breaking the audit records signed with it. Contact Controlytics support. Nothing in the database was changed." -ForegroundColor Red
+  exit 1
+}
+# DB-10 (security audit 2026-12-10): the key the e-mail, SMS and directory passwords are stored scrambled
+# with. An unusable one stops the upgrade here, before any change (the new API would refuse to start, and
+# replacing it loses the passwords stored with it). A missing one is added, never changed; the new API
+# scrambles the passwords still stored as typed at its first start (config-secret-key.ps1).
+. (Join-Path $PSScriptRoot 'config-secret-key.ps1')
+$configKeyProblem = Get-DigilogConfigSecretKeyProblem -EnvFile $envFile
+if ($configKeyProblem) {
+  Write-Host "FATAL: $configKeyProblem. FMS would refuse to start with it, and it cannot be replaced without losing the e-mail, SMS and directory passwords stored with it. Contact Controlytics support. Nothing in the database was changed." -ForegroundColor Red
+  exit 1
+}
+$configKeyResult = Set-DigilogConfigSecretKey -EnvFile $envFile -DryRun:$DryRun
+if ($configKeyResult -eq 'added') {
+  if ($DryRun) { Write-Host "[dry-run] add CONFIG_SECRET_KEY to $envFile" -ForegroundColor Yellow }
+  else { Write-Host "==> Added CONFIG_SECRET_KEY to $envFile (the e-mail, SMS and directory passwords are stored scrambled with it from the next start). Back up digilog.env." -ForegroundColor Cyan }
+}
 if ($folders['BACKUP_DIR']) { $backupDir = $folders['BACKUP_DIR'] }
 $oldBackups = Join-Path $DataRoot 'backups'
 if ($oldBackups -ne $backupDir -and (Test-Path -LiteralPath $oldBackups)) {
   if ($DryRun) { Write-Host "[dry-run] lock $oldBackups to SYSTEM + Administrators" -ForegroundColor Yellow }
   elseif (Protect-DigilogPath -Path $oldBackups -Folder) { Write-Host "==> $oldBackups (older backups) locked to SYSTEM + Administrators" -ForegroundColor Cyan }
-  else { Write-Host "WARN: could not restrict access to $oldBackups (icacls failed); every local user may still read the database backups in it." -ForegroundColor Yellow }
+  else { Write-Host "WARN: could not restrict access to $oldBackups ($script:DigilogLockProblem); every local user may still read the database backups in it." -ForegroundColor Yellow }
 }
 
 # 1b. Re-create missing services (2026-10-17). Setup treats a machine as an
@@ -156,6 +206,29 @@ if (-not $DryRun) {
     foreach ($i in 1..30) { & $pgReady -h $dbHost -p $dbPort | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Seconds 1 }
     & $pgReady -h $dbHost -p $dbPort | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "FATAL: $DbService did not accept connections; aborting before any change." -ForegroundColor Red; exit 1 }
+  }
+}
+
+# 2b. AUTH-03 / DB-11 (security audit 2026-12-10): migration 20261210091000 makes
+#     User IDs unique whatever their case, and allows one account per directory
+#     (LDAP) entry. A database that already holds two User IDs differing only in
+#     case, or two accounts on one directory entry, cannot take those indexes, and
+#     the migration would stop half-way through the upgrade. Check HERE, before the
+#     backup and before any change, and name the accounts. Nothing has changed yet.
+if ($DryRun) { Write-Host "[dry-run] check for User IDs that differ only in case" -ForegroundColor Yellow }
+else {
+  $env:PGPASSWORD = $dbPass
+  $clashSql = "SELECT 'User IDs ' || string_agg(username, ', ' ORDER BY username) FROM users GROUP BY lower(username) HAVING count(*) > 1 UNION ALL SELECT 'one directory entry for ' || string_agg(username, ', ' ORDER BY username) FROM users WHERE ldap_dn IS NOT NULL GROUP BY lower(ldap_dn) HAVING count(*) > 1;"
+  $clashes = @(& (Join-Path $pgBin 'psql.exe') -X -q -A -t -h $dbHost -p $dbPort -U $dbUser -d $dbName -c $clashSql)
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "FATAL: could not check the user accounts before the upgrade (psql exit $LASTEXITCODE). Nothing was changed." -ForegroundColor Red; exit 1
+  }
+  $clashes = @($clashes | Where-Object { $_ -and $_.Trim() })
+  if ($clashes.Count -gt 0) {
+    Write-Host "FATAL: these accounts differ only in upper / lower case, or share one directory entry:" -ForegroundColor Red
+    foreach ($c in $clashes) { Write-Host "  $c" -ForegroundColor Red }
+    Write-Host "This version allows one account per User ID whatever its case. Contact support to resolve them, then run Setup again. Nothing was changed." -ForegroundColor Yellow
+    exit 1
   }
 }
 
@@ -241,6 +314,32 @@ foreach ($k in $poolParams.Keys) {
 if ($pinnedUrl -ne $keptUrl) {
   if ($DryRun) { Write-Host "[dry-run] add the missing pool parameters to DATABASE_URL in $envFile" -ForegroundColor Yellow }
   else { Set-DigilogEnvKey $envFile 'DATABASE_URL' $pinnedUrl; Write-Host "==> Pinned the database pool in DATABASE_URL (connection_limit / pool_timeout, where missing)" -ForegroundColor Cyan }
+}
+
+# 5d2. The audit trail's key (DB-09, security audit 2026-12-10). A server installed before
+#      2026-07-25 has no AUDIT_CHAIN_KEY, and an upgrade never added one, so its audit trail
+#      stayed chained with no key, silently; the API now refuses to start without it. Added
+#      only when missing, never changed (scripts/audit-chain-key.ps1). Its start position is
+#      the position the NEXT audit row will get: read after the migration (step 5 creates
+#      audit_chain_head) with the API stopped (step 3), so no row can take it first.
+if ($DryRun) {
+  $chainKeyResult = Set-DigilogAuditChainKey -EnvFile $envFile -NextPosition 1 -DryRun
+  if ($chainKeyResult -ne 'kept') { Write-Host "[dry-run] add the audit trail key settings to $envFile ($chainKeyResult)" -ForegroundColor Yellow }
+} else {
+  $env:PGPASSWORD = $dbPass
+  $nextSql = "SELECT COALESCE((SELECT last_position FROM audit_chain_head WHERE id = 1), GREATEST(COALESCE((SELECT max(chain_position) FROM audit_trail), 0), (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM audit_trail_chain_position_seq))) + 1;"
+  $nextOut = @(& (Join-Path $pgBin 'psql.exe') -X -q -A -t -h $dbHost -p $dbPort -U $dbUser -d $dbName -c $nextSql)
+  $nextText = (@($nextOut | Where-Object { $_ -and $_.Trim() }) | Select-Object -First 1)
+  if ($LASTEXITCODE -ne 0 -or -not ($nextText -match '^\s*\d+\s*$')) {
+    Write-Host "FATAL: could not read the audit trail's next position (psql exit $LASTEXITCODE). The schema is already upgraded; FMS needs its audit trail key before it can start." -ForegroundColor Red
+    Write-Host "ROLLBACK: restore $backupFile and reinstall the previous DigiLog version, or run Setup again." -ForegroundColor Yellow
+    exit 1
+  }
+  $chainKeyResult = Set-DigilogAuditChainKey -EnvFile $envFile -NextPosition ([long]$nextText.Trim())
+  switch ($chainKeyResult) {
+    'added-key'   { Write-Host "==> Added the audit trail key to $envFile (audit records from position $($nextText.Trim()) on are keyed). Back up digilog.env: the key is needed to verify them." -ForegroundColor Cyan }
+    'added-start' { Write-Host "==> Added AUDIT_CHAIN_KEYED_FROM=$($nextText.Trim()) to $envFile" -ForegroundColor Cyan }
+  }
 }
 
 # 5e. PostgreSQL memory sized from this machine's RAM + fresh planner statistics

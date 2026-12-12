@@ -675,3 +675,45 @@ describe('Admin Requests — accessibility + console', () => {
     expect(api.unmatched).toEqual([]);
   });
 });
+
+describe('G-04 (security audit 2026-12-10): a public request says its identity is not verified', () => {
+  const LIST = () => [
+    { id: 'p1', requestType: 'MODIFY_USER', status: 'PENDING', requesterName: 'Real Employee', requesterEmployeeId: '100601', requestedAt: ago(MIN),
+      remarks: 'Promote me', manualEntry: false, requestData: { username: '100601', modifyField: 'role', currentRole: 'OPERATOR', newValue: 'ADMIN' } },
+    { id: 'p2', requestType: 'UNLOCK', status: 'PENDING', requesterName: 'Keyed In', requesterEmployeeId: '100602', requestedAt: ago(2 * MIN),
+      remarks: 'Phoned the desk', manualEntry: true, requestData: { username: '100602' } },
+  ];
+
+  it('the list and the details mark a request from the sign-in page; a Super Admin manual entry is not marked', async () => {
+    const api = mockApi(routes(LIST()));
+    renderPage(<AdminRequestsPage />, { user: APPROVER, api });
+    await screen.findByText('Real Employee');
+
+    const publicRow = row(/Modify User request from Real Employee/);
+    expect(publicRow).toHaveAccessibleName('Review Modify User request from Real Employee, identity not verified');
+    expect(within(publicRow).getByText('Identity not verified')).toBeInTheDocument();
+    const manualRow = row(/Unlock Account request from Keyed In/);
+    expect(manualRow).toHaveAccessibleName('Review Unlock Account request from Keyed In');
+    expect(within(manualRow).queryByText('Identity not verified')).toBeNull();
+
+    fireEvent.click(publicRow);
+    let panel = screen.getByRole('dialog', { name: 'Modify User request from Real Employee' });
+    const note = within(panel).getByRole('note');
+    expect(note).toHaveTextContent('Identity not verified');
+    expect(note).toHaveTextContent('Anyone could have typed this name and employee ID. Confirm with the person before you approve it.');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close request details' }));
+
+    fireEvent.click(manualRow);
+    panel = screen.getByRole('dialog', { name: 'Unlock Account request from Keyed In' });
+    expect(within(panel).queryByRole('note')).toBeNull();
+    expect(con.errors).toEqual([]);
+    expect(api.unmatched).toEqual([]);
+  });
+
+  it('a request that does not say how it was made is treated as public', async () => {
+    const api = mockApi(routes([{ ...LIST()[0], manualEntry: undefined }]));
+    renderPage(<AdminRequestsPage />, { user: APPROVER, api });
+    await screen.findByText('Real Employee');
+    expect(within(row(/Modify User request from Real Employee/)).getByText('Identity not verified')).toBeInTheDocument();
+  });
+});

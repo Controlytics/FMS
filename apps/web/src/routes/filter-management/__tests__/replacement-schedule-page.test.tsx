@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { mockApi, renderPage, clearGlobalSwrCache, forgetSignedInUser, type MockRoute } from '@/test-utils/page-harness';
+import { mockApi, renderPage, clearGlobalSwrCache, forgetSignedInUser, type MockRoute, signedInBearer } from '@/test-utils/page-harness';
 import { baseRoutes, usePageTestLifecycle, SA, passReauth, expectSigned, continueApprovedEdit, settle, type BaseRouteOpts } from './fm-test-kit';
 
 const pdf = { addTable: vi.fn(), save: vi.fn(), getSnapshot: vi.fn() };
@@ -575,7 +575,7 @@ describe('Replacement Schedule page — export + template', () => {
     const xlsx = api.calls('GET', '/api/replacement-schedules/export.xlsx')[0];
     expect(api.requests.indexOf(xlsx)).toBeGreaterThan(idxLog);
     expect(xlsx.headers['x-reauth-password']).toBe('Secret@123');
-    expect(xlsx.headers.authorization).toBe('Bearer test-token');
+    expect(xlsx.headers.authorization).toBe(signedInBearer());
     await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled());
     expect(URL.createObjectURL).toHaveBeenCalled();
   });
@@ -667,7 +667,7 @@ describe('Replacement Schedule page — export + template', () => {
     const btn = screen.getByRole('button', { name: /Download Template/ });
     fireEvent.click(btn);
     await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1));
-    expect(api.calls('GET', '/api/replacement-schedules/template.xlsx')[0].headers.authorization).toBe('Bearer test-token');
+    expect(api.calls('GET', '/api/replacement-schedules/template.xlsx')[0].headers.authorization).toBe(signedInBearer());
     fireEvent.click(btn);
     expect(await screen.findByText('Session expired.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));

@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const { mockRepo, mockVerify, mockHash, mockSign, mockAudit, mockNotify, mockDispatch } = vi.hoisted(() => ({
   mockRepo: {
     findUserByUsername: vi.fn(), findUserById: vi.fn(), updateUser: vi.fn(), findActiveSessions: vi.fn(), createSession: vi.fn(),
+    incrementFailedLoginAttempts: vi.fn(), lockAccountIfNotLocked: vi.fn(),
     getSessionConfig: vi.fn(), getPasswordPolicyRow: vi.fn(), getPasswordPolicyConfig: vi.fn(),
     getPasswordHistory: vi.fn(), changePassword: vi.fn(), terminateOtherSessions: vi.fn(), findUserByEmail: vi.fn(), updateUserProfile: vi.fn(),
     transaction: vi.fn(),
@@ -48,6 +49,8 @@ describe('authService fallbacks', () => {
     mockRepo.getPasswordPolicyRow.mockResolvedValue(null);
     mockRepo.transaction.mockImplementation((fn: (tx: unknown) => unknown) => fn(TX));
     mockRepo.updateUser.mockResolvedValue({});
+    mockRepo.incrementFailedLoginAttempts.mockResolvedValue(1);
+    mockRepo.lockAccountIfNotLocked.mockResolvedValue(true);
     mockRepo.terminateOtherSessions.mockResolvedValue({ count: 0, sessionIds: [] });
     mockRepo.changePassword.mockResolvedValue([]);
     mockRepo.findActiveSessions.mockResolvedValue([]);
@@ -60,16 +63,15 @@ describe('authService fallbacks', () => {
   // 2026-12-02 (operator): a lock never expires — it used to default to a
   // TEMPORARY 30-minute lock read from `login-security`; that setting is gone.
   it('lockout: with no policy values it locks on the 5th miss, with no expiry, and names the user by username', async () => {
-    const r = await applyFailedPasswordAttempt(user({ failedLoginAttempts: 4 }), undefined as unknown as string, 'ua');
+    mockRepo.incrementFailedLoginAttempts.mockResolvedValue(5);
+    const r = await applyFailedPasswordAttempt(user({ failedLoginAttempts: 0 }), undefined as unknown as string, 'ua');
     expect(r).toEqual({ locked: true });
     // 2026-12-03: the attempt is counted on its own commit; the lock and its
-    // ACCOUNT_LOCKED row then commit together.
-    expect(mockRepo.updateUser).toHaveBeenCalledTimes(2);
-    expect(mockRepo.updateUser).toHaveBeenNthCalledWith(1, 'u1', { failedLoginAttempts: 5 });
-    const [, data, tx] = mockRepo.updateUser.mock.calls[1];
-    expect(tx).toBe(TX);
-    expect(Object.keys(data).sort()).toEqual(['lockedAt', 'status']);
-    expect(data).toMatchObject({ status: 'LOCKED', lockedAt: expect.any(Date) });
+    // ACCOUNT_LOCKED row then commit together. AUTH-01 (2026-12-10): the count is
+    // the STORED value + 1 (the user object passed in says 0, the store says 4).
+    expect(mockRepo.incrementFailedLoginAttempts).toHaveBeenCalledWith('u1');
+    expect(mockRepo.lockAccountIfNotLocked).toHaveBeenCalledWith('u1', TX);
+    expect(mockRepo.updateUser).not.toHaveBeenCalled();
     expect(mockAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'ACCOUNT_LOCKED', userId: 'opr001' }), TX);
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({
       eventType: 'USER_LOCKED',
@@ -79,13 +81,16 @@ describe('authService fallbacks', () => {
 
   it('lockout: below the threshold only the count moves', async () => {
     mockRepo.getPasswordPolicyConfig.mockResolvedValue({ maxFailedAttempts: 3 });
+    mockRepo.incrementFailedLoginAttempts.mockResolvedValue(2);
     expect(await applyFailedPasswordAttempt(user({ failedLoginAttempts: 1 }), '1.1.1.1', 'ua')).toEqual({ locked: false });
-    expect(mockRepo.updateUser).toHaveBeenCalledWith('u1', { failedLoginAttempts: 2 });
+    expect(mockRepo.incrementFailedLoginAttempts).toHaveBeenCalledWith('u1');
+    expect(mockRepo.lockAccountIfNotLocked).not.toHaveBeenCalled();
     expect(mockAudit).not.toHaveBeenCalled();
   });
 
   it('a failed dispatch of the lock notification never fails the lockout itself', async () => {
     mockDispatch.mockRejectedValueOnce(new Error('smtp down'));
+    mockRepo.incrementFailedLoginAttempts.mockResolvedValue(5);
     await expect(applyFailedPasswordAttempt(user({ failedLoginAttempts: 4 }), '1.1.1.1', 'ua')).resolves.toEqual({ locked: true });
   });
 

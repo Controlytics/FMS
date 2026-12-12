@@ -4,6 +4,7 @@
  */
 
 import { prisma } from '../../lib/prisma.js';
+import { openConfigSecrets } from '../../lib/config-secrets.js';
 import type { EmailConfig, SmsConfig } from './types.js';
 
 const CONFIG_CACHE_TTL = 30_000; // 30 seconds
@@ -15,7 +16,7 @@ interface CacheEntry<T> {
 
 const cache: Record<string, CacheEntry<unknown>> = {};
 
-async function loadConfig<T>(key: string): Promise<T | null> {
+async function loadConfig<T>(key: 'notification-email' | 'notification-sms'): Promise<T | null> {
   const now = Date.now();
   const cached = cache[key];
   if (cached && cached.expiresAt > now) return cached.data as T | null;
@@ -24,7 +25,9 @@ async function loadConfig<T>(key: string): Promise<T | null> {
     where: { configKey: key },
   });
 
-  const value = config?.configValue as T | null;
+  // DB-10: the senders get the passwords opened (lib/config-secrets.ts); one that cannot be read is ''.
+  const stored = config?.configValue;
+  const value = (stored && typeof stored === 'object' ? openConfigSecrets(key, stored as object).value : stored ?? null) as T | null;
   cache[key] = { data: value, expiresAt: now + CONFIG_CACHE_TTL };
   return value;
 }

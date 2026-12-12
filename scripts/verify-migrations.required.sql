@@ -18,11 +18,17 @@
 --   cleaning_cycles_pm_completion_idx
 --                                    PM completions per filter in one index range
 --                                    (2026-12-03, I-5; pm-shared readFirstPmCompletions).
+--   users_username_lower_key         one User ID per spelling whatever its case, and
+--   users_ldap_dn_lower_key          one account per directory entry (AUTH-03 / DB-11,
+--                                    2026-12-10; lib/username.ts, LDAP provisioning).
 --   asset_identifiers_one_per_asset  one identifier (RFID tag) per asset (2026-10-22;
 --                                    not @unique in schema.prisma on purpose).
 --   audit_trail_no_delete +          21 CFR §11: audit rows cannot be deleted
 --   block_audit_trail_delete()       (the hard-delete endpoint disables it inside
 --                                    its own transaction; at rest it is enabled).
+--   audit_trail_no_truncate +        the trail cannot be emptied either (DB-02,
+--   block_audit_trail_truncate()     2026-12-10; restores disable it for their own
+--                                    transaction, like audit_trail_no_delete).
 --   trg_filter_event_consistency     a filter event's cycle belongs to its filter.
 --   trg_asset_relationship_pair      CONTAINS / CONTAINED_IN rows come in pairs.
 --   trg_mirror_asset_instance_iud,   asset_instances <-> typed filters mirror.
@@ -37,9 +43,22 @@
 --                                    trigger = tablets shown stale filter state / a
 --                                    deadlock against the audit-chain lock.
 --
+--   (no other trigger, no rule)      on audit_trail / audit_chain_head (INJ-06,
+--                                    2026-12-10): one could rewrite or drop audit
+--                                    rows as they are written while every check
+--                                    above still passes.
+--
+-- Also run by the APP after every in-app restore and by restore-database.ps1
+-- (INJ-06, security audit 2026-12-10; modules/backup/required-schema.ts holds a
+-- copy of the query below, word for word, and a test keeps them equal). There it
+-- runs on a database a restored archive has just written, as its owner: the
+-- archive may have created a public.pg_trigger view, a public.pg_get_triggerdef()
+-- or an operator that makes this check pass. pg_catalog is therefore searched
+-- FIRST. Keep every catalog name in this file unqualified only because of that.
+--
 -- Changing one of these objects ON PURPOSE (in a new migration) means changing
 -- its expected definition here in the same commit.
-SET search_path = public, pg_catalog;
+SET search_path = pg_catalog, public;
 
 WITH expected(kind, name, def) AS (VALUES
   ('index', 'cleaning_cycles_pm_completion_idx',
@@ -48,10 +67,18 @@ WITH expected(kind, name, def) AS (VALUES
    'CREATE UNIQUE INDEX asset_instances_active_name_key ON public.asset_instances USING btree (lower((name)::text)) WHERE is_active'),
   ('index', 'idx_cleaning_cycles_one_in_progress_per_filter',
    'CREATE UNIQUE INDEX idx_cleaning_cycles_one_in_progress_per_filter ON public.cleaning_cycles USING btree (filter_id) WHERE (status = ''IN_PROGRESS''::cleaning_cycle_status)'),
+  ('index', 'users_username_lower_key',
+   'CREATE UNIQUE INDEX users_username_lower_key ON public.users USING btree (lower((username)::text))'),
+  ('index', 'users_ldap_dn_lower_key',
+   'CREATE UNIQUE INDEX users_ldap_dn_lower_key ON public.users USING btree (lower(ldap_dn)) WHERE (ldap_dn IS NOT NULL)'),
   ('index', 'asset_identifiers_one_per_asset',
    'CREATE UNIQUE INDEX asset_identifiers_one_per_asset ON public.asset_identifiers USING btree (asset_id)'),
   ('trigger', 'audit_trail_no_delete',
    'CREATE TRIGGER audit_trail_no_delete BEFORE DELETE ON public.audit_trail FOR EACH ROW EXECUTE FUNCTION block_audit_trail_delete()'),
+  ('trigger', 'audit_trail_no_truncate',
+   'CREATE TRIGGER audit_trail_no_truncate BEFORE TRUNCATE ON public.audit_trail FOR EACH STATEMENT EXECUTE FUNCTION block_audit_trail_truncate()'),
+  ('check', 'audit_chain_head_one_row',
+   'CHECK ((id = 1))'),
   ('trigger', 'trg_filter_event_consistency',
    'CREATE TRIGGER trg_filter_event_consistency BEFORE INSERT OR UPDATE OF cycle_id, filter_id ON public.filter_events FOR EACH ROW EXECUTE FUNCTION check_filter_event_consistency()'),
   ('trigger', 'trg_asset_relationship_pair',
@@ -85,6 +112,15 @@ WITH expected(kind, name, def) AS (VALUES
   ('trigger', 'trg_cache_version_cleaning_cycles',
    'CREATE CONSTRAINT TRIGGER trg_cache_version_cleaning_cycles AFTER INSERT OR DELETE OR UPDATE ON public.cleaning_cycles DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (cache_version_mark(''cycles''::text)) EXECUTE FUNCTION cache_version_bump(''cycles'')')
 ),
+-- The same rule as PostgreSQL prints it after a pg_dump / pg_restore round trip
+-- (2026-12-11, found by the INJ-06 restore check): re-reading the printed CHECK
+-- moves the varchar-to-text cast into each array element. Same rule, other text,
+-- and stable from then on; every restored database holds this spelling. Either
+-- spelling passes; any other text is still a difference.
+also_accepted(kind, name, def) AS (VALUES
+  ('check', 'ahus_running_state_check',
+   'CHECK (((running_state)::text = ANY (ARRAY[(''ON''::character varying)::text, (''OFF''::character varying)::text])))')
+),
 actual AS (
   SELECT 'index' AS kind, c.relname::text AS name, pg_get_indexdef(i.indexrelid) AS def, 'O' AS enabled
   FROM pg_index i
@@ -103,12 +139,17 @@ actual AS (
 SELECT 'REQUIRED ' || e.kind || ' ' || e.name || ': ' ||
        CASE
          WHEN a.name IS NULL THEN 'MISSING from the migrated schema'
-         WHEN a.def <> e.def THEN 'definition differs - expected [' || e.def || '] got [' || a.def || ']'
+         WHEN NOT d.ok THEN 'definition differs - expected [' || e.def || '] got [' || a.def || ']'
          ELSE 'present but DISABLED (tgenabled=' || a.enabled || ')'
        END
 FROM expected e
 LEFT JOIN actual a ON a.kind = e.kind AND a.name = e.name
-WHERE a.name IS NULL OR a.def <> e.def OR a.enabled <> 'O'
+CROSS JOIN LATERAL (
+  SELECT a.def = e.def OR EXISTS (
+    SELECT 1 FROM also_accepted x WHERE x.kind = e.kind AND x.name = e.name AND x.def = a.def
+  ) AS ok
+) d
+WHERE a.name IS NULL OR NOT d.ok OR a.enabled <> 'O'
 
 UNION ALL
 -- The trigger's function must still refuse the delete. A body rewritten to
@@ -118,4 +159,39 @@ SELECT 'REQUIRED function block_audit_trail_delete(): ' ||
             ELSE 'body no longer raises an exception' END
 FROM (SELECT 1) one
 LEFT JOIN pg_proc p ON p.oid = to_regprocedure('public.block_audit_trail_delete()')
-WHERE p.oid IS NULL OR p.prosrc !~* 'RAISE\s+EXCEPTION';
+WHERE p.oid IS NULL OR p.prosrc !~* 'RAISE\s+EXCEPTION'
+
+UNION ALL
+SELECT 'REQUIRED function block_audit_trail_truncate(): ' ||
+       CASE WHEN p.oid IS NULL THEN 'MISSING from the migrated schema'
+            ELSE 'body no longer raises an exception' END
+FROM (SELECT 1) one
+LEFT JOIN pg_proc p ON p.oid = to_regprocedure('public.block_audit_trail_truncate()')
+WHERE p.oid IS NULL OR p.prosrc !~* 'RAISE\s+EXCEPTION'
+
+UNION ALL
+-- INJ-06: only the two guards may be triggers on the audit tables, and no rule.
+SELECT 'UNEXPECTED trigger ' || t.tgname || ' on ' || c.relname || ': only audit_trail_no_delete and audit_trail_no_truncate may exist on the audit tables'
+FROM pg_trigger t
+JOIN pg_class c ON c.oid = t.tgrelid
+WHERE NOT t.tgisinternal
+  AND c.relnamespace = 'public'::regnamespace
+  AND c.relname IN ('audit_trail', 'audit_chain_head')
+  AND NOT (c.relname = 'audit_trail' AND t.tgname IN ('audit_trail_no_delete', 'audit_trail_no_truncate'))
+
+UNION ALL
+SELECT 'UNEXPECTED rule ' || r.rulename || ' on ' || c.relname || ': no rule may exist on the audit tables'
+FROM pg_rewrite r
+JOIN pg_class c ON c.oid = r.ev_class
+WHERE c.relnamespace = 'public'::regnamespace
+  AND c.relname IN ('audit_trail', 'audit_chain_head')
+  AND r.rulename <> '_RETURN'
+
+UNION ALL
+-- DB-08 part 2: lib/audit.ts takes every chain position from this ONE row.
+-- CASE + query_to_xml: the row is counted only when the table exists (a plain
+-- subquery naming a missing table fails at parse time instead of reporting).
+SELECT 'REQUIRED row audit_chain_head(id = 1): MISSING from the migrated schema'
+WHERE CASE WHEN to_regclass('public.audit_chain_head') IS NULL THEN true
+           ELSE (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.audit_chain_head WHERE id = 1', false, true, '')))[1]::text::int = 0
+      END;

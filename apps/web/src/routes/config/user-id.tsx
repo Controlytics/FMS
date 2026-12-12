@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/select';
 import { Card } from '@/components/ui/card';
 import { PageHeader } from '@/components/ui/page-header';
 import { apiClient } from '@/lib/api-client';
+import { USERNAME_MAX_LENGTH } from '@digilog/shared';
 import { useAuth } from '@/hooks/use-auth';
 import { LoadError, formLoadGate } from '@/components/ui/load-error';
 
@@ -118,8 +119,8 @@ export function UserIdConfigPage() {
     try {
       const result = await apiClient.post('/api/config/user-id/validate', { userId: testUserId });
       setValidationResult(result as { valid: boolean; errors?: string[] });
-    } catch {
-      setValidationResult({ valid: false, errors: ['Validation failed'] });
+    } catch (err: any) {
+      setValidationResult({ valid: false, errors: [err?.message || 'Validation failed'] });
     }
   };
 
@@ -472,6 +473,7 @@ export function UserIdConfigPage() {
               <Input
                 type="text"
                 aria-label="User ID to test" value={testUserId}
+                maxLength={USERNAME_MAX_LENGTH}
                 onChange={(e) => {
                   setTestUserId(e.target.value);
                   setValidationResult(null);

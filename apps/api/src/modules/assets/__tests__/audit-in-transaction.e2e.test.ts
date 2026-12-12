@@ -7,7 +7,8 @@
  *     ASSET_CREATED after the commit — and after the RFID tag's own transaction;
  *   - instanceService.create (POST /api/assets/instances): ASSET_CREATED after;
  *   - instanceService.update (PUT /api/assets/instances/:id): the FilterDetails
- *     write and the ASSET_RELATIONSHIP_DELETED / _CREATED / ASSET_UPDATED rows after.
+ *     write and the ASSET_RELATIONSHIP_DELETED / _CREATED / ASSET_UPDATED rows after
+ *     (since 2026-12-10, AZ-01, that route refuses a filter; the move is proven on an AHU).
  * Each audit row now joins the transaction that makes the change. Here the audit
  * write itself is made to fail (only the named action; everything else is real)
  * and the change must not be there afterwards. A control per write shows the
@@ -111,43 +112,56 @@ describe('instanceService.create (POST /api/assets/instances)', () => {
 });
 
 describe('instanceService.update (PUT /api/assets/instances/:id)', () => {
-  async function filterToMove(label: string) {
-    const from = await fx.node('AHU', `${label}FROM`, B1);
-    const to = await fx.node('AHU', `${label}TO`, B1);
-    const f = await fx.filter(label, from, null, { filterSet: 'SET_A' });
+  // AZ-01 (security audit 2026-12-10): a FILTER is no longer edited or moved
+  // here (409 USE_FILTER_EDIT; its edit is PUT /api/hierarchy/filters/:id, its
+  // move the Super Admin console's). The move is proven on an AHU between two
+  // Blocks: the same relationship rows and ASSET_UPDATED row, in one transaction.
+  async function ahuToMove(label: string) {
+    const from = await fx.node('BLOCK', `${label}FROM`);
+    const to = await fx.node('BLOCK', `${label}TO`);
+    const a = await fx.node('AHU', `${label}AHU`, from);
     await prisma.assetRelationship.createMany({ data: [
-      { sourceAssetId: from, targetAssetId: f, relationshipType: 'CONTAINS', createdBy: 'aitx' },
-      { sourceAssetId: f, targetAssetId: from, relationshipType: 'CONTAINED_IN', createdBy: 'aitx' },
+      { sourceAssetId: from, targetAssetId: a, relationshipType: 'CONTAINS', createdBy: 'aitx' },
+      { sourceAssetId: a, targetAssetId: from, relationshipType: 'CONTAINED_IN', createdBy: 'aitx' },
     ] });
-    return { f, from, to };
+    return { a, from, to };
   }
-  async function unchanged(m: { f: string; from: string; to: string }) {
-    expect((await prisma.assetInstance.findUnique({ where: { id: m.f } }))!.parentId).toBe(m.from);
-    expect(await prisma.assetRelationship.count({ where: { sourceAssetId: m.from, targetAssetId: m.f, relationshipType: 'CONTAINS' } })).toBe(1);
+  async function unchanged(m: { a: string; from: string; to: string }) {
+    expect((await prisma.assetInstance.findUnique({ where: { id: m.a } }))!.parentId).toBe(m.from);
+    expect(await prisma.assetRelationship.count({ where: { sourceAssetId: m.from, targetAssetId: m.a, relationshipType: 'CONTAINS' } })).toBe(1);
     expect(await prisma.assetRelationship.count({ where: { sourceAssetId: m.to } })).toBe(0);
-    expect((await prisma.filterDetails.findUnique({ where: { assetInstanceId: m.f } }))!.filterSet).toBe('SET_A');
-    for (const action of ['ASSET_RELATIONSHIP_DELETED', 'ASSET_UPDATED']) expect(await audits(action, m.f)).toBe(0);
-    expect(await prisma.auditTrail.count({ where: { action: 'ASSET_RELATIONSHIP_CREATED', afterValue: { path: ['relationship', 'targetAssetId'], equals: m.f } } })).toBe(0);
+    for (const action of ['ASSET_RELATIONSHIP_DELETED', 'ASSET_UPDATED']) expect(await audits(action, m.a)).toBe(0);
+    expect(await prisma.auditTrail.count({ where: { action: 'ASSET_RELATIONSHIP_CREATED', afterValue: { path: ['relationship', 'targetAssetId'], equals: m.a } } })).toBe(0);
   }
 
   it.each(['ASSET_RELATIONSHIP_DELETED', 'ASSET_RELATIONSHIP_CREATED', 'ASSET_UPDATED'])(
-    'a move + Set change whose %s row fails changes NOTHING (parent, relationships, FilterDetails, other audit rows)',
+    'a move whose %s row fails changes NOTHING (parent, relationships, other audit rows)',
     async (action) => {
-      const m = await filterToMove(`UP${action.length}`);
+      const m = await ahuToMove(`UP${action.length}`);
       auditFail.action = action;
-      await expect(instanceService.update(m.f, { parentId: m.to, filterSet: 'B' }, ctx(), { reason: 'Moved to the other AHU' }))
+      await expect(instanceService.update(m.a, { parentId: m.to }, ctx(), { reason: 'Moved to the other block' }))
         .rejects.toThrow(`simulated: audit write failed (${action})`);
       await unchanged(m);
     },
   );
 
-  it('control: the move + Set change commits with its three audit rows', async () => {
-    const m = await filterToMove('UPOK');
-    await instanceService.update(m.f, { parentId: m.to, filterSet: 'B' }, ctx(), { reason: 'Moved to the other AHU' });
-    expect((await prisma.assetInstance.findUnique({ where: { id: m.f } }))!.parentId).toBe(m.to);
-    expect((await prisma.filterDetails.findUnique({ where: { assetInstanceId: m.f } }))!.filterSet).toBe('SET_B');
-    expect(await audits('ASSET_RELATIONSHIP_DELETED', m.f)).toBe(1);
-    expect(await audits('ASSET_UPDATED', m.f)).toBe(1);
-    expect(await prisma.auditTrail.count({ where: { action: 'ASSET_RELATIONSHIP_CREATED', afterValue: { path: ['relationship', 'targetAssetId'], equals: m.f } } })).toBe(1);
+  it('control: the move commits with its three audit rows', async () => {
+    const m = await ahuToMove('UPOK');
+    await instanceService.update(m.a, { parentId: m.to }, ctx(), { reason: 'Moved to the other block' });
+    expect((await prisma.assetInstance.findUnique({ where: { id: m.a } }))!.parentId).toBe(m.to);
+    expect(await audits('ASSET_RELATIONSHIP_DELETED', m.a)).toBe(1);
+    expect(await audits('ASSET_UPDATED', m.a)).toBe(1);
+    expect(await prisma.auditTrail.count({ where: { action: 'ASSET_RELATIONSHIP_CREATED', afterValue: { path: ['relationship', 'targetAssetId'], equals: m.a } } })).toBe(1);
+  });
+
+  it('AZ-01: a filter move + Set change is refused (USE_FILTER_EDIT) and nothing is written', async () => {
+    const from = await fx.node('AHU', 'FLTFROM', B1);
+    const to = await fx.node('AHU', 'FLTTO', B1);
+    const f = await fx.filter('FLT', from, null, { filterSet: 'SET_A' });
+    await expect(instanceService.update(f, { parentId: to, filterSet: 'B' }, ctx(), { reason: 'Moved to the other AHU' }))
+      .rejects.toMatchObject({ statusCode: 409, code: 'USE_FILTER_EDIT' });
+    expect((await prisma.assetInstance.findUnique({ where: { id: f } }))!.parentId).toBe(from);
+    expect((await prisma.filterDetails.findUnique({ where: { assetInstanceId: f } }))!.filterSet).toBe('SET_A');
+    for (const action of ['ASSET_RELATIONSHIP_DELETED', 'ASSET_UPDATED']) expect(await audits(action, f)).toBe(0);
   });
 });

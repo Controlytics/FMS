@@ -111,8 +111,11 @@ describe('every cycle write demands the signature when the role\'s policy says s
 
   it('stage-approval decisions always need the signature; a bulk reject with no remarks is refused first', async () => {
     const id = randomUUID();
-    expect((await call('POST', `/api/stage-approvals/${id}/reject`, gateH, { remarks: 'not signed' })).json().error).toBe('REAUTH_REQUIRED');
-    expect((await call('POST', '/api/stage-approvals/bulk-decide', gateH, { ids: [id], action: 'approve', remarks: 'released' })).json().error).toBe('REAUTH_REQUIRED');
+    // AZ-07 (2026-12-10): an approval that does not exist is refused BEFORE the signature (a real one needs it:
+    // stage-approvals-flow 'needs the password every time', ahu-running-gate).
+    expect((await call('POST', `/api/stage-approvals/${id}/reject`, gateH, { remarks: 'not signed' })).json().error).toBe('NOT_FOUND');
+    const bulk = await call('POST', '/api/stage-approvals/bulk-decide', gateH, { ids: [id], action: 'approve', remarks: 'released' });
+    expect([bulk.statusCode, bulk.json().results?.[0]?.error?.code]).toEqual([200, 'NOT_FOUND']);
     // an approval needs remarks too, refused before the signature (D03-13)
     const bareApprove = await call('POST', '/api/stage-approvals/bulk-decide', gateH, { ids: [id], action: 'approve' });
     expect([bareApprove.statusCode, bareApprove.json().error]).toEqual([400, 'VALIDATION']);

@@ -10,6 +10,7 @@ import { validateUserId } from '../../lib/user-id-validator.js';
 import { prisma } from '../../lib/prisma.js';
 import { invalidateRolePermsCache } from '../../plugins/rbac.js';
 import { assertRoleWithinCallerPrivilege } from '../roles/role.service.js';
+import { assertCanManageTarget, hiddenAccountRoles } from '../users/user.service.js';
 import { invalidatePasswordPolicyCache } from '../../plugins/auth.js';
 import { sanitizeAuditValue } from '../../lib/audit-diff.js';
 import { configRegistry } from '../../lib/config-registry.js';
@@ -320,6 +321,23 @@ export const configService = {
   },
 
   // User Configuration
+  /**
+   * Whose per-user overrides a caller may read or save (AZ-08, security audit 2026-12-10). A Super Admin: anyone.
+   * Anyone else: an account the user list hides from them is 404 (as GET /api/users/:id answers), and an account
+   * whose role ranks above theirs is 403 (the account-management rule). An unknown id is 404 with `mustExist`
+   * (the save), and passes without it (the read answers defaults, as before).
+   */
+  async assertMayConfigureUser(ctx: Pick<RequestContext, 'userRole'>, userId: string, opts: { mustExist?: boolean } = {}) {
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (!user) {
+      if (opts.mustExist) throw new NotFoundError('User not found');
+      return;
+    }
+    if (ctx.userRole === 'SUPER_ADMIN') return;
+    if (hiddenAccountRoles(ctx.userRole).includes(user.role)) throw new NotFoundError('User not found');
+    await assertCanManageTarget(ctx.userRole, user.role);
+  },
+
   async getUserConfig(userId: string) {
     const config = await configRepository.findUserConfig(userId);
     return config ?? { userId, sidebarItems: [], homeWidgets: [], permissions: {} };
@@ -333,6 +351,7 @@ export const configService = {
     // target. Same 404 as the role path's unknown-role check above.
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
     if (!user) throw new NotFoundError('User not found');
+    await configService.assertMayConfigureUser(ctx, userId); // AZ-08: the route checked it before the signature
     const existing = await configRepository.findUserConfig(userId);
     const beforeValue = existing ? { sidebarItems: existing.sidebarItems, homeWidgets: existing.homeWidgets, permissions: existing.permissions } : null;
 

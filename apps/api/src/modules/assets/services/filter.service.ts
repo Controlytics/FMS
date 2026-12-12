@@ -53,7 +53,8 @@ export const filterService = {
     // checked that the AHU existed, so a filter could be hung under a deleted AHU.
     if (ahu.isActive === false) throw new ValidationError('Parent entity is deactivated and cannot receive children');
 
-    const existing = await prisma.filter.findFirst({ where: { name: { equals: name, mode: 'insensitive' }, isActive: true }, select: { id: true } });
+    // `in: [x]` (LOWER(col) IN (LOWER(x))), never `equals` + insensitive: that is an unescaped ILIKE, where `_` and `%` match anything (2026-12-10).
+    const existing = await prisma.filter.findFirst({ where: { name: { in: [name], mode: 'insensitive' }, isActive: true }, select: { id: true } });
     if (existing) throw new ValidationError(`A filter with the name "${name}" already exists`);
 
     const { attributes, errors } = await validateAndBuildFilterAttributes(input);
@@ -169,7 +170,7 @@ export const filterService = {
     if (input.name !== undefined) {
       name = input.name.trim();
       if (!name) throw new ValidationError('Filter Name is required');
-      const dupe = await prisma.filter.findFirst({ where: { name: { equals: name, mode: 'insensitive' }, isActive: true, id: { not: id } }, select: { id: true } });
+      const dupe = await prisma.filter.findFirst({ where: { name: { in: [name], mode: 'insensitive' }, isActive: true, id: { not: id } }, select: { id: true } });
       if (dupe) throw new ValidationError(`A filter with the name "${name}" already exists`);
     }
     const { attributes, errors } = await validateAndBuildFilterAttributes(input);

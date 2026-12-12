@@ -36,7 +36,8 @@ export async function reportPageTitlesRoutes(app: FastifyInstance) {
 
   // Editor read.
   app.get('/report-page-titles', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    // AZ-08 (security audit 2026-12-10): its page is SUPER_ADMIN-only, so is this read (the write already was).
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Config'], summary: 'Get report page titles configuration' },
   }, async () => {
     const row = await prisma.systemConfig.findUnique({ where: { configKey: CONFIG_KEY } });

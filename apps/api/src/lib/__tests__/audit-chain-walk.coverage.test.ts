@@ -3,14 +3,16 @@
  *
  * The shared digilog_test_db chain is written by every concurrent suite and is
  * known not to be intact, and tampering real rows would hand every other agent
- * a broken chain. So the ONE database read (`prisma.$queryRaw`) is replaced by
- * rows built here with the same checksum functions the writer uses; everything
+ * a broken chain. So the database reads (`prisma.$queryRaw`) are answered from
+ * rows built here with the same checksum functions the writer uses - each query
+ * the way Postgres would (DB-07, 2026-12-10: the walk reads in windows, so a fake
+ * that returns every row to every query no longer fits); everything
  * downstream of that read — per-row verification, link checks, gap and
  * keyed-era detection, the legacy key-order classifier — runs for real.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const db = vi.hoisted(() => ({ rows: [] as unknown[], queryRaw: vi.fn(), executeRawUnsafe: vi.fn(async (_sql: string) => 1), transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops)) }));
+const db = vi.hoisted(() => ({ rows: [] as unknown[], head: undefined as number | undefined, queryRaw: vi.fn(), executeRawUnsafe: vi.fn(async (_sql: string) => 1), transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops)) }));
 // 2026-12-02 (F-03): each read is a batch [lift the time limits, read] (lib/query-timeouts.ts);
 // the fake batch runs its statements in order, like Prisma.
 vi.mock('../prisma.js', () => ({ prisma: { $queryRaw: db.queryRaw, $executeRawUnsafe: db.executeRawUnsafe, $transaction: db.transaction } }));
@@ -58,8 +60,48 @@ function chain(from: number, count: number, startPrev: string | null = 'genesis-
   return out;
 }
 
+/** Each read answered from `db.rows` the way Postgres would answer it (audit-verify.ts's four queries). */
+const pos = (r: any): number | null => (r.chain_position == null ? null : Number(r.chain_position));
+async function fakeQueryRaw(strings: readonly string[], ...values: unknown[]) {
+  const sql = strings.join('?');
+  const rows = db.rows as any[];
+  const placed = rows.filter((r) => pos(r) != null);
+  if (/chain_position IS NULL/.test(sql)) {
+    const unplaced = rows.filter((r) => pos(r) == null).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    return /count\(\*\)/.test(sql) ? [{ n: BigInt(unplaced.length) }] : unplaced.slice(0, values[0] as number).map((r) => ({ id: r.id }));
+  }
+  if (/audit_chain_head/.test(sql)) {
+    // The trail's last row and audit_chain_head (DB-08 part 2), read together.
+    const ps = placed.map((r) => pos(r)!);
+    const m = ps.length ? Math.max(...ps) : null;
+    return [{ m: m == null ? null : BigInt(m), h: db.head != null ? BigInt(db.head) : (m == null ? null : BigInt(m)) }];
+  }
+  if (/max\(chain_position\)/.test(sql) && /action IN/.test(sql)) {
+    const ps = placed.filter((r) => (values as string[]).includes(r.action)).map((r) => pos(r)!);
+    return [{ m: ps.length ? BigInt(Math.max(...ps)) : null }];
+  }
+  if (/max\(chain_position\)/.test(sql)) {
+    const ps = placed.map((r) => pos(r)!);
+    return [{ m: ps.length ? BigInt(Math.max(...ps)) : null }];
+  }
+  if (/min\(chain_position\)/.test(sql)) {
+    const [from, to] = values as number[];
+    const ps = placed.map((r) => pos(r)!).filter((p) => p >= from && p <= to);
+    return [{ m: ps.length ? BigInt(Math.min(...ps)) : null }];
+  }
+  if (/action IN/.test(sql)) return rows.filter((r) => (values as string[]).includes(r.action));
+  const [start, stop] = values as number[];
+  return placed.filter((r) => pos(r)! >= start && pos(r)! <= stop)
+    .sort((a, b) => pos(a)! - pos(b)! || String(a.id).localeCompare(String(b.id)));
+}
+/** The [start, stop] of every window read, in order. */
+const windowReads = () => db.queryRaw.mock.calls
+  .filter((c) => /ORDER BY chain_position/.test((c[0] as string[]).join('?')))
+  .map((c) => c.slice(1));
+
 beforeEach(() => {
-  db.queryRaw.mockReset().mockImplementation(async () => db.rows);
+  db.queryRaw.mockReset().mockImplementation(fakeQueryRaw);
+  db.head = undefined;
   __setAuditChainKeyForTest(undefined);
   __setAuditChainKeyedFromForTest(null);
 });
@@ -75,27 +117,45 @@ describe('verifyAuditChain', () => {
     db.rows = [pre, ...rest];
     const res = await verifyAuditChain({ fromPosition: 1, toPosition: 4 });
     expect(res).toMatchObject({ totalRowsChecked: 4, preChainRows: 1, chainedRows: 3, highestPosition: 4, anomalies: [], intact: true, legacyKeyOrderRows: { proven: 0, unverifiable: 0 } });
-    // The window reaches the query as bound parameters.
-    const values = db.queryRaw.mock.calls[0].slice(1);
-    expect(values).toEqual([1, 4]);
+    // The range reaches the query as bound parameters.
+    expect(windowReads()).toEqual([[1, 4]]);
   });
 
-  // 2026-12-02 (F-03): the whole-trail read is a long, legitimate job - it runs
-  // with the database time limits lifted, in the same transaction as the read.
-  it('reads the trail with the database time limits lifted (a batch: lift, then the read)', async () => {
-    const { LIFT_QUERY_TIMEOUTS_SQL } = await import('../query-timeouts.js');
-    db.rows = [];
+  // DB-07 (security audit 2026-12-10): one read of the whole trail was about 8 GB
+  // at one year. The walk now reads windows of `windowSize` positions, each under
+  // the normal database time limits (2026-12-02 lifted them for the one big read).
+  it('DB-07: reads in windows of windowSize positions, never lifting the time limits, with the same verdict', async () => {
+    const rows = chain(1, 7);
+    rows[4] = { ...rows[4], previous_checksum: 'forged' };   // a link break inside the 2nd window
+    db.rows = [...rows.slice(0, 2), ...rows.slice(3)];        // and position 3 deleted: a gap at a window edge
     db.transaction.mockClear(); db.executeRawUnsafe.mockClear();
-    await verifyAuditChain();
-    expect(db.transaction).toHaveBeenCalledTimes(1);
-    expect((db.transaction.mock.calls[0][0] as unknown[]).length).toBe(2);
-    expect(db.executeRawUnsafe).toHaveBeenCalledWith(LIFT_QUERY_TIMEOUTS_SQL);
+    const windowed = await verifyAuditChain({ windowSize: 3 });
+    expect(windowReads()).toEqual([[1, 3], [4, 6], [7, 7]]);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.executeRawUnsafe).not.toHaveBeenCalled();
+    // Row 5's own checksum covers its link, so the forged link fails both checks.
+    expect(windowed.anomalies.map((a) => [a.kind, a.position])).toEqual([
+      ['CHAIN_LINK_MISMATCH', 4], ['CHAIN_POSITION_GAP', 4], ['PER_ROW_CHECKSUM_MISMATCH', 5], ['CHAIN_LINK_MISMATCH', 5],
+    ]);
+    expect(windowed.totalRowsChecked).toBe(6);
+    db.queryRaw.mockClear();
+    expect(await verifyAuditChain({ windowSize: 1_000_000 })).toEqual(windowed);
+    expect(windowReads()).toEqual([[1, 7]]);
   });
 
-  it('defaults the window to the whole table and handles an empty result', async () => {
+  it('DB-07: a long run of deleted positions is jumped, not read window by window', async () => {
+    const a = row(10, 'p', f(10));
+    const b = row(90_000, a.checksum, f(90_000));
+    db.rows = [a, b];
+    const res = await verifyAuditChain({ windowSize: 5 });
+    expect(windowReads()).toEqual([[10, 14], [90_000, 90_000]]);
+    expect(res.anomalies.map((x) => x.kind)).toEqual(['CHAIN_POSITION_GAP']);
+  });
+
+  it('ends at the head the trail had when the walk started, and handles an empty table', async () => {
     db.rows = [];
     const res = await verifyAuditChain();
-    expect(db.queryRaw.mock.calls[0].slice(1)).toEqual([0, Number.MAX_SAFE_INTEGER]);
+    expect(windowReads()).toEqual([]);
     expect(res).toMatchObject({ totalRowsChecked: 0, highestPosition: null, anomalies: [], intact: true });
   });
 
@@ -125,10 +185,28 @@ describe('verifyAuditChain', () => {
     expect(res.intact).toBe(false);
   });
 
-  it('treats a NULL chain_position as -1', async () => {
-    db.rows = [row(null, 'p', f(0))];
+  // A row with no chain_position is in no window - and the old single read
+  // skipped it too (its WHERE drops NULL). It is reported, never passed.
+  it('reports a row with no chain position on a whole-trail check (UNCHAINED_ROW, informational), never as verified', async () => {
+    const chained = chain(1, 2);
+    db.rows = [...chained, { ...row(null, 'p', f(0)), id: 'loose-1' }];
     const res = await verifyAuditChain();
-    expect(res).toMatchObject({ highestPosition: null, anomalies: [], intact: true });
+    expect(res.totalRowsChecked).toBe(2);
+    expect(res.anomalies).toEqual([expect.objectContaining({ kind: 'UNCHAINED_ROW', id: 'loose-1', position: -1, informational: true })]);
+    // Informational: a JSON backup from before chain positions restores rows
+    // without one, which is not tampering (open operator decision).
+    expect(res.intact).toBe(true);
+    // A ranged check is about its range only.
+    expect((await verifyAuditChain({ fromPosition: 1, toPosition: 2 })).anomalies).toEqual([]);
+  });
+
+  it('lists unchained rows up to UNCHAINED_ROWS_LISTED, then one summary; and honours maxAnomalies', async () => {
+    const { UNCHAINED_ROWS_LISTED } = await import('../audit-verify.js');
+    db.rows = Array.from({ length: UNCHAINED_ROWS_LISTED + 3 }, (_, i) => ({ ...row(null, 'p', f(i)), id: `u-${String(i).padStart(5, '0')}` }));
+    const res = await verifyAuditChain();
+    expect(res.anomalies).toHaveLength(UNCHAINED_ROWS_LISTED + 1);
+    expect(res.anomalies.at(-1)).toMatchObject({ kind: 'UNCHAINED_ROW', id: '', informational: true, message: `3 more rows have no chain position (${UNCHAINED_ROWS_LISTED + 3} in all).` });
+    expect((await verifyAuditChain({ maxAnomalies: 2 })).anomalies.map((a) => a.id)).toEqual(['u-00000', 'u-00001']);
   });
 
   it('accepts a redacted row against its redaction record, and flags one with no record or whose payload came back', async () => {
@@ -161,6 +239,64 @@ describe('verifyAuditChain', () => {
 
     db.rows = [{ ...redacted, after_value: { n: 'forged' } }, r[1], meta];
     expect((await verifyAuditChain()).anomalies.map((a) => a.kind)).toEqual(['PER_ROW_CHECKSUM_MISMATCH']);
+  });
+
+  describe('missing oldest / newest rows (DB-02, 2026-12-10)', () => {
+    /** A keyed (v3) chain over the given positions. */
+    function keyedChain(positions: number[]) {
+      const out = [];
+      let prev: string | null = null;
+      for (const p of positions) {
+        const r = row(p, prev, f(p), { version: 3 });
+        out.push(r);
+        prev = r.checksum;
+      }
+      return out;
+    }
+
+    it('reports a keyed chain that does not start at AUDIT_CHAIN_KEYED_FROM', async () => {
+      __setAuditChainKeyForTest(KEY);
+      __setAuditChainKeyedFromForTest(1);
+      db.rows = keyedChain([1, 2, 3, 4, 5]);
+      expect(await verifyAuditChain()).toMatchObject({ anomalies: [], intact: true });
+
+      db.rows = keyedChain([1, 2, 3, 4, 5]).slice(2); // positions 1 and 2 deleted
+      const res = await verifyAuditChain();
+      expect(res.anomalies).toEqual([{
+        position: 1, id: '', kind: 'CHAIN_START_MISSING', expected: '1', actual: '3',
+        message: 'The keyed audit chain starts at position 1, but the first row is at position 3: the oldest 2 position(s) are missing.',
+      }]);
+      expect(res.intact).toBe(false);
+
+      // A check that starts after the cut-over does not cover the start.
+      expect((await verifyAuditChain({ fromPosition: 3 })).anomalies).toEqual([]);
+      // A cut-over of 0 means position 1.
+      __setAuditChainKeyedFromForTest(0);
+      expect((await verifyAuditChain()).anomalies.map((a) => a.kind)).toEqual(['CHAIN_START_MISSING']);
+      db.rows = keyedChain([1, 2]);
+      expect((await verifyAuditChain()).anomalies).toEqual([]);
+    });
+
+    it('reports a trail that ends below audit_chain_head (newest rows deleted)', async () => {
+      db.rows = chain(1, 3);
+      db.head = 3;
+      expect(await verifyAuditChain()).toMatchObject({ anomalies: [], intact: true });
+
+      db.head = 5; // positions 4 and 5 were written, then deleted
+      const res = await verifyAuditChain();
+      expect(res.anomalies).toEqual([{
+        position: 4, id: '', kind: 'CHAIN_TAIL_MISSING', expected: '5', actual: '3',
+        message: 'The audit trail ends at position 3, but positions up to 5 were written: the newest 2 position(s) are missing.',
+      }]);
+      expect(res.intact).toBe(false);
+
+      // A ranged check (the restore helper's inner windows) does not judge the end.
+      expect((await verifyAuditChain({ fromPosition: 1, toPosition: 3 })).anomalies).toEqual([]);
+
+      // Every row gone: the tail check still sees it.
+      db.rows = [];
+      expect((await verifyAuditChain()).anomalies).toEqual([expect.objectContaining({ kind: 'CHAIN_TAIL_MISSING', position: 1, expected: '5', actual: '0' })]);
+    });
   });
 
   describe('keyed era (AUDIT_CHAIN_KEYED_FROM)', () => {
@@ -266,10 +402,12 @@ describe('verifyAuditChain', () => {
     });
 
     it('stops on a keyed-era downgrade', async () => {
+      // Keyed from 0 = from position 1, where this chain starts (a later start
+      // would be CHAIN_START_MISSING first, DB-02).
       __setAuditChainKeyedFromForTest(0);
-      db.rows = chain(110, 3);
+      db.rows = chain(1, 3);
       const res = await verifyAuditChain({ maxAnomalies: 1 });
-      expect(res.anomalies).toEqual([expect.objectContaining({ kind: 'KEYED_ERA_DOWNGRADE', position: 110 })]);
+      expect(res.anomalies).toEqual([expect.objectContaining({ kind: 'KEYED_ERA_DOWNGRADE', position: 1 })]);
     });
   });
 });

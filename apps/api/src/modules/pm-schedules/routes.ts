@@ -16,6 +16,7 @@ import { refuseWithoutDecisionRemarks } from '../../lib/decision-remarks.js';
 import { remarkSchemaProp } from '../../lib/remarks.js';
 import { prisma } from '../../lib/prisma.js';
 import { MAX_UPLOAD_FILE_SIZE } from '../../lib/upload-limits.js';
+import { sendHistoryLinksError } from '../../lib/history-links.js';
 
 // Normalise one exceljs cell value to the shapes importSchedules() handles
 // (Date | number | string). Rich-text / hyperlink / formula cells collapse to
@@ -812,7 +813,12 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     schema: {
       tags: ['PM Schedules'],
       summary: 'Update PM schedule (new version)',
-      description: '`reason` is required (2026-12-01; 400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
+      description: '`reason` is required (2026-12-01; 400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason. '
+        + 'Since 2026-12-10 (AZ-02) a new version only ADDS visits and removes visits with no evidence: a date already on the schedule must be sent '
+        + 'exactly as stored (month, toleranceDays, notes), whatever its status, or 409 PM_VISIT_CHANGE_NOT_ALLOWED; change a visit through '
+        + 'PUT /entries/:id/edit (approved), POST /entries/:id/resubmit (rejected) or PUT /entries/:id/review-edit (awaiting review). '
+        + 'A new date needs the configured upload role and enters the approval workflow. Only the ACTIVE version can be replaced '
+        + '(409 PM_SCHEDULE_NOT_ACTIVE). All refusals come before the re-auth gate.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
         type: 'object',
@@ -853,6 +859,8 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
       tags: ['PM Schedules'],
       summary: 'Delete PM schedule',
       description: 'Deletes a PM schedule and its entries. Fails if executions are in progress. '
+        + 'Refused (409 HAS_HISTORY, before the re-auth gate, `blockers` = count per kind) while history points to one of '
+        + 'its visits: a PM execution record, a deviation or a cleaning cycle (DB-12, operator 2026-12-12). '
         + '`reason` (body or `?reason=`) is required: a change reason, at least 5 characters once trimmed (400 REMARKS_REQUIRED before the re-auth gate), recorded as the audit row\'s reason.',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       querystring: { type: 'object', properties: { reason: DELETE_REASON_PROP } },
@@ -867,10 +875,16 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const reason = (req.body as { reason?: unknown } | null | undefined)?.reason ?? (req.query as { reason?: unknown }).reason;
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
-    await service.assertCanDelete(id, reason);
-    const { ok } = await enforceReauth('DELETE_PM_SCHEDULE', req, reply);
-    if (!ok) return;
-    return service.delete(ctx, id, reason);
+    try {
+      await service.assertCanDelete(id, reason);
+      const { ok } = await enforceReauth('DELETE_PM_SCHEDULE', req, reply);
+      if (!ok) return;
+      return await service.delete(ctx, id, reason);
+    } catch (e) {
+      // DB-12: the one HAS_HISTORY shape (`blockers` at the top, like the console deletes).
+      if (sendHistoryLinksError(reply, e)) return reply;
+      throw e;
+    }
   });
 
   app.get('/:entityId/history', {

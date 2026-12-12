@@ -305,11 +305,13 @@ Copy-Item $VcRedistExe (Join-Path $stage 'prereq\VC_redist.x64.exe') -Force
 # check); set-certificate.{ps1,cmd} + check-certificate.mjs = Start menu "Change SSL
 # certificate"; check-lan-cert.ps1 + register-cert-check-task.ps1 = the "DigiLog
 # Certificate Check" task. 2026-12-03: set-pg-memory.ps1 sizes PostgreSQL's memory from
-# the RAM (provision-db + upgrade call it). 2026-12-08: backup-retention.ps1 (dot-sourced by
+# the RAM (provision-db + upgrade call it). 2026-12-11: audit-chain-key.ps1 (dot-sourced by upgrade:
+# adds the audit trail key to an older install, DB-09). 2026-12-12: config-secret-key.ps1 (dot-sourced by
+# install + upgrade: the key the e-mail / SMS / directory passwords are stored scrambled with, DB-10). 2026-12-08: backup-retention.ps1 (dot-sourced by
 # backup-db.ps1: which nightly backups to delete) and data-folders.ps1 (install + upgrade:
 # D:\FMS-backups / D:\FMS-reports, checked and locked). A sibling missing here fails ON THE CUSTOMER'S PC - locked by
 # apps/api/src/lib/__tests__/windows-scripts.test.ts.
-foreach ($s in 'provision-db.ps1','set-pg-memory.ps1','apply-schema.ps1','register-services.ps1','unregister-services.ps1','install.ps1','upgrade.ps1','uninstall.ps1','register-backup-task.ps1','backup-db.ps1','backup-retention.ps1','data-folders.ps1','issue-lan-cert.ps1','address-config.ps1','apply-addresses.ps1','apply-addresses.cmd','edit-addresses.cmd','restore-database.ps1','restore-database-helper.mjs','restore-database.cmd','health-probe.ps1','set-certificate.ps1','set-certificate.cmd','check-certificate.mjs','check-lan-cert.ps1','register-cert-check-task.ps1','register-restart-tasks.ps1','restart-fms-service.ps1','secure-paths.ps1') {
+foreach ($s in 'provision-db.ps1','set-pg-memory.ps1','apply-schema.ps1','register-services.ps1','unregister-services.ps1','install.ps1','upgrade.ps1','uninstall.ps1','register-backup-task.ps1','backup-db.ps1','backup-retention.ps1','data-folders.ps1','audit-chain-key.ps1','config-secret-key.ps1','issue-lan-cert.ps1','address-config.ps1','apply-addresses.ps1','apply-addresses.cmd','edit-addresses.cmd','restore-database.ps1','restore-database-helper.mjs','restore-database.cmd','health-probe.ps1','set-certificate.ps1','set-certificate.cmd','check-certificate.mjs','check-lan-cert.ps1','register-cert-check-task.ps1','register-restart-tasks.ps1','restart-fms-service.ps1','secure-paths.ps1') {
   Copy-Item (Join-Path $PSScriptRoot $s) (Join-Path $stage 'scripts') -Force
 }
 Copy-Item (Join-Path $repoRoot 'apps\api\prisma\sql') (Join-Path $stage 'runtime\api\prisma\sql') -Recurse -Force -ErrorAction SilentlyContinue
@@ -383,6 +385,9 @@ $ownTrees = @('runtime','scripts','tablet') | ForEach-Object { Join-Path $stage 
 $leaks += Get-ChildItem $ownTrees -Recurse -File -Force | Where-Object {
   ($_.Name -match '^\.env($|\.)' -and $_.FullName -notmatch '\\node_modules\\') -or
   ($_.Extension -in '.key','.pfx','.p12','.dump','.bak','.backup') -or
+  # G-06: no source map of OUR code (web, API, the shared package under node_modules\@digilog); third-party
+  # packages' own maps are not ours.
+  ($_.Extension -eq '.map' -and ($_.FullName -notmatch '\\node_modules\\' -or $_.FullName -match '\\node_modules\\@digilog\\')) -or
   ($_.Extension -in '.pem','.crt' -and $_.FullName -notmatch '\\node_modules\\') -or
   ($_.Extension -eq '.sql' -and $_.FullName -notmatch '\\prisma\\(migrations|migrations_archive_\d+|sql)\\' -and $_.FullName -notmatch '\\node_modules\\')
 } | ForEach-Object { "file: $($_.FullName)" }
@@ -397,7 +402,7 @@ $needles = @('digilog123')
 $devEnv = Join-Path $repoRoot 'apps\api\.env'
 if (Test-Path $devEnv) {
   foreach ($line in Get-Content $devEnv) {
-    if ($line -match '^\s*(JWT_SECRET|VERIFICATION_TOKEN_SECRET|OFFLINE_REPLAY_SECRET|AUDIT_CHAIN_KEY)\s*=\s*(\S{16,})') { $needles += $matches[2] }
+    if ($line -match '^\s*(JWT_SECRET|VERIFICATION_TOKEN_SECRET|OFFLINE_REPLAY_SECRET|AUDIT_CHAIN_KEY|CONFIG_SECRET_KEY)\s*=\s*(\S{16,})') { $needles += $matches[2] }
   }
 }
 $textFiles = Get-ChildItem (Join-Path $stage 'runtime'), (Join-Path $stage 'scripts') -Recurse -File -Force |
@@ -411,7 +416,7 @@ if ($leaks.Count -gt 0) {
   $leaks | Select-Object -First 30 | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
   exit 1
 }
-Write-Host "    clean: no .env / keys / dumps / uploads / dev secrets in the payload" -ForegroundColor DarkGray
+Write-Host "    clean: no .env / keys / dumps / uploads / dev secrets / source maps in the payload" -ForegroundColor DarkGray
 
 # 9. Compile the installer
 Write-Host "==> Compile installer (ISCC)" -ForegroundColor Cyan
@@ -435,3 +440,12 @@ if ($Sign) {
   Write-Host "`nInstaller built (UNSIGNED - SmartScreen/AV will warn): $setupExe" -ForegroundColor Yellow
   Write-Host "  To sign: re-run with -Sign -CertPath <pfx> -CertPassword <pw> (or -CertSubject 'CN=...')." -ForegroundColor Gray
 }
+
+# 11. The check code (INF-05, 2026-12-11), written AFTER the optional signing: signing changes the
+#    file, so a code taken before it would never match what is shipped. Send the code separately
+#    from Setup.exe; the person installing compares it with Get-FileHash before running Setup.
+. (Join-Path $PSScriptRoot 'checksum-file.ps1')
+$setupSum = Write-DigilogChecksumFile -Path $setupExe
+Write-Host "  SHA-256 (check code): $($setupSum.Hash)" -ForegroundColor Green
+Write-Host "  Check code file     : $($setupSum.File)"
+Write-Host "  Send the code separately from Setup.exe. Before installing: Get-FileHash <Setup.exe> -Algorithm SHA256 - same code = the file that was built." -ForegroundColor Gray

@@ -5,6 +5,7 @@ import { AuthShell, AuthError } from '../../components/auth-shell';
 import { getApiBase } from '../../lib/api-base';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { mintOfflineReplayGrant } from '../../hooks/use-auth';
+import { clearOfflineReplayGrant } from '../../lib/offline-replay-grant';
 
 // 2026-05-21: raw fetch() calls below must hit the API host directly, not the
 // Capacitor SPA origin. On the tablet the WebView serves from
@@ -104,6 +105,9 @@ export function MobileLoginPage() {
         // role's force retry below ended that user's web session.
         client: 'tablet',
       });
+      // FE-05: an earlier session's offline-replay grant is no use to this one (the server binds a
+      // grant to its session); dropped here, minted again below.
+      clearOfflineReplayGrant();
       // Enforce tablet-access: this role must be allowed to log in from the tablet
       const access = await checkTabletAccess(res.token);
       if (!access.allowed) {
@@ -273,9 +277,15 @@ export function MobileLoginPage() {
         </div>
 
         {(window as any).Capacitor?.isNativePlatform?.() && (
-          <a href="/m/server-config" className="block py-2 text-center text-sm text-slate-500 underline">
-            Change server address
-          </a>
+          <>
+            {/* FE-01 (2026-12-10): the operator sees which server gets the password. */}
+            <p className="pt-2 text-center text-xs text-slate-500" data-testid="tablet-server-address">
+              Server: <span className="font-mono text-slate-700">{getApiBase() || 'not set'}</span>
+            </p>
+            <a href="/m/server-config" className="block py-2 text-center text-sm text-slate-500 underline">
+              Change server address
+            </a>
+          </>
         )}
       </div>
     </AuthShell>

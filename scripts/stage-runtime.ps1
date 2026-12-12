@@ -67,9 +67,13 @@ if ($DryRun) { Write-Host "[dry-run] copy $NodeExe -> $OutDir\node.exe" -Foregro
 else { Copy-Item $NodeExe (Join-Path $OutDir 'node.exe') -Force }
 
 # backend + web
-Copy-Tree $apiDist   (Join-Path $OutDir 'api\dist')   ''
+# G-06: no source map ships (the API's are not served, but they are its original source, and nothing reads
+# them at run time: the service does not run with --enable-source-maps).
+Copy-Tree $apiDist   (Join-Path $OutDir 'api\dist')   '/XF *.map'
 Copy-Tree $apiPrisma (Join-Path $OutDir 'api\prisma') ''
-Copy-Tree $webDist   (Join-Path $OutDir 'web\dist')   ''
+# G-06 (security audit 2026-12-10): never a source map (*.map = the original source, comments included). The
+# web build makes none since then; this keeps an older dist's maps out of Setup, and the leak scan refuses any.
+Copy-Tree $webDist   (Join-Path $OutDir 'web\dist')   '/XF *.map'
 if ($DryRun) {
   Write-Host "[dry-run] copy api/package.json" -ForegroundColor Yellow
 } else {
@@ -82,7 +86,7 @@ Copy-Tree $NodeModulesSrc (Join-Path $OutDir 'node_modules') "/XD `"$NodeModules
 # @digilog/shared as a REAL folder (dist + package.json)
 foreach ($w in @(@{n='shared';d=$sharedDist;p=$sharedPkg})) {
   $dest = Join-Path $OutDir "node_modules\@digilog\$($w.n)"
-  Copy-Tree $w.d (Join-Path $dest 'dist') ''
+  Copy-Tree $w.d (Join-Path $dest 'dist') '/XF *.map'   # G-06
   if (-not $DryRun) { New-Item -ItemType Directory -Force -Path $dest | Out-Null; Copy-Item $w.p (Join-Path $dest 'package.json') -Force }
 }
 

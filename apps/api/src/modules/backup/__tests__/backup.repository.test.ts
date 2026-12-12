@@ -230,7 +230,9 @@ describe('backup.repository', () => {
       expect(sql).toContain('deviation_number_seq');
       expect(sql).toContain('qnn_seq');
       expect(sql).toContain('fcr_seq');
-      expect(t.$executeRawUnsafe).toHaveBeenCalledTimes(4);
+      expect(sql).toContain('audit_chain_head');
+      // four sequences + the audit_chain_head counter (DB-08 part 2)
+      expect(t.$executeRawUnsafe).toHaveBeenCalledTimes(5);
     });
 
     it('parses the numeric suffix of FCR numbers and ignores malformed values (2026-12-01)', async () => {
@@ -259,6 +261,15 @@ describe('backup.repository', () => {
       // table (setval rejects anything below the sequence minimum).
       expect(sql).toContain('COALESCE');
       expect(sql).toMatch(/,\s*false\s*\)/);
+    });
+
+    it('sets audit_chain_head to the last position of the restored trail (DB-08 part 2)', async () => {
+      const t = tx();
+      await resyncSequencesAfterRestore(t, ['audit_trail']);
+      const sql = t.$executeRawUnsafe.mock.calls.map((c: any[]) => c[0] as string);
+      expect(sql).toHaveLength(2);
+      // The next audit row (BACKUP_RESTORED) links on at MAX + 1; the row is re-created if missing.
+      expect(sql[1]).toMatch(/INSERT INTO "audit_chain_head" \(id, last_position\)\s+VALUES \(1, COALESCE\(\(SELECT MAX\(chain_position\) FROM "audit_trail"\), 0\)\)\s+ON CONFLICT \(id\) DO UPDATE SET last_position = EXCLUDED\.last_position/);
     });
 
     it('parses the numeric suffix of deviation numbers and ignores malformed values', async () => {

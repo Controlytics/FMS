@@ -153,9 +153,11 @@ describe('dashboard-cards', () => {
 
 // ─── export-options ───────────────────────────────────────────────
 describe('export-options', () => {
-  it('GET needs CONFIG_READ and returns the stored matrix', async () => {
+  it('GET is SUPER_ADMIN only (AZ-08) and returns the stored matrix', async () => {
     expect((await authGet(app, '/api/config/export-options', roToken)).statusCode).toBe(403);
-    const res = await authGet(app, '/api/config/export-options', admToken);
+    // AZ-08 (2026-12-10): its page is SUPER_ADMIN-only, so is this read; CONFIG_READ (the ADMIN shape) is refused.
+    expect((await authGet(app, '/api/config/export-options', admToken)).statusCode).toBe(403);
+    const res = await authGet(app, '/api/config/export-options', saToken);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual((await stored('export-options')) ?? {});
   });
@@ -202,9 +204,11 @@ describe('export-options', () => {
 
 // ─── pm-schedule-filters ──────────────────────────────────────────
 describe('pm-schedule-filters', () => {
-  it('GET needs CONFIG_READ and returns the stored map', async () => {
+  it('GET is SUPER_ADMIN only (AZ-08) and returns the stored map', async () => {
     expect((await authGet(app, '/api/config/pm-schedule-filters', roToken)).statusCode).toBe(403);
-    const res = await authGet(app, '/api/config/pm-schedule-filters', admToken);
+    // AZ-08 (2026-12-10): its page is SUPER_ADMIN-only, so is this read; CONFIG_READ (the ADMIN shape) is refused.
+    expect((await authGet(app, '/api/config/pm-schedule-filters', admToken)).statusCode).toBe(403);
+    const res = await authGet(app, '/api/config/pm-schedule-filters', saToken);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual((await stored('pm-schedule-filters')) ?? {});
   });
@@ -233,7 +237,7 @@ describe('pm-schedule-filters', () => {
       expect((await authGet(app, '/api/config/pm-schedule-filters/current', roToken)).json()).toEqual({ enabled: false });
       const row = await chainedAuditRow({ action: 'CONFIG_CHANGED', targetId: 'pm-schedule-filters', userId: SA_USER });
       expect(row.afterValue).toEqual(body);
-      expect((await authGet(app, '/api/config/pm-schedule-filters', admToken)).json()).toEqual(body);
+      expect((await authGet(app, '/api/config/pm-schedule-filters', saToken)).json()).toEqual(body);
 
       // Turning it off again records the previous map as the before-value.
       const off = { ...body, [ADM_ROLE]: false };
@@ -250,9 +254,11 @@ describe('pm-schedule-filters', () => {
 
 // ─── replacement-schedule-filters (value never changed) ───────────
 describe('replacement-schedule-filters', () => {
-  it('GET needs CONFIG_READ and returns the stored map', async () => {
+  it('GET is SUPER_ADMIN only (AZ-08) and returns the stored map', async () => {
     expect((await authGet(app, '/api/config/replacement-schedule-filters', roToken)).statusCode).toBe(403);
-    const res = await authGet(app, '/api/config/replacement-schedule-filters', admToken);
+    // AZ-08 (2026-12-10): its page is SUPER_ADMIN-only, so is this read; CONFIG_READ (the ADMIN shape) is refused.
+    expect((await authGet(app, '/api/config/replacement-schedule-filters', admToken)).statusCode).toBe(403);
+    const res = await authGet(app, '/api/config/replacement-schedule-filters', saToken);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual((await stored('replacement-schedule-filters')) ?? {});
   });
@@ -319,13 +325,15 @@ describe('report-labels', () => {
 
 // ─── report-page-titles ───────────────────────────────────────────
 describe('report-page-titles', () => {
-  it('/current is readable by any signed-in user; the editor read needs CONFIG_READ', async () => {
+  it('/current is readable by any signed-in user; the editor read is SUPER_ADMIN only (AZ-08)', async () => {
     const value = (await stored('report-page-titles')) ?? {};
     const cur = await authGet(app, '/api/config/report-page-titles/current', roToken);
     expect(cur.statusCode).toBe(200);
     expect(cur.json()).toEqual(value);
     expect((await authGet(app, '/api/config/report-page-titles', roToken)).statusCode).toBe(403);
-    const ed = await authGet(app, '/api/config/report-page-titles', admToken);
+    // AZ-08 (2026-12-10): its page is SUPER_ADMIN-only, so is this read; CONFIG_READ (the ADMIN shape) is refused.
+    expect((await authGet(app, '/api/config/report-page-titles', admToken)).statusCode).toBe(403);
+    const ed = await authGet(app, '/api/config/report-page-titles', saToken);
     expect(ed.statusCode).toBe(200);
     expect(ed.json()).toEqual(value);
   });
@@ -353,10 +361,12 @@ describe('report-page-titles', () => {
 describe('cleaning-profile-assignment', () => {
   const DEFAULT = { mode: 'BY_ENTITY', rules: [] };
 
-  it('GET needs CONFIG_READ; both reads return the stored value or the BY_ENTITY default', async () => {
+  it('GET is SUPER_ADMIN only (AZ-08); both reads return the stored value or the BY_ENTITY default', async () => {
     const value = (await stored('cleaning-profile-assignment')) ?? DEFAULT;
     expect((await authGet(app, '/api/config/cleaning-profile-assignment', roToken)).statusCode).toBe(403);
-    expect((await authGet(app, '/api/config/cleaning-profile-assignment', admToken)).json()).toEqual(value);
+    // AZ-08 (2026-12-10): its page is SUPER_ADMIN-only, so is this read; CONFIG_READ (the ADMIN shape) is refused.
+    expect((await authGet(app, '/api/config/cleaning-profile-assignment', admToken)).statusCode).toBe(403);
+    expect((await authGet(app, '/api/config/cleaning-profile-assignment', saToken)).json()).toEqual(value);
     const cur = await authGet(app, '/api/config/cleaning-profile-assignment/current', roToken);
     expect(cur.statusCode).toBe(200);
     expect(cur.json()).toEqual(value);
@@ -385,7 +395,7 @@ describe('cleaning-profile-assignment', () => {
       expect(row.beforeValue ?? null).toEqual(snapshot);
 
       // With a stored row both reads serve it, and a second save records it as the before-value.
-      expect((await authGet(app, '/api/config/cleaning-profile-assignment', admToken)).json()).toEqual(body);
+      expect((await authGet(app, '/api/config/cleaning-profile-assignment', saToken)).json()).toEqual(body);
       expect((await authGet(app, '/api/config/cleaning-profile-assignment/current', roToken)).json()).toEqual(body);
       expect((await authPut(app, '/api/config/cleaning-profile-assignment', saToken, body, PW)).statusCode).toBe(200);
       const row2 = await chainedAuditRow({ action: 'CONFIG_CHANGED', targetId: 'cleaning-profile-assignment', userId: SA_USER });
@@ -602,7 +612,7 @@ describe('public reads', () => {
 describe('with no stored row, every read falls back to its documented default', () => {
   it('export-options: the matrix and the per-role read are both {}', async () => {
     await withRowAbsent('export-options', async () => {
-      expect((await authGet(app, '/api/config/export-options', admToken)).json()).toEqual({});
+      expect((await authGet(app, '/api/config/export-options', saToken)).json()).toEqual({});
       expect((await authGet(app, '/api/config/export-options/current', admToken)).json()).toEqual({});
     });
   });
@@ -611,7 +621,7 @@ describe('with no stored row, every read falls back to its documented default', 
     const value = await stored('replacement-schedule-filters');
     if (value !== null && JSON.stringify(value) !== '{}') return; // absent must equal stored for other readers
     await withRowAbsent('replacement-schedule-filters', async () => {
-      expect((await authGet(app, '/api/config/replacement-schedule-filters', admToken)).json()).toEqual({});
+      expect((await authGet(app, '/api/config/replacement-schedule-filters', saToken)).json()).toEqual({});
       expect((await authGet(app, '/api/config/replacement-schedule-filters/current', roToken)).json()).toEqual({ enabled: false });
     });
   });
@@ -624,14 +634,14 @@ describe('with no stored row, every read falls back to its documented default', 
 
   it('report-signatories: the matrix and the resolved labels are {}', async () => {
     await withRowAbsent('report-signatories', async () => {
-      expect((await authGet(app, '/api/config/report-signatories', admToken)).json()).toEqual({});
+      expect((await authGet(app, '/api/config/report-signatories', saToken)).json()).toEqual({});
       expect((await authGet(app, '/api/config/report-signatories/resolved', roToken)).json()).toEqual({});
     });
   });
 
   it('access-matrix: the matrix is {} and nobody has a module', async () => {
     await withRowAbsent('access-matrix', async () => {
-      expect((await authGet(app, '/api/config/access-matrix', admToken)).json()).toEqual({});
+      expect((await authGet(app, '/api/config/access-matrix', saToken)).json()).toEqual({});
       expect((await authGet(app, '/api/config/access-matrix/my-modules', admToken)).json()).toEqual({ role: ADM_ROLE, allowed: [] });
     });
   });
@@ -647,7 +657,7 @@ describe('with no stored row, every read falls back to its documented default', 
   it('report-page-titles: both reads are {}, and a first save audits {} as the before-value', async () => {
     await withRowAbsent('report-page-titles', async () => {
       expect((await authGet(app, '/api/config/report-page-titles/current', roToken)).json()).toEqual({});
-      expect((await authGet(app, '/api/config/report-page-titles', admToken)).json()).toEqual({});
+      expect((await authGet(app, '/api/config/report-page-titles', saToken)).json()).toEqual({});
       const body = { pageLabel: `Probe ${SFX}` };
       const res = await authPut(app, '/api/config/report-page-titles', saToken, body, PW);
       expect(res.statusCode).toBe(200);

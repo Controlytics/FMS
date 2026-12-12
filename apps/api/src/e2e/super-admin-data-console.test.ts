@@ -316,7 +316,10 @@ describe('cleaning cycles', () => {
     expect(badEnum.json().error).toBe('INVALID_VALUE');
   });
 
-  it('DELETE cascades events + clears pointers, recording the blast radius before the cycle dies', async () => {
+  // DB-12 (operator 2026-12-12, "Refuse them"): this delete used to remove the cycle's steps with it. Now a
+  // cycle with any step is refused (409 HAS_HISTORY, nothing changed, no audit row); once its steps are gone
+  // it is deleted, the filter pointers cleared, and that recorded before the cycle dies.
+  it('DELETE is refused while the cycle has steps (DB-12); a cycle with none clears pointers, recorded before it dies', async () => {
     expect((await call('DELETE', `${base}/cleaning-cycles/${randomUUID()}`, { _changeReason: REASON })).statusCode).toBe(404);
     const filterId = f1;
     const cyc = await mkCycle(filterId, 'DEL', 'COMPLETED', d(3));
@@ -326,17 +329,25 @@ describe('cleaning cycles', () => {
       where: { assetInstanceId: filterId }, update: { currentCycleId: cyc.id, currentLifecycleState: 'DRY_OUT' },
       create: { assetInstanceId: filterId, currentCycleId: cyc.id, currentLifecycleState: 'DRY_OUT' },
     });
+    const refused = await call('DELETE', `${base}/cleaning-cycles/${cyc.id}`, { _changeReason: REASON });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ error: 'HAS_HISTORY', blockers: { events: 2 } });
+    expect(refused.json().message).toContain(`Cleaning cycle ${PREFIX}-DEL cannot be deleted — it still has 2 filter events.`);
+    expect(await prisma.cleaningCycle.count({ where: { id: cyc.id } })).toBe(1);
+    expect(await prisma.filterEvent.count({ where: { id: { in: [e1.id, e2.id] } } })).toBe(2);
+    expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: filterId } })).toMatchObject({ currentCycleId: cyc.id, currentLifecycleState: 'DRY_OUT' });
+    expect(await auditCount(cyc.id, 'MANUAL_RECORD_DELETED')).toBe(0);
+
+    // The steps go first (one by one in the Lifecycle panel); then the cycle can go.
+    await prisma.filterEvent.deleteMany({ where: { id: { in: [e1.id, e2.id] } } });
     const res = await call('DELETE', `${base}/cleaning-cycles/${cyc.id}`, { _changeReason: REASON });
     expect(res.statusCode).toBe(200);
     expect(await prisma.cleaningCycle.count({ where: { id: cyc.id } })).toBe(0);
-    expect(await prisma.filterEvent.count({ where: { id: { in: [e1.id, e2.id] } } })).toBe(0);
     expect(await prisma.filterDetails.findUnique({ where: { assetInstanceId: filterId } })).toMatchObject({ currentCycleId: null, currentLifecycleState: null });
     const row = await audit(cyc.id, 'MANUAL_RECORD_DELETED');
     expect(row?.beforeValue).toMatchObject({ id: cyc.id, cycleCode: `${PREFIX}-DEL` });
     const se = (row?.afterValue as any)._sideEffects;
-    expect(se.deletedFilterEventCount).toBe(2);
-    expect(se.deletedFilterEvents.map((e: any) => e.id).sort()).toEqual([e1.id, e2.id].sort());
-    expect(se.clearedFilterDetails).toEqual([{ assetInstanceId: filterId, currentLifecycleState: 'DRY_OUT' }]);
+    expect(se).toEqual({ clearedFilterDetails: [{ assetInstanceId: filterId, currentLifecycleState: 'DRY_OUT' }] });
   });
 });
 
@@ -777,7 +788,9 @@ describe('PM schedules + entries', () => {
     expect(await prisma.pmScheduleEntry.count({ where: { scheduleId: ghost } })).toBe(0);
   });
 
-  it('DELETE audits first; an entry with an execution is refused by the DB (RESTRICT) -> DELETE_FAILED, no audit row', async () => {
+  // DB-12 (operator 2026-12-12, "Refuse them"): an entry with an execution used to reach the DB's RESTRICT
+  // and fail as DELETE_FAILED; it is now refused before the signature with the one HAS_HISTORY answer.
+  it('DELETE audits first; an entry with an execution is refused (409 HAS_HISTORY, DB-12), nothing deleted, no audit row', async () => {
     const free = await mkEntry(5, 0, 11);
     expect((await call('DELETE', `${base}/pm-entries/${free.id}`, { _changeReason: REASON })).statusCode).toBe(200);
     expect(await auditCount(free.id, 'MANUAL_RECORD_DELETED')).toBe(1);
@@ -786,8 +799,9 @@ describe('PM schedules + entries', () => {
     const ex = await prisma.pmExecution.create({ data: { scheduleEntryId: busy.id, entityId: h.ahuId } });
     pmExecutionIds.push(ex.id);
     const res = await call('DELETE', `${base}/pm-entries/${busy.id}`, { _changeReason: REASON });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ error: 'DELETE_FAILED', message: 'Could not delete pm entry.' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'HAS_HISTORY', blockers: { pmExecutions: 1 } });
+    expect(res.json().message).toMatch(/^The PM visit of .+ cannot be deleted — it still has 1 PM execution record\. /);
     expect(await prisma.pmScheduleEntry.count({ where: { id: busy.id } })).toBe(1);
     expect(await auditCount(busy.id, 'MANUAL_RECORD_DELETED')).toBe(0);
   });

@@ -409,20 +409,34 @@ export const stageApprovalService = {
     return withDetails;
   },
 
-  /** APPROVE — release the operator. Records APPROVAL_GRANTED + audit signature. */
-  async approve(ctx: RequestContext, id: string, remarks?: string) {
-    const why = requireDecisionRemarks(remarks); // an approval says why too (D03-13)
+  /**
+   * Every refusal ONE decision can give before its transaction (AZ-07, security audit 2026-12-10). The routes run
+   * it BEFORE the always-on signature (D03-09: a decision that will be refused costs no password and leaves no
+   * REAUTH_* row); approve() / reject() run the same function again, and their transaction re-checks the gate and
+   * the AHU under locks. Returns the row, and for an approval whether it completes the cycle.
+   */
+  async assertCanDecide(ctx: RequestContext, id: string, action: 'approve' | 'reject') {
     const row = await prisma.cleaningStageApproval.findUnique({ where: { id } });
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Stage approval not found.');
     if (row.status !== 'PENDING') throw new AppError(400, 'INVALID_STATUS', 'This stage approval is not pending.');
     await assertRoleAllowed(ctx, row.approverRole);
-    await assertDifferentApprover(ctx, row.requestedBy, 'approve');
-    // The filter's AHU must be OFF (2026-12-01; the route checked it before the signature).
+    await assertDifferentApprover(ctx, row.requestedBy, action);
+    // The filter's AHU must be OFF (2026-12-01).
     await assertAhusNotRunning([row.filterId]);
-    // Refuse a stale orphan (filter already advanced past the gate offline).
+    // Refuse a stale orphan (filter already advanced past the gate offline). For a reject: rejecting after the
+    // filter advanced past the gate offline would yank an already-progressed filter back to WASH_IN / DRY_IN.
     await assertFilterStillAtGate(row);
 
-    const cleanRemarks = why;
+    if (action === 'reject') {
+      // Cycle must still be active — a rejection that re-points lifecycle state at a
+      // terminated/completed cycle would corrupt it.
+      if (!row.cycleId) throw new AppError(409, 'CYCLE_NOT_ACTIVE', 'This approval is not bound to a cycle.');
+      const cycle = await prisma.cleaningCycle.findUnique({ where: { id: row.cycleId }, select: { status: true } });
+      if (!cycle || cycle.status !== 'IN_PROGRESS') {
+        throw new AppError(409, 'CYCLE_NOT_ACTIVE', 'The cleaning cycle is no longer in progress.');
+      }
+      return { row, completion: null };
+    }
 
     // A final gated stage with nothing after it: this approval completes the
     // cycle. The AHU-completion gate is the completion's gate, checked BEFORE the
@@ -439,6 +453,15 @@ export const stageApprovalService = {
         set: readFilterSetChoice((row.detailsSnapshot as { completionFilterSet?: unknown } | null)?.completionFilterSet),
       });
     }
+    return { row, completion };
+  },
+
+  /** APPROVE — release the operator. Records APPROVAL_GRANTED + audit signature. */
+  async approve(ctx: RequestContext, id: string, remarks?: string) {
+    const why = requireDecisionRemarks(remarks); // an approval says why too (D03-13)
+    const { row, completion } = await stageApprovalService.assertCanDecide(ctx, id, 'approve');
+
+    const cleanRemarks = why;
 
     const updated = await prisma.$transaction(async (tx) => {
       // Lock the filter and re-verify it still sits at this gate in this cycle,
@@ -558,24 +581,7 @@ export const stageApprovalService = {
     // THE remarks rule (trimmed, >= 3, <= REMARK_MAX); the route checks it first.
     const clean = requireRemark(remarks);
 
-    const row = await prisma.cleaningStageApproval.findUnique({ where: { id } });
-    if (!row) throw new AppError(404, 'NOT_FOUND', 'Stage approval not found.');
-    if (row.status !== 'PENDING') throw new AppError(400, 'INVALID_STATUS', 'This stage approval is not pending.');
-    await assertRoleAllowed(ctx, row.approverRole);
-    await assertDifferentApprover(ctx, row.requestedBy, 'reject');
-    // The filter's AHU must be OFF (2026-12-01; the route checked it before the signature).
-    await assertAhusNotRunning([row.filterId]);
-    // Refuse a stale orphan — rejecting after the filter advanced past the gate
-    // offline would yank an already-progressed filter back to WASH_IN / DRY_IN.
-    await assertFilterStillAtGate(row);
-
-    // Cycle must still be active — a rejection that re-points lifecycle state at a
-    // terminated/completed cycle would corrupt it.
-    if (!row.cycleId) throw new AppError(409, 'CYCLE_NOT_ACTIVE', 'This approval is not bound to a cycle.');
-    const cycle = await prisma.cleaningCycle.findUnique({ where: { id: row.cycleId }, select: { status: true } });
-    if (!cycle || cycle.status !== 'IN_PROGRESS') {
-      throw new AppError(409, 'CYCLE_NOT_ACTIVE', 'The cleaning cycle is no longer in progress.');
-    }
+    const { row } = await stageApprovalService.assertCanDecide(ctx, id, 'reject');
 
     // DRY_OUT reject sends the filter back to DRY_IN — clear the dryer state so the
     // operator must actually re-dry (half-time + readings gates re-fire). Per the
@@ -699,6 +705,24 @@ export const stageApprovalService = {
    * digital signature) is enforced ONCE at the route before this runs, exactly as
    * one operator signing the whole selection. Batch size is capped at the route.
    */
+  /**
+   * AZ-07: what each item of a bulk decision would answer before its transaction, without deciding anything. The
+   * bulk route asks for the signature only when at least one item can be decided; when none can, it answers these
+   * results as they are (the same shape bulkDecide answers), with no password taken.
+   */
+  async precheckBulk(ctx: RequestContext, ids: string[], action: 'approve' | 'reject') {
+    const results: Array<{ id: string; status: 'ok' | 'failed'; error?: { code: string; message: string } }> = [];
+    for (const id of ids) {
+      try {
+        await stageApprovalService.assertCanDecide(ctx, id, action);
+        results.push({ id, status: 'ok' });
+      } catch (e: any) {
+        results.push({ id, status: 'failed', error: { code: e?.code ?? 'DECISION_FAILED', message: e instanceof AppError ? e.message : 'Failed' } });
+      }
+    }
+    return results;
+  },
+
   async bulkDecide(
     ctx: RequestContext,
     ids: string[],

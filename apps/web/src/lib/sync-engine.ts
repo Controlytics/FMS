@@ -19,7 +19,7 @@
  *                                       apps/api/src/lib/offline-time-window.ts)
  */
 import { apiClient } from './api-client';
-import { readCachedUserIdentity } from './local-context';
+import { readSessionUserIdentity } from './local-context';
 import {
   getPendingOperationsForUser,
   updateOperationStatus,
@@ -489,10 +489,13 @@ async function drainQueue(): Promise<{ synced: number; failed: number }> {
   // Held ops keep status "pending" and their full retry budget; they are
   // simply not this user's to submit. Rows with a null owner (pre-v7, or
   // queued with no cached user) DO drain -- see partitionOpsByOwner.
+  // FE-06 (2026-12-11): "this user" is the session's token, the one the replay is sent with
+  // (readSessionUserIdentity), not the cached profile, which is the previous user's until /me
+  // answers after a sign-in. Since then nothing is queued without an owner.
   let pending: any[];
   let held: any[] = [];
   try {
-    const split = await getPendingOperationsForUser(readCachedUserIdentity().userId);
+    const split = await getPendingOperationsForUser(readSessionUserIdentity().userId);
     pending = split.syncable;
     held = split.held;
   } catch {
@@ -887,7 +890,7 @@ export function startAutoSync(): void {
     try {
       // Same owner partition as the drain -- otherwise this tick would spin
       // syncPendingOperations() every 30s over ops it will always skip.
-      const { syncable } = await getPendingOperationsForUser(readCachedUserIdentity().userId);
+      const { syncable } = await getPendingOperationsForUser(readSessionUserIdentity().userId);
       if (syncable.length > 0 && !stopped) drainInBackground();
     } catch (err) {
       // The 30-second retry tick polls IndexedDB for queued ops. Silent

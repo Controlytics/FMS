@@ -13,13 +13,36 @@
  *  - the PM Schedule's per-year workbooks are parts of one export;
  *  - a missing / unset folder is refused 503 (never created here: Setup creates
  *    and locks it);
- *  - a report review's PDF goes to "Report Reviews", for a party of the review only.
+ *  - a report review's PDF goes to "Report Reviews", for a party of the review only;
+ *  - INJ-02 (security audit 2026-12-10): a refused upload is answered BEFORE its
+ *    file is read (proved over real HTTP with a file that never finishes), and a
+ *    copy that would leave the drive under 2 GB free is refused.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+
+// The drive's free space is the one boundary replaced (INJ-02): `freeBytes` set =
+// what statfs reports; `fail` = statfs throws; unset = the real statfs.
+const disk = vi.hoisted(() => ({ freeBytes: undefined as number | undefined, fail: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    statfs: async (...args: Parameters<typeof real.statfs>) => {
+      if (disk.fail) throw Object.assign(new Error('statfs failed'), { code: 'EIO' });
+      if (disk.freeBytes !== undefined) {
+        return { type: 0, bsize: 1, blocks: disk.freeBytes * 2, bfree: disk.freeBytes, bavail: disk.freeBytes, files: 0, ffree: 0 };
+      }
+      return real.statfs(...args);
+    },
+  };
+});
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import { auditLog } from '../lib/audit.js';
@@ -81,6 +104,12 @@ const filesOnDisk = () => (existsSync(root)
   ? readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory())
     .flatMap((d) => readdirSync(join(root, d.name)).map((f) => `${d.name}/${f}`))
   : []);
+
+/** The REPORT_COPY_SAVED rows of one export or review, oldest first. */
+const copyRows = (targetId: string) => prisma.auditTrail.findMany({
+  where: { action: 'REPORT_COPY_SAVED', targetId }, orderBy: { chainPosition: 'asc' },
+  select: { userId: true, targetType: true, targetId: true, afterValue: true },
+});
 
 /** The session id inside a token (the ticket must match it). */
 const sessionOf = (token: string) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')).sessionId as string;
@@ -147,6 +176,24 @@ describe('POST /api/audit/report-copy', () => {
     const f = readdirSync(join(root, 'Filters')).filter((n) => n.includes(id.slice(0, 8)));
     expect(f).toHaveLength(1);
     expect(readFileSync(join(root, 'Filters', f[0])).equals(PDF)).toBe(true);
+  });
+
+  // AZ-06 (security audit 2026-12-10): the copy is what the browser sent, so its SHA-256 is recorded on an audit
+  // row bound to the export; a later check can prove the file on the server is still those bytes.
+  it('AZ-06: a saved copy is recorded with its SHA-256, bound to its export; a refused one records nothing', async () => {
+    const id = await signExport(U.A, 'Deviations', 'PDF');
+    const res = await copy(U.A, { exportId: id }, PDF);
+    expect(res.statusCode).toBe(200);
+    const rows = await copyRows(id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ userId: U.A, targetType: 'Deviations', targetId: id });
+    expect(rows[0].afterValue).toEqual({
+      file: res.json().file, sha256: createHash('sha256').update(PDF).digest('hex'), bytes: PDF.length, format: 'PDF', exportId: id, part: 1,
+    });
+    // The second upload of the same export (409) and another user's attempt (404) write no row.
+    expect((await copy(U.A, { exportId: id }, PDF)).statusCode).toBe(409);
+    expect((await copy(U.B, { exportId: id }, PDF)).statusCode).toBe(404);
+    expect(await copyRows(id)).toHaveLength(1);
   });
 
   it('the PM Schedule\'s per-year workbooks are parts of one export (part 2, 3 …)', async () => {
@@ -252,6 +299,115 @@ describe('POST /api/audit/report-copy', () => {
   });
 });
 
+/**
+ * A real HTTP upload whose file NEVER finishes: the fields, the file part's
+ * header and `sent` bytes go out, then nothing more. Resolves with the answer,
+ * or 'no-answer' when the server is still waiting for the file after 5 s (what
+ * it did before INJ-02: it read the whole file before looking at the ticket).
+ */
+async function stalledUpload(path: string, token: string, fields: Record<string, string>, sent: Buffer): Promise<{ status: number; body: any } | 'no-answer'> {
+  const boundary = `----stall${Math.random().toString(36).slice(2)}`;
+  let head = '';
+  for (const [k, v] of Object.entries(fields)) head += `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`;
+  head += `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="report"\r\nContent-Type: application/octet-stream\r\n\r\n`;
+  const { port } = app.server.address() as AddressInfo;
+  return new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1', port, method: 'POST', path,
+      headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    });
+    const timer = setTimeout(() => { req.destroy(); resolve('no-answer'); }, 5000);
+    req.on('error', () => { /* destroyed on purpose */ });
+    req.on('response', (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        clearTimeout(timer);
+        req.destroy();
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode ?? 0, body: text ? JSON.parse(text) : {} });
+      });
+    });
+    req.write(head);
+    req.write(sent); // ...and the file never ends
+  });
+}
+
+describe('INJ-02: an upload is checked before its file is read', () => {
+  beforeAll(async () => {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+  });
+  afterEach(() => { disk.freeBytes = undefined; disk.fail = false; });
+
+  // 1 MB of a "file" that never finishes: before INJ-02 the server waited for all of it.
+  const ONE_MB = Buffer.concat([PDF, Buffer.alloc(1024 * 1024, 0x20)]);
+
+  it('a fake export id is refused 404 while the file is still arriving', async () => {
+    const r = await stalledUpload('/api/audit/report-copy', tok[U.A], { exportId: '00000000-0000-4000-8000-000000000000' }, ONE_MB);
+    expect(r).not.toBe('no-answer');
+    expect(r).toMatchObject({ status: 404, body: { error: 'EXPORT_NOT_FOUND' } });
+  }, 20_000);
+
+  it('another user\'s real export is refused the same way', async () => {
+    const id = await signExport(U.A, 'Deviations', 'PDF');
+    const r = await stalledUpload('/api/audit/report-copy', tok[U.B], { exportId: id }, ONE_MB);
+    expect(r).toMatchObject({ status: 404, body: { error: 'EXPORT_NOT_FOUND' } });
+  }, 20_000);
+
+  it('a part already kept is refused 409 before its second file is read', async () => {
+    const id = await signExport(U.A, 'Deviations', 'PDF');
+    expect((await copy(U.A, { exportId: id }, PDF)).statusCode).toBe(200);
+    const r = await stalledUpload('/api/audit/report-copy', tok[U.A], { exportId: id }, ONE_MB);
+    expect(r).toMatchObject({ status: 409, body: { error: 'REPORT_COPY_EXISTS' } });
+  }, 20_000);
+
+  it('a drive under 2 GB free: refused 503 before the file is read, nothing written, no path in the answer', async () => {
+    const id = await signExport(U.A, 'Filters', 'PDF');
+    const before = filesOnDisk().length;
+    disk.freeBytes = 1024 * 1024 * 1024; // 1 GB
+    const r = await stalledUpload('/api/audit/report-copy', tok[U.A], { exportId: id }, ONE_MB);
+    expect(r).toMatchObject({ status: 503, body: { error: 'REPORT_COPY_DISK_LOW' } });
+    expect((r as { body: { message: string } }).body.message).not.toContain(root);
+    expect(filesOnDisk().length).toBe(before);
+    // With room again, the same export is kept.
+    disk.freeBytes = undefined;
+    expect((await copy(U.A, { exportId: id }, PDF)).statusCode).toBe(200);
+  }, 20_000);
+
+  it('the free space left AFTER the copy counts: 2 GB + 10 bytes free refuses a larger file', async () => {
+    const id = await signExport(U.A, 'Filters', 'PDF');
+    disk.freeBytes = 2 * 1024 * 1024 * 1024 + 10;
+    const r = await copy(U.A, { exportId: id }, PDF); // PDF is longer than 10 bytes
+    expect(r.statusCode).toBe(503);
+    expect(r.json().error).toBe('REPORT_COPY_DISK_LOW');
+    disk.freeBytes = 2 * 1024 * 1024 * 1024 + PDF.length;
+    expect((await copy(U.A, { exportId: id }, PDF)).statusCode).toBe(200);
+  });
+
+  it('free space that cannot be measured does not stop the copy', async () => {
+    const id = await signExport(U.A, 'Filters', 'PDF');
+    disk.fail = true;
+    expect((await copy(U.A, { exportId: id }, PDF)).statusCode).toBe(200);
+  });
+
+  it('a report review copy is checked first too: a nearly full drive refuses before the file is read', async () => {
+    const res = await app.inject({
+      method: 'POST', url: '/api/report-reviews',
+      headers: { authorization: `Bearer ${tok[U.A]}`, 'x-reauth-password': PW },
+      payload: { reason: 'report copy test', reportType: 'deviations', title: `INJ02 ${SUF}`, dataSnapshot: { sections: [] }, assigneeRole: 'QA' },
+    });
+    expect(res.statusCode).toBe(200);
+    reviewIds.push(res.json().id);
+    disk.freeBytes = 0;
+    const r = await stalledUpload(`/api/report-reviews/${res.json().id}/copy`, tok[U.A], {}, ONE_MB);
+    expect(r).toMatchObject({ status: 503, body: { error: 'REPORT_COPY_DISK_LOW' } });
+    // An unknown review is refused before its file too.
+    disk.freeBytes = undefined;
+    const unknown = await stalledUpload('/api/report-reviews/00000000-0000-4000-8000-000000000000/copy', tok[U.A], {}, ONE_MB);
+    expect(unknown).toMatchObject({ status: 404 });
+  }, 30_000);
+});
+
 describe('POST /api/report-reviews/:id/copy', () => {
   let reviewId: string;
   beforeAll(async () => {
@@ -279,6 +435,23 @@ describe('POST /api/report-reviews/:id/copy', () => {
     // A second download of the same review is a second copy (each download is kept).
     expect((await reviewCopy(U.A, reviewId, PDF)).statusCode).toBe(200);
     expect(readdirSync(join(root, 'Report Reviews')).filter((n) => n.includes(`_${U.A}_`)).length).toBe(2);
+  });
+
+  it('AZ-06: every review copy is recorded: who, which review at which status, the file and its SHA-256', async () => {
+    const before = (await copyRows(reviewId)).length;
+    const second = Buffer.concat([PDF, Buffer.from('% second download\n')]);
+    const r1 = await reviewCopy(U.A, reviewId, PDF);
+    const r2 = await reviewCopy(U.A, reviewId, second);
+    expect([r1.statusCode, r2.statusCode]).toEqual([200, 200]);
+    const rows = (await copyRows(reviewId)).slice(before);
+    expect(rows.map((r) => [r.userId, r.targetType, (r.afterValue as any).file, (r.afterValue as any).sha256])).toEqual([
+      [U.A, 'Report Reviews', r1.json().file, createHash('sha256').update(PDF).digest('hex')],
+      [U.A, 'Report Reviews', r2.json().file, createHash('sha256').update(second).digest('hex')],
+    ]);
+    expect(rows[0].afterValue).toMatchObject({ reviewId, reviewStatus: 'PENDING_REVIEW', format: 'PDF', bytes: PDF.length });
+    // A refused copy (not a PDF) records nothing.
+    expect((await reviewCopy(U.A, reviewId, XLSX)).statusCode).toBe(400);
+    expect((await copyRows(reviewId)).length).toBe(before + 2);
   });
 
   it('only a PDF is accepted', async () => {

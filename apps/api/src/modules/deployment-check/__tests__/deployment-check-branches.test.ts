@@ -107,7 +107,12 @@ describe('deployment check — all healthy', () => {
     fs.mkdirSync(path.join(h.uploads, 'photos'), { recursive: true });
     fs.mkdirSync(path.join(h.uploads, 'binary'), { recursive: true });
     const env = { ...process.env };
-    Object.assign(process.env, { JWT_SECRET: 'x'.repeat(40), PORT: '3000', ALLOWED_ORIGINS: 'https://plant.local' });
+    Object.assign(process.env, {
+      JWT_SECRET: 'x'.repeat(40), VERIFICATION_TOKEN_SECRET: 'v'.repeat(40), OFFLINE_REPLAY_SECRET: 'o'.repeat(40),
+      AUDIT_CHAIN_KEY: 'a'.repeat(64), AUDIT_CHAIN_KEYED_FROM: '1', PORT: '3000', ALLOWED_ORIGINS: 'https://plant.local',
+      // DB-10 (2026-12-12): a healthy install has the key its stored passwords are scrambled with.
+      CONFIG_SECRET_KEY: 'k'.repeat(96),
+    });
     vi.spyOn(fs, 'existsSync').mockImplementation((p) => String(p).startsWith(DIST) || String(p).startsWith(h.uploads));
     vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) => (String(p).startsWith(DIST) ? ['a.js'] : [])) as any);
     try {
@@ -321,7 +326,7 @@ describe('checkEnvironment', () => {
     delete process.env.JWT_SECRET;
     expect(sub('JWT_SECRET')).toMatchObject({ status: 'FAIL' });
     process.env.JWT_SECRET = 'short';
-    expect(sub('JWT_SECRET')).toMatchObject({ status: 'FAIL', message: 'Not set or too short (<32 chars)' });
+    expect(sub('JWT_SECRET')).toMatchObject({ status: 'FAIL', message: 'Too short (<32 chars)' });
     process.env.JWT_SECRET = 'LOCAL_DEV_SECRET_THAT_IS_LONG_ENOUGH_123456';
     process.env.NODE_ENV = 'development';
     expect(sub('JWT_SECRET')).toMatchObject({ status: 'WARN' });
@@ -333,27 +338,83 @@ describe('checkEnvironment', () => {
     expect(sub('JWT_SECRET')).toEqual({ name: 'JWT_SECRET', status: 'PASS' });
   });
 
+  // INF-12 (security audit 2026-12-10): the examples published in .env.example passed (long enough, no needle),
+  // and the other secrets and the audit-chain key were not checked at all.
+  it('INF-12: a published example secret FAILs in production and WARNs in dev, for every signing secret', () => {
+    const example = (key: string) => {
+      const line = fs.readFileSync(path.resolve(__dirname, '../../../../.env.example'), 'utf8').split(/\r?\n/).find((l) => l.startsWith(`${key}=`));
+      return line!.slice(key.length + 1).trim();
+    };
+    for (const key of ['JWT_SECRET', 'VERIFICATION_TOKEN_SECRET', 'OFFLINE_REPLAY_SECRET']) {
+      process.env[key] = example(key);
+      process.env.NODE_ENV = 'production';
+      expect(sub(key), key).toMatchObject({ status: 'FAIL', message: 'An example value published in the FMS repository, in production!' });
+      process.env.NODE_ENV = 'development';
+      expect(sub(key), key).toMatchObject({ status: 'WARN' });
+      process.env[key] = 'b'.repeat(16) + 'a-proper-random-secret-of-length';
+      expect(sub(key), key).toEqual({ name: key, status: 'PASS' });
+    }
+  });
+
+  it('INF-12: AUDIT_CHAIN_KEY is reported (FAIL in production when unset or short) and needs AUDIT_CHAIN_KEYED_FROM', () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.AUDIT_CHAIN_KEY;
+    delete process.env.AUDIT_CHAIN_KEYED_FROM;
+    expect(sub('AUDIT_CHAIN_KEY')).toEqual({ name: 'AUDIT_CHAIN_KEY', status: 'FAIL', message: 'Not set' });
+    expect(sub('AUDIT_CHAIN_KEYED_FROM')).toBeUndefined();
+    process.env.AUDIT_CHAIN_KEY = 'tooshort';
+    expect(sub('AUDIT_CHAIN_KEY')).toMatchObject({ status: 'FAIL', message: 'Too short (<32 chars)' });
+    process.env.NODE_ENV = 'development';
+    delete process.env.AUDIT_CHAIN_KEY;
+    expect(sub('AUDIT_CHAIN_KEY')).toMatchObject({ status: 'WARN', message: 'Not set' });
+    process.env.AUDIT_CHAIN_KEY = 'c'.repeat(64);
+    expect(sub('AUDIT_CHAIN_KEY')).toEqual({ name: 'AUDIT_CHAIN_KEY', status: 'PASS' });
+    expect(sub('AUDIT_CHAIN_KEYED_FROM')).toMatchObject({ status: 'FAIL' });
+    process.env.AUDIT_CHAIN_KEYED_FROM = '1';
+    expect(sub('AUDIT_CHAIN_KEYED_FROM')).toBeUndefined();
+    // No value is ever shown.
+    expect(JSON.stringify(checkEnvironment())).not.toContain('c'.repeat(64));
+  });
+
+  it('DB-10: CONFIG_SECRET_KEY is reported (FAIL in production when unset or short, WARN in dev), its value never shown', () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.CONFIG_SECRET_KEY;
+    expect(sub('CONFIG_SECRET_KEY')).toEqual({ name: 'CONFIG_SECRET_KEY', status: 'FAIL', message: 'Not set' });
+    process.env.CONFIG_SECRET_KEY = 'tooshort';
+    expect(sub('CONFIG_SECRET_KEY')).toMatchObject({ status: 'FAIL', message: 'Too short (<32 chars)' });
+    process.env.NODE_ENV = 'development';
+    delete process.env.CONFIG_SECRET_KEY;
+    expect(sub('CONFIG_SECRET_KEY')).toMatchObject({ status: 'WARN', message: 'Not set' });
+    process.env.CONFIG_SECRET_KEY = 'd'.repeat(96);
+    expect(sub('CONFIG_SECRET_KEY')).toEqual({ name: 'CONFIG_SECRET_KEY', status: 'PASS' });
+    expect(JSON.stringify(checkEnvironment())).not.toContain('d'.repeat(96));
+  });
+
   it('DATABASE_URL missing FAILs', () => {
     delete process.env.DATABASE_URL;
     expect(sub('DATABASE_URL')).toEqual({ name: 'DATABASE_URL', status: 'FAIL', message: 'Not set' });
   });
 
-  it('CORS: localhost origins WARN only in production; unset WARNs; legacy CORS_ORIGIN is honoured', () => {
+  // INF-12: the row reads what app.ts reads (ALLOWED_ORIGINS only). It used to honour a CORS_ORIGIN nothing else
+  // reads, and called an unset value "will default to *" though production refuses to start without it.
+  it('ALLOWED_ORIGINS: localhost origins WARN only in production; unset FAILs in production, WARNs in dev; CORS_ORIGIN is not read', () => {
     process.env.NODE_ENV = 'production';
     process.env.ALLOWED_ORIGINS = 'http://localhost:5175';
-    expect(sub('CORS_ORIGIN')).toMatchObject({ status: 'WARN', message: 'Contains localhost — update for production' });
+    expect(sub('ALLOWED_ORIGINS')).toMatchObject({ status: 'WARN', message: 'Contains localhost — update for production' });
     process.env.ALLOWED_ORIGINS = 'http://10.0.0.5:5173';
-    expect(sub('CORS_ORIGIN')).toMatchObject({ status: 'WARN' }); // a Vite dev port in production
+    expect(sub('ALLOWED_ORIGINS')).toMatchObject({ status: 'WARN' }); // a Vite dev port in production
     process.env.ALLOWED_ORIGINS = 'http://10.0.0.5:5175';
-    expect(sub('CORS_ORIGIN')).toMatchObject({ status: 'WARN' });
+    expect(sub('ALLOWED_ORIGINS')).toMatchObject({ status: 'WARN' });
     process.env.ALLOWED_ORIGINS = 'http://localhost:5175';
     process.env.NODE_ENV = 'development';
-    expect(sub('CORS_ORIGIN')).toMatchObject({ status: 'PASS', found: 'http://localhost:5175' });
+    expect(sub('ALLOWED_ORIGINS')).toMatchObject({ status: 'PASS', found: 'http://localhost:5175' });
     delete process.env.ALLOWED_ORIGINS;
     process.env.CORS_ORIGIN = 'https://plant.local';
-    expect(sub('CORS_ORIGIN')).toMatchObject({ status: 'PASS', found: 'https://plant.local' });
+    expect(sub('ALLOWED_ORIGINS')).toEqual({ name: 'ALLOWED_ORIGINS', status: 'WARN', message: 'Not set — dev uses the localhost defaults' });
     delete process.env.CORS_ORIGIN;
-    expect(sub('CORS_ORIGIN')).toEqual({ name: 'CORS_ORIGIN', status: 'WARN', message: 'Not set — will default to *' });
+    process.env.NODE_ENV = 'production';
+    expect(sub('ALLOWED_ORIGINS')).toEqual({ name: 'ALLOWED_ORIGINS', status: 'FAIL', message: 'Not set — the API refuses to start in production without it' });
+    expect(sub('CORS_ORIGIN')).toBeUndefined();
     delete process.env.NODE_ENV;
     expect(sub('NODE_ENV')).toEqual({ name: 'NODE_ENV', status: 'PASS', found: 'undefined' });
   });

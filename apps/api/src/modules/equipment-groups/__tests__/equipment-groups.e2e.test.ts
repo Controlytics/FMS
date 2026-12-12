@@ -17,14 +17,15 @@ import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../../lib/prisma.js';
 import { internalErrors } from '../../../e2e/test-helper.js';
 import { buildSliceApp, SliceOwner, runTag, PASSWORD, auditFor, instruments, type Caller } from '../../assets/__tests__/slice-support.js';
+import { fetchReadingObject, TYPED_ADDRESS_FAILED } from '../instrument-fetch.js';
 
 const own = new SliceOwner(runTag('CVEG'));
 let app: FastifyInstance;
 let sa: { id: string; call: Caller };
-let eg: { id: string; call: Caller };
+let eg: { id: string; username: string; call: Caller };
 let reader: { call: Caller };
 let none: { call: Caller };
-let creator: { call: Caller };
+let creator: { username: string; call: Caller };
 let block1: string;
 let block2: string;
 let block3: string;
@@ -41,7 +42,7 @@ let deadPort = 0;
 function startInstrumentServer(): Promise<void> {
   server = http.createServer((req, res) => {
     const json = (status: number, body: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-    switch (req.url) {
+    switch ((req.url ?? '').split('?')[0]) {
       case '/ok': return json(200, { reading: { air: 6.2, ro: 4.1, temp: 65, label: 'not-a-number' } });
       case '/flat': return json(200, { air: 1.5, temp: 70 });
       case '/array': return json(200, [1, 2, 3]);
@@ -318,6 +319,28 @@ describe('equipment-groups — Get Latest Values gate (2026-12-03)', () => {
     const denied = await reader.call('POST', '/api/equipment-groups/test-url', { body: { url: 'http://127.0.0.1:1/x' } });
     expect(denied.status).toBe(403);
   });
+
+  // INJ-04 (security audit 2026-12-10): every test of a TYPED address is recorded, a refused one too.
+  it('INJ-04: a refused address is recorded (who, the address, failed) and the refusal about OUR policy is kept', async () => {
+    const url = `http://127.0.0.1:1/x?run=${randomUUID()}`;
+    const res = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url } });
+    expect(res.body).toEqual({ ok: false, error: 'Destination address not allowed' });
+    const rows = await auditFor(url, 'INSTRUMENT_URL_TESTED');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ userId: creator.username, targetType: 'instrument_reading_url', afterValue: { url, success: false } });
+    // a denied caller (403) is refused before the service: nothing is recorded for them
+    const deniedUrl = `http://127.0.0.1:1/y?run=${randomUUID()}`;
+    expect((await reader.call('POST', '/api/equipment-groups/test-url', { body: { url: deniedUrl } })).status).toBe(403);
+    expect(await auditFor(deniedUrl, 'INSTRUMENT_URL_TESTED')).toHaveLength(0);
+  });
+
+  it('INJ-04: a name that does not resolve answers the same one sentence as any other far-side failure', async () => {
+    const url = `http://fms-inj04-${randomUUID().slice(0, 8)}.invalid/x`;
+    expect(await fetchReadingObject(url)).toEqual({ ok: false, error: 'DNS resolution failed' }); // the cause, kept for the log
+    const res = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url } });
+    expect(res.body).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
+    expect((await auditFor(url, 'INSTRUMENT_URL_TESTED'))[0]).toMatchObject({ userId: creator.username, afterValue: { url, success: false } });
+  });
 });
 
 describe.skipIf(!lanIp)('equipment-groups — instrument auto-fetch through a real LAN endpoint', () => {
@@ -333,8 +356,12 @@ describe.skipIf(!lanIp)('equipment-groups — instrument auto-fetch through a re
     expect(flat.body).toMatchObject({ ok: true, reading: { air: 1.5, temp: 70 } });
   });
 
-  it('test-url reports every failure as a result, never a 500', async () => {
+  // INJ-04 (security audit 2026-12-10): the TYPED address gets ONE sentence for every failure on the far side (the
+  // cause goes to the services log); the refusals about the address itself / our policy are kept. The same addresses
+  // read through fetchReadingObject (the live cleaning fetch, which reads the STORED address) still name the cause.
+  it('test-url reports every failure as a result, never a 500, and names no far-side cause', async () => {
     internalErrors.length = 0;
+    const POLICY = new Set(['Destination address not allowed', 'No URL configured']);
     const expectations: Array<[string, string]> = [
       [`${base}/array`, 'Response missing a reading object'],
       [`${base}/scalar`, 'Response missing a reading object'],
@@ -347,10 +374,11 @@ describe.skipIf(!lanIp)('equipment-groups — instrument auto-fetch through a re
       ['http://127.0.0.1:3000/api/users', 'Destination address not allowed'],
       ['', 'No URL configured'],
     ];
-    for (const [url, error] of expectations) {
+    for (const [url, cause] of expectations) {
       const res = await test(url);
       expect(res.status, url).toBe(200);
-      expect(res.body, url).toEqual({ ok: false, error });
+      expect(res.body, url).toEqual({ ok: false, error: POLICY.has(cause) ? cause : TYPED_ADDRESS_FAILED });
+      expect(await fetchReadingObject(url), url).toEqual({ ok: false, error: cause });
     }
     expect(internalErrors).toEqual([]);
   });
@@ -358,13 +386,33 @@ describe.skipIf(!lanIp)('equipment-groups — instrument auto-fetch through a re
   it('test-url never follows a redirect (the 302 to the metadata address is not fetched)', async () => {
     const res = await test(`${base}/redirect`);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ ok: false, error: 'Redirects are not allowed' });
+    expect(res.body).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED }); // INJ-04
+    expect(await fetchReadingObject(`${base}/redirect`)).toEqual({ ok: false, error: 'Redirects are not allowed' });
   });
 
   it('test-url gives up after the 5 s timeout', async () => {
     const res = await test(`${base}/slow`);
-    expect(res.body).toEqual({ ok: false, error: 'Timed out' });
-  }, 20_000);
+    expect(res.body).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED }); // INJ-04
+    expect(await fetchReadingObject(`${base}/slow`)).toEqual({ ok: false, error: 'Timed out' });
+  }, 30_000);
+
+  const rowText = (row: object) => JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? String(v) : v));
+  it('INJ-04: each test is recorded with the address stripped of credentials, the outcome and how many values came back', async () => {
+    const run = randomUUID().slice(0, 8);
+    const okUrl = `${base}/ok?api_key=SECRET-${run}&ch=2`;
+    const okRecorded = `${base}/ok?api_key=[redacted]&ch=2`;
+    expect((await test(okUrl)).body).toMatchObject({ ok: true, reading: { air: 6.2, ro: 4.1, temp: 65 } });
+    const okRows = await auditFor(okRecorded, 'INSTRUMENT_URL_TESTED');
+    expect(okRows[0]).toMatchObject({ userId: eg.username, targetType: 'instrument_reading_url', afterValue: { url: okRecorded, success: true, keys: 3 } });
+    expect(rowText(okRows[0])).not.toContain(`SECRET-${run}`);
+
+    const badUrl = `${base.replace('http://', `http://meter:pw-${run}@`)}/notjson?token=T-${run}`;
+    const badRecorded = `${base}/notjson?token=[redacted]`;
+    expect((await test(badUrl)).body).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
+    const badRows = await auditFor(badRecorded, 'INSTRUMENT_URL_TESTED');
+    expect(badRows[0]).toMatchObject({ userId: eg.username, afterValue: { url: badRecorded, success: false } });
+    expect(rowText(badRows[0])).not.toMatch(new RegExp(`pw-${run}|T-${run}`));
+  });
 
   it('fetch-readings with only a groupId uses the group\'s LIVE config; manual instruments are omitted', async () => {
     const res = await eg.call('POST', '/api/equipment-groups/fetch-readings', { body: { groupId: g1, stageKey: 'WASH_IN' } });

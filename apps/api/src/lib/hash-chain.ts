@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
+import { isPublishedExampleSecret } from './example-secrets.js';
 
 // ---------------------------------------------------------------------------
 // V3 keyed checksum — HMAC-SHA256 (audit finding: unkeyed chain is forgeable)
@@ -67,6 +68,24 @@ export function getAuditChainKeyedFrom(): number | null {
     auditChainKeyedFrom = Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
   }
   return auditChainKeyedFrom;
+}
+
+/**
+ * DB-09 (security audit 2026-12-10): why the audit-chain settings cannot protect the trail, or
+ * null when they can. A missing key was silent: the writer fell back to the unkeyed chain, which
+ * anyone with database access can rewrite and recompute. The API refuses to start in production
+ * on any of these (app.ts); the Deployment Check reports the same. Setup writes both settings and
+ * an upgrade adds them to an older install (scripts/audit-chain-key.ps1).
+ */
+export function auditChainKeyProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  const key = (env.AUDIT_CHAIN_KEY ?? '').trim();
+  if (!key) return 'AUDIT_CHAIN_KEY is not set: the audit trail would be chained with no key, and anyone with database access could rewrite it.';
+  if (key.length < 32) return 'AUDIT_CHAIN_KEY is shorter than 32 characters.';
+  if (isPublishedExampleSecret(key)) return 'AUDIT_CHAIN_KEY is an example value published in the FMS repository.';
+  if (!/^\d+$/.test((env.AUDIT_CHAIN_KEYED_FROM ?? '').trim())) {
+    return 'AUDIT_CHAIN_KEYED_FROM is not set to a whole number: the audit trail could not say where its keyed part starts.';
+  }
+  return null;
 }
 
 /** Test-only override for the cached keyed-era boundary. */

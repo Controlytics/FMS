@@ -1,6 +1,7 @@
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { getLogger } from './logger.js';
 import { appDatabaseUrl, resolveQueryTimeouts, type QueryTimeouts } from './database-url.js';
+import { prismaEventTextForLog } from './prisma-error-log.js';
 
 /**
  * Log type 4 — the database channel.
@@ -60,7 +61,8 @@ prisma.$on('warn' as never, (e: Prisma.LogEvent) => {
 });
 
 prisma.$on('error' as never, (e: Prisma.LogEvent) => {
-  dbLog.error({ target: e.target }, e.message);
+  // LOG-01: a request error's text carries the values it refused - logged as a summary.
+  dbLog.error({ target: e.target }, prismaEventTextForLog(e.message));
 });
 
 if (process.env.NODE_ENV !== 'production') {

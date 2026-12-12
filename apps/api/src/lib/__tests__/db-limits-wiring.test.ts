@@ -8,7 +8,7 @@ import { join } from 'node:path';
  *
  *   - /api/health probes on its OWN connection (lib/health-db.ts), never the
  *     app's pool, and is never answered from a cache;
- *   - password_expiry_check and pm_overdue_check also run once at boot, through
+ *   - password_expiry_check, pm_overdue_check and (2026-12-11, DB-12) history_reference_check also run once at boot, through
  *     the same in-flight guard as their cron ticks, without blocking the start;
  *   - the installed DATABASE_URL pins the pool (fresh install AND upgrade) and
  *     never carries the statement / lock limits, which pg_dump would inherit.
@@ -36,8 +36,9 @@ describe('app.ts', () => {
 
   // Since 2026-12-04 (Services page) every job goes through ONE registry, lib/background-jobs.ts:
   // runJob holds the in-flight guard (and the STOPPED switch) for boot runs and cron ticks alike.
-  it('password_expiry_check and pm_overdue_check run once at boot, guarded, not awaited', () => {
-    const boot = /for \(const id of \['password_expiry_check', 'pm_overdue_check'\] as const\) \{\s*runJob\(id, 'start-up'\)\.catch\(/;
+  it('password_expiry_check, pm_overdue_check and history_reference_check run once at boot, guarded, not awaited', () => {
+    // 2026-12-11: + history_reference_check (DB-12), so the dashboard has a result after a restart.
+    const boot = /for \(const id of \['password_expiry_check', 'pm_overdue_check', 'history_reference_check'\] as const\) \{\s*runJob\(id, 'start-up'\)\.catch\(/;
     expect(app).toMatch(boot);
     expect(app).not.toMatch(/await runJob\(id, 'start-up'\)/);
     // The registered PM sweep is the PM_DISABLED-tolerant one, and the expiry sweep is the real one.
