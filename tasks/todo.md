@@ -38,6 +38,45 @@ Accepted risk / later (operator):
 - LOG-05 unknown User IDs: 7-day security log only (no audit row) - as now.
 - FE-06 owner-less queued work: keep syncing it under the signed-in user (2026-09-02 decision kept).
 
+Release 2026-12-12 (operator "yes push it", then "rebuild the Setup.exe"):
+- [x] Pushed: origin RFID = main = d701a2c (a727ca1 launcher, 7fa9e0e audit #60-#65, d701a2c release APK 6f07f3f5).
+- [x] Setup.exe rebuilt from d701a2c (no tracked change): `dist\FMS-Setup-1.1.0.exe` 164,922,229 B, sha256
+  55ccfa82…b685 (+ `.sha256` file, + `.zip` with the exe only), UNSIGNED; old 5a4fdd07 moved to `dist\superseded`.
+  Staged APK = release APK 6f07f3f5; 31 staged scripts = HEAD (every script the .iss and the .cmd shortcuts call is
+  staged); leak scan clean; 0 source maps (13 MB smaller, mostly the release APK and no source maps). Rehearsal from
+  `dist\stage` (throwaway :5439 / :3901): provision-db.ps1, the shipped API in PRODUCTION mode on a digilog.env the
+  REHEARSAL wrote (AUDIT_CHAIN_KEY + CONFIG_SECRET_KEY + BACKUP_DIR + REPORT_COPY_DIR), backup-db.ps1,
+  set-certificate.ps1: 24 PASS / 0 FAIL, leak-scan control OK, verify-chain intact (row 1 = v3 LOGIN_SUCCESS, the
+  genesis, so preChainRows 1), config-secrets keyed.
+- [ ] NOT run: install.ps1 / upgrade.ps1 themselves (their env template, key generation, folder locks, HKLM record,
+  services, firewall, scheduled tasks; need admin). An UPGRADE is not rehearsed (the 12-05 laptop upgrade failure is
+  still undiagnosed; this Setup adds upgrade steps: both keys, scrambling stored passwords, the install record, folder
+  locks). Take a backup before upgrading Granules; going back to the old version needs that backup restored too.
+  2026-12-14: operator "skip the upgrade rehearsal" - not done (this session was not elevated either).
+- [x] 2026-12-14 Granules ("apk should trust the wildcard granules ssl"): NO build needed. The general release APK
+  6f07f3f5 trusts it: aapt2 dump of its network rules (res/8G.xml) = base-config system + user + raw/rootca, no
+  cleartext; the wildcard *.granulesindia.com chains GlobalSign RSA OV SSL CA 2018 -> GlobalSign Root CA - R3 (in
+  Android's store); openssl -verify_hostname glsfms.granulesindia.com OK, -verify_ip 172.28.32.10 FAILS -> tablets must
+  use the NAME (and "Find server" cannot find it: it checks candidates over https by IP). A site APK cannot trust a
+  public authority (#63). The own-CA FMS-Granules.apk de03849e moved to `superseded` (dist\site-apks + the hand-over
+  folder); `~/fms-site-certs/Granules/tablets` now holds DigiLog-FilterOps.apk + .sha256 and a rewritten README.
+  Blocker unchanged: Granules IT's DNS A record. The Downloads zip holds the OLD wildcard (expired 2026-07-02); the
+  server's renewed one expires 2027-01-14.
+- [x] 2026-12-14 Installation guide regenerated (`~/fms-docs-source/install-guide/make-guide.js`, not in git): sha
+  55ccfa82 / 164,922,229 B / 12 Dec 2026, and the content: local D: + D:\FMS-backups (7 days) + D:\FMS-reports, the
+  one-time tablet uninstall, https only, case C public certificate (name + DNS), CONFIG_SECRET_KEY (8, 9.1, 10.1),
+  downgrade needs the pre-upgrade backup, six background jobs, new troubleshooting rows, Appendix A edition row.
+- [x] 2026-12-14 Full WEB suite on HEAD d701a2c: 5,941 passed / 408 files / 0 failed (4 shards x 2 workers).
+- [x] 2026-12-14 Flake fixed: replacement-schedule workflow-tasks.coverage "a completed row is frozen" added its
+  later filter at `new Date()`, which can equal the replacement's performed_at at ms precision (a filter joining AT
+  the completion moment is a member by design). Now performed_at + 1 ms. File reran 48/48.
+- [x] 2026-12-14 `dist\site-apks\FMS-DevPC.apk` rebuilt on the release APK 6f07f3f5 (code d701a2c): sha256 a38cf615…,
+  FMS release key 0c477238…, trusts ONLY the mkcert CA (site network rules), differs from the general APK only in the
+  certificate + network rules + signature (the script's proof). The 12-09 debug-signed DevPC APK 0b39d665 was
+  overwritten (the script does not move the old one; it could not install over the release app anyway).
+- [x] 2026-12-14 `dist\FMS-Installation-Guide-1.1.0.{docx,pdf}` = the 12 Dec edition (19 pages, TOC updated in Word,
+  pages checked); the 4 Dec edition moved to `dist\superseded\*.2026-12-04-edition.*`.
+
 # Security audit 2026-12-10: LOW findings (operator "start fixing", 2026-12-11)
 
 The 21 LOW items that need no operator decision, one at a time, each with a test that fails on the old code, touch

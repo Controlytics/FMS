@@ -944,7 +944,12 @@ describe('Qty follows the AHU (2026-10-26)', () => {
     const r = await exec(e, f1);
     expect(r.json()).toMatchObject({ status: 'COMPLETED' });
     filterIds.push(r.json().newFilterId);
-    await filterUnder(ahu, 'DN2', { installedAt: new Date() });
+    // AFTER the completion, strictly: `new Date()` here could fall in the same millisecond as the
+    // replacement (performed_at is read back at ms precision), and a filter that joined AT the
+    // completion moment counts as a member by design (settleMembers: joinedAt <= t). That tie
+    // made this test flaky (2026-12-12 run); the rule itself is not what is under test here.
+    const done = await prisma.replacementExecution.findFirstOrThrow({ where: { entryId: e }, select: { performedAt: true } });
+    await filterUnder(ahu, 'DN2', { installedAt: new Date(done.performedAt.getTime() + 1) });
     expect(await task(e)).toMatchObject({ total: 1, replaced: 1, remaining: 0, computedStatus: 'COMPLETED', toReplaceFilterIds: [] });
     // Also without the stored status: completion is the moment its filters were done.
     await prisma.replacementScheduleEntry.update({ where: { id: e }, data: { status: 'IN_PROGRESS' } });
