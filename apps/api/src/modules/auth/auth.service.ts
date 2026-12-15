@@ -1,11 +1,11 @@
-import { sanitizeStrings } from "../../lib/sanitize.js";
+import { trimStrings } from "../../lib/typed-text.js";
 import { prisma } from "../../lib/prisma.js";
 import type { RequestContext } from '../../types/context.js';
 import { auditLog } from '../../lib/audit.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { isPasswordExpired } from '../../lib/password-expiry.js';
 import { ldapService } from '../ldap/ldap.service.js';
-import { signToken, signVerificationToken, verifyToken } from '../../lib/jwt.js';
+import { signToken, verifyToken } from '../../lib/jwt.js';
 import { AppError, NotFoundError, ValidationError, ConflictError } from '../../lib/errors.js';
 import { GENERATED_PHOTO_NAME } from '../../lib/photo-orphan-sweep.js';
 import { assertDepartmentForEdit } from '../../lib/department.js';
@@ -14,6 +14,7 @@ import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
 import { dispatchNotification } from '../notification-delivery/notification-dispatcher.js';
 import { invalidateSessionAuthCache, invalidateUserAuthCache } from '../../plugins/auth.js';
 import { getLogger } from '../../lib/logger.js';
+import { sessionDurationHoursFrom } from '../../lib/session-length.js';
 import { resolveTabletAccess, tabletLoginAllowed } from '../../lib/tablet-access.js';
 import { checkUserPassword, countsTowardLock, assertNotDirectoryManaged, isDirectoryManagedNow, DUMMY_HASH, type PasswordRefusal } from './password-check.js';
 import { checkSessionPassword, endSessionAfterPasswordFailures, SESSION_ENDED_PASSWORD_FAILURES, SESSION_ENDED_MESSAGE } from '../../lib/session-password-guard.js';
@@ -458,8 +459,8 @@ export const authService = {
     // Create session: the session, the counter reset / last login and
     // LOGIN_SUCCESS commit together. The token is signed inside, so a signing
     // failure leaves no session behind either.
-    const sessionCfg = await authRepository.getSessionConfig();
-    const sessionDurationHours = sessionCfg.sessionDurationHours ?? 8;
+    // The one session-length rule (SEC-20, lib/session-length.ts): a stored value outside 1-24 is 8.
+    const sessionDurationHours = sessionDurationHoursFrom(await authRepository.getSessionConfig());
     const token = await authRepository.transaction(async (tx) => {
       const created = await authRepository.createSession(user.id, ip, userAgent, sessionDurationHours, tx);
       const signed = await signToken({
@@ -562,12 +563,12 @@ export const authService = {
   /**
    * Every refusal updateProfile() can give before it writes. D03-09 (2026-12-01):
    * the route runs it BEFORE the UPDATE_PROFILE re-auth gate, so a refused save
-   * costs no password; updateProfile() runs it again. Sanitizes its own copy of
+   * costs no password; updateProfile() runs it again. Trims its own copy of
    * the input (once) and returns it with the user row.
    */
   async assertCanUpdateProfile(userId: string, dataIn: { fullName?: string; email?: string; department?: string; photoUrl?: string }) {
-    // Sanitize text inputs to prevent XSS
-    const data = sanitizeStrings(dataIn ?? {}, ['photoUrl']);
+    // Stored as typed, trimmed (DECISIONS #83).
+    const data = trimStrings(dataIn ?? {}, ['photoUrl']);
 
     const user = await authRepository.findUserById(userId);
     if (!user) throw new NotFoundError('User not found');
@@ -783,7 +784,8 @@ export const authService = {
       signatureMeaning: 'Electronic signature applied for VERIFICATION_TOKEN',
       ipAddress: ip, userAgent, sessionId,
     });
-    return await signVerificationToken(user.id);
+    // AUTH-11 (2026-12-15): no token any more. The 5-minute verification token this used to mint was accepted by
+    // nothing; the tablet's sign-once prompt reads only whether the password was right.
   },
 
   async forgotPassword(username: string, ip: string, userAgent: string | undefined) {

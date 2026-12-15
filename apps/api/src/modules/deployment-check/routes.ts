@@ -410,7 +410,40 @@ export function checkEnvironment(): SubCheck[] {
   // NODE_ENV
   checks.push({ name: 'NODE_ENV', status: 'PASS', found: process.env.NODE_ENV ?? 'undefined' });
 
+  checks.push(checkStrayEnvFiles());
+
   return checks;
+}
+
+/**
+ * G-07 (security audit 2026-12-10, closed 2026-12-15): a `.env` file other than the
+ * configured settings file. The service names its file (DOTENV_CONFIG_PATH =
+ * digilog.env) and the shipped Prisma client records no .env path, but a `.env`
+ * left beside the API is read by Prisma's own tools (the CLI looks next to the
+ * schema), by a client generated where one existed, and by the API when it is
+ * started by hand: its settings are ADDED to the configured ones without a word
+ * (the audit turned Swagger on that way). The values are never read here; only
+ * whether such a file exists. Setup never stages one (build-installer.ps1 refuses).
+ */
+export function checkStrayEnvFiles(opts: { cwd?: string; apiDir?: string; configured?: string | undefined } = {}): SubCheck {
+  const cwd = opts.cwd ?? process.cwd();
+  const apiDir = opts.apiDir ?? path.resolve(__dirname, '..', '..', '..');
+  const configuredRaw = 'configured' in opts ? opts.configured : process.env.DOTENV_CONFIG_PATH;
+  // What `import 'dotenv/config'` reads: the named file, else .env in the working folder.
+  const configured = configuredRaw?.trim() ? path.resolve(cwd, configuredRaw.trim()) : path.resolve(cwd, '.env');
+  const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const candidates = [path.resolve(cwd, '.env'), path.join(apiDir, '.env'), path.join(apiDir, 'prisma', '.env')];
+  const strays: string[] = [];
+  for (const c of candidates) {
+    if (same(c, configured) || strays.some((s) => same(s, c))) continue;
+    if (fs.existsSync(c)) strays.push(c);
+  }
+  return strays.length === 0
+    ? { name: 'stray_env_files', status: 'PASS', message: 'No .env file besides the configured settings file' }
+    : {
+        name: 'stray_env_files', status: 'WARN', found: strays.join('; '),
+        message: 'A .env file that is not the configured settings file: Prisma, or the API started by hand, can add its settings to the configured ones. Move its settings into the configured file and delete it.',
+      };
 }
 
 // ── Check 11: Role Permissions ────────────────────────────────────────

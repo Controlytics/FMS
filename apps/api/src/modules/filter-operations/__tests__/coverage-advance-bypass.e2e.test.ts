@@ -318,7 +318,7 @@ describe('advance: completing the cycle, and a retry of that completion', () => 
     expect((await advance(f, { targetState: 'WASH_OUT' })).statusCode).toBe(200);
     const op = randomUUID();
     // filterSet scopes the AHU-completion roster exactly as on submit-checklist.
-    const body = { targetState: 'STORAGE_IN', clientOpId: op, tapeVersion: await tape(f), remarks: 'final <i>stage</i>', filterSet: 'SET_B' };
+    const body = { targetState: 'STORAGE_IN', clientOpId: op, tapeVersion: await tape(f), remarks: 'final <i>stage</i>: dp > 2 & OK', filterSet: 'SET_B' };
     const done = await post(`/api/filters/${f}/advance`, body);
     expect(done.statusCode).toBe(200);
     expect(await prisma.cleaningCycle.findUnique({ where: { id: c.id } })).toMatchObject({ status: 'COMPLETED' });
@@ -330,6 +330,8 @@ describe('advance: completing the cycle, and a retry of that completion', () => 
     expect(retry.statusCode).toBe(200);
     expect(await events(f, 'CYCLE_COMPLETED')).toHaveLength(1);
     expect((await events(f, 'STATE_TRANSITION')).filter((e) => e.toState === 'STORAGE_IN')).toHaveLength(1);
+    // The stage remark is stored exactly as typed (DECISIONS #83; '>' and '&' used to be saved as '&gt;' / '&amp;').
+    expect((await events(f, 'STATE_TRANSITION')).find((e) => e.toState === 'STORAGE_IN')!.remarks).toBe('final <i>stage</i>: dp > 2 & OK');
   });
 
   it('an offline advance carries the operator\'s instant and is marked as offline', async () => {

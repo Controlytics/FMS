@@ -11,7 +11,7 @@ import { prisma } from '../../lib/prisma.js';
 import { invalidateNotificationConfigCache } from './config-loader.js';
 import { sendTestNotification, testChannel } from './delivery.service.js';
 import { auditLog } from '../../lib/audit.js';
-import { NotFoundError, AppError } from '../../lib/errors.js';
+import { NotFoundError, AppError, ConflictError } from '../../lib/errors.js';
 import { smsSuccessPatternProblem } from './channels/sms-channel.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../lib/date-range-guard.js';
 import { maskSecrets } from '../../lib/mask-secrets.js';
@@ -26,6 +26,7 @@ const escapeHtml = (s: unknown): string =>
   String(s ?? '').replace(/[&<>"']/g, (c) => (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string));
 import { enforceReauth } from '../../lib/reauth-check.js';
 import { hardenedFetch } from '../../lib/ssrf.js';  // SAST-01: admin-typed tokenUrl
+import { oauth2RedirectUri } from './oauth-redirect-uri.js';
 
 const MASK = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
 
@@ -251,9 +252,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       response: { 200: { type: 'object', properties: { redirectUri: { type: 'string' } } } },
     },
   }, async (req) => {
-    const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
-    const proto = req.headers['x-forwarded-proto'] || 'http';
-    const redirectUri = `${proto}://${host}/api/notification-settings/email/oauth2/code`;
+    const redirectUri = oauth2RedirectUri(req); // INJ-09: a forwarded host counts only from a trusted proxy
     return { redirectUri };
   });
 
@@ -270,9 +269,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     const config = await prisma.systemConfig.findUnique({ where: { configKey: 'notification-email' } });
     const value = (config?.configValue ?? {}) as Record<string, unknown>;
 
-    const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
-    const proto = req.headers['x-forwarded-proto'] || 'http';
-    const redirectUri = `${proto}://${host}/api/notification-settings/email/oauth2/code`;
+    const redirectUri = oauth2RedirectUri(req); // INJ-09: a forwarded host counts only from a trusted proxy
 
     const provider = String(value.oauth2Provider ?? 'microsoft');
     const clientId = String(value.clientId ?? '');
@@ -389,9 +386,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
         return reply.type('text/html').send('<html><body><h2>Authorization Error</h2><p>Invalid or expired authorization state. Please restart the connection from the notification settings page.</p><script>window.close();</script></body></html>');
       }
 
-      const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
-      const proto = req.headers['x-forwarded-proto'] || 'http';
-      const redirectUri = `${proto}://${host}/api/notification-settings/email/oauth2/code`;
+      const redirectUri = oauth2RedirectUri(req); // INJ-09: a forwarded host counts only from a trusted proxy
 
       const provider = String(value.oauth2Provider ?? 'microsoft');
       const clientId = String(value.clientId ?? '');
@@ -768,8 +763,21 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     schema: { tags: ['Notification Settings'], summary: 'List notification templates', response: { 200: { type: 'array', items: { type: 'object', additionalProperties: true } } } },
   }, async () => prisma.notificationTemplate.findMany({ orderBy: { name: 'asc' } }));
 
+  /**
+   * AZ-10 / D03-09: a template name already taken is refused before the password, not by the unique index after
+   * it (that refusal cost a signature and named a "concurrent change"). The index still decides two saves at once.
+   */
+  const assertTemplateNameFree = async (name: string, exceptId?: string) => {
+    const taken = await prisma.notificationTemplate.findUnique({ where: { name }, select: { id: true } });
+    if (taken && taken.id !== exceptId) throw new ConflictError(`A template named "${name}" already exists.`);
+  };
+
+  // AZ-10 (operator 2026-12-14 "Super Admin only + same row", DECISIONS #77): template writes are SUPER_ADMIN only,
+  // like their page (Notification Rules, RequireRole SUPER_ADMIN), and take the rules' password row,
+  // MANAGE_NOTIFICATION_RULES (policy-driven). They took CONFIG_UPDATE and no signature. Existence is checked before
+  // the signature (D03-09). The list stays on CONFIG_READ.
   app.post('/templates', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Create notification template',
@@ -780,8 +788,11 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       },
       response: { 200: { type: 'object', additionalProperties: true } },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const body = req.body as any;
+    await assertTemplateNameFree(body.name);
+    const { ok } = await enforceReauth('MANAGE_NOTIFICATION_RULES', req, reply);
+    if (!ok) return;
     // Audit 2026-09-24: template CRUD wrote no audit row at all — a template is
     // the wording of every outbound notification, so its edits are a record.
     return prisma.$transaction(async (tx) => {
@@ -797,7 +808,7 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
   });
 
   app.put('/templates/:id', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Update notification template',
@@ -805,8 +816,15 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
       body: { type: 'object', additionalProperties: false, properties: { name: { type: 'string' }, subject: { type: 'string' }, bodyTemplate: { type: 'string' }, description: { type: 'string' }, variables: { type: 'array', items: { type: 'string' } }, isActive: { type: 'boolean' } } },
       response: { 200: { type: 'object', additionalProperties: true } },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const { id } = req.params as { id: string };
+    if (!(await prisma.notificationTemplate.findUnique({ where: { id }, select: { id: true } }))) {
+      throw new NotFoundError('Notification template not found');
+    }
+    const named = (req.body as { name?: unknown }).name;
+    if (typeof named === 'string') await assertTemplateNameFree(named, id);
+    const { ok } = await enforceReauth('MANAGE_NOTIFICATION_RULES', req, reply);
+    if (!ok) return;
     // Whitelist updatable fields — never spread req.body into Prisma (mass-assignment
     // guard; the schema's additionalProperties:false is belt, this is suspenders since
     // ajv is not configured with global removeAdditional). Provenance columns
@@ -832,15 +850,20 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
   });
 
   app.delete('/templates/:id', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Delete notification template',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       response: { 200: { type: 'object', properties: { success: { type: 'boolean' } } } },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const { id } = req.params as { id: string };
+    if (!(await prisma.notificationTemplate.findUnique({ where: { id }, select: { id: true } }))) {
+      throw new NotFoundError('Notification template not found');
+    }
+    const { ok } = await enforceReauth('MANAGE_NOTIFICATION_RULES', req, reply);
+    if (!ok) return;
     await prisma.$transaction(async (tx) => {
       const before = await tx.notificationTemplate.findUnique({ where: { id } });
       if (!before) throw new NotFoundError('Notification template not found');

@@ -5,9 +5,10 @@
  * expiry, then sends a one-time "expired" notice on the expiry day. Driven by
  * the `password_expiry_check` in-process node-cron tick (daily 00:00, app.ts),
  * which the single Runner in app.ts starts alongside the API — so it fires in
- * any running instance (dev + prod). The manual admin trigger
- * `POST /api/users/password-expiry-sweep` runs it on demand (e.g. testing
- * without waiting for midnight).
+ * any running instance (dev + prod). On demand: the Services page's Run now
+ * (Super Admin, always-on password). The API's own trigger
+ * `POST /api/users/password-expiry-sweep` was removed 2026-12-14 (AZ-10,
+ * DECISIONS #77).
  *
  * Config (General & Password Settings → Expiry group, key `password-policy`):
  *   - passwordExpiryDays       — the expiry period (0 = no expiry, feature off)

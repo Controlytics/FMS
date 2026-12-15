@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import useSWR from 'swr';
 import { Badge } from '../ui/badge';
 import { useBranding } from '@/hooks/use-branding';
-import { getPhotoUrl } from '../../lib/url-utils';
+import { usePhotoSrc } from '../../hooks/use-photo-src';
 import { useRoleColors } from '@/hooks/use-role-colors';
 
 interface HeaderProps {
@@ -29,6 +29,8 @@ export function Header({ user, onLogout, onMenuToggle, menuOpen }: HeaderProps) 
   const { branding } = useBranding();
   const navigate = useNavigate();
   const { roleLabels } = useRoleColors();
+  // S9: the photo needs a sign-in, so it is loaded with the token; '' = show the initials.
+  const photoSrc = usePhotoSrc(user?.photoUrl);
 
   // Escape closes the open user menu and returns focus to its button — before
   // this the menu could only be dismissed by pointer (A-L2).
@@ -103,9 +105,9 @@ export function Header({ user, onLogout, onMenuToggle, menuOpen }: HeaderProps) 
                 className="flex items-center gap-2.5 py-1.5 pl-1.5 pr-2 rounded-lg hover:bg-slate-100"
               >
                 {/* Avatar/Photo */}
-                {user.photoUrl ? (
+                {photoSrc ? (
                   <img
-                    src={getPhotoUrl(user.photoUrl)}
+                    src={photoSrc}
                     alt={user.fullName}
                     className="w-9 h-9 rounded-full object-cover"
                   />
@@ -131,9 +133,9 @@ export function Header({ user, onLogout, onMenuToggle, menuOpen }: HeaderProps) 
                     {/* User Info Header */}
                     <div className="px-4 py-4 border-b border-slate-100">
                       <div className="flex items-center gap-3">
-                        {user.photoUrl ? (
+                        {photoSrc ? (
                           <img
-                            src={getPhotoUrl(user.photoUrl)}
+                            src={photoSrc}
                             alt={user.fullName}
                             className="w-11 h-11 rounded-full object-cover"
                           />

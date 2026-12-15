@@ -5,7 +5,7 @@ import { enforceReauth } from '../../lib/reauth-check.js';
 import { refuseWithoutDecisionRemarks } from '../../lib/decision-remarks.js';
 import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
 import { AppError } from '../../lib/errors.js';
-import { MAX_UPLOAD_FILE_SIZE } from '../../lib/upload-limits.js';
+import { MAX_UPLOAD_FILE_SIZE, uploadFormLimitError } from '../../lib/upload-limits.js';
 import { buildReplacementScheduleTemplate } from './template.service.js';
 import { processUpload, listSchedules, listDueEntries, listTaskEntries, executeReplacement, assertCanExecuteReplacement, blockedFilterIdsForCleaning } from './service.js';
 import * as wf from './workflow.js';
@@ -49,7 +49,7 @@ export default async function replacementScheduleRoutes(app: FastifyInstance) {
       if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
         throw new AppError(413, 'FILE_TOO_LARGE', `Upload exceeds the maximum file size (${MAX_UPLOAD_FILE_SIZE / 1024 / 1024} MB).`);
       }
-      throw err;
+      throw uploadFormLimitError(err) ?? err;
     }
     return { buffer, fileName, reason };
   }

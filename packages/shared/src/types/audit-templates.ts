@@ -1064,6 +1064,14 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'Stored passwords of the e-mail, SMS and directory settings scrambled by the system',
     placeholders: [],
   },
+  // DECISIONS #83 (2026-12-15): the one-time restore, at the upgrade, of text the removed HTML cleaner saved as
+  // &amp; / &lt; / &gt; (actor `system`). beforeValue / afterValue: `<table>.<id>.<field>` -> the text.
+  TYPED_TEXT_RESTORED: {
+    label: 'Saved Text Restored As Typed',
+    category: 'Configuration',
+    template: 'Text saved with &amp; / &lt; / &gt; restored to the characters typed (& < >) by the system',
+    placeholders: [],
+  },
   // SEC-03 (2026-10-22). {testClause} = "Test email to <recipient>" / "Test SMS to
   // <recipient>" / "SMTP connection test"; {testOutcome} = succeeded / failed.
   NOTIFICATION_TEST_SENT: {

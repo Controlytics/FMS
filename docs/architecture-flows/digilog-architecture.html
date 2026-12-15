@@ -716,7 +716,7 @@
           <tr><td><span class="method get">GET</span> <span class="mono">/api/config/password-policy/current</span></td><td>any authenticated</td><td>&#8212;</td><td>Live policy for FE validation</td></tr>
           <tr><td><span class="method put">PUT</span> <span class="mono">/api/config/password-policy</span></td><td><code>CONFIG_UPDATE</code></td><td>UPDATE_PASSWORD_POLICY</td><td>Edit policy; busts cache</td></tr>
           <tr><td><span class="method post">POST</span> <span class="mono">/api/auth/change-password</span></td><td>bearer &#183; 5/min</td><td>&#8212;</td><td>Enforces full policy on set</td></tr>
-          <tr><td><span class="method post">POST</span> <span class="mono">/api/users/password-expiry-sweep</span></td><td><code>CONFIG_UPDATE</code></td><td>&#8212;</td><td>Manual on-demand sweep</td></tr>
+          <tr><td><span class="method post">POST</span> <span class="mono"><s>/api/users/password-expiry-sweep</s></span></td><td>removed 2026-12-14 (AZ-10)</td><td>&#8212;</td><td>Run it from the Services page (Run now, Super Admin, password every time)</td></tr>
         </tbody>
       </table></div>
 

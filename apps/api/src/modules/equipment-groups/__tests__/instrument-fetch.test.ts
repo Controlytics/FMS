@@ -44,6 +44,10 @@ describe('instrument-fetch — SSRF behaviour', () => {
 
 // INJ-04 (security audit 2026-12-10): what the configuration page's TYPED address test may say and record.
 describe('instrument-fetch — the typed-address answer (INJ-04)', () => {
+  it('the one sentence is exactly "Request failed", as the approved OQ script TS-11 step 5.8 expects (DECISIONS #72)', () => {
+    expect(TYPED_ADDRESS_FAILED).toBe('Request failed');
+  });
+
   it('every far-side failure is one sentence; refusals about the address itself or our policy are kept', async () => {
     for (const cause of ['DNS resolution failed', 'Request failed', 'Timed out', 'HTTP 404', 'HTTP 500', 'Response was not valid JSON',
       'Response too large', 'Redirects are not allowed', 'Response missing a reading object']) {

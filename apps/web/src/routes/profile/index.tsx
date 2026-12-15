@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
-import { getPhotoUrl } from '../../lib/url-utils';
+import { usePhotoSrc } from '../../hooks/use-photo-src';
 import { getApiBase } from '@/lib/api-base';
 import { useRoleColors } from '@/hooks/use-role-colors';
 import { isDepartmentValid, DEPARTMENT_MAX } from '@digilog/shared';
@@ -37,6 +37,8 @@ export function ProfilePage() {
   };
   const [edits, setEdits] = useState<Partial<ProfileForm>>({});
   const formData: ProfileForm = { ...seed, ...edits };
+  // S9: the photo needs a sign-in, so it is loaded with the token; '' = show the initials / placeholder.
+  const photoSrc = usePhotoSrc(formData.photoUrl);
   const setField = (name: keyof ProfileForm, value: string) => setEdits((prev) => ({ ...prev, [name]: value }));
   // Department is mandatory (operator 2026-12-01), the same rule as Edit User:
   // never blank, at most 50 characters; an account with none on record must enter
@@ -168,9 +170,9 @@ export function ProfilePage() {
         >
           <div className="absolute -bottom-12 left-8">
             <div className="relative group">
-              {formData.photoUrl ? (
+              {photoSrc ? (
                 <img
-                  src={getPhotoUrl(formData.photoUrl)}
+                  src={photoSrc}
                   alt={formData.fullName}
                   className="w-24 h-24 rounded-2xl object-cover border-4 border-white shadow-md"
                 />
@@ -309,9 +311,9 @@ export function ProfilePage() {
             <div className="space-y-2">
               <label className="text-sm font-medium">Profile Photo</label>
               <div className="flex items-center gap-4">
-                {formData.photoUrl ? (
+                {photoSrc ? (
                   <img
-                    src={getPhotoUrl(formData.photoUrl)}
+                    src={photoSrc}
                     alt="Profile"
                     className="w-16 h-16 rounded-xl object-cover border border-slate-200"
                   />

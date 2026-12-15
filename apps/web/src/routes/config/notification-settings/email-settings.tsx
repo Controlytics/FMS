@@ -19,6 +19,8 @@ interface EmailConfig {
   host: string;
   port: number;
   secure: boolean;
+  /** S10 (DECISIONS #76): check the mail server's certificate. Stored `false` = off; absent = on (the API's rule). */
+  tlsRejectUnauthorized: boolean;
   username: string;
   password: string;
   fromEmail: string;
@@ -154,7 +156,7 @@ function EmailTab() {
   const { data: oauth2Status, mutate: mutateOAuth2Status } = useSWR<OAuth2Status>('/api/notification-settings/email/oauth2/status', { revalidateOnMount: true, dedupingInterval: 0 });
 
   const defaults: EmailConfig = {
-    host: '', port: 587, secure: false, username: '', password: '', fromEmail: '', fromName: 'DigiLog',
+    host: '', port: 587, secure: false, tlsRejectUnauthorized: true, username: '', password: '', fromEmail: '', fromName: 'DigiLog',
     enabled: false, smtpProvider: 'custom', authType: 'basic',
     oauth2Provider: 'microsoft', clientId: '', clientSecret: '', providerTenantId: '', refreshToken: '',
     tokenUrl: '', scope: '', connectionTimeout: 10000, socketTimeout: 15000,
@@ -165,6 +167,7 @@ function EmailTab() {
   });
 
   const enabled = watch('enabled');
+  const verifyCertificate = watch('tlsRejectUnauthorized');
   const smtpProvider = watch('smtpProvider');
   const authType = watch('authType');
   const oauth2Provider = watch('oauth2Provider');
@@ -340,6 +343,18 @@ function EmailTab() {
             <input type="checkbox" {...register('secure')} className="rounded border-gray-300 text-blue-600 focus:ring-brand-600/15" />
             Enable TLS (use for port 465, leave unchecked for STARTTLS on port 587)
           </label>
+          {/* S10 (security audit 2026-12-10; operator 2026-12-14, DECISIONS #76): the switch had no control here, so a
+              stored "off" could only be seen or changed through the API, and every save of this page kept it. */}
+          <label className="flex items-center gap-2 text-sm text-slate-600">
+            <input type="checkbox" {...register('tlsRejectUnauthorized')} className="rounded border-gray-300 text-blue-600 focus:ring-brand-600/15" />
+            Verify the mail server&apos;s certificate
+          </label>
+          {verifyCertificate === false && (
+            <p role="note" className="text-xs text-amber-700">
+              Off: anyone on the network could pretend to be the mail server and read its password. Switch it off only
+              for an internal mail server whose certificate cannot be checked.
+            </p>
+          )}
         </div>
 
         {/* Authentication */}

@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 /**
  * scripts/backup-retention.ps1: which nightly backups backup-db.ps1 deletes
- * (operator 2026-12-08: "7 days; when the 8th day comes remove the oldest file").
+ * (operator 2026-12-08: "7 days; when the 8th day comes remove the oldest file"; the scripts pass 14 since
+ * 2026-12-14, the approved OQ script TS-01 12.12, DECISIONS #72. These cases exercise the rule with 7.)
  * Runs the REAL PowerShell function on file names; Windows only (the script ships
  * to Windows servers and runs under Windows PowerShell 5.1).
  */

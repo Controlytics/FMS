@@ -128,6 +128,7 @@ export const REPORT_DEFS: ReportDef[] = [
       // 2026-12-01: start justification + why the cycle ended.
       { key: 'justification', default: 'Justification' },
       { key: 'termination', default: 'Termination Reason' },
+      { key: 'lateEntry', default: 'Entered Late' },
       { key: 'seq', default: '#' },
     ],
   },

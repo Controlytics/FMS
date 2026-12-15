@@ -70,4 +70,15 @@ describe('Filter Lifecycle Excel rows', () => {
       ['F-1', '', 'Retired', '@R', '', 'qa2', 'Retired', '-', 'end of life'],
     ]);
   });
+
+  // Security audit LOG-11 (2026-12-14): the summaries come from GET /api/filters/cycles
+  // (fetchAllCycleSummaries), which carries the server's lateEntryMinutes.
+  it('a cycle with a late offline step says "Entered late" in its remarks', () => {
+    const rows = lifecycleExcelRows(
+      'F-2',
+      [{ cycleCode: 'CC-2', status: 'COMPLETED', cleaningReasonLabel: 'PM', startedAt: 'S', completedAt: 'E', lateEntryMinutes: 310 }],
+      [], [], fmt, {},
+    );
+    expect(rows[0][8]).toBe('Entered late: 5 h 10 min after the recorded time');
+  });
 });

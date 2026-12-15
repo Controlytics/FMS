@@ -886,6 +886,11 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
   // permission, so a role granted only that toggle can load its page.
   // ASSET_READ stays as an alternate: the Filter Lifecycle Report, the cycle
   // timeline and the tablet read this same feed for their "retired" badges.
+  // LOG-08 (2026-12-15): set on a record keyed in or changed by hand (manual-record.ts).
+  const MANUAL_RECORD_PROPERTY = {
+    type: 'string', nullable: true,
+    description: 'ENTERED = keyed in by hand in Filter Data Management; CHANGED = edited in place after it was written; null = as the workflow wrote it',
+  } as const;
   app.get('/retirements', {
     preHandler: [app.requireAnyPermission('ASSET_READ', 'RETIREMENT_LIST_VIEW')],
     schema: {
@@ -908,6 +913,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
                 type: 'string', nullable: true,
                 description: 'RETIRED = retired; REPLACED = retired by a replacement; null = recorded before the field existed',
               },
+              manualRecord: MANUAL_RECORD_PROPERTY,
             },
           },
         },
@@ -927,7 +933,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
       tags: ['Filter Operations'],
       summary: 'List filter replacement history',
       response: {
-        200: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        200: { type: 'array', items: { type: 'object', additionalProperties: true, properties: { manualRecord: MANUAL_RECORD_PROPERTY } } },
         ...errorResponses,
       },
     },

@@ -123,7 +123,9 @@ describe('GET /api/audit: a page above 1,000 rows', () => {
       expect(Object.keys(big.json()).sort()).toEqual(Object.keys(small).sort());
       expect(Object.keys(big.json().data[0]).sort()).toEqual(Object.keys(small.data[0]).sort());
     }
-  });
+    // 120 s (operator 2026-12-15): 21 page requests over the whole shared test DB (16,500 rows, each request
+    // also loads every redaction record the test DB has collected): 26 s alone, over 30 s inside a full run.
+  }, 120_000);
 
   it('piece borders lose or repeat no row, for every sort column and direction, on NULL roles and ties', async () => {
     for (const field of ['timestamp', 'action', 'userId', 'userRole'] as const) {

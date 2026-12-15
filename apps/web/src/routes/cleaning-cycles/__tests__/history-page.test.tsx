@@ -93,6 +93,58 @@ describe('Filter Cleaning Record — table', () => {
     expect(api.unmatched).toEqual([]);
   });
 
+  // The approved OQ scripts (TS-02 13.13, TS-04 12.12, TS-05 9.11) list these columns exactly, with a View button
+  // on each row. Operator 2026-12-14 (DECISIONS #72): the app follows the approved documents.
+  it('OQ: exactly the approved columns, one cell per column on cycle AND manual rows', async () => {
+    const api = open(SA, [], {}, recordRoute([{ ...C1, id: 'cl', filterName: 'FLT-LATE', lateEntryMinutes: 310 }, ...ROWS]));
+    await screen.findByText('FLT-LATE', { selector: 'td div' });
+    const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
+    expect(heads).toEqual(['S.No', 'Filter', 'Filter Dimensions', 'Air Pressure', 'RO Water', 'Wash In', 'Wash Out', 'Wash By',
+      'Duration', 'Dry In', 'Dryer Temp', 'Dry Out', 'Dry By', 'Status', 'Justification', 'Termination Reason', 'Stage Remarks', '']);
+    expect(cells('FLT-LATE')).toHaveLength(heads.length);
+    expect(cells('FLT-MAN')).toHaveLength(heads.length);
+    expect(within(rowOf('FLT-001')).getByRole('button', { name: 'View' })).toBeInTheDocument();
+    expect(api.unmatched).toEqual([]);
+  });
+
+  // Security audit LOG-11, operator 2026-12-14: a replayed step that reached the server 4 h+ after its recorded time
+  // is shown, never hidden behind a hover. It is a line INSIDE Stage Remarks (DECISIONS #72), not a column.
+  it('Entered late: an amber line inside Stage Remarks of a late cycle; other cycles unchanged', async () => {
+    const remark = { eventType: 'STATE_TRANSITION', fromState: 'WASH_IN', toState: 'WASH_OUT', performedAt: ISO(3), remarks: 'Clean' };
+    open(SA, [], {}, recordRoute([
+      { ...C1, id: 'cl', filterName: 'FLT-LATE', lateEntryMinutes: 310 },
+      { ...C1, id: 'cr', filterName: 'FLT-BOTH', lateEntryMinutes: 3060, events: [...(C1.events ?? []), remark] },
+      ...ROWS,
+    ]));
+    await screen.findByText('FLT-LATE', { selector: 'td div' });
+    const note = within(rowOf('FLT-LATE')).getByText('Entered late: 5 h 10 min after the recorded time');
+    expect(note).toHaveClass('text-amber-700');
+    expect(cells('FLT-LATE')[16]).toBe('Entered late: 5 h 10 min after the recorded time');
+    // with a stage remark: the remark first, the note on its own line under it
+    const both = within(rowOf('FLT-BOTH')).getByText('Entered late: 2 d 3 h after the recorded time');
+    expect(both).toHaveClass('text-amber-700');
+    expect(cells('FLT-BOTH')[16]).toBe('Wash Out: CleanEntered late: 2 d 3 h after the recorded time');
+    expect(both.closest('td')!.firstChild?.textContent).toBe('Wash Out: Clean');
+    // a cycle that was not entered late: exactly as before
+    expect(cells('FLT-001')[16]).toBe('-');
+    expect(within(rowOf('FLT-001')).queryByText(/Entered late/)).not.toBeInTheDocument();
+  });
+
+  it('OQ TS-04 12.15: the PDF remarks table keeps its approved title and three remark columns; a late cycle is listed, its note in Stage Remarks', async () => {
+    const late = { ...C1, id: 'cl', filterName: 'FLT-LATE', lateEntryMinutes: 310 };
+    open(SA, [], {}, recordRoute(ROWS, [C1, late]));
+    await screen.findByText('FLT-001', { selector: 'td div' });
+    await exportVia('PDF');
+    await waitFor(() => expect(report.save).toHaveBeenCalledTimes(1));
+    expect(report.titles()).toContain('Justification, termination reason and stage remarks (by S.No above)');
+    const rm = report.tables().find((t: any) => t.head?.[2] === 'Justification');
+    expect(rm.head).toEqual(['S.No', 'Filter', 'Justification', 'Termination Reason', 'Stage Remarks']);
+    // C1 carries no typed text, so only the late cycle is listed (keyed by its S.No in the grid above)
+    expect(rm.body).toEqual([['2', 'FLT-LATE', '-', '-', 'Entered late: 5 h 10 min after the recorded time']]);
+    expect(Object.keys(rm.columnStyles)).toEqual(['0', '1', '2', '3', '4']);
+    expect(report.tables()[0].head).toHaveLength(14);
+  });
+
   it('un-reached stages say why: Retired / Pending / Skipped+Terminated / Replaced; unknown status keeps its word', async () => {
     open();
     await screen.findByText('FLT-001', { selector: 'td div' });
@@ -120,11 +172,12 @@ describe('Filter Cleaning Record — table', () => {
     open();
     await screen.findByText('FLT-MAN', { selector: 'td div' });
     const m1 = cells('FLT-MAN');
-    expect(m1.slice(5, 13)).toEqual(['—', 'Skipped', 'admin1', '-', '2026-10-01 02:00', '-', 'Pending', 'Dry In']);
+    // index 12 is Dry By ('-'), 13 Status (the badge sat under Dry By until 2026-12-14)
+    expect(m1.slice(5, 14)).toEqual(['—', 'Skipped', 'admin1', '-', '2026-10-01 02:00', '-', 'Pending', '-', 'Dry In']);
     expect(within(rowOf('FLT-MAN')).getByTitle('Set by manual update')).toHaveClass('text-orange-600');
     const m2 = cells('FLT-DONE');
     // to CLEANING_CYCLE_COMPLETED: every in-profile stage was jumped; out-of-profile = NA
-    expect(m2.slice(5, 13)).toEqual(['Skipped', 'NA', 'deadbeef', '-', 'Skipped', '-', 'NA', 'Cleaning Cycle Completed']);
+    expect(m2.slice(5, 14)).toEqual(['Skipped', 'NA', 'deadbeef', '-', 'Skipped', '-', 'NA', '-', 'Cleaning Cycle Completed']);
     const m3 = screen.getByText('WEIRD STATE').closest('tr')!;
     expect(within(m3).getAllByRole('cell').map((c) => c.textContent).slice(5, 7)).toEqual(['Pending', 'Pending']);
   });
@@ -264,7 +317,8 @@ describe('Filter Cleaning Record — export', () => {
   });
 
   it('Excel: reads the WHOLE filtered record (100/page), cycles in the grid and manual rows in their own section, logs, then builds rows via the shared stage rule', async () => {
-    const many = Array.from({ length: 150 }, (_, i) => ({ ...C_TERM, id: `t${i}`, filterName: `T-${i}` }));
+    // T-0 carries a late replayed step (LOG-11, 2026-12-14): the server's lateEntryMinutes.
+    const many = Array.from({ length: 150 }, (_, i) => ({ ...C_TERM, id: `t${i}`, filterName: `T-${i}`, ...(i === 0 ? { lateEntryMinutes: 310 } : {}) }));
     const api = open(role('QA', ['REPORT_EXPORT']), [], {}, recordRoute(ROWS, [C1, M1, ...many]));
     vi.mocked(exportToExcel).mockImplementation(async () => { expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(1); });
     await screen.findByText('FLT-001', { selector: 'td div' });
@@ -280,7 +334,8 @@ describe('Filter Cleaning Record — export', () => {
     expect(arg.sheetName).toBe('Cleaning Record');
     // The local-time stamp the PDF uses (lib/download-name.ts), not the UTC date (2026-12-01).
     expect(arg.filename).toMatch(/^cleaning-cycles-All-Filters_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
-    // the 14 record columns + Justification / Termination Reason / Stage Remarks (2026-12-01)
+    // the 14 record columns + Justification / Termination Reason / Stage Remarks (2026-12-01); a late entry
+    // (LOG-11) is a line of Stage Remarks, never a column (DECISIONS #72)
     expect(arg.head).toHaveLength(17);
     expect(arg.head.slice(14)).toEqual(['Justification', 'Termination Reason', 'Stage Remarks']);
     // 151 cycles, then a blank row, the manual-updates heading, its header row and M1.
@@ -289,7 +344,7 @@ describe('Filter Cleaning Record — export', () => {
     expect(arg.rows[154]).toEqual(['1', 'FLT-MAN', 'Wash In -> Dry In', expect.any(String), 'admin1', 'fix']);
     expect(arg.rows[0]).toEqual(['1', 'FLT-001', '610X610X292', '6.123 bar', '2 bar', '2026-10-01 08:00', '2026-10-01 09:00', 'opr1', '1h 30m', '2026-10-01 10:00', '55 °C', '2026-10-01 12:00', 'opr3', 'Completed', '-', '-', '-']);
     // the export says Skipped / Terminated exactly where the screen does
-    expect(arg.rows[1]).toEqual(['2', 'T-0', '-', '-', '-', 'Skipped', '2026-10-01 05:00', 'opr9', 'Terminated', 'Terminated', 'Terminated', 'Terminated', '-', 'Terminated', '-', '-', '-']);
+    expect(arg.rows[1]).toEqual(['2', 'T-0', '-', '-', '-', 'Skipped', '2026-10-01 05:00', 'opr9', 'Terminated', 'Terminated', 'Terminated', 'Terminated', '-', 'Terminated', '-', '-', 'Entered late: 5 h 10 min after the recorded time']);
   });
 
   it('PDF: subtitle names filter, status, period and cycle count; landscape table at 7pt; saved after logging', async () => {

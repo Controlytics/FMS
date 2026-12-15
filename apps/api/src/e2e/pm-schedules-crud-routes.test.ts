@@ -28,6 +28,7 @@ vi.mock('../lib/history-links.js', async (importOriginal) => {
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import pmScheduleRoutes from '../modules/pm-schedules/routes.js';
+import { sweepOverdueDeviations } from '../modules/pm-schedules/pm-deviations.js';
 import pmExecutionRoutes from '../modules/pm-schedules/execution-routes.js';
 import {
   PmFixture, installConfigOverrides, defaultPmConfig, utcDay, iso, DAY, type ConfigOverrides,
@@ -557,7 +558,8 @@ describe('PUT /:id — what names a carried visit follows it to the new version'
     const audit = await latestAudit('UPDATED', res.json().id);
     expect((audit?.afterValue as any)?.moved).toEqual({ deviations: [dev.deviationNumber], executions: 0, cleaningCycles: 1 });
 
-    expect((await inject('POST', '/api/pm-schedules/deviations/sweep', 'sa')).statusCode).toBe(200);
+    // The sweep the daily job and the Services page's Run now run (no API run command since 2026-12-14, AZ-10).
+    await sweepOverdueDeviations();
     const devs = await prisma.deviation.findMany({ where: { ahuId: ahu } });
     expect(devs.map((d) => [d.id, d.pmScheduleEntryId])).toEqual([[dev.id, carried.id]]);
   });
@@ -624,9 +626,14 @@ describe('DELETE /:id', () => {
 
   it('with no history: deletes the schedule and its entries, and audits DELETED', async () => {
     await prisma.pmExecution.deleteMany({ where: { scheduleEntryId: entryId } });
-    cfg.set('action-reauth', { DELETE_PM_SCHEDULE: ['SUPER_ADMIN'] });
+    // AZ-10 (operator 2026-12-14, DECISIONS #77): ALWAYS signed (OD-01 list), whatever the policy row says. The row
+    // here names nobody, and the delete still asks the Super Admin's password.
+    cfg.set('action-reauth', { DELETE_PM_SCHEDULE: [] });
     // A delete says why (2026-12-01): `?reason=` (or a body `reason`).
-    expect((await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa')).statusCode).toBe(401);
+    const unsigned = await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa');
+    expect(unsigned.statusCode).toBe(401);
+    expect(unsigned.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'DELETE_PM_SCHEDULE' });
+    expect(await prisma.pmSchedule.count({ where: { id: scheduleId } })).toBe(1);
     const res = await inject('DELETE', `/api/pm-schedules/${scheduleId}?reason=duplicate%20schedule`, 'sa', undefined, fx.password);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ success: true });

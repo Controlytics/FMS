@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { UPLOADS_ROOT } from '../../lib/uploads-dir.js';
-import { MAX_UPLOAD_FILE_SIZE } from '../../lib/upload-limits.js';
+import { MAX_UPLOAD_FILE_SIZE, uploadFormLimitError } from '../../lib/upload-limits.js';
 import { getLogger } from '../../lib/logger.js';
 
 // Uploads directory. UPLOADS_ROOT honors UPLOAD_DIR (customer install) — must
@@ -163,6 +163,9 @@ export default async function uploadRoutes(app: FastifyInstance) {
         filename,
       };
     } catch (err: any) {
+      // SEC-16: a form over the parts / fields / files limit (two files used to answer 500).
+      const formLimit = uploadFormLimitError(err);
+      if (formLimit) return reply.code(413).send({ error: formLimit.code, message: formLimit.message });
       if (err.code === 'FST_REQ_FILE_TOO_LARGE') {
         return reply.code(400).send({ error: 'FILE_TOO_LARGE', message: `File exceeds maximum size of ${MAX_FILE_SIZE / 1024 / 1024} MB` });
       }

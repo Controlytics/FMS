@@ -311,6 +311,17 @@ describe('Filter Cleaning Record — list', () => {
     expect(card('CC-0004')).toHaveTextContent('Retired');
     expect(card('CC-0005')).toHaveTextContent('Terminated');
     expect(card('CC-0006')).toHaveTextContent('In Progress'); // unknown status → In Progress chip
+    expect(screen.queryByText(/^Entered late:/)).toBeNull();
+  });
+
+  // Security audit LOG-11 (2026-12-14): the server's lateEntryMinutes, same text as the web column.
+  it('a cycle whose replayed step reached the server 4 h+ late says "Entered late" on its card, in amber', async () => {
+    await openCycles({ cycles: [{ ...CYCLES[0], lateEntryMinutes: 310 }, CYCLES[1]] });
+    await waitFor(() => expect(cards()).toHaveLength(2));
+    const late = screen.getByText('Entered late: 5 h 10 min after the recorded time');
+    expect(late).toHaveClass('text-amber-700');
+    expect(late.closest('button')).toHaveTextContent('CC-0001');
+    expect(screen.getAllByText(/^Entered late:/)).toHaveLength(1);
   });
 
   it('pages on the server: the page size and the next page are fetched, with the total', async () => {

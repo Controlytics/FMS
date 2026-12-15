@@ -303,6 +303,9 @@ export class FoFixture {
     await step('block change requests', () => prisma.blockChangeRequest.deleteMany({ where: { OR: [{ id: { in: this.blockChangeIds } }, { filterId: { in: filters } }] } }));
     await step('pm schedules', () => prisma.pmSchedule.deleteMany({ where: { id: { in: this.pmScheduleIds } } }));
     await step('equipment groups', () => prisma.equipmentGroup.deleteMany({ where: { id: { in: this.equipmentGroupIds } } }));
+    // An AHU's ON/OFF requests before the AHU: ahus -> ahu_state_requests is RESTRICT
+    // since 2026-12-15 (DB-13), so deleting the AHU no longer takes them with it.
+    await step('ahu state requests', () => prisma.ahuStateRequest.deleteMany({ where: { ahuId: { in: allAssets } } }));
     await step('filter details', () => prisma.filterDetails.deleteMany({ where: { assetInstanceId: { in: allAssets } } }));
     // Children before parents: filters, then nodes in reverse creation order.
     await step('filters', () => prisma.assetInstance.deleteMany({ where: { id: { in: filters } } }));

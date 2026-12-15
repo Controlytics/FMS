@@ -431,7 +431,8 @@ describe('Equipment Groups page - create', () => {
     const api = await openCreate(setup({
       extra: [
         { method: 'POST', path: TEST, times: 1, body: { ok: true, reading: { 'ch2_pressure(bar)': 6.2, 'ch1_pressure(bar)': 'n/a' } } },
-        { method: 'POST', path: TEST, times: 1, body: { ok: false, error: 'timeout after 5s' } },
+        // the server's one far-side answer (cable pulled, wrong port ...): DECISIONS #72
+        { method: 'POST', path: TEST, times: 1, body: { ok: false, error: 'Request failed' } },
         { method: 'POST', path: TEST, times: 1, body: { ok: false } },
         { method: 'POST', path: TEST, times: 1, status: 502, body: { error: 'BAD_GATEWAY', message: 'Instrument unreachable' } },
         { method: 'POST', path: TEST, times: 1, status: 502, body: {} },
@@ -453,12 +454,14 @@ describe('Equipment Groups page - create', () => {
     expect(within(dialog()).getByText('No key set')).toBeInTheDocument();
 
     await act(async () => { fireEvent.click(getLatest()); });
-    await waitFor(() => expect(errorText()).toBe('timeout after 5s')); // the reason once, in the banner
-    expect(within(dialog()).getAllByText('Not read')).toHaveLength(3); // each cell just says it was not read
+    // OQ TS-11 step 5.8: the page shows the error, and each "Latest value" shows it instead of a reading
+    await waitFor(() => expect(errorText()).toBe('Request failed'));
+    expect(within(dialog()).getAllByText('Request failed', { selector: 'div' })).toHaveLength(3);
+    expect(within(dialog()).queryByText('6.2 bar')).not.toBeInTheDocument();
 
     await act(async () => { fireEvent.click(getLatest()); });
     await waitFor(() => expect(errorText()).toBe('Failed to fetch readings'));
-    expect(within(dialog()).getAllByText('Not read')).toHaveLength(3);
+    expect(within(dialog()).getAllByText('Failed to fetch readings', { selector: 'div' })).toHaveLength(3);
 
     await act(async () => { fireEvent.click(getLatest()); });
     await waitFor(() => expect(errorText()).toBe('Instrument unreachable'));

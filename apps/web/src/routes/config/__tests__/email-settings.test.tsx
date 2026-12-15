@@ -37,6 +37,35 @@ const saveBtn = () => screen.getByRole('button', { name: /Save Configuration|Sav
 const loaded = async () => { await waitFor(() => expect(field('host').value).toBe('smtp.acme.test')); };
 
 describe('Notification Channels — Email (SMTP)', () => {
+  // S10 (security audit 2026-12-10; operator 2026-12-14, DECISIONS #76): the certificate check had no control on this
+  // page, so a stored "off" was invisible here and every save kept it.
+  it('shows a stored certificate check that is off, says what it costs, and a save switches it on again', async () => {
+    const api = setup([{ method: 'PUT', path: EMAIL, body: { ok: true } }], { config: { ...SAVED, tlsRejectUnauthorized: false } });
+    await loaded();
+    const box = screen.getByRole('checkbox', { name: "Verify the mail server's certificate" });
+    expect(box).not.toBeChecked();
+    expect(screen.getByRole('note')).toHaveTextContent(/pretend to be the mail server and read its password/);
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+    expect(screen.queryByRole('note')).toBeNull();
+    await act(async () => { fireEvent.click(saveBtn()); });
+    await waitFor(() => expect(api.calls('PUT', EMAIL)).toHaveLength(1));
+    expect(api.calls('PUT', EMAIL)[0].json).toEqual({ ...SAVED, tlsRejectUnauthorized: true });
+  });
+
+  it('the check is on when nothing is stored, and switching it off is sent as off', async () => {
+    const api = setup([{ method: 'PUT', path: EMAIL, body: { ok: true } }]);
+    await loaded();
+    const box = screen.getByRole('checkbox', { name: "Verify the mail server's certificate" });
+    expect(box).toBeChecked();
+    expect(screen.queryByRole('note')).toBeNull();
+    fireEvent.click(box);
+    expect(screen.getByRole('note')).toHaveTextContent(/internal mail server whose certificate cannot be checked/);
+    await act(async () => { fireEvent.click(saveBtn()); });
+    await waitFor(() => expect(api.calls('PUT', EMAIL)).toHaveLength(1));
+    expect(api.calls('PUT', EMAIL)[0].json).toEqual({ ...SAVED, tlsRejectUnauthorized: false });
+  });
+
   it('loads the saved SMTP config into the form; Save stays disabled until something changes', async () => {
     const api = setup();
     await loaded();
@@ -74,6 +103,8 @@ describe('Notification Channels — Email (SMTP)', () => {
     await waitFor(() => expect(api.calls('PUT', EMAIL)).toHaveLength(1));
     expect(api.calls('PUT', EMAIL)[0].json).toEqual({
       ...SAVED, host: 'smtp.office365.com', port: 587, secure: true, smtpProvider: 'office365', oauth2Provider: 'microsoft', fromName: 'FMS Alerts',
+      // S10: never stored here = on (the API's rule), and a save now writes it out.
+      tlsRejectUnauthorized: true,
     });
     expect(await screen.findByText('Email settings saved successfully')).toBeInTheDocument();
     await waitFor(() => expect(saveBtn()).toBeDisabled());

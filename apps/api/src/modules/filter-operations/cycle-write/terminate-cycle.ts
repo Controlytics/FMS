@@ -8,7 +8,7 @@
 import type { RequestContext } from '../../../types/context.js';
 import { prisma } from '../../../lib/prisma.js';
 import { auditLog } from '../../../lib/audit.js';
-import { stripHtml } from '../../../lib/sanitize.js';
+import { typedText } from '../../../lib/typed-text.js';
 import { findExistingByClientOpId, findExistingByClientOpIdInLatestCycle, withClientOpId } from '../../../lib/idempotency.js';
 import { validateOfflinePerformedAt, assertOfflineReplayPayload, latestEventAt } from '../../../lib/offline-time-window.js';
 import { loadLocalContext, throwIfFailed } from '../local-context.js';
@@ -30,11 +30,9 @@ export async function terminateCycleImpl(
   assertOfflineReplayPayload(ctx.isOfflineReplay === true, data);
   const replayExemptGates: string[] = ctx.isOfflineReplay ? ['REAUTH'] : [];
 
-  // Server-only: full HTML sanitization (sanitize-html via stripHtml) before
-  // guards. See advance.ts:29 rationale — canonical contract used by the
-  // rest of the codebase.
+  // Stored as typed, trimmed (DECISIONS #83).
   const justification = typeof data.justification === 'string'
-    ? stripHtml(data.justification)
+    ? typedText(data.justification)
     : '';
 
   // Phase 8.5 Commit 3: drop pure guards through the shared executor.
@@ -123,7 +121,11 @@ export async function terminateCycleImpl(
     const eventData = {
       filterId, cycleId: filterCurrentCycleId!, eventType: 'CYCLE_TERMINATED' as const,
       performedBy: ctx.userSub,
-      attributes: withClientOpId({ justification, ...(replayExemptGates.length ? { replayExemptGates } : {}) }, clientOpId),
+      attributes: withClientOpId({
+        justification, ...(replayExemptGates.length ? { replayExemptGates } : {}),
+        // 2026-12-14 (LOG-11): time from the tablet's queue (lib/late-entry.ts).
+        ...(offlineTime ? { __offlineReplay: true } : {}),
+      }, clientOpId),
       remarks: justification,
     };
     await tx.filterEvent.create({

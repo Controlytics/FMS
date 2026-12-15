@@ -27,7 +27,7 @@ const restoreLog = getModuleLogger('backup');
  * letter or underscore, followed by up to 62 letters, digits, or underscores
  * (63 chars total = PG's NAMEDATALEN - 1).
  */
-function assertSafeIdentifier(name: string): void {
+export function assertSafeIdentifier(name: string): void {
   if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(name)) {
     throw new Error(`Refusing to use unsafe SQL identifier: ${JSON.stringify(name)}`);
   }
@@ -488,7 +488,12 @@ export interface BackupChainReport {
   /** Rows whose previous_checksum does not point at the preceding row's checksum. */
   linkFailures: number;
   /** First few offenders, for the operator-facing summary. */
-  samples: Array<{ index: number; id: string; position: string | null; kind: 'checksum' | 'link' }>;
+  samples: Array<{ index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' }>;
+  /**
+   * pg_dump restore only (INJ-06, 2026-12-14): audit records the archive holds with the id of a record this
+   * server already has, but with different content (`dump-audit-check.ts`). A JSON/BAK report leaves it out.
+   */
+  changedRecords?: number;
 }
 
 /**
@@ -611,6 +616,9 @@ export function describeChainReport(r: BackupChainReport): string {
   }
   if (r.linkFailures > 0) {
     parts.push(`${r.linkFailures} chain link(s) are broken (rows inserted or deleted)`);
+  }
+  if ((r.changedRecords ?? 0) > 0) {
+    parts.push(`${r.changedRecords} audit record(s) differ from the same record on this server (redacted or edited here after the backup was taken, or changed in the file)`);
   }
   return (
     `BACKUP_AUDIT_CHAIN_INVALID: ${parts.join('; ')}. `

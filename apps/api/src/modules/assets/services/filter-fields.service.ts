@@ -3,7 +3,7 @@
 // `filter-field-options` config — NOT the asset-template attributeSchema.
 // Used by single-create (Slice 1) and bulk upload (Slice 2).
 import { prisma } from '../../../lib/prisma.js';
-import { stripHtml } from '../../../lib/sanitize.js';
+import { typedText } from '../../../lib/typed-text.js';
 
 export interface FilterFieldOptions {
   ahuType: string[];
@@ -85,8 +85,8 @@ export async function validateAndBuildFilterAttributes(input: FilterFieldInput):
   checkList('micronSize', opts.micronSize);
 
   // filterSize is FREE TEXT (physical dimensions, e.g. "610×610×292mm") — NOT a
-  // dropdown. Trim + strip HTML and store if non-empty; no master-data validation.
-  const fsizeRaw = stripHtml((input.filterSize ?? '').toString()).trim();
+  // dropdown. Stored as typed (trimmed) if non-empty; no master-data validation.
+  const fsizeRaw = typedText((input.filterSize ?? '').toString()).trim();
   if (fsizeRaw) attributes.filterSize = fsizeRaw;
 
   const lcd = (input.lastCleaningDate ?? '').toString().trim();

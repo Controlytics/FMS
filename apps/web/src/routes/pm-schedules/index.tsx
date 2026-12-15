@@ -1,5 +1,6 @@
 import React, { useRef, useState, useMemo } from 'react';
 import { ALL_ROWS } from '@/lib/page-size';
+import { inPieces } from '@digilog/shared';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { Link } from 'react-router-dom';
 import { apiClient, apiErrorFromResponse } from '../../lib/api-client';
@@ -606,9 +607,12 @@ export function PmScheduleListPage() {
   const handleApprove = (ids: string[], remarks: string) => {
     setProcessing(true);
     reauth.execute('APPROVE_PM_SCHEDULE', async (password?: string) => {
-      const body = { entryIds: ids, comment: remarks };
-      if (password) await apiClient.postWithReauth('/api/pm-schedules/entries/approve', body, password);
-      else await apiClient.post('/api/pm-schedules/entries/approve', body);
+      // SEC-15: at most 5,000 ids per request; a longer selection goes in pieces under this one password.
+      for (const piece of inPieces(ids)) {
+        const body = { entryIds: piece, comment: remarks };
+        if (password) await apiClient.postWithReauth('/api/pm-schedules/entries/approve', body, password);
+        else await apiClient.post('/api/pm-schedules/entries/approve', body);
+      }
     }, {
       onSuccess: () => { toast.success('Approved', `${ids.length} entry(s) approved`); setDecideFor(null); setSelected(new Set()); refreshAll(); setProcessing(false); },
       onError: (e: any) => { toast.error('Error', e?.message ?? 'Failed'); setProcessing(false); },
@@ -634,9 +638,11 @@ export function PmScheduleListPage() {
   const handleReviewApprove = (ids: string[], remarks: string) => {
     setProcessing(true);
     reauth.execute('REVIEW_PM_SCHEDULE', async (password?: string) => {
-      const body = { entryIds: ids, action: 'approve' as const, remarks };
-      if (password) await apiClient.postWithReauth('/api/pm-schedules/entries/review', body, password);
-      else await apiClient.post('/api/pm-schedules/entries/review', body);
+      for (const piece of inPieces(ids)) { // SEC-15: pieces of at most 5,000
+        const body = { entryIds: piece, action: 'approve' as const, remarks };
+        if (password) await apiClient.postWithReauth('/api/pm-schedules/entries/review', body, password);
+        else await apiClient.post('/api/pm-schedules/entries/review', body);
+      }
     }, {
       onSuccess: () => { toast.success('Reviewed', `${ids.length} entry(s) sent for approval`); setDecideFor(null); setSelected(new Set()); refreshAll(); setProcessing(false); },
       onError: (e: any) => { toast.error('Error', e?.message ?? 'Failed'); setProcessing(false); },
@@ -657,11 +663,13 @@ export function PmScheduleListPage() {
     const reauthAction = stage === 'review' ? 'REVIEW_PM_SCHEDULE' : 'REJECT_PM_SCHEDULE';
     reauth.execute(reauthAction, async (password?: string) => {
       const url = stage === 'review' ? '/api/pm-schedules/entries/review' : '/api/pm-schedules/entries/reject';
-      const body = stage === 'review'
-        ? { entryIds: ids, action: 'reject' as const, remarks: rejectRemarks.trim() }
-        : { entryIds: ids, remarks: rejectRemarks.trim() };
-      if (password) await apiClient.postWithReauth(url, body, password);
-      else await apiClient.post(url, body);
+      for (const piece of inPieces(ids)) { // SEC-15: pieces of at most 5,000
+        const body = stage === 'review'
+          ? { entryIds: piece, action: 'reject' as const, remarks: rejectRemarks.trim() }
+          : { entryIds: piece, remarks: rejectRemarks.trim() };
+        if (password) await apiClient.postWithReauth(url, body, password);
+        else await apiClient.post(url, body);
+      }
     }, {
       onSuccess: () => { toast.success('Rejected', rejectToastText(ids, entries)); setRejectDialog(null); setSelected(new Set()); refreshAll(); setProcessing(false); },
       onError: (e: any) => { toast.error('Error', e?.message ?? 'Failed'); setProcessing(false); },

@@ -207,6 +207,27 @@ describe('PM list — Delete schedule', () => {
     expect(screen.queryByRole('heading', { name: 'Delete PM schedule' })).toBeNull();
   });
 
+  // AZ-10 (operator 2026-12-14, DECISIONS #77): the delete is ALWAYS signed, so it is never in /my-actions. The
+  // page sends it, the server answers 401 REAUTH_REQUIRED, the prompt opens and the retry carries the password.
+  it('the server asks the password every time: prompt, then the retry carries it and the reason', async () => {
+    const api = open(SA, {
+      entries: [entry('e1')],
+      extra: [
+        { method: 'DELETE', path: '/api/pm-schedules/s1', status: 401, times: 1, body: { error: 'REAUTH_REQUIRED', message: 'Re-authentication required', action: 'DELETE_PM_SCHEDULE' } },
+        { method: 'DELETE', path: '/api/pm-schedules/s1', status: 204 },
+      ],
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete schedule for AHU-01' }));
+    giveReason('pm-delete-reason', 'duplicate schedule');
+    fireEvent.click(within(delDlg()).getByRole('button', { name: 'Delete schedule' }));
+    await passReauth();
+    await okDialog('Deleted', 'Schedule for "AHU-01" deleted');
+    const calls = api.calls('DELETE', '/api/pm-schedules/s1');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].headers['x-reauth-password']).toBe('Secret@123');
+    expect(calls[1].json).toEqual({ reason: 'duplicate schedule', _currentPassword: 'Secret@123' });
+  });
+
   it('a PM in progress blocks the delete with a clear message; other refusals pass through', async () => {
     open(SA, {
       entries: [entry('e1')],

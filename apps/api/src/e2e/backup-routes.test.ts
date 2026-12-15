@@ -165,31 +165,26 @@ describe('permissions and re-auth', () => {
   });
 });
 
-// DB-01 (security audit 2026-12-10): a pg_dump archive is the one format that
-// carries the stored password hashes. Another role holding BACKUP_EXPORT (an
-// Administrator) downloaded every hash, the Super Admin's included. A dump is now
-// Super Admin only, refused BEFORE the signature; every format such a role can
-// take holds no bcrypt hash.
-describe('DB-01: a database dump is Super Admin only', () => {
+// A pg_dump archive is the one format that carries the stored password hashes. DB-01 (2026-12-10) made it Super
+// Admin only; the operator reversed that on 2026-12-14 (DECISIONS #72) so the app matches the approved OQ script
+// TS-01 step 12.1, where the Admin's format list offers DUMP. Accepted risk, recorded in #72. Every OTHER format
+// still holds no bcrypt hash, and restoring a dump stays Super Admin only.
+describe('a database dump is offered to every role that may download a backup (DECISIONS #72)', () => {
   const BCRYPT = /\$2[aby]\$\d\d\$/;
 
-  it('a non-Super-Admin asking for a dump (by name or by default) is refused before any signature', async () => {
-    const before = await prisma.auditTrail.count({ where: { userId: BK, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
-    for (const url of ['/api/backup/export?format=dump', '/api/backup/export']) {
-      // No password sent: a signature gate would answer 401 REAUTH_REQUIRED first.
-      const res = await app.inject({ method: 'GET', url, headers: H(bk) });
-      expect(res.statusCode).toBe(403);
-      expect(res.json()).toMatchObject({ error: 'BACKUP_DUMP_SUPER_ADMIN_ONLY' });
-      expect(res.json().message).toMatch(/JSON or BAK/);
-    }
-    // ...and with the password, still refused and no backup row written.
-    const signed = await app.inject({ method: 'GET', url: '/api/backup/export?format=dump', headers: H(bk, PW) });
-    expect(signed.statusCode).toBe(403);
-    expect(await prisma.auditTrail.count({ where: { userId: BK, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(before);
-    expect(await prisma.auditTrail.count({ where: { userId: BK, action: 'BACKUP_CREATED' } })).toBe(0);
-  });
+  it('a role with BACKUP_EXPORT downloads a dump, signed, and a BACKUP_CREATED row records it', async () => {
+    const unsigned = await app.inject({ method: 'GET', url: '/api/backup/export?format=dump', headers: H(bk) });
+    expect(unsigned.statusCode).toBe(401);
+    expect(unsigned.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'EXPORT_BACKUP' });
+    const before = await prisma.auditTrail.count({ where: { userId: BK, action: 'BACKUP_CREATED' } });
+    const res = await app.inject({ method: 'GET', url: '/api/backup/export?format=dump', headers: H(bk, PW) });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-disposition']).toMatch(/\.dump"$/);
+    expect(res.rawPayload.subarray(0, 5).toString('latin1')).toBe('PGDMP');
+    expect(await prisma.auditTrail.count({ where: { userId: BK, action: 'BACKUP_CREATED' } })).toBe(before + 1);
+  }, 180_000);
 
-  it('every format a non-Super-Admin can take holds no stored password hash', async () => {
+  it('every other format holds no stored password hash', async () => {
     const AdmZip = (await import('adm-zip')).default;
     for (const format of ['json', 'bak', 'sql', 'csv']) {
       const res = await app.inject({ method: 'GET', url: `/api/backup/export?format=${format}`, headers: H(bk, PW) });
@@ -231,7 +226,9 @@ describe('exports (read-only: they only SELECT, and write a BACKUP_CREATED row)'
     });
     // validate deliberately not run here: the full trail of a shared, concurrently
     // written DB is not guaranteed to verify, which is not this file's subject.
-  });
+    // 120 s like the other whole-database exports in this file: it reads every table
+    // of the shared test DB (audit trail ~210k rows, 2026-12-15) and parses it here.
+  }, 120_000);
 
   it('bak: gzip of the same JSON, and the checksum verifies on validate', async () => {
     const res = await exportAs('bak');

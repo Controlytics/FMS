@@ -28,6 +28,8 @@ interface LdapConfig {
   departmentAttribute: string;
   groupAttribute: string;
   tlsRejectUnauthorized: boolean;
+  /** ldap:// only: upgrade with StartTLS before any bind. false = the bind password in clear (S10, DECISIONS #76). */
+  startTls: boolean;
   connectionTimeout: number;
   roleMappings: RoleMappingRow[];
   defaultRole: string;
@@ -46,7 +48,10 @@ const DEFAULTS: LdapConfig = {
   fullNameAttribute: 'displayName',
   departmentAttribute: 'department',
   groupAttribute: 'memberOf',
-  tlsRejectUnauthorized: false,
+  // S10 (DECISIONS #76): the server's own defaults (ldap.service.ts DEFAULT_CONFIG). This said `false`; harmless
+  // (the read always carries the stored value and Save waits for it) but the page and the server disagreed.
+  tlsRejectUnauthorized: true,
+  startTls: true,
   connectionTimeout: 5000,
   roleMappings: [],
   defaultRole: 'OPERATOR',
@@ -66,6 +71,14 @@ export default function LdapConfigPage() {
   // A failed read shows the error, never the built-in defaults, and Save waits
   // for the saved settings: on a failed load the form held the defaults with Save
   // enabled, and one click wrote them over the real settings (2026-12-02).
+  // AUTH-13 (2026-12-15): the directory never gives Super Admin, and the server refuses a save that names it or a
+  // role that is not active. A stored value that is no longer offered stays visible ("not available") so the
+  // server's refusal names something the operator can see and change.
+  const mappableRoles = (rolesData ?? []).filter((r) => r.name !== 'SUPER_ADMIN');
+  const roleOptionsFor = (current: string) => [
+    ...(current && !mappableRoles.some((r) => r.name === current) ? [{ name: current, displayName: `${current} (not available)` }] : []),
+    ...mappableRoles,
+  ];
   const gate = formLoadGate([{ data: savedConfig, error: configError, mutate }, { data: rolesData, error: rolesError, mutate: mutateRoles }]);
   const reauth = useReauth();
 
@@ -230,14 +243,34 @@ export default function LdapConfigPage() {
                   request and the TLS handshake after StartTLS (ldap.service.ts clientOptions). */}
               <p className="text-xs text-slate-400 mt-1">Also the longest wait for each directory reply, including the TLS handshake</p>
             </div>
-            <div className="flex items-end pb-1">
+            <div className="flex flex-col justify-end gap-2 pb-1">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" disabled={!canWrite} checked={config.tlsRejectUnauthorized} onChange={e => updateField('tlsRejectUnauthorized', e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 text-green-600 focus:ring-brand-600/15" />
                 <span className="text-sm text-slate-700">Verify TLS Certificate</span>
               </label>
+              {/* S10 (DECISIONS #76): StartTLS had no control here, so "off" could only be set and seen through the API. */}
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" disabled={!canWrite} checked={config.startTls} onChange={e => updateField('startTls', e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-green-600 focus:ring-brand-600/15" />
+                <span className="text-sm text-slate-700">Encrypt ldap:// connections (StartTLS)</span>
+              </label>
             </div>
           </div>
+          {/* S10 (security audit 2026-12-10; operator 2026-12-14 "Keep switch + warning", DECISIONS #76). */}
+          {config.tlsRejectUnauthorized === false && (
+            <p role="note" className="text-xs text-amber-700">
+              Certificate check off: anyone on the network could pretend to be the directory server and read the bind
+              password and every user&apos;s sign-in password. Switch it off only for a directory server whose
+              certificate cannot be checked.
+            </p>
+          )}
+          {config.startTls === false && /^ldap:\/\//i.test(config.serverUrl.trim()) && (
+            <p role="note" className="text-xs text-amber-700">
+              StartTLS off: this ldap:// address sends the bind password and every user&apos;s sign-in password
+              unencrypted.
+            </p>
+          )}
 
           {/* Test Connection */}
           <div className="flex items-center gap-4 pt-2">
@@ -358,7 +391,7 @@ export default function LdapConfigPage() {
                 <svg className="w-5 h-5 text-slate-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8l4 4m0 0l-4 4m4-4H3" /></svg>
                 <Select disabled={!canWrite} value={mapping.role} onChange={e => updateRoleMapping(i, 'role', e.target.value)}
                   className="w-48">
-                  {rolesData?.map(r => <option key={r.name} value={r.name}>{r.displayName}</option>)}
+                  {roleOptionsFor(mapping.role).map(r => <option key={r.name} value={r.name}>{r.displayName}</option>)}
                 </Select>
                 <button onClick={() => removeRoleMapping(i)} disabled={!canWrite} className="disabled:opacity-50 disabled:cursor-not-allowed p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg">
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
@@ -370,7 +403,7 @@ export default function LdapConfigPage() {
             <label className="block text-sm font-medium text-slate-700 mb-1">Default Role (when no group matches)</label>
             <Select disabled={!canWrite} value={config.defaultRole} onChange={e => updateField('defaultRole', e.target.value)}
               className="w-64">
-              {rolesData?.map(r => <option key={r.name} value={r.name}>{r.displayName}</option>)}
+              {roleOptionsFor(config.defaultRole).map(r => <option key={r.name} value={r.name}>{r.displayName}</option>)}
             </Select>
           </div>
         </div>

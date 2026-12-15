@@ -11,6 +11,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { SWRConfig, useSWRConfig } from 'swr';
+import { act } from 'react';
 
 const post = vi.hoisted(() => vi.fn());
 vi.mock('../../../lib/api-client', () => ({ apiClient: { post } }));
@@ -102,5 +104,30 @@ describe('tablet login — session conflict asks first', () => {
     await waitFor(() => expect(screen.getByText(/don't have access to log in on the tablet/i)).toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
+  });
+});
+
+// FE-07 (2026-12-15): the tablet signs in through this page, not useAuth().login().
+describe('tablet login - FE-07, the page data cache', () => {
+  beforeEach(() => {
+    post.mockReset(); navigate.mockReset(); sessionStorage.clear(); localStorage.clear();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ configured: true, allowed: ['login'] }) }));
+  });
+
+  it('a sign-in drops every answer an earlier session left in this tab', async () => {
+    const KEY = '/api/config/action-reauth/my-actions';
+    const map = new Map();
+    let swr!: ReturnType<typeof useSWRConfig>;
+    function Handle() { swr = useSWRConfig(); return null; }
+    render(<SWRConfig value={{ provider: () => map }}><MemoryRouter><MobileLoginPage /><Handle /></MemoryRouter></SWRConfig>);
+    await act(async () => { await swr.mutate(KEY, { actions: ['RETIRE_FILTER'] }, false); });
+    expect(swr.cache.get(KEY)?.data).toEqual({ actions: ['RETIRE_FILTER'] });
+    post.mockResolvedValueOnce({ token: 'tok', user: { forcePasswordChange: true } });
+    fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'op1' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Secret@123' } });
+    fireEvent.click(screen.getByRole('button', { name: /^sign in$/i }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/change-password', { replace: true }));
+    expect(swr.cache.get(KEY)?.data).toBeUndefined();
+    expect(sessionStorage.getItem('access_token')).toBe('tok');
   });
 });

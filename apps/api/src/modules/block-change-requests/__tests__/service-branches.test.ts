@@ -87,6 +87,24 @@ describe('a failed notification never fails the write', () => {
   });
 });
 
+describe('process(): separation of duties fails closed (AZ-09, 2026-12-15)', () => {
+  it('a caller with no id is refused before anything is written, approve and reject alike', async () => {
+    for (const action of ['approve', 'reject'] as const) {
+      mockPrisma.blockChangeRequest.findUnique.mockResolvedValueOnce({ id: 'req-3', status: 'PENDING', requestedBy: 'someone-else' });
+      await expect(blockChangeService.process({ ...ctx, userSub: undefined }, 'req-3', action, 'decision remarks'))
+        .rejects.toMatchObject({ statusCode: 403, code: 'SELF_APPROVAL_FORBIDDEN' });
+    }
+    expect(mockPrisma.blockChangeRequest.updateMany).not.toHaveBeenCalled();
+    expect(auditLog).not.toHaveBeenCalled();
+  });
+
+  it('the requester still cannot decide their own request', async () => {
+    mockPrisma.blockChangeRequest.findUnique.mockResolvedValueOnce({ id: 'req-4', status: 'PENDING', requestedBy: ctx.userSub });
+    await expect(blockChangeService.process(ctx, 'req-4', 'approve', 'decision remarks'))
+      .rejects.toMatchObject({ statusCode: 403, code: 'SELF_APPROVAL_FORBIDDEN' });
+  });
+});
+
 describe('list defaults', () => {
   it('page 1, 20 per page, no filters when called with nothing', async () => {
     mockPrisma.blockChangeRequest.findMany.mockResolvedValue([]);

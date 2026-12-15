@@ -268,7 +268,8 @@ export const REAUTH_ACTIONS = {
   // (No row for POST /api/admin-requests: it is the PUBLIC "contact admin"
   // form on the login page — no session, so nothing to re-authenticate.)
   MANAGE_USER_GROUPS: { label: 'Create / Edit / Delete User Group', category: 'User Management' },
-  MANAGE_NOTIFICATION_RULES: { label: 'Create / Edit / Delete Notification Rule', category: 'Notifications' },
+  // AZ-10 (2026-12-14, DECISIONS #77): also the message templates (same page, same Super Admin).
+  MANAGE_NOTIFICATION_RULES: { label: 'Create / Edit / Delete Notification Rule or Template', category: 'Notifications' },
   DELETE_NOTIFICATION_LOG: { label: 'Delete Notification Delivery Log', category: 'Notifications' },
   MANAGE_DEBUG_TRACES: { label: 'Change Debug Trace Settings', category: 'Configuration' },
   // Was enforced (enforceReauthAlways) but missing from this map, so its row
@@ -344,6 +345,9 @@ export const ALWAYS_REAUTH_ACTIONS: ReadonlySet<ReauthAction> = new Set<ReauthAc
   'DELETE_FILTER',
   'DELETE_HIERARCHY_NODE',
   'UPDATE_FILTER_LIFECYCLE',
+  // AZ-10 (operator 2026-12-14, DECISIONS #77): a whole PM schedule (SUPER_ADMIN only). Its policy row named roles
+  // that cannot delete, so nobody who could was asked. DB-12 already refuses one with history (409 HAS_HISTORY).
+  'DELETE_PM_SCHEDULE',
   // OD-01 — changes the rules (who may do what).
   'CREATE_ROLE',
   'UPDATE_ROLE',

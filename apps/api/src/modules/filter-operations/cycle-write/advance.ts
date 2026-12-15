@@ -140,8 +140,7 @@ export async function prepareAdvance(
   // The stage remark is mandatory (D1, 2026-12-01; stage-remarks.ts): 400
   // REMARKS_REQUIRED online, before anything is read or written; a replay
   // without one is applied and records REMARKS in replayExemptGates. The
-  // stored text is sanitised with the canonical `stripHtml` (sanitize-html),
-  // the same input contract as admin-requests, auth and assets.
+  // stored text is the remark as typed, trimmed (DECISIONS #83).
   const remarks = stageRemarkFor(data.remarks, ctx.isOfflineReplay === true, replayExemptGates);
   // Gates a Super Admin's own online work skipped — recorded the same way.
   const superAdminExemptGates: SuperAdminExemptGate[] = [];

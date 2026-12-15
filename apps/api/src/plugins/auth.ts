@@ -12,6 +12,7 @@ import {
 import { isPasswordExpired } from '../lib/password-expiry.js';
 import { isSuperAdminApiEnabled } from '../lib/super-admin-lock.js';
 import { isApiDocsEnabled } from '../lib/swagger.js';
+import { getSessionDurationHours } from '../lib/session-length.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -22,20 +23,7 @@ declare module 'fastify' {
   }
 }
 
-// Session config cache (1-min TTL) to avoid DB read per request
-let sessionConfigCache: { sessionDurationHours: number; cachedAt: number } | null = null;
-const SESSION_CONFIG_CACHE_TTL = 60_000; // 1 minute
-
-async function getSessionDurationHours(): Promise<number> {
-  const now = Date.now();
-  if (sessionConfigCache && (now - sessionConfigCache.cachedAt) < SESSION_CONFIG_CACHE_TTL) {
-    return sessionConfigCache.sessionDurationHours;
-  }
-  const config = await prisma.systemConfig.findFirst({ where: { configKey: 'session' } });
-  const hours = (config?.configValue as any)?.sessionDurationHours ?? 8;
-  sessionConfigCache = { sessionDurationHours: hours, cachedAt: now };
-  return hours;
-}
+// The session length (sliding expiry): one rule + one cache, cleared on save (SEC-20, lib/session-length.ts).
 
 // Password-policy cache (1-min TTL). Read on every authenticated request
 // to derive password expiry from the LIVE policy + each user's
@@ -259,8 +247,12 @@ const PUBLIC_PATHS = [
   //   /api/data/{telemetry,attributes,binary,event} (data-ingestion module).
 ];
 
-// Paths that are public only for GET requests
-const PUBLIC_GET_PATHS = ['/api/config/branding', '/api/config/datetime/current', '/uploads/photos/', '/uploads/branding/', '/api/roles/active', '/api/admin-requests/user-lookup'];
+// Paths that are public only for GET requests.
+// `/uploads/branding/` stays: the sign-in page shows the logo before anyone is signed in.
+// `/uploads/photos/` LEFT 2026-12-14 (S9, DECISIONS #75): a profile photo is shown only to a signed-in user
+// (header + My Profile), which loads it with the token (web `hooks/use-photo-src.ts`); before, anyone who had a
+// photo's address could fetch it with no sign-in, the random name being its only protection.
+const PUBLIC_GET_PATHS = ['/api/config/branding', '/api/config/datetime/current', '/uploads/branding/', '/api/roles/active', '/api/admin-requests/user-lookup'];
 
 async function authPlugin(app: FastifyInstance) {
   // Per-request ambient store (2026-09-25): carries the e-signature row id from

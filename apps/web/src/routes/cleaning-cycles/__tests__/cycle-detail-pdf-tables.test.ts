@@ -67,6 +67,7 @@ describe('appendCycleDetailToReport — tables', () => {
     }, fmt);
     const tables = r.tables();
     expect(tables[0]).toMatchObject({ head: ['Termination Reason'], body: [['Media torn beyond repair']] });
+    expect(tables.some((t: any) => t.head?.[0] === 'Entered Late')).toBe(false);
     // WASH_IN before the furthest stage reached = Skipped; later ones = Terminated.
     expect(tables[1].body).toEqual([['Skipped', 'Done', 'Terminated', 'Terminated', 'NA', 'NA']]);
     const kv = r.kvs()[0];
@@ -74,6 +75,18 @@ describe('appendCycleDetailToReport — tables', () => {
     expect(kv['Block']).toBe('-');
     expect(kv['Duration']).toBe('—');
     expect(kv['Terminated by']).toBe('-');
+  });
+
+  // Security audit LOG-11 (2026-12-14): its own table, after the termination reason.
+  it('a cycle with a late offline step gets an "Entered Late" table', () => {
+    const r = fakeReport();
+    appendCycleDetailToReport(r, {
+      id: 'c', status: 'TERMINATED', terminationReason: 'Stopped offline', lateEntryMinutes: 3060, startedAt: ISO(8), terminatedAt: ISO(9),
+      profileStages: ['WASH_IN'], events: [],
+    }, fmt);
+    const tables = r.tables();
+    expect(tables[0]).toMatchObject({ head: ['Termination Reason'], body: [['Stopped offline']] });
+    expect(tables[1]).toMatchObject({ head: ['Entered Late'], body: [['2 d 3 h after the recorded time']] });
   });
 
   it('dryer duration falls back to the DRY_IN event; an unknown state passes through; in-progress', () => {

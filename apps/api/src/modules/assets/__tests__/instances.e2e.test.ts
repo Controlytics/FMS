@@ -449,3 +449,110 @@ describe('instances — delete (soft, with cascade)', () => {
     expect(missing.status).toBe(404);
   });
 });
+
+// SEC-06 (security audit 2026-12-10; operator "Fix it" 2026-12-14, DECISIONS #67).
+// The generic routes serve every kind, so their preHandler accepts the filter AND
+// the Block / Area / AHU permissions; the permission must now match the RECORD's
+// kind. A refused caller is answered 403 before the AHU gate and the signature:
+// no password asked (each role below has its signature rows configured, so a
+// pass would have been 401 REAUTH_REQUIRED), no REAUTH_* row, nothing written.
+describe('instances — SEC-06: the permission follows the record kind', () => {
+  const K: Record<string, U> = {};
+  const S: Record<string, string> = {};
+  const reauthRows = (u: U) => prisma.auditTrail.count({ where: { userId: u.id, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+  const refused = (res: { status: number; body: any }, needed: string) => {
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('FORBIDDEN');
+    expect(res.body.message).toBe('Insufficient permissions');
+    expect(res.body.details.requiredPermissions).toContain(needed);
+  };
+
+  beforeAll(async () => {
+    for (const [key, perm] of [
+      ['fc', 'FILTER_CREATE'], ['hc', 'FILTER_HIERARCHY_CREATE'],
+      ['fe', 'FILTER_EDIT'], ['he', 'FILTER_HIERARCHY_EDIT'],
+      ['fd', 'FILTER_DELETE'], ['hd', 'FILTER_HIERARCHY_DELETE'],
+    ] as const) {
+      const role = await own.role(`K${key.toUpperCase()}`, ['ASSET_VIEW', perm]);
+      await own.reauth(['CREATE_ASSET', 'CREATE_FILTER', 'UPDATE_ASSET', 'EDIT_FILTER', 'EDIT_HIERARCHY_NODE'], role);
+      K[key] = await own.user(app, `k${key}`, role);
+    }
+    const mk = async (name: string, templateId: string, parentId?: string) => {
+      const res = await create(sa, { name: own.n(name), templateId, ...(parentId ? { parentId } : {}) });
+      expect(res.status, name).toBe(201);
+      return res.body.data.id as string;
+    };
+    S.B = await mk('KB', T.block);
+    S.H = await mk('KH', T.ahu, S.B);
+    S.F = await mk('KF', T.filter, S.H);
+    S.H2 = await mk('KH2', T.ahu, S.B);
+    S.F2 = await mk('KF2', T.filter, S.H2);
+  }, 60_000);
+
+  it('create: Create Filters makes filters only, Create Block / Area / AHU everything else (an admin-defined kind too)', async () => {
+    refused(await create(K.fc, { name: own.n('K-BLOCK'), templateId: T.block }), 'FILTER_HIERARCHY_CREATE');
+    refused(await create(K.fc, { name: own.n('K-OTHER'), templateId: T.plain }), 'FILTER_HIERARCHY_CREATE');
+    refused(await create(K.hc, { name: own.n('K-FILTER'), templateId: T.filter, parentId: S.H }), 'FILTER_CREATE');
+    expect(await prisma.assetInstance.count({ where: { name: { in: [own.n('K-BLOCK'), own.n('K-OTHER'), own.n('K-FILTER')] } } })).toBe(0);
+    expect(await reauthRows(K.fc)).toBe(0);
+    expect(await reauthRows(K.hc)).toBe(0);
+
+    // The matching permission passes: asked for the password, then created.
+    expect((await create(K.fc, { name: own.n('K-FILTER-OK'), templateId: T.filter, parentId: S.H })).status).toBe(401);
+    expect((await create(K.fc, { name: own.n('K-FILTER-OK'), templateId: T.filter, parentId: S.H }, PASSWORD)).status).toBe(201);
+    expect((await create(K.hc, { name: own.n('K-AREA-OK'), templateId: T.area, parentId: S.B }, PASSWORD)).status).toBe(201);
+    expect((await create(K.hc, { name: own.n('K-OTHER-OK'), templateId: T.plain }, PASSWORD)).status).toBe(201);
+    // An unknown template is still the create's own 400, not a 403.
+    expect((await create(K.hc, { name: own.n('K-NOTPL'), templateId: randomUUID() }, PASSWORD)).status).toBe(400);
+  });
+
+  // Found while fixing SEC-06 (operator "Check it, then fix if real", 2026-12-14): the generic create stored a
+  // filter's fields as sent (the FILTER template has no attribute schema): micronSize "BOGUS-99", a 31 February.
+  // It now applies the rule of POST /api/hierarchy/filters, and like every create check, before the password.
+  it('create: a filter\'s fields follow the Filters page rule, checked before the password; only known fields are kept', async () => {
+    const signedBefore = await reauthRows(K.fc);
+    const bad = await create(K.fc, { name: own.n('K-BADFIELDS'), templateId: T.filter, parentId: S.H,
+      attributes: { micronSize: 'BOGUS-99', ahuType: 'not-a-type', lastCleaningDate: '2026-02-31' } });
+    expect(bad.status).toBe(400); // was 401 REAUTH_REQUIRED, then 201 with the values stored
+    expect(bad.body).toMatchObject({ error: 'VALIDATION_ERROR', message: 'One or more filter fields are invalid' });
+    expect(bad.body.details.map((d: { field: string }) => d.field).sort()).toEqual(['ahuType', 'lastCleaningDate', 'micronSize']);
+    expect(await prisma.assetInstance.count({ where: { name: own.n('K-BADFIELDS') } })).toBe(0);
+    expect(await reauthRows(K.fc)).toBe(signedBefore);
+
+    const ok = await create(K.fc, { name: own.n('K-GOODFIELDS'), templateId: T.filter, parentId: S.H,
+      attributes: { ahuType: 'process', filterSize: ' 610x610x292mm ', lastCleaningDate: 'NA', note: 'dropped' } }, PASSWORD);
+    expect(ok.status).toBe(201);
+    expect((await prisma.filter.findUniqueOrThrow({ where: { id: ok.body.data.id } })).attributes)
+      .toEqual({ ahuType: 'Process', filterSize: '610x610x292mm', lastCleaningDate: 'NA' });
+  });
+
+  it('edit: Edit Filters cannot edit an AHU; Edit Block / Area / AHU can; a filter is 409 USE_FILTER_EDIT for both', async () => {
+    const before = await prisma.assetInstance.findUniqueOrThrow({ where: { id: S.H } });
+    refused(await K.fe.call('PUT', `/api/assets/instances/${S.H}`, { body: { reason: R, name: own.n('K-H-RENAMED') } }), 'FILTER_HIERARCHY_EDIT');
+    expect((await prisma.assetInstance.findUniqueOrThrow({ where: { id: S.H } })).name).toBe(before.name);
+    expect(await reauthRows(K.fe)).toBe(0);
+
+    const ok = await K.he.call('PUT', `/api/assets/instances/${S.H}`, { pw: PASSWORD, body: { reason: R, description: 'SEC-06' } });
+    expect(ok.status).toBe(200);
+    for (const who of [K.fe, K.he]) {
+      const f = await who.call('PUT', `/api/assets/instances/${S.F}`, { body: { reason: R, description: 'x' } });
+      expect(f.status).toBe(409);
+      expect(f.body.error).toBe('USE_FILTER_EDIT');
+    }
+  });
+
+  it('delete: Delete Filters cannot delete an AHU (or the filters under it); Delete Block / Area / AHU cannot delete a filter', async () => {
+    refused(await K.fd.call('DELETE', `/api/assets/instances/${S.H2}`, { body: { reason: R } }), 'FILTER_HIERARCHY_DELETE');
+    refused(await K.hd.call('DELETE', `/api/assets/instances/${S.F2}`, { body: { reason: R } }), 'FILTER_DELETE');
+    const live = await prisma.assetInstance.findMany({ where: { id: { in: [S.H2, S.F2] } }, select: { isActive: true } });
+    expect(live.map((r) => r.isActive)).toEqual([true, true]);
+    expect(await reauthRows(K.fd)).toBe(0);
+    expect(await reauthRows(K.hd)).toBe(0);
+
+    // The matching permission passes the kind check and reaches the always-on signature.
+    expect((await K.fd.call('DELETE', `/api/assets/instances/${S.F2}`, { body: { reason: R } })).status).toBe(401);
+    expect((await K.fd.call('DELETE', `/api/assets/instances/${S.F2}`, { pw: PASSWORD, body: { reason: R } })).status).toBe(200);
+    expect((await K.hd.call('DELETE', `/api/assets/instances/${S.H2}`, { pw: PASSWORD, body: { reason: R } })).status).toBe(200);
+    expect((await prisma.assetInstance.findUniqueOrThrow({ where: { id: S.H2 } })).isActive).toBe(false);
+  });
+});

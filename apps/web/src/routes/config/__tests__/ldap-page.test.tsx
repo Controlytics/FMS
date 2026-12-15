@@ -27,7 +27,8 @@ const DEFAULTS = {
   enabled: false, serverUrl: '', bindDN: '', bindPassword: '', searchBase: '',
   searchFilter: '(sAMAccountName={{username}})', usernameAttribute: 'sAMAccountName', emailAttribute: 'mail',
   fullNameAttribute: 'displayName', departmentAttribute: 'department', groupAttribute: 'memberOf',
-  tlsRejectUnauthorized: false, connectionTimeout: 5000, roleMappings: [], defaultRole: 'OPERATOR', syncAttributes: true,
+  // S10 (DECISIONS #76): the server's defaults, both checks on.
+  tlsRejectUnauthorized: true, startTls: true, connectionTimeout: 5000, roleMappings: [], defaultRole: 'OPERATOR', syncAttributes: true,
 };
 
 function setup(opts: { user?: any; extra?: MockRoute[]; data?: unknown; reauth?: string[] } = {}) {
@@ -117,11 +118,43 @@ describe('LDAP / Active Directory config page', () => {
     expect(api.calls('PUT', PATH)[0].json).toEqual({
       ...DEFAULTS,
       enabled: true, serverUrl: 'ldap://dc1:389', bindDN: 'CN=bind', bindPassword: 's3cret', connectionTimeout: 8000,
-      tlsRejectUnauthorized: true, searchBase: 'OU=People', searchFilter: '(uid={{username}})', usernameAttribute: 'uid',
+      tlsRejectUnauthorized: false, searchBase: 'OU=People', searchFilter: '(uid={{username}})', usernameAttribute: 'uid',
       groupAttribute: 'groups', fullNameAttribute: 'cn', emailAttribute: 'email', departmentAttribute: 'ou',
       syncAttributes: false, defaultRole: 'QA', roleMappings: [{ ldapGroup: 'CN=Admins', role: 'ADMIN' }],
     });
     expect(await screen.findByText('LDAP configuration saved successfully')).toBeInTheDocument();
+  });
+
+  // S10 (security audit 2026-12-10; operator 2026-12-14 "Keep switch + warning", DECISIONS #76).
+  it('a stored certificate check or StartTLS that is off is shown unticked, with what it costs', async () => {
+    setup({ data: { ...SAVED, serverUrl: 'ldap://dc1:389', tlsRejectUnauthorized: false, startTls: false } });
+    await waitFor(() => expect(serverUrl().value).toBe('ldap://dc1:389'));
+    expect(checkbox('Verify TLS Certificate').checked).toBe(false);
+    expect(checkbox('Encrypt ldap:// connections (StartTLS)').checked).toBe(false);
+    const notes = screen.getAllByRole('note');
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toHaveTextContent(/pretend to be the directory server and read the bind password/);
+    expect(notes[1]).toHaveTextContent(/sends the bind password and every user.s sign-in password unencrypted/);
+  });
+
+  it('StartTLS off on an ldaps:// address costs nothing, so it carries no note', async () => {
+    setup({ data: { ...SAVED, startTls: false } });
+    await loaded();
+    expect(SAVED.serverUrl).toMatch(/^ldaps:/);
+    expect(checkbox('Encrypt ldap:// connections (StartTLS)').checked).toBe(false);
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('both checks are on by default, and switching StartTLS off is saved as off', async () => {
+    const api = setup({ extra: [{ method: 'PUT', path: PATH, body: { ok: true } }] });
+    await loaded();
+    expect(checkbox('Verify TLS Certificate').checked).toBe(true);
+    expect(checkbox('Encrypt ldap:// connections (StartTLS)').checked).toBe(true);
+    expect(screen.queryByRole('note')).toBeNull();
+    fireEvent.click(checkbox('Encrypt ldap:// connections (StartTLS)'));
+    await act(async () => { fireEvent.click(saveBtn()); });
+    await waitFor(() => expect(api.calls('PUT', PATH)).toHaveLength(1));
+    expect(api.calls('PUT', PATH)[0].json).toMatchObject({ startTls: false, tlsRejectUnauthorized: true });
   });
 
   it('the Enable control is a named switch that reports its state', async () => {
@@ -207,6 +240,26 @@ describe('LDAP / Active Directory config page', () => {
     await signReauth('later');
     await waitFor(() => expect(api.calls('PUT', PATH)).toHaveLength(2));
     expect(api.calls('PUT', PATH)[1].headers['x-reauth-password']).toBe('later');
+  });
+
+  // AUTH-13 (2026-12-15): the directory never gives Super Admin; the server refuses a save that names it or a role
+  // that is not active, so the page does not offer it and keeps a stored one visible as "not available".
+  it('AUTH-13: Super Admin is not offered, and a stored role that is not available stays visible as such', async () => {
+    const api = mockApi([
+      { path: PATH, body: { ...SAVED, roleMappings: [{ ldapGroup: 'CN=IT,OU=Groups', role: 'SUPER_ADMIN' }], defaultRole: 'OLD_ROLE' } },
+      { path: '/api/roles/active', body: [{ name: 'SUPER_ADMIN', displayName: 'Super Admin' }, ...ROLES] },
+      ...commonRoutes({}),
+    ]);
+    renderPage(<LdapConfigPage />, { user: SUPER_ADMIN, api, route: '/config/ldap' });
+    await loaded();
+    const mappingSelect = screen.getByDisplayValue('SUPER_ADMIN (not available)') as HTMLSelectElement;
+    expect(Array.from(mappingSelect.options).map((o) => o.textContent)).toEqual(['SUPER_ADMIN (not available)', 'Operator', 'Quality Assurance', 'Administrator']);
+    expect(Array.from(defaultRoleSelect().options).map((o) => o.textContent)).toEqual(['OLD_ROLE (not available)', 'Operator', 'Quality Assurance', 'Administrator']);
+    expect(defaultRoleSelect().value).toBe('OLD_ROLE');
+    // Choosing an offered role replaces it; Super Admin is never among the choices.
+    fireEvent.change(mappingSelect, { target: { value: 'ADMIN' } });
+    expect(Array.from(mappingSelect.options).map((o) => o.value)).toEqual(['OPERATOR', 'QA', 'ADMIN']);
+    expect(api.unmatched).toEqual([]);
   });
 
   it('a refused save shows the server message', async () => {

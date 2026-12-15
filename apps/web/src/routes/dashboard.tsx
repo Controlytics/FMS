@@ -12,6 +12,7 @@ import { formatListTotal } from '@/components/ui/pagination';
 import { CertificateExpiryBanner } from '@/components/certificate-expiry-banner';
 import { HistoryReferenceBanner } from '@/components/history-reference-banner';
 import { ConfigSecretsBanner } from '@/components/config-secrets-banner';
+import { TlsCheckBanner } from '@/components/tls-check-banner';
 
 // <path> content for the Quick Overview tiles (drawn by the shared StatCard).
 const statCardIcons = {
@@ -72,6 +73,8 @@ export function DashboardPage() {
       <HistoryReferenceBanner />
       {/* Super Admin only, and only when a stored e-mail / SMS / directory password cannot be read here (DB-10). */}
       <ConfigSecretsBanner />
+      {/* Super Admin only, and only while an e-mail / directory server check is switched off (S10). */}
+      <TlsCheckBanner />
       {/* Welcome Section */}
       <div className="relative overflow-hidden rounded-2xl bg-brand-600 p-8 text-white shadow-xs">
         <div className="relative z-10">

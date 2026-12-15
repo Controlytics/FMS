@@ -24,7 +24,17 @@ interface ChainReport {
   chainedRows: number;
   checksumFailures: number;
   linkFailures: number;
-  samples?: { index: number; id: string; position: string | null; kind: 'checksum' | 'link' }[];
+  /**
+   * A .dump restore only (INJ-06, 2026-12-14): audit records in the file that differ from the same record on
+   * this server. Absent from a JSON/BAK report.
+   */
+  changedRecords?: number;
+  samples?: { index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' }[];
+}
+
+/** Every problem a chain report holds; any one of them needs the "Restore anyway" acknowledgment. */
+function chainProblemCount(r: ChainReport): number {
+  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0);
 }
 
 interface ValidationResult {
@@ -129,13 +139,10 @@ export function BackupRestorePage() {
   // the seeding effect from yanking the radio back to the configured value if
   // the config resolves after the operator has already chosen something else.
   const { defaultFormat: configuredFormat, isLoading: formatLoading } = useBackupFormat();
-  // DB-01 (security audit 2026-12-10): a DUMP is the one format that carries the
-  // stored password hashes, so the API refuses it to anyone but a Super Admin
-  // (403 BACKUP_DUMP_SUPER_ADMIN_ONLY). Another role is never offered it, and
-  // when the configured default is DUMP it starts on JSON (restorable in-app).
-  const formatOptions = isSuperAdmin ? FORMAT_OPTIONS : FORMAT_OPTIONS.filter(f => f.value !== 'dump');
-  const dumpDefaultNotOffered = !isSuperAdmin && configuredFormat === 'dump';
-  const startFormat: BackupFormat = dumpDefaultNotOffered ? 'json' : configuredFormat;
+  // Every role that may download sees all five formats, DUMP included, as the approved OQ script TS-01 step 12.1
+  // says (operator 2026-12-14, DECISIONS #72, reversing DB-01 part 1 of 2026-12-10, when DUMP was Super Admin only).
+  const formatOptions = FORMAT_OPTIONS;
+  const startFormat: BackupFormat = configuredFormat;
   // Restore: a role other than Super Admin may restore only a backup this server
   // signed (JSON / BAK); the API refuses every other file for it (backup.service,
   // "Only a backup file produced by this server ..."). Offer only what will work.
@@ -271,7 +278,7 @@ export function BackupRestorePage() {
   // The chain report in play: a server refusal takes precedence over the
   // proactive validate-step report (it is the more recent, authoritative word).
   const chainReport: ChainReport | null = chainBlock?.report ?? validation?.auditChain ?? null;
-  const chainAnomalies = chainReport ? chainReport.checksumFailures + chainReport.linkFailures : 0;
+  const chainAnomalies = chainReport ? chainProblemCount(chainReport) : 0;
 
   const handleRestore = (force = false) => {
     if (!restoreFile) return;
@@ -380,9 +387,7 @@ export function BackupRestorePage() {
                 <span className="font-semibold text-slate-700">
                   {FORMAT_OPTIONS.find(f => f.value === configuredFormat)?.label ?? configuredFormat.toUpperCase()}
                 </span>
-                {dumpDefaultNotOffered ? (
-                  <span className="ml-2 text-slate-500">(a full dump is for a Super Admin only; JSON is preselected)</span>
-                ) : selectedFormat !== configuredFormat && (
+                {selectedFormat !== configuredFormat && (
                   <span className="ml-2 text-amber-600">(currently overridden for this export)</span>
                 )}
               </p>
@@ -617,7 +622,7 @@ export function BackupRestorePage() {
               {(() => {
                 const chain = chainBlock?.report ?? validation.auditChain;
                 if (!chain) return null;
-                const anomalies = chain.checksumFailures + chain.linkFailures;
+                const anomalies = chainProblemCount(chain);
                 return (
                   <div className={`rounded-xl border overflow-hidden ${anomalies > 0 ? 'border-amber-200' : 'border-slate-200/50'}`}>
                     <div className={`px-4 py-2 border-b flex items-center justify-between ${anomalies > 0 ? 'bg-amber-50 border-amber-200' : 'bg-slate-50/80 border-slate-200/50'}`}>
@@ -647,6 +652,12 @@ export function BackupRestorePage() {
                           </p>
                         </div>
                       </div>
+                      {(chain.changedRecords ?? 0) > 0 && (
+                        <p className="text-sm text-amber-700">
+                          {chain.changedRecords!.toLocaleString()} audit record(s) in this file differ from the same
+                          record on this server.
+                        </p>
+                      )}
                       {anomalies > 0 && (
                         <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                           These rows cannot be proven intact. That may mean the file was altered — or that
@@ -770,12 +781,23 @@ export function BackupRestorePage() {
             <div className="mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200">
               <p className="text-sm font-semibold text-amber-800">Audit trail integrity could not be verified</p>
               <p className="text-sm text-amber-700 mt-1">
-                {chainAnomalies.toLocaleString()} of {(chainReport?.totalRows ?? 0).toLocaleString()} audit
-                rows in this backup do not verify
-                {chainReport && chainReport.linkFailures > 0
-                  ? ` (${chainReport.checksumFailures.toLocaleString()} checksum mismatches, ${chainReport.linkFailures.toLocaleString()} broken chain links)`
-                  : ''}
-                . Proceeding restores that history as-is and is recorded as an override in the audit trail.
+                {chainReport && chainReport.checksumFailures + chainReport.linkFailures > 0 && (
+                  <>
+                    {(chainReport.checksumFailures + chainReport.linkFailures).toLocaleString()} of {chainReport.totalRows.toLocaleString()} audit
+                    rows in this backup do not verify
+                    {chainReport.linkFailures > 0
+                      ? ` (${chainReport.checksumFailures.toLocaleString()} checksum mismatches, ${chainReport.linkFailures.toLocaleString()} broken chain links)`
+                      : ''}
+                    .{' '}
+                  </>
+                )}
+                {(chainReport?.changedRecords ?? 0) > 0 && (
+                  <>
+                    {chainReport!.changedRecords!.toLocaleString()} audit record(s) in this backup differ from the same record
+                    on this server (redacted or edited here after the backup was taken, or changed in the file).{' '}
+                  </>
+                )}
+                Proceeding restores that history as-is and is recorded as an override in the audit trail.
               </p>
               <label className="flex items-start gap-2 mt-3 cursor-pointer">
                 <input

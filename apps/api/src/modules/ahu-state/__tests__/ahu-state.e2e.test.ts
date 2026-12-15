@@ -17,7 +17,7 @@
  *    running map, which every signed-in user may read.
  *
  * The config is mocked at its one reader (no shared system_config row is
- * written). Owned fixtures; the AHUs' requests go with them (ON DELETE CASCADE).
+ * written). Owned fixtures; the fixture deletes the AHUs' requests before the AHUs (RESTRICT since DB-13).
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -397,5 +397,20 @@ describe('REFUSE under concurrency: start vs ON approval', () => {
     }
     // Which side won is the database's call; recorded for the report, not asserted.
     expect(outcomes).toHaveLength(6);
+  });
+});
+
+describe('DB-13: deleting an AHU row never erases its requests', () => {
+  it('a hard delete of an AHU that has a request is refused, and the request stays', async () => {
+    const a = await ahu('DEL');
+    const res = await request([a.id], 'ON');
+    expect(res.statusCode, res.body).toBe(201);
+    const id = res.json().requests[0].id;
+    // The app only deactivates AHUs; this is the database-level delete the finding was about,
+    // straight on ahus and through the asset_instances mirror trigger.
+    await expect(prisma.ahu.delete({ where: { id: a.id } })).rejects.toThrow(/ahu_state_requests_ahu_id_fkey/);
+    await expect(prisma.assetInstance.delete({ where: { id: a.id } })).rejects.toThrow(/ahu_state_requests_ahu_id_fkey/);
+    expect(await prisma.ahuStateRequest.findUnique({ where: { id } })).not.toBeNull();
+    expect(await prisma.ahu.findUnique({ where: { id: a.id } })).not.toBeNull();
   });
 });

@@ -16,7 +16,8 @@ import backupRoutes from '../modules/backup/routes.js';
 import systemHealthRoutes from '../modules/system-health/routes.js';
 import { prisma } from '../lib/prisma.js';
 import { buildErrorHandler } from '../lib/error-handler.js';
-import { MAX_UPLOAD_FILE_SIZE } from '../lib/upload-limits.js';
+import { listSizeGuard } from '../lib/list-size-guard.js';
+import { MULTIPART_LIMITS } from '../lib/upload-limits.js';
 
 /**
  * Every genuine internal error (the 500 path) a harness app answered, in order.
@@ -51,8 +52,8 @@ export async function buildApp(extraRoutes: ExtraRoute[] = []): Promise<FastifyI
   });
 
   await app.register(cors, { origin: true, credentials: true });
-  // Same registration as app.ts: the one upload limit (lib/upload-limits.ts).
-  await app.register(multipart, { limits: { fileSize: MAX_UPLOAD_FILE_SIZE, files: 1 } });
+  // Same registration as app.ts: the upload limits (lib/upload-limits.ts).
+  await app.register(multipart, { limits: { ...MULTIPART_LIMITS } });
 
   // Plugins
   await app.register(authPlugin);
@@ -67,6 +68,9 @@ export async function buildApp(extraRoutes: ExtraRoute[] = []): Promise<FastifyI
     log: app.log,
     onInternalError: (err, req) => { internalErrors.push({ err, method: req.method, url: req.url }); },
   }));
+
+  // Same as app.ts: at most 5,000 items in any request list (SEC-15). Before the routes, like there.
+  app.addHook('preValidation', listSizeGuard);
 
   // Health check
   app.get('/api/health', async () => ({ status: 'ok', timestamp: new Date().toISOString() }));

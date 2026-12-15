@@ -18,6 +18,7 @@
 // channels share ONE implementation with this one. Re-exported below because
 // this module was its original home.
 import { checkOutboundUrl, isBlockedAddress } from '../../lib/ssrf.js';
+import { pinnedFetch } from '../../lib/pinned-fetch.js';
 import { redactUrlSecrets } from '../../lib/logger.js';
 import { readCappedBody } from '../../lib/read-capped.js';
 export { isBlockedAddress };
@@ -45,7 +46,8 @@ async function fetchJsonHardened(rawUrl: string | null | undefined): Promise<{ o
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(url.toString(), {
+    // SEC-14: to the address the check resolved, never a second lookup of the name.
+    const res = await pinnedFetch(url, {
       method: 'GET',
       // A redirect is never followed (SSRF defense). 'manual' hands the 3xx
       // back so it is refused on its STATUS. With 'error', Node's fetch threw a
@@ -54,7 +56,7 @@ async function fetchJsonHardened(rawUrl: string | null | undefined): Promise<{ o
       redirect: 'manual',
       signal: controller.signal,
       headers: { accept: 'application/json' },
-    });
+    }, check.addresses);
     if (REDIRECT_STATUSES.has(res.status)) {
       try { await res.body?.cancel(); } catch { /* ignore */ }
       return { ok: false, error: 'Redirects are not allowed' };
@@ -113,8 +115,12 @@ export async function fetchReadingObject(rawUrl: string | null | undefined): Pro
  * nothing about the LAN. The real cause goes to the server's services log with the address.
  * The live fetch during cleaning (`getReadings`) keeps its causes: it reads only the STORED address, set under a
  * signature, so it is not a probe, and the operator needs the cause there.
+ * The ONE sentence is "Request failed" (operator 2026-12-14, DECISIONS #72): the approved OQ script TS-11 step 5.8
+ * (gateway cable pulled) expects an error such as "Timed out" or "Request failed". It is still the same answer for
+ * every far-side failure, so it tells nothing about the LAN. Was "Could not get readings from this address. The
+ * cause is in the server's services log." (2026-12-11 to 2026-12-14).
  */
-export const TYPED_ADDRESS_FAILED = "Could not get readings from this address. The cause is in the server's services log.";
+export const TYPED_ADDRESS_FAILED = 'Request failed';
 const POLICY_REFUSALS = new Set(['No URL configured', 'Invalid URL', 'URL must use http or https', 'No host', 'Destination address not allowed']);
 
 export function typedAddressResult(r: ReadingObjectResult): ReadingObjectResult {

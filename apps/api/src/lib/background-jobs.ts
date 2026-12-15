@@ -32,7 +32,7 @@ export type BackgroundJobId =
   | 'photo_orphan_sweep'
   | 'history_reference_check';
 
-export type StartupStepId = 'notification_retry_recovery' | 'stage_approval_orphans' | 'removed_guest_audit_purge' | 'config_secret_scramble';
+export type StartupStepId = 'notification_retry_recovery' | 'stage_approval_orphans' | 'removed_guest_audit_purge' | 'config_secret_scramble' | 'typed_text_restore';
 
 export interface BackgroundJobDef {
   id: BackgroundJobId;
@@ -125,6 +125,11 @@ export const STARTUP_STEP_DEFS: readonly { id: StartupStepId; label: string; des
     id: 'config_secret_scramble',
     label: 'Scramble stored passwords',
     description: 'Scrambles the e-mail, SMS and directory passwords still stored as typed (an older install or a restored older backup). Does nothing when there are none.',
+  },
+  {
+    id: 'typed_text_restore',
+    label: 'Restore text saved escaped',
+    description: 'One-time correction left by the upgrade of 2026-12-15: user names, departments, equipment groups and pending account requests saved with &amp; / &lt; / &gt; get the characters typed back (& < >), with one audit record. Does nothing once done.',
   },
 ];
 

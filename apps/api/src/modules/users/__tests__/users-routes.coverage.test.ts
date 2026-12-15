@@ -595,18 +595,12 @@ describe('users routes', () => {
     });
   });
 
+  // AZ-10 (operator 2026-12-14, DECISIONS #77): the API's password-expiry run command is gone. It asked no password,
+  // ran for any CONFIG_UPDATE holder and ran a job the Super Admin had stopped; the Services page's Run now (Super
+  // Admin, password) and the daily job remain. The sweep itself: e2e/password-expiry-sweep.test.ts.
   describe('password-expiry sweep trigger', () => {
-    it('is gated on CONFIG_UPDATE', async () => {
-      expect((await authPost(app, '/api/users/password-expiry-sweep', mgrTok)).statusCode).toBe(403);
-    });
-
-    it('runs the sweep and returns exactly the counters', async () => {
-      const policy = (await prisma.systemConfig.findUnique({ where: { configKey: 'password-policy' } }))?.configValue as any;
-      const res = await authPost(app, '/api/users/password-expiry-sweep', saTok);
-      expect(res.statusCode).toBe(200);
-      expect(Object.keys(res.json()).sort()).toEqual(['expired', 'warned']);
-      // With the warning window off (0) the sweep is a no-op by definition.
-      if (!(Number(policy?.expiryNotificationDays ?? 0) > 0)) expect(res.json()).toEqual({ warned: 0, expired: 0 });
+    it('is no longer an API command, for any role', async () => {
+      for (const tok of [mgrTok, saTok]) expect((await authPost(app, '/api/users/password-expiry-sweep', tok)).statusCode).toBe(404);
     });
   });
 });

@@ -307,3 +307,36 @@ describe('Retirement List page', () => {
     expect(total).not.toHaveTextContent('—');
   });
 });
+
+// LOG-08 (2026-12-15): a record keyed in or changed by hand says so INSIDE the
+// Retired By cell (screen, PDF, Excel). The approved OQ column list stays as it is.
+describe('Retirement List page - LOG-08 manual note', () => {
+  const MANUAL = [
+    { ...ROWS[0], id: 'm1', name: 'FLT-M1', manualRecord: 'ENTERED' },
+    { ...ROWS[0], id: 'm2', name: 'FLT-M2', manualRecord: 'CHANGED' },
+    { ...ROWS[0], id: 'm3', name: 'FLT-M3', manualRecord: null },
+  ];
+  const cell = (name: string) => within(screen.getByText(name).closest('tr')!).getByTestId('retired-by');
+
+  it('shows the note under the performer, and in the Excel and PDF cell; the columns are unchanged', async () => {
+    const api = setup(MANUAL);
+    renderPage(<RetirementListPage />, { user: role('QA', ['RETIREMENT_LIST_VIEW', 'RETIREMENT_LIST_EXPORT']), api });
+    await screen.findByText('FLT-M1');
+    expect(cell('FLT-M1')).toHaveTextContent(/^opr1Entered manually$/);
+    expect(cell('FLT-M2')).toHaveTextContent(/^opr1Changed manually$/);
+    expect(cell('FLT-M3')).toHaveTextContent(/^opr1$/);
+    expect(within(cell('FLT-M3')).queryByTestId('manual-record-note')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    const arg = vi.mocked(exportToExcel).mock.calls[0][0];
+    expect(arg.head).toEqual(['S.No', 'AHU / Block', 'Filter', 'Set', 'Retired On', 'Retired By', 'Status', 'Remarks']);
+    expect(arg.rows.map((r) => r[5])).toEqual(['opr1 (entered manually)', 'opr1 (changed manually)', 'opr1']);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as PDF/ }));
+    await waitFor(() => expect(pdf.save).toHaveBeenCalledTimes(1));
+    expect(pdf.addTable.mock.calls[0][0].body.map((r: string[]) => r[5])).toEqual(['opr1 (entered manually)', 'opr1 (changed manually)', 'opr1']);
+  });
+});

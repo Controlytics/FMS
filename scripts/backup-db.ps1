@@ -28,26 +28,29 @@
   at RUN time and passed to pg_dump via the PGPASSWORD env var of this process -
   same approach as upgrade.ps1. Nothing readable via `schtasks /query /xml`.
 
-  FOLDER (operator 2026-12-08): BACKUP_DIR in digilog.env - D:\FMS-backups on a
-  fresh install (install.ps1 writes it and locks the folder to SYSTEM +
-  Administrators). An install from before 2026-12-08 has no BACKUP_DIR and keeps
-  <DataRoot>\backups. upgrade.ps1 and restore-database.ps1 read the same key.
+  FOLDER: BACKUP_DIR in digilog.env - <DataRoot>\backups (C:\ProgramData\DigiLog\backups),
+  as the approved OQ script TS-01 step 12.12 says (operator 2026-12-14, DECISIONS #72;
+  install.ps1 writes it and locks the folder to SYSTEM + Administrators). From
+  2026-12-08 to 2026-12-14 a fresh install wrote D:\FMS-backups; an upgrade moves it
+  back (data-folders.ps1). No BACKUP_DIR = <DataRoot>\backups. upgrade.ps1 and
+  restore-database.ps1 read the same key.
 
-  RETENTION: keeps the backups of the newest RetainDays DAYS THAT HAVE A BACKUP
-  (operator 2026-12-08: "7 days; when the 8th day comes remove the oldest file").
+  RETENTION: keeps the backups of the newest RetainDays (14) DAYS THAT HAVE A BACKUP
+  (approved OQ TS-01 12.12: one file for each of the last 14 days; the count of
+  backup days is the operator's rule of 2026-12-08, then with 7).
   backup-retention.ps1 says why it counts backup days, not calendar days. Prunes
   ONLY this job's own `nightly-*.sql` files. The backups dir is shared with
   upgrade.ps1's `pre-upgrade-v*.sql` and the restore tool's `pre-restore-*.dump`
   - a blanket sweep would eat them, and they are the ones worth keeping longest.
 
-.PARAMETER RetainDays  Keep the nightly backups of this many days. Default 7.
+.PARAMETER RetainDays  Keep the nightly backups of this many days. Default 14.
 .PARAMETER DryRun      Print the plan without dumping or deleting.
 #>
 [CmdletBinding()]
 param(
   [string]$InstallDir = 'C:\Program Files\DigiLog',
   [string]$DataRoot   = 'C:\ProgramData\DigiLog',
-  [int]$RetainDays    = 7,
+  [int]$RetainDays    = 14,
   [switch]$DryRun
 )
 

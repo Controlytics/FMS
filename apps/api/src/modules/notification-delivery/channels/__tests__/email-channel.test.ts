@@ -29,6 +29,9 @@ const { sendMail, verify, createTransport, lookup } = vi.hoisted(() => {
 });
 vi.mock('nodemailer', () => ({ default: { createTransport } }));
 vi.mock('node:dns/promises', () => ({ lookup, default: { lookup } }));
+// SEC-14 (2026-12-14): an admin-typed URL is fetched by lib/pinned-fetch.ts, at the checked address. Here it hands
+// the call to the stubbed global fetch, so these tests keep watching the request; the connection: pinned-fetch.test.ts.
+vi.mock('../../../../lib/pinned-fetch.js', () => ({ pinnedFetch: (url: URL, init: unknown) => (globalThis.fetch as any)(url.toString(), init) }));
 
 const fetchMock = vi.fn();
 const SMTP_IP = '192.168.50.25';

@@ -154,11 +154,17 @@ export const instanceService = {
     return instance;
   },
 
-  async create(data: Record<string, any>, ctx: RequestContext) {
+  /**
+   * The checks of create(), run by POST /instances BEFORE the signature (D03-09:
+   * an invalid create costs no password) and again by create() itself: one
+   * validator, never a copy. Until 2026-12-14 they ran only inside create(),
+   * i.e. after the password was taken. Returns the data create() stores.
+   */
+  async assertCanCreate(rawData: Record<string, any>, ctx: RequestContext) {
     // D9 (2026-10-21): store the name exactly as the duplicate check compares
     // it. The check trimmed, the insert did not, so "  X  " was stored beside
     // an existing "X" and a later "X" no longer matched it.
-    data = { ...data, name: normalizeName(data.name) };
+    const data: Record<string, any> = { ...rawData, name: normalizeName(rawData.name) };
     const template = await templateRepository.findById(data.templateId);
     if (!template) throw new ValidationError('Template not found');
 
@@ -179,10 +185,22 @@ export const instanceService = {
       await validateParent(data.parentId, data.templateId);
     }
 
-    // Atomic: create instance + parent relationship in one transaction.
-    // For filter-kind templates, also eagerly create the FilterDetails 1:1 sidecar
+    // For filter-kind templates, create() also eagerly creates the FilterDetails 1:1 sidecar
     // (Step 6 — keeps cycle-state writes from needing a "row exists?" check downstream).
     const isFilterKind = (template as any).templateKind === 'FILTER';
+
+    // SEC-06 follow-up (2026-12-14, operator "Check it, then fix if real", DECISIONS #67):
+    // a FILTER's fields follow the rule of POST /api/hierarchy/filters
+    // (validateAndBuildFilterAttributes: Filter Field Options lists, a real calendar
+    // date, free-text size stripped of HTML). They were stored as sent here: the FILTER
+    // template has no attribute schema, so micronSize "BOGUS-99" (replacement matching
+    // reads it) and lastCleaningDate "2026-02-31" went in. Only the fields that rule
+    // knows are stored, as on that route.
+    if (isFilterKind && data.attributes !== undefined && data.attributes !== null) {
+      const { attributes, errors } = await validateAndBuildFilterAttributes(data.attributes as FilterFieldInput);
+      if (errors.length > 0) throw new ValidationError('One or more filter fields are invalid', errors as any);
+      data.attributes = attributes;
+    }
 
     // Filter creation workflow (2026-09-04). Only FILTER-kind instances enter
     // it: a Block / Area / AHU keeps the column's APPROVED default, because a
@@ -193,6 +211,12 @@ export const instanceService = {
     if (wf?.workflowEnabled) {
       assertPmRole(ctx.userRole, wf.uploadRole, 'create', 'filters');
     }
+    return { data, template, isFilterKind, wf };
+  },
+
+  async create(rawData: Record<string, any>, ctx: RequestContext) {
+    // Re-run here (the route ran them before the signature): one validator.
+    const { data, template, isFilterKind, wf } = await instanceService.assertCanCreate(rawData, ctx);
     const approvalStatus = wf ? initialApprovalStatus(wf, ctx) : 'APPROVED';
     const inWorkflow = approvalStatus !== 'APPROVED';
 

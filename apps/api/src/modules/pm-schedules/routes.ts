@@ -3,9 +3,9 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../../lib/errors.js';
-import ExcelJS from 'exceljs';
+import { loadUploadedWorkbook } from '../../lib/xlsx-guard.js';
 import { PmScheduleService } from './pm-schedule.service.js';
-import { sweepOverdueDeviations, listDeviations, acknowledgeDeviation, assertCanAcknowledgeDeviation } from './pm-deviations.js';
+import { listDeviations, acknowledgeDeviation, assertCanAcknowledgeDeviation } from './pm-deviations.js';
 import { canSeeQnn, listQnn } from './qnn.js';
 import { getPmWorkflowConfig } from './pm-workflow.js';
 import { readPmSettings, isPmEnabled, PM_YEAR_MIN, PM_YEAR_MAX } from './pm-shared.js';
@@ -15,7 +15,7 @@ import { enforceReauth, enforceReauthAlways } from '../../lib/reauth-check.js';
 import { refuseWithoutDecisionRemarks } from '../../lib/decision-remarks.js';
 import { remarkSchemaProp } from '../../lib/remarks.js';
 import { prisma } from '../../lib/prisma.js';
-import { MAX_UPLOAD_FILE_SIZE } from '../../lib/upload-limits.js';
+import { MAX_UPLOAD_FILE_SIZE, uploadFormLimitError } from '../../lib/upload-limits.js';
 import { sendHistoryLinksError } from '../../lib/history-links.js';
 
 // Normalise one exceljs cell value to the shapes importSchedules() handles
@@ -78,8 +78,8 @@ async function parseUploadRows(buffer: Buffer, isCsv: boolean): Promise<{ line: 
     }
     return rows;
   }
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer as any); // Node Buffer<ArrayBufferLike> vs exceljs's Buffer type
+  // SEC-05 (2026-12-14): opened only through the unpacked-size limit (lib/xlsx-guard.ts).
+  const wb = await loadUploadedWorkbook(buffer);
   const ws = wb.worksheets[0];
   if (!ws) return [];
   const headerCols: { col: number; name: string }[] = [];
@@ -283,6 +283,8 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
       try {
         rawRows = await parseUploadRows(buffer, isCsv);
       } catch (e: any) {
+        // The limit's refusal (413 FILE_TOO_LARGE_UNPACKED / 400 INVALID_XLSX) keeps its own answer.
+        if (e instanceof AppError) return reply.code(e.statusCode).send({ error: e.code, message: e.message });
         return reply.code(400).send({ error: 'PARSE_ERROR', message: `Failed to parse file: ${e.message ?? String(e)}` });
       }
       if (rawRows.length === 0) {
@@ -312,6 +314,9 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
       const result = await service.importSchedules(ctx, rows.map(r => r.data), rows.map(r => r.line), reason);
       return result;
     } catch (err: any) {
+      // SEC-16: a form over the parts / fields / files limit is the client's, not a failure.
+      const formLimit = uploadFormLimitError(err);
+      if (formLimit) return reply.code(413).send({ error: formLimit.code, message: formLimit.message });
       app.log.error({ err }, 'PM schedule upload failed');
       if (err.statusCode === 415 || err.message?.includes('multipart')) {
         return reply.code(400).send({ error: 'INVALID_REQUEST', message: 'Request must be multipart/form-data with a file' });
@@ -606,17 +611,9 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
 
   // ─── Overdue deviations ───
   // Literal /deviations* paths — registered before the parametric /:entityId.
-  app.post('/deviations/sweep', {
-    preHandler: [app.requirePermission('PM_UPDATE')],
-    schema: {
-      tags: ['PM Schedules'],
-      summary: 'Run the overdue-deviation sweep now (open new + close resolved)',
-      description: 'Manual trigger for the same idempotent sweep the daily cron runs. Opens deviations for newly-overdue AHU cleaning tasks and closes those whose filters have since been PM-cleaned. `blocked` counts re-overdue tasks whose deviation could not be recorded because a CLOSED deviation already occupies the task — each one is audited and notified, and needs manual review.',
-      response: { 200: { type: 'object', properties: { opened: { type: 'integer' }, closed: { type: 'integer' }, blocked: { type: 'integer' } }, additionalProperties: false }, ...errorResponses },
-    },
-  }, async (req) => {
-    return sweepOverdueDeviations(buildContext(req));
-  });
+  // POST /deviations/sweep was removed 2026-12-14 (AZ-10, operator; DECISIONS #77): it asked no password, ran for any
+  // PM_UPDATE holder and ran the job even while the Super Admin had stopped it. The daily job (pm_overdue_check) and
+  // the Services page's Run now (Super Admin, always-on password) run the same sweep.
 
   app.get('/deviations', {
     preHandler: [app.requirePermission('PM_READ')],
@@ -877,7 +874,8 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
     try {
       await service.assertCanDelete(id, reason);
-      const { ok } = await enforceReauth('DELETE_PM_SCHEDULE', req, reply);
+      // AZ-10 (operator 2026-12-14, DECISIONS #77): always signed, Super Admin included (OD-01 list).
+      const { ok } = await enforceReauthAlways('DELETE_PM_SCHEDULE', req, reply);
       if (!ok) return;
       return await service.delete(ctx, id, reason);
     } catch (e) {

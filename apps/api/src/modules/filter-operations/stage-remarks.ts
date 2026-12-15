@@ -11,19 +11,17 @@
  * calls see the same input, so they cannot disagree.
  *
  * The length rule (`@digilog/shared` remarks.ts, `remark` >= 3 after trimming)
- * is measured on what the operator TYPED, as the web and tablet measure it;
- * the stored text is the sanitised copy (stripHtml, unchanged contract), which
- * must still be non-empty.
+ * is measured on what the operator TYPED, as the web and tablet measure it,
+ * and the stored text is that remark, trimmed (DECISIONS #83: "dp > 2 mm OK"
+ * used to be stored as "dp &gt; 2 mm OK").
  *
  * Offline replay is EXEMPT (rule 3 of the plan): a tablet built before this
  * change queued its stage scans without a remark, and refusing them on replay
  * would lose recorded work. The skip is recorded as `REMARKS` in
  * `replayExemptGates`, so it is a visible fact on the event and the audit row.
  */
-import { isRemarkValid, remarkRequiredMessage, trimRemark } from '@digilog/shared';
+import { isRemarkValid, trimRemark } from '@digilog/shared';
 import { requireRemark } from '../../lib/remarks.js';
-import { stripHtml } from '../../lib/sanitize.js';
-import { AppError } from '../../lib/errors.js';
 
 export const STAGE_REMARK_LABEL = 'Remarks';
 
@@ -40,15 +38,10 @@ export function stageRemarkFor(
 ): string | null {
   if (isOfflineReplay) {
     const typed = trimRemark(raw);
-    const stored = typed ? stripHtml(typed) : '';
-    if (!isRemarkValid(typed) || !stored) replayExemptGates?.push('REMARKS');
-    return stored || null;
+    if (!isRemarkValid(typed)) replayExemptGates?.push('REMARKS');
+    return typed || null;
   }
-  const typed = requireRemark(raw, { kind: 'remark', label: STAGE_REMARK_LABEL });
-  const stored = stripHtml(typed);
-  // Markup only (e.g. a lone <script>…</script>): nothing readable survives.
-  if (!stored) throw new AppError(400, 'REMARKS_REQUIRED', remarkRequiredMessage('remark', STAGE_REMARK_LABEL));
-  return stored;
+  return requireRemark(raw, { kind: 'remark', label: STAGE_REMARK_LABEL });
 }
 
 /** The bulk-operate items whose write enters a stage: the remark rides on these payloads. */

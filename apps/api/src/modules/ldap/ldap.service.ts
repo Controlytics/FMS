@@ -429,6 +429,10 @@ export const ldapService = {
   },
 
   async authenticateUser(username: string, password: string): Promise<LdapAuthResult | null> {
+    // AUTH-09 (2026-12-15): a bind with an EMPTY password is an anonymous bind, which many directories accept
+    // (RFC 4513 5.1.2): it would pass for any account. Every caller refuses an empty value today; this one
+    // refuses it too, before any connection, so a future caller cannot forget.
+    if (typeof password !== 'string' || password.length === 0) return null;
     const cfg = await this.getConfig();
     if (!cfg.enabled) return null;
 

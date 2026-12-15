@@ -26,7 +26,7 @@ export default async function backupRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Backup'],
       summary: 'Export database backup',
-      description: 'Generates a backup of the database. Formats: **dump** (pg_dump custom archive — full SCHEMA + data, the only true full backup and the only format pgAdmin\'s Restore dialog accepts; **Super Admin only** since 2026-12-10, 403 BACKUP_DUMP_SUPER_ADMIN_ONLY for any other role, as it is the one format that carries the stored password hashes), **json** (data-only, restorable in-app), **bak** (gzip-compressed JSON, ~7x smaller), **sql** (data-only PostgreSQL script, replayable with `psql -v ON_ERROR_STOP=1 -f`), **csv** (ZIP of per-table CSVs, export only). JSON and BAK include a SHA-256 checksum.',
+      description: 'Generates a backup of the database. Formats: **dump** (pg_dump custom archive — full SCHEMA + data, the only true full backup and the only format pgAdmin\'s Restore dialog accepts; the one format that carries the stored password hashes, offered to every role with the download permission as the approved OQ script TS-01 says (DECISIONS #72); restoring a dump is Super Admin only), **json** (data-only, restorable in-app), **bak** (gzip-compressed JSON, ~7x smaller), **sql** (data-only PostgreSQL script, replayable with `psql -v ON_ERROR_STOP=1 -f`), **csv** (ZIP of per-table CSVs, export only). JSON and BAK include a SHA-256 checksum.',
       querystring: {
         type: 'object',
         properties: {
@@ -36,10 +36,8 @@ export default async function backupRoutes(app: FastifyInstance) {
     },
   }, async (req, reply) => {
     const { format = 'dump' } = req.query as { format?: string };
-    // DB-01 (2026-12-10): a dump carries the stored password hashes — Super
-    // Admin only, refused BEFORE the signature (D03-09). The default format is
-    // `dump`, so another role must ask for json / bak / sql / csv by name.
-    if (format === 'dump') backupService.assertCanExportDump(req.user.role);
+    // Every role with the download permission may take a dump, as the approved OQ script TS-01 step 12.1 says
+    // (operator 2026-12-14, DECISIONS #72, reversing DB-01 part 1 of 2026-12-10). Restoring one stays Super Admin only.
 
     const { ok } = await enforceReauth('EXPORT_BACKUP', req, reply);
     if (!ok) return;
@@ -121,7 +119,7 @@ export default async function backupRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Backup'],
       summary: 'Restore database from backup',
-      description: 'Upload a JSON or BAK backup file to restore the database. A `reason` form field (at least 5 characters, recorded on the BACKUP_RESTORED audit row) is required and must come BEFORE the file part, like `force`. Validates checksum and audit-chain integrity before restoring; a chain anomaly returns 400 BACKUP_AUDIT_CHAIN_INVALID with a `chainReport` summary, which the operator can override by sending `force=true` (recorded as forced=true on the BACKUP_RESTORED audit row). Temporarily disables audit trail immutability triggers during restore.',
+      description: 'Upload a JSON or BAK backup file to restore the database. A `reason` form field (at least 5 characters, recorded on the BACKUP_RESTORED audit row) is required and must come BEFORE the file part, like `force`. Validates checksum and audit-chain integrity before restoring; a chain anomaly returns 400 BACKUP_AUDIT_CHAIN_INVALID with a `chainReport` summary, which the operator can override by sending `force=true` (recorded as forced=true on the BACKUP_RESTORED audit row). A pg_dump archive (.dump) is checked the same way right after it is loaded: its audit chain must verify and no audit record this server has may change (`changedRecords` in the report); a refusal puts the database back first (INJ-06, 2026-12-14). Temporarily disables audit trail immutability triggers during restore.',
       consumes: ['multipart/form-data'],
       response: {
         200: {
@@ -199,7 +197,8 @@ export default async function backupRoutes(app: FastifyInstance) {
       // triggers). Detected by content rather than filename so a renamed file
       // still routes correctly.
       if (rawBuffer.subarray(0, 5).toString('latin1') === 'PGDMP') {
-        return await backupService.restoreDump(rawBuffer, ctx, { reason });
+        // INJ-06, rest (2026-12-14): "Restore anyway" reaches the dump path too.
+        return await backupService.restoreDump(rawBuffer, ctx, { reason, force });
       }
 
       const result = await backupService.restore(rawBuffer, ctx, { force, reason });

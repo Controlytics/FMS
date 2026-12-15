@@ -142,8 +142,8 @@ describe('admin-requests', () => {
       expect(res.statusCode).toBe(201);
       const id = res.json().requestId;
       const row = await prisma.adminRequest.findUnique({ where: { id } });
-      // stripHtml ESCAPES markup (lib/sanitize.ts); it does not delete it.
-      expect(row).toMatchObject({ requesterName: 'Cov Approver', requesterEmployeeId: APP, remarks: '&lt;b&gt;please&lt;/b&gt;', status: 'PENDING' });
+      // Stored as typed (DECISIONS #83; it used to be '&lt;b&gt;please&lt;/b&gt;').
+      expect(row).toMatchObject({ requesterName: 'Cov Approver', requesterEmployeeId: APP, remarks: '<b>please</b>', status: 'PENDING' });
 
       const audit = await auditFor('ADMIN_REQUEST_SUBMITTED', id);
       expect(audit).toMatchObject({ userId: `unverified:${APP}`, userRole: R_APP });
@@ -151,8 +151,8 @@ describe('admin-requests', () => {
         name: `Create User: CVANEW (New Person), role ${R_LOW}`, targetUsername: 'CVANEW', targetFullName: 'New Person', requestedRole: R_LOW, requesterRole: R_APP,
       });
       // 2026-12-01: the requester's remarks (as stored) lead the reason; the system sentence follows.
-      expect(audit?.reason).toBe(`&lt;b&gt;please&lt;/b&gt; — Create User request for CVANEW (New Person), role ${R_LOW}, submitted by Cov Approver (${APP})`);
-      expect(audit?.afterValue).toMatchObject({ remarks: '&lt;b&gt;please&lt;/b&gt;' });
+      expect(audit?.reason).toBe(`<b>please</b> — Create User request for CVANEW (New Person), role ${R_LOW}, submitted by Cov Approver (${APP})`);
+      expect(audit?.afterValue).toMatchObject({ remarks: '<b>please</b>' });
       await expectChained(audit);
       const n = await prisma.notification.findFirst({ where: { type: 'USER_CREATION_REQUEST_SUBMITTED', metadata: { path: ['requestId'], equals: id } } });
       expect(n).toMatchObject({ forRole: 'SUPER_ADMIN', title: 'New Create User Request' });
@@ -165,7 +165,7 @@ describe('admin-requests', () => {
       expect(unknown.statusCode).toBe(201);
       const a = await auditFor('ADMIN_REQUEST_SUBMITTED', unknown.json().requestId);
       expect(a).toMatchObject({ userId: `unverified:CVA_NOBODY_${S}`, userRole: null });
-      expect((await prisma.adminRequest.findUnique({ where: { id: unknown.json().requestId } }))?.requesterName).toBe('&lt;i&gt;Bob&lt;/i&gt;');
+      expect((await prisma.adminRequest.findUnique({ where: { id: unknown.json().requestId } }))?.requesterName).toBe('<i>Bob</i>');
 
       const anon = await submit({ requestType: 'FORGOT_PASSWORD', requesterName: 'Anon', requesterEmployeeId: '', requestData: { username: T_ON } });
       // requesterEmployeeId has minLength 1 — an empty one is a schema refusal.

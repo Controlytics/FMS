@@ -182,18 +182,20 @@ export function EquipmentGroupsConfigPage() {
     try {
       const r = await apiClient.post<{ ok: boolean; reading?: Record<string, number>; error?: string }>('/api/equipment-groups/test-url', { url });
       const reading = r.reading ?? {};
+      const failure = r.error || 'Failed to fetch readings';
       setLatestValues(() => {
         const next: Record<string, any> = {};
         insts.forEach((i, idx) => {
-          // The reason is shown once, in the banner below (INJ-04: it is a whole sentence now, too long for a cell).
-          if (!r.ok) { next[String(idx)] = { error: 'Not read' }; return; }
+          // Approved OQ script TS-11 step 5.8: the page shows the error and EACH "Latest value" shows it instead of a
+          // reading. The server's far-side answer is the short "Request failed" (DECISIONS #72), so it fits a cell.
+          if (!r.ok) { next[String(idx)] = { error: failure }; return; }
           const k = (i.responseKey ?? '').trim();
           const v = k ? reading[k] : undefined;
           next[String(idx)] = typeof v === 'number' ? { value: v } : { error: k ? `Key "${k}" not in response` : 'No key set' };
         });
         return next;
       });
-      if (!r.ok) setError(r.error || 'Failed to fetch readings');
+      if (!r.ok) setError(failure);
     } catch (e: any) {
       setError(e?.message || 'Request failed');
     } finally {

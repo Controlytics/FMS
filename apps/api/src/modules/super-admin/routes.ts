@@ -15,6 +15,7 @@ import {
 } from './history-gates.js';
 import { sendHistoryLinksError } from '../../lib/history-links.js';
 import recordEditRoutes from './record-edit-routes.js';
+import { checkPerformer, performerPreHandler, shownPerformer } from './performer.js';
 import { computeChecksum } from '../filter-operations/helpers.js';
 import { assertSeparation } from '../pm-schedules/pm-separation-guard.js';
 import { syncDeviationWithVisit } from '../pm-schedules/pm-deviations.js';
@@ -294,7 +295,15 @@ export default async function superAdminRoutes(app: FastifyInstance) {
 
   // â”€â”€â”€ Edit a retired filter's fields â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   app.put('/filter-data/retirements/:id', {
-    preHandler: [app.requireRole('SUPER_ADMIN'), requireDataEditReauth],
+    // LOG-08 (2026-12-15): a new performer must be a real user, checked before the signature.
+    preHandler: [
+      app.requireRole('SUPER_ADMIN'),
+      performerPreHandler('retiredBy', async (req) => shownPerformer(await prisma.auditTrail.findFirst({
+        where: { action: 'FILTER_RETIRED', targetId: (req.params as { id: string }).id },
+        orderBy: { timestamp: 'desc' }, select: { userName: true, userId: true },
+      }))),
+      requireDataEditReauth,
+    ],
     schema: {
       tags: ['Super Admin'],
       summary: 'Edit retired filter record',
@@ -353,12 +362,17 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         rowData.timestamp = d;
       }
       if (body.retiredBy !== undefined) {
-        const u = await prisma.user.findUnique({ where: { username: body.retiredBy }, select: { id: true, username: true } });
-        if (!u) return reply.code(404).send({ error: 'NOT_FOUND', message: `User "${body.retiredBy}" not found` });
+        // LOG-08: the same check as the preHandler (a typed User ID, case ignored);
+        // the performer sent back unchanged leaves the row's actor alone.
+        const performer = await checkPerformer(body.retiredBy, shownPerformer(retireRow));
+        if (!performer.ok) return reply.code(404).send({ error: 'NOT_FOUND', message: performer.message });
         // Username in the actor column, as retire() writes it (compliance F3).
-        rowData.userId = u.username; rowData.userName = u.username;
+        if (performer.username) { rowData.userId = performer.username; rowData.userName = performer.username; }
       }
       if (body.remarks !== undefined) rowData.afterValue = { ...((retireRow.afterValue as any) ?? {}), remarks: body.remarks?.trim() || null };
+      // Only the performer, sent back unchanged (LOG-08): nothing on the row
+      // changes, so it is not rewritten and no in-place edit is recorded.
+      if (Object.keys(rowData).length === 0) retireRow = null;
     }
     const chainBroken = retireRow !== null;
 
@@ -434,7 +448,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   app.post('/filter-data/retirements', {
     // AHU ON/OFF (2026-12-01): retiring a filter of a running AHU is refused
     // (409 AHU_RUNNING) BEFORE requireDataEditReauth signs.
-    preHandler: [app.requireRole('SUPER_ADMIN'), ahuGatePreHandler((req) => ahuIdsOfFilters([(req.body as { filterId?: string }).filterId])), requireDataEditReauth],
+    // LOG-08 (2026-12-15): "Performed By" must be a real user, checked before the signature.
+    preHandler: [app.requireRole('SUPER_ADMIN'), ahuGatePreHandler((req) => ahuIdsOfFilters([(req.body as { filterId?: string }).filterId])), performerPreHandler('performedBy'), requireDataEditReauth],
     schema: {
       tags: ['Super Admin'],
       summary: 'Retire an existing filter manually (back-dated record)',
@@ -461,6 +476,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     }
     const retiredAt = body.retiredAt ? new Date(body.retiredAt) : new Date();
     if (Number.isNaN(retiredAt.getTime())) return reply.code(400).send({ error: 'INVALID', message: 'Retirement date is not a valid date.' });
+    const performer = await checkPerformer(body.performedBy);
+    if (!performer.ok) return reply.code(404).send({ error: 'NOT_FOUND', message: performer.message });
 
     const details = await prisma.filterDetails.findUnique({ where: { assetInstanceId: body.filterId }, select: { currentCycleId: true, currentLifecycleState: true } });
     const existingCustom = (filter.customAttributes as any) ?? {};
@@ -503,7 +520,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       // List, the lifecycle report and the audit page all read it unchanged.
       await auditLog({
         userId: (req.user as any)?.username, // username, not uuid (compliance F3)
-        userName: body.performedBy || (req.user as any)?.username,
+        userName: performer.username || (req.user as any)?.username,
         userRole: (req.user as any)?.role,
         action: 'FILTER_RETIRED',
         targetType: 'filter',
@@ -758,7 +775,14 @@ export default async function superAdminRoutes(app: FastifyInstance) {
 
   // â”€â”€â”€ Edit a replacement record â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   app.put('/filter-data/replacements/:id', {
-    preHandler: [app.requireRole('SUPER_ADMIN'), requireDataEditReauth],
+    // LOG-08 (2026-12-15): a new performer must be a real user, checked before the signature.
+    preHandler: [
+      app.requireRole('SUPER_ADMIN'),
+      performerPreHandler('performedBy', async (req) => shownPerformer(await prisma.auditTrail.findFirst({
+        where: { id: (req.params as { id: string }).id, action: 'FILTER_REPLACED' }, select: { userName: true, userId: true },
+      }))),
+      requireDataEditReauth,
+    ],
     schema: {
       tags: ['Super Admin'],
       summary: 'Edit replacement record (BREAKS the audit hash chain - see handler)',
@@ -787,7 +811,11 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     if (!record) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Replacement record not found' });
 
     const data: any = {};
-    if (body.performedBy !== undefined) data.userName = body.performedBy;
+    // LOG-08: the same check as the preHandler; the performer sent back unchanged
+    // (a record keyed in before the rule may hold a free-text name) stays as it is.
+    const performer = await checkPerformer(body.performedBy, shownPerformer(record));
+    if (!performer.ok) return reply.code(404).send({ error: 'NOT_FOUND', message: performer.message });
+    if (performer.username) data.userName = performer.username;
     if (body.replacedAt !== undefined) data.timestamp = new Date(body.replacedAt);
 
     // Update fields stored in afterValue JSON. A COPY: mutating
@@ -847,7 +875,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   // date the replacement actually happened; `manualEntry` marks it as keyed in
   // after the fact rather than captured by the workflow.
   app.post('/filter-data/replacements', {
-    preHandler: [app.requireRole('SUPER_ADMIN'), requireDataEditReauth],
+    // LOG-08 (2026-12-15): "Performed By" must be a real user, checked before the signature.
+    preHandler: [app.requireRole('SUPER_ADMIN'), performerPreHandler('performedBy'), requireDataEditReauth],
     schema: {
       tags: ['Super Admin'],
       summary: 'Create a replacement record (manual / back-dated)',
@@ -878,6 +907,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
 
     const replacedAt = body.replacedAt ? new Date(body.replacedAt) : new Date();
     if (Number.isNaN(replacedAt.getTime())) return reply.code(400).send({ error: 'INVALID', message: 'Replacement date is not a valid date.' });
+    const performer = await checkPerformer(body.performedBy);
+    if (!performer.ok) return reply.code(404).send({ error: 'NOT_FOUND', message: performer.message });
 
     // TWO rows, same as the retirement-create path. The FILTER_REPLACED row is
     // the record itself and carries the BACK-DATED timestamp; a manual entry
@@ -889,8 +920,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     await auditLog({
       userId: (req.user as any)?.username, // username, not uuid (compliance F3)
       // getReplacements() renders `performedBy` from userName, so an operator
-      // recording someone else's replacement can name them here.
-      userName: body.performedBy || (req.user as any)?.username,
+      // recording someone else's replacement can name them here (a real user
+      // since 2026-12-15, LOG-08).
+      userName: performer.username || (req.user as any)?.username,
       userRole: (req.user as any)?.role,
       action: 'FILTER_REPLACED',
       targetType: 'filter',

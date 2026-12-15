@@ -56,19 +56,26 @@ describe('validateOfflinePerformedAt — audit C2 (2026-05-04)', () => {
       ).toThrow(/future/i);
     });
 
-    it('accepts within 30-day staleness ceiling', () => {
-      // 29 days ago
-      const t = validateOfflinePerformedAt('2026-04-05T12:00:00.000Z', { isReplay: true, now: NOW });
+    it('accepts within the 72-hour staleness ceiling (a long offline shift)', () => {
+      // 71 h 59 m ago
+      const t = validateOfflinePerformedAt('2026-05-01T12:01:00.000Z', { isReplay: true, now: NOW });
       expect(t).toBeInstanceOf(Date);
     });
 
-    it('rejects beyond 30-day staleness ceiling', () => {
+    // LOG-11 (security audit 2026-12-10, operator 2026-12-14): the ceiling was 30
+    // days, so a step sent 20 days back was recorded as performed then.
+    it.each([
+      ['72 h 1 min ago', '2026-05-01T11:59:00.000Z'],
+      ['20 days ago (the audit\'s back-dated cleaning)', '2026-04-14T12:00:00.000Z'],
+      ['29 days ago (inside the old 30-day window)', '2026-04-05T12:00:00.000Z'],
+    ])('rejects beyond the 72-hour ceiling: %s', (_label, raw) => {
       try {
-        validateOfflinePerformedAt('2026-04-01T12:00:00.000Z', { isReplay: true, now: NOW });
+        validateOfflinePerformedAt(raw, { isReplay: true, now: NOW });
         throw new Error('should have thrown');
       } catch (e: any) {
         expect(e).toBeInstanceOf(OfflineTimeError);
         expect(e.code).toBe('OFFLINE_TIME_TOO_STALE');
+        expect(e.message).toMatch(/more than 72 hours/);
       }
     });
 

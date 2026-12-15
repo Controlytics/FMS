@@ -36,7 +36,7 @@ import dynamicConfigRoutes from './modules/config/dynamic-routes.js';
 import auditRoutes from './modules/audit/routes.js';
 import uploadRoutes from './modules/uploads/routes.js';
 import { UPLOADS_ROOT } from './lib/uploads-dir.js';
-import { MAX_UPLOAD_FILE_SIZE } from './lib/upload-limits.js';
+import { MULTIPART_LIMITS } from './lib/upload-limits.js';
 import notificationRoutes from './modules/notifications/routes.js';
 import roleRoutes from './modules/roles/routes.js';
 import backupRoutes from './modules/backup/routes.js';
@@ -77,6 +77,7 @@ import { sweepOrphanPhotos } from './lib/photo-orphan-sweep.js';
 import { failStrandedRetries } from './modules/notification-delivery/delivery.service.js';
 import { supersedeExistingOrphans } from './modules/stage-approvals/supersede.js';
 import { purgeRemovedGuestAuditRecords } from './modules/audit/purge-removed-guest-records.js';
+import { restoreEscapedTypedText } from './lib/typed-text-restore.js';
 import { buildErrorHandler } from './lib/error-handler.js';
 import { systemErrorNoticeVariables } from './lib/system-error-notice.js';
 import { registerRequestLogging } from './lib/request-logging.js';
@@ -84,6 +85,7 @@ import { dispatchNotification } from './modules/notification-delivery/notificati
 import cleaningProfileRoutes from './modules/cleaning-profiles/routes.js';import checklistProfileRoutes from './modules/checklist-profiles/routes.js';import filterProfileRoutes from './modules/filter-profiles/routes.js';
 import pmScheduleRoutes from './modules/pm-schedules/routes.js';import pmExecutionRoutes from './modules/pm-schedules/execution-routes.js';import filterOperationsRoutes from './modules/filter-operations/routes.js';import filterEventsRoutes from './modules/filter-operations/events-routes.js';
 import { dateRangeGuard } from './lib/date-range-guard.js';
+import { listSizeGuard } from './lib/list-size-guard.js';
 import replacementScheduleRoutes from './modules/replacement-schedule/routes.js';
 import equipmentGroupRoutes from './modules/equipment-groups/routes.js';
 import syncRoutes from './modules/sync/routes.js';
@@ -265,7 +267,9 @@ await app.register(helmet, {
       scriptSrc: ["'self'", ...(docsNeedsInlineCsp ? ["'unsafe-inline'"] : [])],
       // Swagger UI's bootstrap needs this; the SPA does not (verified in-browser).
       styleSrc: ["'self'", ...(docsNeedsInlineCsp ? ["'unsafe-inline'"] : [])],
-      imgSrc: ["'self'", "data:"],
+      // blob: (S9, 2026-12-14): a profile photo needs a sign-in, so the page loads it with the token and shows
+      // it from a blob: address it made itself (web hooks/use-photo-src.ts). Nothing else uses blob: images.
+      imgSrc: ["'self'", "data:", "blob:"],
       connectSrc: ["'self'"],
       fontSrc: ["'self'"],
       objectSrc: ["'none'"],
@@ -311,11 +315,9 @@ await app.register(rateLimit, {
   keyGenerator: rateLimitKeyGenerator,
 });
 await app.register(multipart, {
-  limits: {
-    // The one upload limit: MAX_FILE_SIZE (default 5 MB). lib/upload-limits.ts.
-    fileSize: MAX_UPLOAD_FILE_SIZE,
-    files: 1,
-  },
+  // The one upload limit, MAX_FILE_SIZE (default 5 MB), plus the form-part limits
+  // (SEC-16: one file, at most 10 fields of 16 KB). lib/upload-limits.ts.
+  limits: { ...MULTIPART_LIMITS },
 });
 
 // Serve uploaded files. UPLOADS_ROOT honors UPLOAD_DIR (customer install points
@@ -433,6 +435,9 @@ await discoverAndRegisterConfigs();
 // Registered HERE, before the route plugins, because a Fastify hook only applies
 // to routes registered after it.
 app.addHook('preHandler', dateRangeGuard);
+// At most 5,000 items in any list of a request body (SEC-15, operator 2026-12-14), checked before validation,
+// permission and password. Global for the same reason: a route added later is covered by default.
+app.addHook('preValidation', listSizeGuard);
 
 await app.register(authRoutes, { prefix: '/api/auth' });
 await app.register(userRoutes, { prefix: '/api/users' });
@@ -656,6 +661,7 @@ try {
     registerJob('stage_approval_orphans', supersedeExistingOrphans);
     registerJob('removed_guest_audit_purge', purgeRemovedGuestAuditRecords);
     registerJob('config_secret_scramble', () => scrambleStoredSecrets('start-up'));
+    registerJob('typed_text_restore', restoreEscapedTypedText);
 
     // Log retention runs at BOOT and daily at 00:05 (see pruneLogs above).
     if (fileLogging.enabled) await runJob('log_retention', 'start-up');
@@ -674,6 +680,10 @@ try {
     // install, a restored older backup) are scrambled with this server's CONFIG_SECRET_KEY, with one audit row.
     // Nothing to do = nothing written. Without a key (development only) it only warns.
     await runJob('config_secret_scramble', 'start-up');
+    // DECISIONS #83 (2026-12-15): ONCE, when migration 20261215100000 left its marker, the text still in use that the
+    // removed HTML cleaner saved as &amp; / &lt; / &gt; is put back as typed, with one TYPED_TEXT_RESTORED row
+    // (lib/typed-text-restore.ts; operator: "yes correct the Granules rows at next upgrade"). No marker = nothing.
+    await runJob('typed_text_restore', 'start-up');
 
     // session_sweep */5 min, password_expiry_check 00:00, pm_overdue_check 03:00,
     // log_retention 00:05, photo_orphan_sweep 00:10, history_reference_check 00:15 (BACKGROUND_JOB_DEFS).

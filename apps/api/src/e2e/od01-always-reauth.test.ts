@@ -16,7 +16,7 @@
  *                          row through `signature_audit_id`.
  * Plus a non-SUPER_ADMIN role the policy has never heard of, which must be asked too.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
@@ -27,6 +27,8 @@ import superAdminRoutes from '../modules/super-admin/routes.js';
 import hierarchyRoutes from '../modules/hierarchy/routes.js';
 import adminRequestRoutes from '../modules/admin-requests/routes.js';
 import ldapRoutes from '../modules/ldap/routes.js';
+import pmScheduleRoutes from '../modules/pm-schedules/routes.js';
+import { installConfigOverrides } from '../modules/pm-schedules/__tests__/pm-fixtures.js';
 import { randomUUID } from 'node:crypto';
 import {
   runSuffix, createRole, createUser, login, deleteUsers, deleteRoles, cleanupAll,
@@ -52,6 +54,8 @@ const roleNames: string[] = [LOW_ROLE, NEW_ROLE];
 const notificationIds: string[] = [];
 const adminRequestIds: string[] = [];
 const filterIds: string[] = [];
+const pmScheduleIds: string[] = [];
+let pmYear = 2300;
 let h: Awaited<ReturnType<typeof createHierarchy>> | undefined;
 
 type Call = {
@@ -310,6 +314,20 @@ const CASES: Case[] = [
     },
   },
   {
+    // AZ-10 (operator 2026-12-14, DECISIONS #77): a whole PM schedule, SUPER_ADMIN only. Its policy row named roles
+    // that cannot delete, so the only role that could was never asked.
+    action: 'DELETE_PM_SCHEDULE', name: 'DELETE_PM_SCHEDULE (DELETE /api/pm-schedules/:id)', writes: 'DELETED',
+    setup: async () => {
+      // A schedule with no visits: no history, so every check before the signature passes (DB-12).
+      const { id } = await prisma.pmSchedule.create({ data: { entityId: h!.ahuId, year: pmYear++, createdBy: userIds[0] } });
+      pmScheduleIds.push(id);
+      return {
+        call: { method: 'DELETE', url: `/api/pm-schedules/${id}`, payload: { reason: REASON } },
+        untouched: async () => (await prisma.pmSchedule.count({ where: { id } })) === 1,
+      };
+    },
+  },
+  {
     action: 'UPDATE_FILTER_LIFECYCLE',
     refusalOnly: 'a signed manual lifecycle move rewrites a filter mid-pipeline; the refusal cases prove the gate',
     // A real, approved filter and an operational target: since D03-09 an unknown
@@ -366,7 +384,11 @@ beforeAll(async () => {
     { prefix: '/api/hierarchy', plugin: hierarchyRoutes },
     { prefix: '/api/admin-requests', plugin: adminRequestRoutes },
     { prefix: '/api/ldap', plugin: ldapRoutes },
+    { prefix: '/api/pm-schedules', plugin: pmScheduleRoutes },
   ]);
+  // The PM module is off unless switched on (its routes answer 404 PM_DISABLED). Only that key is served from
+  // memory; every other setting, the re-auth policy included, is read from the database as before.
+  installConfigOverrides({ 'pm-schedule-settings': { enabled: true } });
   h = await createHierarchy(`OD01-${SUF}`);
   userIds.push(await createUser(SA, 'SUPER_ADMIN', SA_PW));
   await createRole(LOW_ROLE, ['ROLE_MANAGE', 'AUDIT_DELETE', 'AUDIT_READ', 'CONFIG_READ', 'ADMIN_REQUEST_APPROVE']);
@@ -380,9 +402,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  vi.restoreAllMocks();
   await cleanupAll([
     ['notifications', () => prisma.notification.deleteMany({ where: { id: { in: notificationIds } } })],
     ['admin requests', () => prisma.adminRequest.deleteMany({ where: { id: { in: adminRequestIds } } })],
+    ['pm schedules', () => prisma.pmSchedule.deleteMany({ where: { id: { in: pmScheduleIds } } })],
     ['filters', () => deleteFilters(filterIds)],
     ['hierarchy', () => deleteHierarchy(h)],
     ['user configs', () => prisma.userConfig.deleteMany({ where: { userId: { in: userIds } } })],

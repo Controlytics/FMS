@@ -203,8 +203,13 @@ export const blockChangeService = {
     const request = await prisma.blockChangeRequest.findUnique({ where: { id } });
     if (!request) throw new AppError(404, 'NOT_FOUND', 'Request not found');
     if (request.status !== 'PENDING') throw new AppError(409, 'ALREADY_PROCESSED', `Request already ${request.status.toLowerCase()}`);
+    // AZ-09 (2026-12-15): fail CLOSED, like the PM, replacement and filter workflows. A caller with no id
+    // cannot prove it is someone other than the requester. Checked before the remark reaches the record.
+    if (!ctx.userSub) {
+      throw new AppError(403, 'SELF_APPROVAL_FORBIDDEN', 'The signing user could not be identified, so separation of duties cannot be verified.');
+    }
     // Audit 2026-09-24 (C-F8): the requester cannot decide their own request.
-    if (ctx.userSub && request.requestedBy === ctx.userSub) {
+    if (request.requestedBy === ctx.userSub) {
       throw new AppError(403, 'SELF_APPROVAL_FORBIDDEN', 'You cannot approve or reject your own block change request.');
     }
 

@@ -643,7 +643,7 @@ describe('POST /entries/:id/execute', () => {
     expect((await prisma.assetInstance.findUnique({ where: { id: f1 } }))!.isActive).toBe(false);
     const x1 = await prisma.replacementExecution.findFirst({ where: { entryId: id, oldFilterId: f1 } });
     expect(x1).toMatchObject({ newFilterId: b1.newFilterId, performedBy: ids.rpl, performedByName: U.rpl, isWithinWindow: true });
-    expect(x1!.remarks).not.toContain('<b>');
+    expect(x1!.remarks).toBe('<b>swapped</b>'); // stored as typed (DECISIONS #83; it used to be escaped)
 
     // Remarks are required since 2026-12-01 and stored trimmed.
     const r2 = await exec(id, { oldFilterId: f2, remarks: '  second swap  ' });

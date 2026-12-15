@@ -162,8 +162,8 @@ describe('start-cycle refusals', () => {
     expect(again.json().currentCycle.id).toBe(first.json().id);
     const all = await cycles(f);
     expect(all).toHaveLength(1);
-    // stripHtml escapes markup (disallowedTagsMode: recursiveEscape) before it is stored.
-    expect(all[0].cleaningJustification).toBe('&lt;b&gt;bold&lt;/b&gt; note');
+    // Stored as typed (DECISIONS #83; it used to be '&lt;b&gt;bold&lt;/b&gt; note').
+    expect(all[0].cleaningJustification).toBe('<b>bold</b> note');
   });
 
   it('an unknown or inactive equipment group is INVALID_EQUIPMENT_GROUP, and nothing is written', async () => {

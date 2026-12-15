@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import * as jose from 'jose';
 import {
   signOfflineReplayToken,
   verifyOfflineReplayToken,
@@ -69,6 +70,29 @@ describe('offline-replay-token — audit C1 (2026-05-04)', () => {
     } catch (e: any) {
       expect(e).toBeInstanceOf(OfflineReplayTokenError);
       expect(e.code).toBe('OFFLINE_REPLAY_TOKEN_INVALID');
+    }
+  });
+});
+
+// AUTH-10 (security audit 2026-12-10, fixed 2026-12-15): the check accepts only HS256, the method the grant is
+// signed with. Before, any HMAC method signed with the same secret passed.
+describe('offline-replay-token - AUTH-10, the signing method is pinned', () => {
+  it('a grant signed with the right secret but another method (HS512) is refused as invalid', async () => {
+    const secret = 'auth10-test-secret-0123456789abcdef-0123456789';
+    vi.resetModules();
+    const before = process.env.OFFLINE_REPLAY_SECRET;
+    process.env.OFFLINE_REPLAY_SECRET = secret;
+    try {
+      const mod = await import('./offline-replay-token.js');
+      const claims = { sub: USER_A, sid: SESSION_A, typ: 'offline-replay' };
+      const key = new TextEncoder().encode(secret);
+      const hs256 = await new jose.SignJWT(claims).setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime('1h').sign(key);
+      await expect(mod.verifyOfflineReplayToken(hs256, USER_A, SESSION_A)).resolves.toMatchObject({ sub: USER_A });
+      const hs512 = await new jose.SignJWT(claims).setProtectedHeader({ alg: 'HS512' }).setIssuedAt().setExpirationTime('1h').sign(key);
+      await expect(mod.verifyOfflineReplayToken(hs512, USER_A, SESSION_A)).rejects.toMatchObject({ code: 'OFFLINE_REPLAY_TOKEN_INVALID' });
+    } finally {
+      if (before === undefined) delete process.env.OFFLINE_REPLAY_SECRET; else process.env.OFFLINE_REPLAY_SECRET = before;
+      vi.resetModules();
     }
   });
 });

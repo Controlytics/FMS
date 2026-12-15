@@ -11,7 +11,7 @@
 import type { RequestContext } from '../../../types/context.js';
 import { prisma } from '../../../lib/prisma.js';
 import { auditLog } from '../../../lib/audit.js';
-import { stripHtml } from '../../../lib/sanitize.js';
+import { typedText } from '../../../lib/typed-text.js';
 import { AppError } from '../../../lib/errors.js';
 import { findExistingStartByClientOpId } from '../../../lib/idempotency.js';
 import { validateOfflinePerformedAt, assertOfflineReplayPayload } from '../../../lib/offline-time-window.js';
@@ -102,10 +102,8 @@ export async function startCycleImpl(
   if (clientOpId && await findExistingStartByClientOpId(filterId, clientOpId)) {
     return service.getCurrentState(ctx, filterId);
   }
-  // Use canonical `stripHtml` instead of hand-rolled `<` / `>` escape — see
-  // advance.ts:29 rationale. Same input-sanitization contract as the rest
-  // of the codebase.
-  const cleaningJustification = typeof data.cleaningJustification === "string" ? stripHtml(data.cleaningJustification) : data.cleaningJustification;
+  // Stored as typed, trimmed (DECISIONS #83).
+  const cleaningJustification = typeof data.cleaningJustification === "string" ? typedText(data.cleaningJustification) : data.cleaningJustification;
 
   const filter = await getFilter(filterId, ctx);
 
@@ -425,6 +423,9 @@ export async function startCycleImpl(
           // 2026-09-25: which gates this replay skipped (REAUTH, BLOCK_CHANGE,
           // AHU_REPLACEMENT_OVERDUE, MISSED_PM) — visible, not silent.
           ...(replayExemptGates.length ? { replayExemptGates } : {}),
+          // 2026-12-14 (LOG-11): the time of this step came from the tablet's queue,
+          // so the Cleaning Record can show "Entered late" (lib/late-entry.ts).
+          ...(offlineTime ? { __offlineReplay: true } : {}),
         },
         remarks: storedJustification ?? null,
         checksum: computeChecksum({ filterId, cycleId: newCycle.id, eventType: 'CYCLE_STARTED', performedBy: ctx.userSub }),

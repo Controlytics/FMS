@@ -228,7 +228,7 @@ assets are served locally by `@fastify/swagger-ui` (no CDN).
 
 **Dependency classification (npm):**
 - **Offline-compatible (all runtime deps):** fastify + plugins, @prisma/client, prisma,
-  bcrypt, jose, zod, nodemailer, ldapts, exceljs, adm-zip, sanitize-html, dotenv (API);
+  bcrypt, jose, zod, nodemailer, ldapts, exceljs, adm-zip, dotenv (API; sanitize-html removed 2026-12-15, DECISIONS #83);
   react, react-dom, react-router-dom, swr, react-hook-form, jspdf, jspdf-autotable,
   exceljs, lucide-react, clsx, tailwind-merge (web). None phone home, download resources,
   validate licenses, or check for updates at runtime.

@@ -16,6 +16,7 @@ import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log'
 import { useExportLimit } from '@/hooks/use-export-limit';
 import { useReportLabels } from '@/hooks/use-report-labels';
 import { downloadName } from '@/lib/download-name';
+import { manualRecordNote, withManualNote } from '@/lib/manual-record';
 import { ExportMenu } from '@/components/ExportMenu';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
@@ -50,7 +51,8 @@ export function retirementReportRows(rows: any[], formatDate: (d: string) => str
     r.name ?? '-',
     setLabel(r.filterSet),
     (r.retiredAt ?? r.updatedAt) ? formatDate(r.retiredAt ?? r.updatedAt) : '-',
-    retiredByLabel(r),
+    // LOG-08: a record keyed in or changed by hand says so, inside this cell (no new column).
+    withManualNote(retiredByLabel(r), r.manualRecord) ?? '-',
     retirementStatus(r),
     r.remarks?.trim() ? r.remarks.trim() : '-',
   ]);
@@ -327,7 +329,13 @@ export function RetirementListPage() {
                     </td>
                     <td className="px-4 py-2.5 text-sm text-slate-600">{(r.retiredAt ?? r.updatedAt) ? formatDate(r.retiredAt ?? r.updatedAt) : '—'}</td>
                     {/* Was hover-only (the Remarks tooltip); a tablet has no hover. */}
-                    <td className="px-4 py-2.5 text-sm text-slate-700 whitespace-nowrap" data-testid="retired-by">{retiredByLabel(r)}</td>
+                    <td className="px-4 py-2.5 text-sm text-slate-700 whitespace-nowrap" data-testid="retired-by">
+                      {retiredByLabel(r)}
+                      {/* LOG-08: keyed in or changed by hand (never who did it). */}
+                      {manualRecordNote(r.manualRecord) && (
+                        <div className="text-[11px] font-medium text-amber-700" data-testid="manual-record-note">{manualRecordNote(r.manualRecord)}</div>
+                      )}
+                    </td>
                     {/* In full, wrapped: a truncated remark with a title was unreachable on a tablet. */}
                     <td className="px-4 py-2.5 text-sm text-slate-600 min-w-[12rem] max-w-md">
                       {r.remarks

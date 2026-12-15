@@ -9,6 +9,7 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import { useLocation } from 'react-router-dom';
+import { useSWRConfig } from 'swr';
 import { mockApi, renderPage, type MockRequest } from '@/test-utils/page-harness';
 import { useAuth } from '../use-auth';
 import { apiClient } from '@/lib/api-client';
@@ -436,5 +437,41 @@ describe('useAuth background effects', () => {
     refresh.mockClear();
     await act(async () => { vi.advanceTimersByTime(31 * 60 * 1000); });
     expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+// FE-07 (2026-12-15): signing out moves to /login without reloading the page, so
+// every answer the page held in memory used to reach the next user of the tab
+// (their notifications, My Tasks, the list of actions that ask a password).
+describe('useAuth - FE-07, the page data cache', () => {
+  let swr: ReturnType<typeof useSWRConfig>;
+  function CacheHandle() { swr = useSWRConfig(); return null; }
+  const KEY = '/api/config/action-reauth/my-actions';
+  const prime = async () => {
+    await act(async () => { await swr.mutate(KEY, { actions: ['RETIRE_FILTER'] }, false); });
+    expect(swr.cache.get(KEY)?.data).toEqual({ actions: ['RETIRE_FILTER'] });
+  };
+
+  it('sign-out drops every cached answer', async () => {
+    const api = mockApi([{ method: 'POST', path: '/api/auth/logout', body: {} }]);
+    renderPage(<><Probe /><CacheHandle /></>, { user: meUser, api });
+    await waitFor(() => expect(screen.getByTestId('authed')).toHaveTextContent('true'));
+    await prime();
+    await act(async () => { await latest.logout(); });
+    expect(swr.cache.get(KEY)?.data).toBeUndefined();
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/login'));
+  });
+
+  it('sign-in drops what an earlier session left in the tab, then reads its own user', async () => {
+    const api = mockApi([
+      loginRoute({ username: 'bob' }),
+      { method: 'POST', path: '/api/auth/offline-grant', body: { token: 'grant-1', expiresAt: '2026-10-22T00:00:00.000Z' } },
+      { path: '/api/auth/me', body: { ...meUser, username: 'bob' } },
+    ]);
+    renderPage(<><Probe /><CacheHandle /></>, { route: '/login', api });
+    await prime();
+    await act(async () => { await latest.login('bob', 'Secret#1'); });
+    expect(swr.cache.get(KEY)?.data).toBeUndefined();
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('bob'));
   });
 });

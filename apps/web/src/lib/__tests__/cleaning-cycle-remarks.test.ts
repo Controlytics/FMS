@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   CC_COL_KEYS, CC_REMARK_KEYS, cycleTerminationText, cycleJustificationText, cycleStageRemarks,
   cycleRemarkCells, cycleRemarkSummary, manualStatusUpdateRows, MSU_COL_KEYS,
+  cycleLateEntryText, cycleLateEntryNote, cycleStageRemarksWithLateEntry, formatDelayMinutes,
 } from '../cleaning-cycle-report';
 import { REPORT_DEFS } from '../report-labels';
 
@@ -61,6 +62,7 @@ describe('cycleStageRemarks / cycleRemarkCells / cycleRemarkSummary', () => {
     expect(cycleStageRemarks(cycle.events)).toBe('Wash In: Water pressure normal; Dry In (bypass): Dryer skipped; Dry Out: Dry and clean');
   });
 
+  // Exactly three: the approved OQ scripts list the Cleaning Record's columns (DECISIONS #72).
   it('the three cells, in CC_REMARK_KEYS order, "-" when empty', () => {
     expect(CC_REMARK_KEYS).toEqual(['justification', 'terminationReason', 'stageRemarks']);
     expect(cycleRemarkCells(cycle)).toEqual(['Breakdown of the fan', '-', 'Wash In: Water pressure normal; Dry In (bypass): Dryer skipped; Dry Out: Dry and clean']);
@@ -72,6 +74,35 @@ describe('cycleStageRemarks / cycleRemarkCells / cycleRemarkSummary', () => {
     expect(cycleRemarkSummary({ cleaningJustification: 'Urgent', terminationReason: 'Stopped by QA' }))
       .toBe('Justification: Urgent; Terminated: Stopped by QA');
     expect(cycleRemarkSummary({ status: 'COMPLETED' })).toBe('');
+  });
+
+  // Security audit LOG-11, operator 2026-12-14: the server sends lateEntryMinutes
+  // (largest delay of a replayed step, 4 h or more) and every surface shows it.
+  it('Entered late: the cell, the summary, and nothing when the server sent none', () => {
+    expect(cycleLateEntryText({ lateEntryMinutes: 310 })).toBe('5 h 10 min after the recorded time');
+    expect(cycleLateEntryText({ lateEntryMinutes: 240 })).toBe('4 h after the recorded time');
+    expect(cycleLateEntryText({ lateEntryMinutes: 3060 })).toBe('2 d 3 h after the recorded time');
+    expect(cycleLateEntryText({ lateEntryMinutes: null })).toBe('');
+    expect(cycleLateEntryText({})).toBe('');
+    expect(cycleLateEntryText({ lateEntryMinutes: '300' })).toBe('');
+    expect(cycleLateEntryNote({ lateEntryMinutes: 300 })).toBe('Entered late: 5 h after the recorded time');
+    expect(cycleLateEntryNote({})).toBe('');
+    // inside Stage Remarks: alone, or after the remarks with the remarks' own separator
+    expect(cycleRemarkCells({ events: [], lateEntryMinutes: 300 })).toEqual(['-', '-', 'Entered late: 5 h after the recorded time']);
+    expect(cycleStageRemarksWithLateEntry({ ...cycle, lateEntryMinutes: 300 }))
+      .toBe('Wash In: Water pressure normal; Dry In (bypass): Dryer skipped; Dry Out: Dry and clean; Entered late: 5 h after the recorded time');
+    expect(cycleStageRemarksWithLateEntry(cycle)).toBe(cycleStageRemarks(cycle.events));
+    expect(cycleRemarkSummary({ cleaningJustification: 'Urgent', lateEntryMinutes: 300 }))
+      .toBe('Justification: Urgent; Entered late: 5 h after the recorded time');
+  });
+
+  it('formatDelayMinutes: days and hours, or hours and minutes', () => {
+    expect(formatDelayMinutes(45)).toBe('45 min');
+    expect(formatDelayMinutes(60)).toBe('1 h');
+    expect(formatDelayMinutes(1440)).toBe('1 d');
+    expect(formatDelayMinutes(1441)).toBe('1 d');
+    expect(formatDelayMinutes(0)).toBe('0 min');
+    expect(formatDelayMinutes(-5)).toBe('0 min');
   });
 
   it('stay OUT of the 14-column PDF grid (CC_COL_KEYS is measured to the millimetre)', () => {

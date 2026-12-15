@@ -86,6 +86,21 @@ describe('Edit User — loaded page', () => {
     expect(api.unmatched).toEqual([]);
   });
 
+  // AUTH-13 (2026-12-15): a directory account's role follows its directory groups at each sign-in (when the directory
+  // settings sync attributes); the page says so under Role. A local account carries no such note.
+  it('AUTH-13: a directory account says its role follows the directory; a local one does not', async () => {
+    const NOTE = /its role is set from its directory groups at each sign-in/;
+    const dir = mockApi(routes({ user: { directoryManaged: true } }));
+    const first = open(dir);
+    expect(await screen.findByRole('heading', { name: 'Jane Doe' })).toBeInTheDocument();
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    first.unmount();
+    const local = mockApi(routes());
+    open(local);
+    expect(await screen.findByRole('heading', { name: 'Jane Doe' })).toBeInTheDocument();
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  });
+
   it('keeps the user\'s current role selectable when it is not a creatable role, and falls back for an odd status', async () => {
     const api = mockApi(routes({ user: { role: 'SHIFT_OFFICER', roleDisplayName: 'Shift Officer', status: 'SUSPENDED', createdBy: null, lastLogin: null, passwordChangedAt: '2026-09-01T08:00:00.000Z' } }));
     open(api);

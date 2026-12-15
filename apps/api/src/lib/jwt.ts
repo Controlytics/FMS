@@ -72,6 +72,11 @@ export async function verifyToken(token: string): Promise<JwtPayload> {
   return payload as unknown as JwtPayload;
 }
 
+/**
+ * AUTH-11 (2026-12-15): no route mints or accepts this token any more (`POST /api/auth/verify` answers only
+ * `{ success }`). The pair and VERIFICATION_TOKEN_SECRET are kept: the secret is written into every installed
+ * env file and checked at boot, and removing it is installer work with nothing to gain.
+ */
 export async function signVerificationToken(userId: string): Promise<string> {
   return new jose.SignJWT({ sub: userId, purpose: 'reauth' })
     .setProtectedHeader({ alg: 'HS256' })

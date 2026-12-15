@@ -181,10 +181,11 @@ end;
 function GetDriveTypeW(lpRootPathName: String): Cardinal;
   external 'GetDriveTypeW@kernel32.dll stdcall';
 
-{ 2026-12-08 (operator): a FRESH install keeps every database backup in D:\FMS-backups
-  and a copy of every downloaded report in D:\FMS-reports (install.ps1 step 0d,
-  scripts\data-folders.ps1). The backup task and FMS write them as SYSTEM, which
-  cannot see a mapped network drive, so D: must be a local fixed disk. '' = usable.
+{ 2026-12-08 (operator): a FRESH install keeps a copy of every downloaded report in
+  D:\FMS-reports (install.ps1 step 0d, scripts\data-folders.ps1). FMS writes it as
+  SYSTEM, which cannot see a mapped network drive, so D: must be a local fixed disk.
+  Database backups are in the data root's backups folder again since 2026-12-14
+  (the approved OQ script TS-01 12.12, DECISIONS #72). '' = usable.
   GetDriveType: 1 = no such drive, 3 = fixed, 4 = network. }
 function DataDriveProblem: String;
 var
@@ -199,14 +200,14 @@ begin
   else if DriveType = 1 then
     Result := 'this server has no drive D:.'
   else if DriveType = 4 then
-    Result := 'drive D: is a network drive. The backup task and FMS run as SYSTEM, which cannot see a mapped drive.'
+    Result := 'drive D: is a network drive. FMS runs as SYSTEM, which cannot see a mapped drive.'
   else
     Result := 'drive D: is not a local disk of this server.';
 end;
 
-{ Refuse a fresh install at once, before any page, when D: cannot hold the backups
-  and report copies (install.ps1 checks the same again). An upgrade is not refused:
-  it keeps the folders digilog.env names, or the data root when D: is unusable. }
+{ Refuse a fresh install at once, before any page, when D: cannot hold the report
+  copies (install.ps1 checks the same again). An upgrade is not refused: it keeps the
+  folder digilog.env names, or the data root when D: is unusable. }
 function InitializeSetup: Boolean;
 var
   Problem: String;
@@ -217,8 +218,8 @@ begin
   if Problem <> '' then
   begin
     SuppressibleMsgBox('FMS cannot be installed on this computer: ' + Problem + #13#10#13#10 +
-      'FMS keeps every database backup in D:\FMS-backups and a copy of every downloaded ' +
-      'report in D:\FMS-reports, so the server needs a local disk D:.', mbCriticalError, MB_OK, IDOK);
+      'FMS keeps a copy of every downloaded report in D:\FMS-reports, so the server ' +
+      'needs a local disk D:.', mbCriticalError, MB_OK, IDOK);
     Result := False;
   end;
 end;
@@ -789,8 +790,8 @@ begin
                '-InstallDir "' + ExpandConstant('{app}') + '" -Version "{#AppVersion}"', 'upgrade',
                'Backing up and upgrading the FMS database (this can take a minute)...', '') then
         ReportSetupScriptFailure(Title,
-          'The upgrade backs up the database (pre-upgrade-*.sql in the backups folder: D:\FMS-backups, ' +
-          'or ' + ExpandConstant('{commonappdata}\DigiLog\backups') + ' on an older install) ' +
+          'The upgrade backs up the database (pre-upgrade-*.sql in the backups folder, ' +
+          ExpandConstant('{commonappdata}\DigiLog\backups') + ', or the folder BACKUP_DIR names in digilog.env) ' +
           'before it changes anything, and stops before any change if that backup ' +
           'fails. A ROLLBACK line above names the backup to restore if the database was changed. ' +
           'Send the log file below to Controlytics support before using FMS again.');

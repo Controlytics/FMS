@@ -1,11 +1,12 @@
 import { useEffect, useMemo } from 'react';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import { useNavigate } from 'react-router-dom';
 import { apiClient } from '../lib/api-client';
 import { clearServerContact } from '../lib/server-contact';
 import { announceSessionEnded } from '../lib/session-events';
 import { isNetworkFailure } from '../lib/network-error';
 import { clearOfflineReplayGrant } from '../lib/offline-replay-grant';
+import { clearPageDataCache } from '../lib/page-data-cache';
 
 interface User {
   id: string;
@@ -145,6 +146,8 @@ export function useAuth() {
     try { return JSON.parse(cachedUserJson); } catch { return undefined; }
   }, [cachedUserJson]);
 
+  // The cache this hook sits under (FE-07: cleared at sign-in and sign-out).
+  const { mutate: swrMutate } = useSWRConfig();
   const { data: fetchedUser, error, isLoading, mutate } = useSWR<User>(
     token ? '/api/auth/me' : null,
     {
@@ -167,6 +170,8 @@ export function useAuth() {
     // FE-05: an earlier session's grant (a browser closed without signing out) is no use to this
     // one and is not kept; this sign-in mints its own below (unless a password change comes first).
     clearOfflineReplayGrant();
+    // FE-07: nothing an earlier session fetched in this tab is shown to this one.
+    await clearPageDataCache(swrMutate);
     sessionStorage.setItem('access_token', res.token);
 
     // Audit 2026-05-04 fix C1: fetch an offline-replay grant token using the
@@ -231,6 +236,8 @@ export function useAuth() {
       localStorage.removeItem('digilog_active_user_id');
     }
     await mutate(undefined, false);
+    // FE-07: the next user of this tab starts with no copy of this user's data.
+    await clearPageDataCache(swrMutate);
     navigate('/login', { replace: true });
   };
 

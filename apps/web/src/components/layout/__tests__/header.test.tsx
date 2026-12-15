@@ -6,7 +6,8 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { mockApi, renderPage } from '@/test-utils/page-harness';
+import { mockApi, renderPage, signedInBearer } from '@/test-utils/page-harness';
+import { stubObjectUrls } from '@/test-utils/object-url';
 import { Header } from '../header';
 import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
 
@@ -16,15 +17,17 @@ const alice: NonNullable<HeaderUser> = { fullName: 'Alice Mary Doe', role: 'QA',
 function Where() { return <p data-testid="path">{useLocation().pathname}</p>; }
 
 /** Renders and waits until every request the header makes has been answered and rendered. */
-async function renderHeader(user: HeaderUser, unread = 0, extra: { onLogout?: () => void; onMenuToggle?: () => void } = {}) {
+async function renderHeader(user: HeaderUser, unread = 0, extra: { onLogout?: () => void; onMenuToggle?: () => void; photoStatus?: number } = {}) {
   const onLogout = extra.onLogout ?? vi.fn();
   const onMenuToggle = extra.onMenuToggle ?? vi.fn();
   const api = mockApi([
     { path: '/api/notifications/unread-count', body: { count: unread } },
     { path: '/api/roles/active', body: [{ name: 'QA', displayName: 'Quality Assurance', color: 'bg-emerald-600' }] },
     { path: '/api/config/branding', body: { appName: 'Acme' } },
+    { path: /^\/uploads\/photos\//, status: extra.photoStatus ?? 200, body: { image: 'bytes' } },
   ]);
-  const view = renderPage(<><Header user={user} onLogout={onLogout} onMenuToggle={onMenuToggle} /><Where /></>, { route: '/audit', api });
+  // signed in (a token) whenever there is a user: the photo is loaded with it (S9)
+  const view = renderPage(<><Header user={user} onLogout={onLogout} onMenuToggle={onMenuToggle} /><Where /></>, { route: '/audit', api, ...(user ? { user: { username: user.username, role: user.role } } : {}) });
   await waitFor(() => {
     expect(api.calls('GET', '/api/roles/active')).toHaveLength(1);
     expect(api.calls('GET', '/api/config/branding')).toHaveLength(1);
@@ -37,7 +40,8 @@ const userMenuButton = () => screen.getByRole('button', { name: /Alice Mary Doe/
 
 let warn: ReturnType<typeof vi.spyOn>;
 let error: ReturnType<typeof vi.spyOn>;
-beforeEach(() => { warn = vi.spyOn(console, 'warn'); error = vi.spyOn(console, 'error'); });
+let urls: ReturnType<typeof stubObjectUrls>;
+beforeEach(() => { warn = vi.spyOn(console, 'warn'); error = vi.spyOn(console, 'error'); urls = stubObjectUrls(); });
 afterEach(() => {
   expect(warn).not.toHaveBeenCalled();
   expect(error).not.toHaveBeenCalled();
@@ -100,12 +104,40 @@ describe('Header', () => {
     expect(screen.getAllByText('CUSTOM_ROLE')).toHaveLength(2); // button + menu badge
   });
 
-  it('a profile photo is loaded from the API host (relative upload paths are prefixed)', async () => {
+  it('a profile photo is loaded from the API host WITH the token and shown from a blob: address (S9)', async () => {
     localStorage.setItem('digilog.serverUrl', 'https://192.168.1.53:3000');
-    await renderHeader({ ...alice, photoUrl: '/uploads/photos/a.jpg' });
-    const img = within(userMenuButton()).getByRole('img', { name: 'Alice Mary Doe' });
-    expect(img).toHaveAttribute('src', 'https://192.168.1.53:3000/uploads/photos/a.jpg');
+    const made = urls.made.mockReturnValue('blob:photo-a');
+    const { api } = await renderHeader({ ...alice, photoUrl: '/uploads/photos/a.jpg' });
+    const img = await within(userMenuButton()).findByRole('img', { name: 'Alice Mary Doe' });
+    expect(img).toHaveAttribute('src', 'blob:photo-a');
     expect(userMenuButton()).not.toHaveTextContent('AM');
+    // one request for both avatars (button + menu), to the API host, carrying the session's token
+    const calls = api.calls('GET', /^\/uploads\/photos\/a\.jpg$/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].headers.authorization).toBe(signedInBearer());
+    expect(vi.mocked(fetch).mock.calls.map(([u]) => String(u))).toContain('https://192.168.1.53:3000/uploads/photos/a.jpg');
+    expect(made).toHaveBeenCalledTimes(1);
+    fireEvent.click(userMenuButton());
+    expect(screen.getAllByRole('img', { name: 'Alice Mary Doe' }).map((i) => i.getAttribute('src'))).toEqual(['blob:photo-a', 'blob:photo-a']);
+  });
+
+  it('a photo the server will not send (deleted, no session) shows the initials, never a broken image', async () => {
+    const { made } = urls;
+    const { api } = await renderHeader({ ...alice, photoUrl: '/uploads/photos/gone.jpg' }, 0, { photoStatus: 404 });
+    await waitFor(() => expect(api.calls('GET', '/uploads/photos/gone.jpg')).toHaveLength(1));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(within(userMenuButton()).queryByRole('img')).toBeNull();
+    expect(userMenuButton()).toHaveTextContent('AM');
+    expect(made).not.toHaveBeenCalled();
+  });
+
+  it('the blob: address is released when the header goes away', async () => {
+    urls.made.mockReturnValue('blob:photo-b');
+    const { released } = urls;
+    const { unmount } = await renderHeader({ ...alice, photoUrl: '/uploads/photos/b.jpg' });
+    await within(userMenuButton()).findByRole('img', { name: 'Alice Mary Doe' });
+    unmount();
+    expect(released).toHaveBeenCalledWith('blob:photo-b');
   });
 
   it('an absolute photo URL is used as-is', async () => {

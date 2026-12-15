@@ -74,7 +74,7 @@ describe('item 1 — signed saves from the rule editor and the members view fini
     const api = setup([{ method: 'PUT', path: '/api/notification-rules/r1', body: { ok: true } }], { reauth: ['MANAGE_NOTIFICATION_RULES'] });
     await openRuleEditor(api);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Update Rule' })); });
-    expect(await screen.findByText(/Performing "Create \/ Edit \/ Delete Notification Rule" requires identity verification/)).toBeInTheDocument();
+    expect(await screen.findByText(/Performing "Create \/ Edit \/ Delete Notification Rule or Template" requires identity verification/)).toBeInTheDocument();
     await signReauth('pw-rule');
     await waitFor(() => expect(api.calls('PUT', '/api/notification-rules/r1')).toHaveLength(1));
     const put = api.calls('PUT', '/api/notification-rules/r1')[0];
@@ -253,5 +253,57 @@ describe('item 5 — failures are shown where they happen', () => {
     expect(await ackMessage('Delete failed')).toContain('Template used by rule');
     expect(api.calls('DELETE', '/api/notification-settings/templates/t1')).toHaveLength(1);
     expect(screen.getByText('Cycle mail')).toBeInTheDocument();
+  });
+});
+
+// ─── AZ-10 (operator 2026-12-14, DECISIONS #77): template writes take the rules' password row ───────────────
+describe('templates — signed with MANAGE_NOTIFICATION_RULES', () => {
+  const editCycleMail = async () => {
+    openTab(/Templates/);
+    await screen.findByText('Cycle mail');
+    fireEvent.click(within(card('Cycle mail')).getAllByRole('button')[0]);
+    expect(screen.getByRole('heading', { name: 'Edit Template' })).toBeInTheDocument();
+  };
+
+  it('save, signature required up front: prompt, the PUT carries the password, the editor closes', async () => {
+    const api = setup([{ method: 'PUT', path: '/api/notification-settings/templates/t1', body: { ok: true } }], { reauth: ['MANAGE_NOTIFICATION_RULES'] });
+    await editCycleMail();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Update' })); });
+    expect(await screen.findByText(/Performing "Create \/ Edit \/ Delete Notification Rule or Template" requires identity verification/)).toBeInTheDocument();
+    expect(api.calls('PUT', '/api/notification-settings/templates/t1')).toHaveLength(0);
+    await signReauth('pw-tpl');
+    await waitFor(() => expect(api.calls('PUT', '/api/notification-settings/templates/t1')).toHaveLength(1));
+    const put = api.calls('PUT', '/api/notification-settings/templates/t1')[0];
+    expect(put.headers['x-reauth-password']).toBe('pw-tpl');
+    expect(put.json).toMatchObject({ id: 't1', name: 'Cycle mail', _currentPassword: 'pw-tpl' });
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Edit Template' })).toBeNull());
+  });
+
+  it('delete, signature demanded by the server (401 REAUTH_REQUIRED): prompt, then the retry carries the password', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const api = setup([
+      reauthRequired('DELETE', '/api/notification-settings/templates/t1'),
+      { method: 'DELETE', path: '/api/notification-settings/templates/t1', body: { success: true } },
+    ]);
+    openTab(/Templates/);
+    await screen.findByText('Cycle mail');
+    await act(async () => { fireEvent.click(within(card('Cycle mail')).getAllByRole('button')[1]); });
+    await signReauth('pw-del');
+    await waitFor(() => expect(api.calls('DELETE', '/api/notification-settings/templates/t1')).toHaveLength(2));
+    expect(api.calls('DELETE', '/api/notification-settings/templates/t1')[1].headers['x-reauth-password']).toBe('pw-del');
+    expect(screen.queryByText(/Delete failed/)).toBeNull();
+  });
+
+  it('save, cancelling the signature: nothing sent, no error, the editor stays open', async () => {
+    const api = setup([{ method: 'PUT', path: '/api/notification-settings/templates/t1', body: { ok: true } }], { reauth: ['MANAGE_NOTIFICATION_RULES'] });
+    await editCycleMail();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Update' })); });
+    await screen.findByText(/requires identity verification/);
+    await cancelReauth();
+    expect(api.calls('PUT', '/api/notification-settings/templates/t1')).toHaveLength(0);
+    expect(screen.queryByText(/Save failed/)).toBeNull();
+    noCancelledText();
+    expect(screen.getByRole('heading', { name: 'Edit Template' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Update' })).not.toBeDisabled();
   });
 });

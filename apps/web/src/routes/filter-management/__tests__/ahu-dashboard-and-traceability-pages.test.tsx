@@ -95,7 +95,7 @@ describe('Filter traceability', () => {
     { id: 'e4', eventType: 'BYPASS_DEVIATION', fromState: null, toState: null, performedAt: '2026-10-01T11:00:00Z', checksum: 'x' },
   ];
   const CYCLES = [
-    { id: 'c1', cycleCode: 'CC-0001', cleaningReasonLabel: 'PM', status: 'COMPLETED', startedAt: '2026-10-01T08:00:00Z', completedAt: '2026-10-01T12:00:00Z', sequenceNumber: 1 },
+    { id: 'c1', cycleCode: 'CC-0001', cleaningReasonLabel: 'PM', status: 'COMPLETED', startedAt: '2026-10-01T08:00:00Z', completedAt: '2026-10-01T12:00:00Z', sequenceNumber: 1, lateEntryMinutes: 310 },
     { id: 'c2', cycleCode: 'CC-0002', cleaningReasonLabel: 'Breakdown', status: 'IN_PROGRESS', startedAt: '2026-10-02T08:00:00Z', completedAt: null, sequenceNumber: 2 },
     { id: 'c3', cycleCode: 'CC-0003', cleaningReasonLabel: 'PM', status: 'TERMINATED', startedAt: '2026-10-03T08:00:00Z', completedAt: '2026-10-03T09:00:00Z', sequenceNumber: 3 },
   ];
@@ -141,7 +141,12 @@ describe('Filter traceability', () => {
     await screen.findByText('Rinsed twice');
     fireEvent.click(screen.getByRole('button', { name: 'Cycle History' }));
     expect(await screen.findByText('CC-0001')).toBeInTheDocument();
-    expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Code', 'Reason', 'Status', 'Started', 'Completed', 'Justification', 'Termination Reason', '#']);
+    expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Code', 'Reason', 'Status', 'Started', 'Completed', 'Justification', 'Termination Reason', 'Entered Late', '#']);
+    // LOG-11 (2026-12-14): a late offline step is named, in amber; the others read "-".
+    const late = within(screen.getByText('CC-0001').closest('tr')!).getAllByRole('cell')[7];
+    expect(late).toHaveTextContent('5 h 10 min after the recorded time');
+    expect(late).toHaveClass('text-amber-700');
+    expect(within(screen.getByText('CC-0002').closest('tr')!).getAllByRole('cell')[7]).toHaveTextContent('-');
     const open2 = screen.getByText('CC-0002').closest('tr')!;
     expect(open2).toHaveTextContent('IN_PROGRESS');
     expect(open2).toHaveTextContent('Breakdown');

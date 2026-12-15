@@ -80,6 +80,7 @@ describe('logger redaction', () => {
     'httpGatewayUrl', 'httpGatewayBodyTemplate', 'httpGatewayHeaders',
     'password', 'currentPassword', 'newPassword', 'confirmPassword', 'passwordHash',
     'token', 'accessToken', 'refreshToken', 'secret',
+    'temporaryPassword', // AUTH-12 (2026-12-15)
   ])('LOG-01: redacts %s at the top level, one level down and two levels down', (key) => {
     for (const ctx of [{ [key]: 'leak-value-0' }, { body: { [key]: 'leak-value-1' } }, { req: { body: { [key]: 'leak-value-2' } } }]) {
       const out = capture(() => log.info(ctx, 'attempt'));

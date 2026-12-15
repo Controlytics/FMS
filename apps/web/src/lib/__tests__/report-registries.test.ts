@@ -176,6 +176,8 @@ describe('report-labels covers every column key a report page uses', () => {
     expect(col('cleaning-cycles', 'justification')).toBe('Justification');
     expect(col('cleaning-cycles', 'terminationReason')).toBe('Termination Reason');
     expect(col('cleaning-cycles', 'stageRemarks')).toBe('Stage Remarks');
+    // A late entry (LOG-11) rides inside Stage Remarks, so it has no column label (DECISIONS #72).
+    expect(REPORT_DEFS.find((d) => d.key === 'cleaning-cycles')!.columns.map((c) => c.key)).not.toContain('lateEntry');
     expect(col('filter-traceability', 'justification')).toBe('Justification');
     expect(col('filter-traceability', 'termination')).toBe('Termination Reason');
   });

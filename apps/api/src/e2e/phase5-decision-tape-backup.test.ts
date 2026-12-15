@@ -354,7 +354,9 @@ describe('Phase 5 — Decision Tape + Dynamic Backup + Filter-Data-Mgmt + Sync',
       expect(body.data).toHaveProperty('users');
       expect(Array.isArray(body.data.users)).toBe(true);
       expect(body.data.users.length).toBeGreaterThan(0);
-    });
+      // 120 s like the file's other whole-database export: it reads every table of the
+      // shared test DB (audit trail ~210k rows, 2026-12-15).
+    }, 120_000);
   });
 
   // ── 4. Backup round-trip via /validate (safe alternative to /restore) ─

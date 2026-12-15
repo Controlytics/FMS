@@ -92,13 +92,42 @@ describe('no FILE_TOO_LARGE message states a size of its own (2026-10-22)', () =
   });
 });
 
-describe('both multipart registrations use the one limit', () => {
-  it.each(['app.ts', path.join('e2e', 'test-helper.ts')])('%s registers multipart with MAX_UPLOAD_FILE_SIZE and no literal size', (file) => {
+describe('both multipart registrations use the one set of limits', () => {
+  it.each(['app.ts', path.join('e2e', 'test-helper.ts')])('%s registers multipart with MULTIPART_LIMITS and no literal size', (file) => {
     const src = readFileSync(path.join(SRC, file), 'utf8');
     const reg = src.slice(src.indexOf('register(multipart'));
     const block = reg.slice(0, reg.indexOf(');') + 2);
-    expect(block).toContain('fileSize: MAX_UPLOAD_FILE_SIZE');
+    expect(block).toContain('limits: { ...MULTIPART_LIMITS }');
     expect(block).not.toMatch(/fileSize:\s*\d/);
     expect(src).toContain("from './lib/upload-limits.js'".replace('./lib', file === 'app.ts' ? './lib' : '../lib'));
+  });
+});
+
+// SEC-16 (DECISIONS #73): the form parts of one upload.
+describe('MULTIPART_LIMITS', () => {
+  it('one file, at most 10 fields, parts = fields + the file, the file size is MAX_FILE_SIZE', async () => {
+    const mod = await import('../upload-limits.js');
+    expect(mod.MULTIPART_LIMITS).toMatchObject({
+      fileSize: mod.MAX_UPLOAD_FILE_SIZE, files: 1, fields: 10, parts: 11, fieldSize: 16 * 1024, headerPairs: 20,
+    });
+  });
+
+  it('a field cut at fieldSize can never become a valid reason: even 4-byte characters leave it over REMARK_MAX', async () => {
+    const { MULTIPART_LIMITS } = await import('../upload-limits.js');
+    const { REMARK_MAX } = await import('@digilog/shared');
+    // busboy truncates (does not refuse) a longer value; the reason check runs after reading.
+    expect(Math.floor(MULTIPART_LIMITS.fieldSize / 4)).toBeGreaterThan(REMARK_MAX);
+    // ... and a full-length reason of 4-byte characters still fits whole.
+    expect(REMARK_MAX * 4).toBeLessThanOrEqual(MULTIPART_LIMITS.fieldSize);
+  });
+
+  it('uploadFormLimitError maps only the parts / fields / files limits, to 413 UPLOAD_FORM_TOO_LARGE', async () => {
+    const { uploadFormLimitError } = await import('../upload-limits.js');
+    for (const code of ['FST_PARTS_LIMIT', 'FST_FIELDS_LIMIT', 'FST_FILES_LIMIT']) {
+      expect(uploadFormLimitError({ code })).toMatchObject({ statusCode: 413, code: 'UPLOAD_FORM_TOO_LARGE' });
+    }
+    for (const err of [{ code: 'FST_REQ_FILE_TOO_LARGE' }, new Error('x'), null, undefined, 'FST_PARTS_LIMIT']) {
+      expect(uploadFormLimitError(err)).toBeNull();
+    }
   });
 });

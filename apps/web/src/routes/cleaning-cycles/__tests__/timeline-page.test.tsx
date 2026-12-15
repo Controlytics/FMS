@@ -187,6 +187,21 @@ describe('Cycle detail page (timeline.tsx)', () => {
     await waitFor(() => expect(screen.getByText('Terminated by').nextSibling).toHaveTextContent('qa-replacer'));
   });
 
+  // LOG-08 (2026-12-15): the replacement was keyed in by hand, so the name the cycle
+  // borrows from it says so, on screen and in the PDF.
+  it('a REPLACED cycle whose replacement was entered by hand says so after the name, on screen and in the PDF', async () => {
+    open(SA, [
+      { path: '/api/filters/cycles/cyc-1', body: { id: 'cyc-1', filterId: 'f1', filterName: 'FLT-001', status: 'TERMINATED', terminationReason: 'REPLACED', startedAt: ISO(8), completedAt: ISO(9), events: [] } },
+      { path: '/api/filters/retirements', body: [] },
+      { path: '/api/filters/replacements', body: [{ oldFilterId: 'f1', performedBy: 'qa-replacer', manualRecord: 'ENTERED' }] },
+    ]);
+    await screen.findByRole('heading', { name: 'FLT-001' });
+    await waitFor(() => expect(screen.getByText('Terminated by').nextSibling).toHaveTextContent('qa-replacer (entered manually)'));
+    exportVia('PDF');
+    await waitFor(() => expect(report.save).toHaveBeenCalledTimes(1));
+    expect(Object.values(report.kvs()[0])).toContain('qa-replacer (entered manually)');
+  });
+
   it('a gated export asks for the password and signs the export-log write', async () => {
     const api = open(SA, undefined, { reauthActions: ['EXPORT_CLEANING_CYCLE_DETAIL'] });
     await screen.findByRole('heading', { name: 'FLT-001' });

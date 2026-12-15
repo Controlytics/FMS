@@ -309,7 +309,7 @@ Copy-Item $VcRedistExe (Join-Path $stage 'prereq\VC_redist.x64.exe') -Force
 # adds the audit trail key to an older install, DB-09). 2026-12-12: config-secret-key.ps1 (dot-sourced by
 # install + upgrade: the key the e-mail / SMS / directory passwords are stored scrambled with, DB-10). 2026-12-08: backup-retention.ps1 (dot-sourced by
 # backup-db.ps1: which nightly backups to delete) and data-folders.ps1 (install + upgrade:
-# D:\FMS-backups / D:\FMS-reports, checked and locked). A sibling missing here fails ON THE CUSTOMER'S PC - locked by
+# the backups folder / D:\FMS-reports, checked and locked). A sibling missing here fails ON THE CUSTOMER'S PC - locked by
 # apps/api/src/lib/__tests__/windows-scripts.test.ts.
 foreach ($s in 'provision-db.ps1','set-pg-memory.ps1','apply-schema.ps1','register-services.ps1','unregister-services.ps1','install.ps1','upgrade.ps1','uninstall.ps1','register-backup-task.ps1','backup-db.ps1','backup-retention.ps1','data-folders.ps1','audit-chain-key.ps1','config-secret-key.ps1','issue-lan-cert.ps1','address-config.ps1','apply-addresses.ps1','apply-addresses.cmd','edit-addresses.cmd','restore-database.ps1','restore-database-helper.mjs','restore-database.cmd','health-probe.ps1','set-certificate.ps1','set-certificate.cmd','check-certificate.mjs','check-lan-cert.ps1','register-cert-check-task.ps1','register-restart-tasks.ps1','restart-fms-service.ps1','secure-paths.ps1') {
   Copy-Item (Join-Path $PSScriptRoot $s) (Join-Path $stage 'scripts') -Force

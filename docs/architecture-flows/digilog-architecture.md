@@ -261,7 +261,7 @@ into `roles.permissions`). Two privilege-escalation guards bracket every write.
 | `POST /api/users/:id/reset-password` | `USER_RESET_PASSWORD` | RESET_PASSWORD | admin temp reset |
 | `GET /api/users/reset-requests` · `/pending` | `USER_RESET_PASSWORD` | — | self-service queue |
 | `POST /api/users/reset-requests/:id/process` | `USER_RESET_PASSWORD` | PROCESS_RESET_REQUEST | approve/reject |
-| `POST /api/users/password-expiry-sweep` | `CONFIG_UPDATE` | — | manual expiry sweep |
+| ~~`POST /api/users/password-expiry-sweep`~~ | removed 2026-12-14 (AZ-10, DECISIONS #77) | — | run it from the Services page (Run now, SUPER_ADMIN, password every time) |
 
 **Auth** (`modules/auth/routes.ts` → `auth.service.ts`)
 
@@ -508,7 +508,7 @@ audits `ACCOUNT_LOCKED`, notifies. SUPER_ADMIN is lockout-exempt.
 | `GET /api/config/password-policy/current` | any authenticated | — |
 | `PUT /api/config/password-policy` | `CONFIG_UPDATE` | UPDATE_PASSWORD_POLICY |
 | `POST /api/auth/change-password` | bearer · 5/min | — |
-| `POST /api/users/password-expiry-sweep` | `CONFIG_UPDATE` | — |
+| ~~`POST /api/users/password-expiry-sweep`~~ | removed 2026-12-14 (AZ-10); Services page Run now | — |
 
 **Frontend.** Forced-change guard in `app-layout.tsx` (`Navigate to="/change-password"`). `change-password.tsx`
 fetches the **public** `/current` policy, mirrors rules as live strength indicators, hides "Current Password" when

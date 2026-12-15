@@ -4,6 +4,7 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { maskSecrets } from '../../lib/mask-secrets.js';
 import { enforceReauthAlways } from '../../lib/reauth-check.js';
+import { LDAP_CONFIG_BODY_SCHEMA, assertLdapRolesUsable } from './ldap-config-input.js';
 
 // Audit allowlist — see lib/mask-secrets.ts. This was `{ ...body,
 // bindPassword: '********' }`: a denylist that happens to be complete only
@@ -37,9 +38,12 @@ export default async function ldapRoutes(app: FastifyInstance) {
     schema: {
       tags: ['LDAP'],
       summary: 'Update LDAP configuration',
-      body: { type: 'object', additionalProperties: true },
+      // AUTH-13 (2026-12-15): the settings only; any other key is dropped, never stored.
+      body: LDAP_CONFIG_BODY_SCHEMA,
     },
   }, async (req, reply) => {
+    // AUTH-13: every role the save names must be an active role, not Super Admin. Before the signature (D03-09).
+    await assertLdapRolesUsable(req.body as Record<string, unknown>);
     // Audit 2026-05-04 fix #5 (web-routes review H2): LDAP bind credentials
     // and base-DN are the source-of-trust for every login flow. Tampering
     // with them can redirect every login to an attacker-controlled

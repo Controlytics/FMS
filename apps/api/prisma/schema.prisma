@@ -603,7 +603,8 @@ model AhuStateRequest {
   decidedAt        DateTime? @map("decided_at") @db.Timestamptz
   superAdminExempt Boolean   @default(false) @map("super_admin_exempt")
 
-  ahu Ahu @relation(fields: [ahuId], references: [id], onDelete: Cascade)
+  // DB-13 (2026-12-15): RESTRICT, so deleting an AHU row can never erase its signed requests.
+  ahu Ahu @relation(fields: [ahuId], references: [id], onDelete: Restrict)
 
   @@index([ahuId, status])
   @@index([requestedAt])

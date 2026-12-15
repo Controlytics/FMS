@@ -12,6 +12,7 @@ import { invalidateRolePermsCache } from '../../plugins/rbac.js';
 import { assertRoleWithinCallerPrivilege } from '../roles/role.service.js';
 import { assertCanManageTarget, hiddenAccountRoles } from '../users/user.service.js';
 import { invalidatePasswordPolicyCache } from '../../plugins/auth.js';
+import { invalidateSessionLengthCache } from '../../lib/session-length.js';
 import { sanitizeAuditValue } from '../../lib/audit-diff.js';
 import { configRegistry } from '../../lib/config-registry.js';
 import { getLogger } from '../../lib/logger.js';
@@ -141,6 +142,8 @@ export const configService = {
       // in between would re-cache the old policy. (On a failure nothing was
       // written, so re-reading costs one query and changes nothing.)
       if (key === 'password-policy') invalidatePasswordPolicyCache();
+      // SEC-20: a new session length applies to the very next request (sign-in already read it fresh).
+      if (key === 'session') invalidateSessionLengthCache();
     }
 
     return parsed.data;

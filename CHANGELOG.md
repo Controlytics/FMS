@@ -6,6 +6,235 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-15 - Text is saved exactly as typed
+
+Decision record: `apps/api/DECISIONS.md` #83 (operator: "Save exactly as typed").
+
+- Fixed: `&`, `<` and `>` typed into a stage remark, a justification, a name, a department, an admin-request or
+  replacement remark were saved as `&amp;`, `&lt;`, `&gt;` and shown that way on screen, in PDFs, Excel and e-mails
+  ("dp > 2 mm OK" read "dp &gt; 2 mm OK"). They are now saved and shown as typed (only surrounding spaces are removed).
+- Fixed: a replacement-schedule upload row for an AHU whose name contains `&` was refused as "No AHU named ...".
+- The HTML cleaner (`lib/sanitize.ts`, the `sanitize-html` package) is removed; every screen, report and e-mail
+  already shows text as text.
+- Fixed: an equipment group's gateway Reading URL with `&` in its query was saved as `&amp;` and called wrongly.
+- At the upgrade (operator: "yes correct the Granules rows at next upgrade"), ONCE, the text still in use that was
+  saved escaped is put back as typed: user names and departments, equipment groups (name, Reading URL, instruments)
+  and pending account requests. One `TYPED_TEXT_RESTORED` audit row lists every value before and after; each changed
+  equipment group gets a new version. Records (cleaning events, remarks, replacement rows, decided requests, the
+  audit trail) stay as saved. Migration `20261215100000_typed_text_restore_marker` (data only) + start-up step
+  `typed_text_restore`.
+
+### 2026-12-15 - Security audit: the remaining INFO findings
+
+Decision record: `apps/api/DECISIONS.md` #82. Nothing changes for users. P-7 (compression) and LOG-09 (automatic
+alerts) were skipped by the operator.
+
+- Database: an AHU's ON/OFF requests can no longer be erased by deleting the AHU row (`ON DELETE RESTRICT`, migration
+  `20261215090000_ahu_state_requests_restrict`; the app only deactivates AHUs, so nothing it does is refused). Reaches
+  an installed server with the next Setup.
+- Setup / upgrade: the database address, the superadmin password typed in Setup and the database password are removed
+  from the installer's environment as soon as the step that needs them ends; the upgrade's throwaway seed password is
+  made with the secure random generator. Not yet rehearsed on a real upgrade.
+- The Super Admin deployment check (`GET /api/deployment-check`) warns about a stray `.env` file beside the API.
+- The audit-action list names the 34 actions nothing records any more (`NOT_EMITTED_AUDIT_ACTIONS`); a test keeps it
+  exact, and another pins the transactions that take the audit-chain lock early (DB-14 was already fixed by DB-08).
+- AUTH-08 (sign-in timing) closed by measurement and FE-09 (tablet images) closed by S9, both without a change; INF-15
+  (a CSP inside the APK) waits for the next APK build and a device check.
+
+### 2026-12-15 - Security audit: seven INFO findings closed
+
+Decision record: `apps/api/DECISIONS.md` #81. Nothing changes for users, except in e-mail OAuth2 setup and the LDAP
+page (both Super Admin).
+
+- E-mail settings (Super Admin, OAuth2): the "redirect URI" the page shows for the Microsoft / Google app registration
+  now starts with `https://` on an HTTPS server (it always said `http://` unless a proxy header said otherwise), and a
+  forwarded host is believed only from a trusted proxy.
+- Directory sign-in refuses an empty password itself; the offline grant is checked with its own signing method only;
+  a temporary password never reaches a log line; a block-change decision with no identified signer is refused.
+- LDAP page: a group mapping or the default role must be an active role, and Super Admin is no longer offered (the
+  directory never gave it); a stored one shows as "not available" and must be changed before the page saves. The user
+  edit page says, for a directory account, that its role follows its directory groups at each sign-in.
+- `POST /api/auth/verify` answers `{ success: true }` without the unused verification token.
+
+### 2026-12-15 - Security audit: P-6, statistics refreshed after an in-app restore
+
+Decision record: `apps/api/DECISIONS.md` #80.
+
+- After a restore from the Backup page the database now refreshes its planner statistics (ANALYZE), as the upgrade
+  and the restore script already did, so the first searches after a large restore use the right indexes. A few
+  seconds longer (12 s measured on a 12 GB database); nothing else changes, and a failure never fails the restore.
+
+### 2026-12-15 - Security audit: FE-07, a sign-out drops the page's data
+
+Decision record: `apps/api/DECISIONS.md` #79. Signing in and out look the same.
+
+- Signing out used to leave every answer the page had fetched in memory, so the next user of the same browser tab or
+  tablet briefly saw the previous user's copies (notifications count, My Tasks, which actions ask a password). Every
+  sign-out and sign-in now clears them. The tablet's offline copies of filters, tags and checklists are kept: the next
+  operator needs them offline.
+
+### 2026-12-15 - Security audit: LOG-08, hand-entered retirements and replacements say so
+
+Decision record: `apps/api/DECISIONS.md` #78. No column, title or message an OQ step quotes changed.
+
+- A retirement or replacement keyed in on Filter Data Management shows "Entered manually" under the performer (Retirement
+  List "Retired By", Replacement List "Performed By"); one changed there or on the Audit Trail shows "Changed manually".
+  PDF / Excel, the Filter Lifecycle Report and a cycle's "Terminated by" read "<name> (entered manually)". Never who
+  keyed it in. `GET /api/filters/retirements` / `/replacements` carry `manualRecord` (`ENTERED` / `CHANGED` / null).
+- "Performed By" on Filter Data Management is a list of users, not free text. The server refuses an unknown name before
+  the password (404 `User "…" not found`); an older record's existing name can be sent back unchanged. The Audit Trail
+  editor can still set any name on these records; such a record reads "Changed manually".
+- A retirement edit that leaves the performer as it is no longer rewrites the audit row (no chain break for nothing).
+
+### 2026-12-14 - Security audit: AZ-10, four writes that asked no password
+
+Decision record: `apps/api/DECISIONS.md` #77. No OQ step names any of them.
+
+- Removed the two API run commands `POST /api/users/password-expiry-sweep` and `POST /api/pm-schedules/deviations/sweep`
+  (no password, no page used them, and they ran a job a Super Admin had stopped). The same sweeps run daily and from
+  the Services page's Run now (Super Admin, password every time).
+- Message templates (Notification Rules → Templates) can be created, edited and deleted only by a Super Admin, and take
+  the rules' password row (Action Re-auth "Create / Edit / Delete Notification Rule or Template"). That row names
+  nobody today: tick Super Admin on it for the password to be asked. A name already in use is refused before the
+  password, with "A template named "…" already exists."
+- Deleting a PM schedule always asks the password (it was asked only of the roles on its row, none of whom can delete).
+
+### 2026-12-14 - Security audit: S10, switched-off server checks are warned about
+
+Decision record: `apps/api/DECISIONS.md` #76. The switches stay (operator).
+
+- The Super Admin dashboard warns while the certificate check of the e-mail or directory (LDAP) server, or StartTLS on
+  an ldap:// directory address, is switched off, and names the page to switch it on again.
+- The e-mail page has a "Verify the mail server's certificate" box, and the LDAP page an "Encrypt ldap:// connections
+  (StartTLS)" box (before, both could only be changed through the API). Each shows a note while it is off.
+
+### 2026-12-14 - Security audit: S9 closed, profile photos need a sign-in
+
+Decision record: `apps/api/DECISIONS.md` #75. Looks the same on screen.
+
+- A profile photo is sent only to a signed-in user (before, anyone with its address could open it). The sign-in page
+  logo stays public.
+- The header and My Profile load the photo with the sign-in; a photo that cannot be loaded shows the initials.
+
+### 2026-12-14 - Security audit: SEC-20, one rule for the session length
+
+Decision record: `apps/api/DECISIONS.md` #74. No screen changes.
+
+- The session length is read through one rule at sign-in, token refresh and on every request. A stored value outside
+  1-24 hours counts as 8: before, a non-number made every sign-in fail and 0 ended each session at once.
+- A save of the session length applies at once (the request check kept the old value for up to a minute).
+- The length stays where it was (no new field on General & Password Settings, which the approved OQ lists).
+
+### 2026-12-14 - Security audit: SEC-16 closed, upload forms are limited
+
+On the operator's "fix all safe ones one by one" (changes no approved OQ step). Decision record: `apps/api/DECISIONS.md` #73.
+
+- **An upload carries one file and at most 10 form fields of 16 KB each.** More is refused with 413
+  `UPLOAD_FORM_TOO_LARGE` on every upload (photo, filter upload, PM and replacement schedule upload, backup, report
+  copy). Before, one request could carry about 1,000 fields of 1 MB, all held in memory (past the plugin's own
+  1,000-part cap the photo and PM uploads answered 500). The pages send at most four.
+
+### 2026-12-14 - The app follows the approved OQ documents (backups, Admin DUMP, gateway error, Cleaning Record)
+
+On the operator's request of 2026-12-14 ("check the updated oq documents also those are already approved move
+everything as per that also"), each conflict answered one at a time. The OQ documents themselves are approved by
+Granules QA and other departments and were NOT changed. Decision record: `apps/api/DECISIONS.md` #72.
+
+- **Nightly backups are in C:\ProgramData\DigiLog\backups again, newest 14 days kept** (TS-01 12.12). They went to
+  D:\FMS-backups, 7 days, on 2026-12-08. The next upgrade moves a server still set to D:\FMS-backups (the Granules
+  server is) back to the data root; the backups already on D: stay there. Report copies stay in D:\FMS-reports. An
+  uninstall with `-PurgeData` now keeps the backups folder. Step 12.12 can pass 15 days after the upgrade.
+- **The Admin is offered DUMP again** (TS-01 12.1): the Backup page lists DUMP, JSON, BAK, SQL and CSV (ZIP) for every
+  role that may download a backup. This reverses part of the security fix DB-01 of 2026-12-10, as an accepted risk: a
+  dump holds the stored password hashes. Restoring a dump is still Super Admin only.
+- **A gateway that does not answer shows "Request failed"** (TS-11 5.8), in the message and in each "Latest value" box.
+  It is the one answer for every failure at that address, so the page still cannot be used to probe the network.
+- **The Filter Cleaning Record keeps exactly its approved columns** (TS-02 13.13, TS-04 12.12 / 12.15, TS-05 9.11): the
+  "Entered Late" column added earlier today is gone. A cycle entered late shows "Entered late: …" as an amber line in
+  its Stage Remarks cell, and in the Stage Remarks of the PDF and Excel, whose remarks table has its approved title
+  again.
+
+### 2026-12-14 - Security audit: SEC-15 closed, at most 5,000 items in one list of one request
+
+On the operator's answers of 2026-12-14 ("Limit to 5,000 per request", "Don't count the report table"). Decision
+record: `apps/api/DECISIONS.md` #71.
+
+- **A list of more than 5,000 items in one request is refused (400 `TOO_MANY_ITEMS`) before the password is asked**, naming
+  the list. Bulk delete / redact / read / decide / approve could take any number of ids in one request.
+- **The pages send a bigger selection in pieces of 5,000 with one password** (Stage Approvals, PM schedule approve /
+  review / reject, Replacement schedule review / approve / reject).
+- **Not limited (operator):** the tablet's batch scan (`/api/filters/bulk-operate`) and a report sent for review (its
+  table can hold up to the export limit).
+
+### 2026-12-14 - Security audit: SEC-14 closed, calls to an administrator-typed address go to the checked address
+
+On the operator's answer of 2026-12-14 ("Fix, no new package"). Decision record: `apps/api/DECISIONS.md` #70.
+
+- **Instrument readings, the SMS HTTP gateway and the e-mail sign-in (OAuth2) token calls now connect to exactly the
+  address FMS checked.** Before, FMS checked the name, then looked it up again to connect, so a DNS server answering
+  differently the second time could make FMS call an address it refuses (its own API, the cloud metadata address).
+  Same behaviour for real instruments, gateways and token endpoints; no new package.
+
+### 2026-12-14 - Security audit: INJ-06 closed, a .dump restore checks the audit history it brings
+
+On the operator's answer of 2026-12-14 ("Check both"). Decision record: `apps/api/DECISIONS.md` #69.
+
+- **Restoring a .dump backup now checks its audit history, like a JSON/BAK restore.** After the file is loaded and
+  before anything else, the audit chain inside it must verify, and no audit record this server already has may come
+  back different. If either fails, the database is put back as it was and the Backup page shows the integrity
+  warning with "Restore anyway" (the same acknowledgment as for JSON/BAK, recorded on the BACKUP_RESTORED row). The
+  page now also names records that differ from this server's copy. Before this, a .dump could replace audit
+  records unchecked.
+
+### 2026-12-14 - Security audit: SEC-05, an uploaded Excel file may unpack to at most 50 MB
+
+On the operator's answer of 2026-12-14 ("Fix, 50 MB limit"). Decision record: `apps/api/DECISIONS.md` #68.
+
+- **The filter, PM schedule and replacement schedule uploads refuse an Excel file that is larger than 50 MB when
+  opened** (SEC-05). Only the packed size (5 MB) was limited, and a crafted 5 MB file can unpack to gigabytes and stall
+  the server for everyone. The check measures what the file really unpacks to and stops at the limit; it runs before
+  the password is asked. Real files are not affected: 50 MB holds about 100,000 filters or 276,000 PM visits, more
+  than the 5 MB upload limit already allows (measured). Refusal: 413 `FILE_TOO_LARGE_UNPACKED`, "This Excel file is too
+  large when opened (more than 50 MB). Split it into smaller files and upload each one." A damaged or unusual zip that
+  cannot be measured: 400 `INVALID_XLSX`. One opener, `lib/xlsx-guard.ts` `loadUploadedWorkbook`.
+
+### 2026-12-14 - Security audit: SEC-06, Block / Area / AHU need their own permission on the server too
+
+On the operator's answer of 2026-12-14 ("Fix it"). Decision record: `apps/api/DECISIONS.md` #67.
+
+- **The server now checks which kind of record a create, edit or delete is for (SEC-06).** Block, Area and AHU go
+  through one general route, which accepted the filter permissions too: "Delete Filters" alone could delete a whole
+  AHU, and every filter under it, by calling the API directly; "Create Filters" could create a Block. Now a filter needs
+  the filter permission and a Block / Area / AHU needs the Block / Area / AHU permission, as the screens always showed.
+  A refused request is answered before any password is asked. No change for the roles as set today (Supervisor and
+  Shift Officer hold both sets, only Super Admin deletes). Guard: `assets/__tests__/instances.e2e.test.ts` "SEC-06".
+- **A filter created through that general route follows the Filters page's field rule** (found while fixing SEC-06;
+  operator "Check it, then fix if real"). Micron size, AHU type and filter type must be in Filter Field Options, the
+  last cleaning date a real date or NA; before, anything was stored (a test stored "BOGUS-99" and 31 February). All
+  of a create's checks now run before the password is asked. The web never creates a filter there; it uses
+  `POST /api/hierarchy/filters`, unchanged.
+
+### 2026-12-14 - Security audit: G-01 kept as it is; LOG-11 offline time limit 72 h and "Entered Late"
+
+On the operator's answers of 2026-12-14, asked one finding at a time. Decision record: `apps/api/DECISIONS.md` #66.
+
+- **G-01 (lock-out from the network): kept as it is.** Three wrong passwords still lock any account but Super Admin
+  until an administrator unlocks it. Accepted risk, written down in #66.
+- **Offline work: 72 hours, not 30 days (LOG-11).** A step done offline keeps the time it was done, as before, but the
+  server now refuses a time more than 72 hours back ("This step was done more than 72 hours before it reached the
+  server, so it cannot be recorded. Enter it again."). The tablet shows that message and, after 5 sync attempts, marks
+  the step failed. Server only: the installed tablet app needs no update for this.
+- **"Entered Late" (LOG-11).** A cycle with an offline step that reached the server 4 hours or more after its recorded
+  time says so: a new Entered Late column on the Filter Cleaning Record (amber on screen, in the Excel and in the PDF's
+  remarks table), "Entered late: …" in the Filter Lifecycle report's remarks, on the cycle detail page (and its PDF /
+  Excel), as a column of Filter Traceability's Cycle History, and on the tablet's cycle cards (from the next APK). Only steps that came from the tablet's offline queue count: the server now marks a replayed start,
+  completion and termination (`__offlineReplay`), next to the existing marks on advance / bypass / checklist. A Super
+  Admin edit of a step's time is not an offline entry and is never flagged. Guard:
+  `filter-operations/__tests__/late-entry.e2e.test.ts`.
+- **Cleaning Record: manual status update rows were one cell short.** They had no Dry By cell, so the status badge sat
+  under "Dry By" and every later cell one column to the left. Fixed; the page test now checks every row against the
+  header.
+
 ### 2026-12-12 - Security audit: the LOW decisions; history deletes refused; stored passwords scrambled; Password Policy save fixed
 
 On the operator's answers of 2026-12-11 and 2026-12-12 ("Refuse them", "Yes, build it"). Decision record:

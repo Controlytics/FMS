@@ -8,7 +8,7 @@
 - Configurable login security (lockout after failed attempts, via `login-security` config)
 
 ## Input Sanitization
-All text inputs are sanitized to strip HTML tags (XSS prevention) via lib/sanitize.ts.
+Text is stored exactly as typed (trimmed, lib/typed-text.ts) and escaped where it is shown: React escapes every value on screen, PDFs and Excel files hold text, and e-mail templates escape each value (DECISIONS #83, 2026-12-15; the input escaper lib/sanitize.ts was removed because it changed records, e.g. "R&D" became "R&amp;D").
 
 ## Device Security
 - Unique access tokens per entity

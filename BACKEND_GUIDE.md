@@ -132,7 +132,7 @@ The main application file registers everything in this order:
 | `jwt.ts` | JWT token creation, verification, refresh |
 | `build-context.ts` | Extract RequestContext from Fastify request |
 | `reauth-check.ts` | Re-authentication enforcement (10s in-memory cache) |
-| `sanitize.ts` | HTML stripping on all text inputs |
+| `typed-text.ts` | Text stored as typed, trimmed (DECISIONS #83; escaped at output) |
 | `password.ts` | bcrypt hashing, password validation |
 | `password-validator.ts` | Policy-based password strength rules |
 | `errors.ts` | AppError class (statusCode, code, message) |
@@ -280,7 +280,7 @@ MAX_FILE_SIZE=5242880
 3. **Permission-based RBAC** — `requirePermission('PERM')` on every protected route
 4. **Re-authentication** — `enforceReauth('ACTION', req, reply)` for 81 sensitive operations
 5. **Audit logging** — Every mutation auto-logged with SHA-256 hash chain
-6. **Input sanitization** — All text fields stripped of HTML via `sanitize.ts`
+6. **Text as typed** — stored exactly as typed (trimmed, `typed-text.ts`); every output escapes it (React, e-mail templates) (DECISIONS #83)
 7. **Config registry** — 35 config definitions auto-discovered at startup
 8. **Versioning** — Two patterns: (a) **immutable-rowful** for `FilterCleaningProfile` (update archives the old row + inserts a new row with `version+1`; rows in the same lineage share `lineageId UUID`; cycles freeze `profileId` at start) and help articles; (b) **sidecar table** for `ChecklistProfile` (Phase A.1), `FilterProfile` (Phase A.3), and `EquipmentGroup` (Phase A.4 — composite snapshot of group + 3 instruments) — all three mutate in place; mutations snapshot the OUTGOING state into a `*Version` sidecar then bump `version`. **Cycle pinning:** ChecklistProfile via `cycle.checklistVersionPins JSONB` (A.1) and EquipmentGroup via `cycle.equipmentGroupVersionPin Int?` (P1, 2026-05-02) — reading validation reads operating-range from the pinned snapshot, not the live group. FilterProfile needs no cycle pin because cycles already pin `cleaning_cycles.profileId` to a FilterCleaningProfile row at start. Submitted instrument readings are also immutably snapshotted into `FilterEvent.attributes.instrumentReadings`. First version is created lazily — the live row IS v1 until first edit. Cleaning reasons (config def) are NOT versioned: `CleaningCycle.cleaningReasonKey` + `cleaningReasonLabel` columns written at cycle start act as the per-cycle pin. **Tablet/offline contract** for sending `expected<Entity>Version` and self-healing on 409 SCHEMA_DRIFT is documented in `future/offline-version-sync-contract.md` and bundled with the next APK build (Slice B).
 9. **Immutable events** — Filter events stored with checksums, never modified (21 CFR Part 11)

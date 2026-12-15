@@ -44,6 +44,9 @@ vi.mock('../lib/audit.js', async (orig) => {
   };
 });
 vi.mock('node:dns/promises', () => ({ lookup, default: { lookup } }));
+// SEC-14 (2026-12-14): an admin-typed URL is fetched by lib/pinned-fetch.ts, at the checked address. Here it hands
+// the call to the stubbed global fetch, so these tests keep watching the request; the connection: pinned-fetch.test.ts.
+vi.mock('../lib/pinned-fetch.js', () => ({ pinnedFetch: (url: URL, init: unknown) => (globalThis.fetch as any)(url.toString(), init) }));
 
 const MASK = '••••••••';
 const TAG = uniq();
@@ -255,14 +258,19 @@ describe('email configuration', () => {
 });
 
 describe('OAuth2 authorization-code flow', () => {
-  it('redirect-uri honours the forwarded host/proto and defaults to http', async () => {
-    const fwd = await app.inject({
-      method: 'GET', url: '/api/notification-settings/email/oauth2/redirect-uri',
-      headers: { ...H(sa), 'x-forwarded-host': 'fms.cov.test', 'x-forwarded-proto': 'https' },
+  // INJ-09 (2026-12-15): the address follows the request's own Host and connection; forwarded headers count only from
+  // a trusted proxy (TRUST_PROXY; this app trusts none). inject() is a plain connection, hence http here; the HTTPS
+  // server answers https (oauth-redirect-uri.test.ts).
+  it('redirect-uri follows the Host header and ignores forwarded headers from an untrusted sender', async () => {
+    const own = await app.inject({
+      method: 'GET', url: '/api/notification-settings/email/oauth2/redirect-uri', headers: { ...H(sa), host: 'fms.cov.test' },
     });
-    expect(fwd.json()).toEqual({ redirectUri: 'https://fms.cov.test/api/notification-settings/email/oauth2/code' });
-    const plain = await get('/api/notification-settings/email/oauth2/redirect-uri', sa);
-    expect(plain.json().redirectUri).toMatch(/^http:\/\/[^/]+\/api\/notification-settings\/email\/oauth2\/code$/);
+    expect(own.json()).toEqual({ redirectUri: 'http://fms.cov.test/api/notification-settings/email/oauth2/code' });
+    const spoofed = await app.inject({
+      method: 'GET', url: '/api/notification-settings/email/oauth2/redirect-uri',
+      headers: { ...H(sa), host: 'fms.cov.test', 'x-forwarded-host': 'attacker.example', 'x-forwarded-proto': 'https' },
+    });
+    expect(spoofed.json()).toEqual({ redirectUri: 'http://fms.cov.test/api/notification-settings/email/oauth2/code' });
   });
 
   it('authorize returns no URL until a client id is configured', async () => {
@@ -276,13 +284,13 @@ describe('OAuth2 authorization-code flow', () => {
     await setConfig('notification-email', { ...EMAIL_BASE, authType: 'oauth2', oauth2Provider: 'microsoft', clientId: 'ms-cid', providerTenantId: 'tid-9' });
     const res = await app.inject({
       method: 'GET', url: '/api/notification-settings/email/oauth2/authorize',
-      headers: { ...H(sa), 'x-forwarded-host': 'fms.cov.test', 'x-forwarded-proto': 'https' },
+      headers: { ...H(sa), host: 'fms.cov.test', 'x-forwarded-host': 'attacker.example' },
     });
     const url = new URL(res.json().authUrl);
     expect(`${url.origin}${url.pathname}`).toBe('https://login.microsoftonline.com/tid-9/oauth2/v2.0/authorize');
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
       client_id: 'ms-cid', response_type: 'code', response_mode: 'query', prompt: 'consent',
-      redirect_uri: 'https://fms.cov.test/api/notification-settings/email/oauth2/code',
+      redirect_uri: 'http://fms.cov.test/api/notification-settings/email/oauth2/code',
       scope: 'offline_access https://outlook.office365.com/SMTP.Send',
     });
     const stored = await storedEmail();
@@ -387,7 +395,7 @@ describe('OAuth2 authorization-code flow', () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'AT-1', refresh_token: 'RT-1', expires_in: 1800 }), { status: 200 }));
     const res = await app.inject({
       method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=the-code&state=st-ok',
-      headers: { 'x-forwarded-host': 'fms.cov.test', 'x-forwarded-proto': 'https' },
+      headers: { host: 'fms.cov.test', 'x-forwarded-host': 'attacker.example', 'x-forwarded-proto': 'https' },
     });
     expect(res.body).toContain('OAuth2 Authorization Successful!');
     const [url, init] = fetchMock.mock.calls[0];
@@ -395,7 +403,7 @@ describe('OAuth2 authorization-code flow', () => {
     expect(init.body).toContain('client_secret=ms~secret');
     expect(Object.fromEntries(new URLSearchParams(init.body))).toMatchObject({
       client_id: 'ms-cid', code: 'the-code', grant_type: 'authorization_code',
-      redirect_uri: 'https://fms.cov.test/api/notification-settings/email/oauth2/code',
+      redirect_uri: 'http://fms.cov.test/api/notification-settings/email/oauth2/code',
       scope: 'offline_access https://outlook.office365.com/SMTP.Send',
     });
     const stored = await storedEmail();
@@ -828,59 +836,111 @@ describe('delivery logs', () => {
 describe('notification templates', () => {
   let id = '';
   const name = `cov tpl ${TAG}`;
+  // AZ-10 (operator 2026-12-14, DECISIONS #77): template writes are SUPER_ADMIN only and take the rules' password row,
+  // MANAGE_NOTIFICATION_RULES (policy-driven). Here the row names SUPER_ADMIN; the whole policy row is restored from
+  // its snapshot after the file.
+  const reauthRows = () => prisma.auditTrail.count({ where: { userId: SA, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+  beforeAll(async () => {
+    await addReauthRole(['MANAGE_NOTIFICATION_RULES'], 'SUPER_ADMIN');
+    invalidateReauthCache();
+  });
 
-  it('POST creates a template and audits it', async () => {
+  it('POST asks the password when the row names the Super Admin, and creates nothing without it', async () => {
     const res = await app.inject({
-      method: 'POST', url: '/api/notification-settings/templates', headers: H(cfg),
+      method: 'POST', url: '/api/notification-settings/templates', headers: H(sa),
+      payload: { name, channel: 'EMAIL', bodyTemplate: 'b' },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'MANAGE_NOTIFICATION_RULES' });
+    expect(await prisma.notificationTemplate.findFirst({ where: { name } })).toBeNull();
+  });
+
+  it('POST creates a template with the password and audits it, linked to the signature', async () => {
+    const res = await app.inject({
+      method: 'POST', url: '/api/notification-settings/templates', headers: H(sa, PW),
       payload: { name, channel: 'EMAIL', subject: 'S ${x}', bodyTemplate: '<p>${x}</p>', description: 'd', variables: ['x'] },
     });
     expect(res.statusCode).toBe(200);
     id = res.json().id;
     tplIds.push(id);
-    expect(res.json()).toMatchObject({ name, channel: 'EMAIL', createdBy: CFG, isActive: true });
+    expect(res.json()).toMatchObject({ name, channel: 'EMAIL', createdBy: SA, isActive: true });
     const audit = await latestAudit('NOTIFICATION_TEMPLATE_CREATED', id);
     expect(audit!.afterValue).toEqual({ name, channel: 'EMAIL', subject: 'S ${x}', bodyTemplate: '<p>${x}</p>', description: 'd', variables: ['x'] });
+    expect(audit!.signatureAuditId).toBeTruthy();
   });
 
-  it('GET lists it', async () => {
+  it('GET lists it (still CONFIG_READ)', async () => {
     const res = await get('/api/notification-settings/templates', ro);
     expect(res.json().some((t: any) => t.id === id)).toBe(true);
   });
 
-  it('POST rejects a missing body, an unknown channel and a duplicate name', async () => {
-    const post = (payload: object) => app.inject({ method: 'POST', url: '/api/notification-settings/templates', headers: H(cfg), payload });
+  it('POST refuses a missing body, an unknown channel and a taken name, all before the password (D03-09)', async () => {
+    const before = await reauthRows();
+    const post = (payload: object) => app.inject({ method: 'POST', url: '/api/notification-settings/templates', headers: H(sa), payload });
     expect((await post({ name: 'x', channel: 'EMAIL' })).statusCode).toBe(400);
     expect((await post({ name: 'x', channel: 'PUSH', bodyTemplate: 'b' })).statusCode).toBe(400);
     const dup = await post({ name, channel: 'SMS', bodyTemplate: 'b' });
     expect(dup.statusCode).toBe(409);
+    expect(dup.json()).toMatchObject({ error: 'CONFLICT', message: `A template named "${name}" already exists.` });
+    expect(await reauthRows()).toBe(before);
+    expect(await prisma.notificationTemplate.count({ where: { name } })).toBe(1);
+  });
+
+  it('PUT refuses a rename to another template\'s name before the password; keeping its own name is no conflict', async () => {
+    const other = await prisma.notificationTemplate.create({ data: { name: `${name} other`, channel: 'SMS', bodyTemplate: 'o', createdBy: SA } });
+    tplIds.push(other.id);
+    const before = await reauthRows();
+    const res = await app.inject({ method: 'PUT', url: `/api/notification-settings/templates/${other.id}`, headers: H(sa), payload: { name } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().message).toBe(`A template named "${name}" already exists.`);
+    expect(await reauthRows()).toBe(before);
+    const same = await app.inject({ method: 'PUT', url: `/api/notification-settings/templates/${other.id}`, headers: H(sa, PW), payload: { name: `${name} other`, bodyTemplate: 'o2' } });
+    expect(same.statusCode, same.body).toBe(200);
   });
 
   it('PUT updates only whitelisted fields (channel/createdBy stay) and audits before/after', async () => {
     const res = await app.inject({
-      method: 'PUT', url: `/api/notification-settings/templates/${id}`, headers: H(cfg),
+      method: 'PUT', url: `/api/notification-settings/templates/${id}`, headers: H(sa, PW),
       // the page sends the whole object back, provenance included
       payload: { id, name: `${name} v2`, bodyTemplate: '<b>${x}</b>', isActive: false, channel: 'SMS', createdBy: 'forged', createdAt: '2000-01-01' },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ name: `${name} v2`, bodyTemplate: '<b>${x}</b>', isActive: false, channel: 'EMAIL', createdBy: CFG });
+    expect(res.json()).toMatchObject({ name: `${name} v2`, bodyTemplate: '<b>${x}</b>', isActive: false, channel: 'EMAIL', createdBy: SA });
     const audit = await latestAudit('NOTIFICATION_TEMPLATE_UPDATED', id);
     expect(audit!.beforeValue).toMatchObject({ name, isActive: true });
     expect(audit!.afterValue).toMatchObject({ name: `${name} v2`, isActive: false });
   });
 
-  it('PUT / DELETE on an unknown id answer 404', async () => {
-    const missing = '00000000-0000-4000-8000-0000000007e7';
-    expect((await app.inject({ method: 'PUT', url: `/api/notification-settings/templates/${missing}`, headers: H(cfg), payload: { name: 'x' } })).statusCode).toBe(404);
-    expect((await app.inject({ method: 'DELETE', url: `/api/notification-settings/templates/${missing}`, headers: H(cfg) })).statusCode).toBe(404);
+  it('PUT / DELETE without the password ask for it and change nothing', async () => {
+    const put = await app.inject({ method: 'PUT', url: `/api/notification-settings/templates/${id}`, headers: H(sa), payload: { name: 'not saved' } });
+    expect(put.statusCode).toBe(401);
+    expect(put.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'MANAGE_NOTIFICATION_RULES' });
+    const del = await app.inject({ method: 'DELETE', url: `/api/notification-settings/templates/${id}`, headers: H(sa) });
+    expect(del.statusCode).toBe(401);
+    expect(await prisma.notificationTemplate.findUnique({ where: { id } })).toMatchObject({ name: `${name} v2` });
   });
 
-  it('template writes need CONFIG_UPDATE', async () => {
+  it('PUT / DELETE on an unknown id answer 404 before the password (D03-09)', async () => {
+    const before = await reauthRows();
+    const missing = '00000000-0000-4000-8000-0000000007e7';
+    expect((await app.inject({ method: 'PUT', url: `/api/notification-settings/templates/${missing}`, headers: H(sa), payload: { name: 'x' } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'DELETE', url: `/api/notification-settings/templates/${missing}`, headers: H(sa) })).statusCode).toBe(404);
+    expect(await reauthRows()).toBe(before);
+  });
+
+  it('template writes are Super Admin only: CONFIG_UPDATE is not enough (AZ-10)', async () => {
+    const post = await app.inject({ method: 'POST', url: '/api/notification-settings/templates', headers: H(cfg, PW), payload: { name: `${name} cfg`, channel: 'EMAIL', bodyTemplate: 'b' } });
+    expect(post.statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: `/api/notification-settings/templates/${id}`, headers: H(cfg, PW), payload: { name: 'x' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'DELETE', url: `/api/notification-settings/templates/${id}`, headers: H(cfg, PW) })).statusCode).toBe(403);
     expect((await app.inject({ method: 'DELETE', url: `/api/notification-settings/templates/${id}`, headers: H(ro) })).statusCode).toBe(403);
+    expect(await prisma.notificationTemplate.findFirst({ where: { name: `${name} cfg` } })).toBeNull();
+    expect(await prisma.notificationTemplate.findUnique({ where: { id } })).not.toBeNull();
     expect((await get('/api/notification-settings/templates', none)).statusCode).toBe(403);
   });
 
   it('DELETE audits the template before removing it', async () => {
-    const res = await app.inject({ method: 'DELETE', url: `/api/notification-settings/templates/${id}`, headers: H(cfg) });
+    const res = await app.inject({ method: 'DELETE', url: `/api/notification-settings/templates/${id}`, headers: H(sa, PW) });
     expect(res.json()).toEqual({ success: true });
     expect(await prisma.notificationTemplate.findUnique({ where: { id } })).toBeNull();
     const audit = await latestAudit('NOTIFICATION_TEMPLATE_DELETED', id);

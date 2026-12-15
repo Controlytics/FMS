@@ -1,0 +1,105 @@
+/**
+ * INJ-06, the part left open on 2026-12-10 (operator "Check both", 2026-12-14; DECISIONS #69).
+ *
+ * A pg_dump restore loads the archive's audit_trail wholesale, and the live rows the archive lacks are carried
+ * back afterwards (`preserveUnbackedAuditRows`). Nothing checked the archive's own audit history: a JSON/BAK
+ * restore verifies the rows in its file first (`verifyBackupAuditChain`), a .dump did not, and an archive row
+ * with the id of a live row silently REPLACED it. Two checks now run right after the load, before any live row
+ * is carried back, while a refusal can still put the database back from the safety dump:
+ *
+ *  1. The archive's audit history verifies: the Verify Chain walk (`verifyAuditChain`) over the positions the
+ *     archive holds. Anything Verify Chain counts against `intact` refuses (informational kinds do not).
+ *  2. No audit record this server already has comes back changed: same id, any other column different. The
+ *     position is left out: an earlier restore may have renumbered a carried-over row without changing it.
+ *     This catches what a recomputed unkeyed chain hides from check 1.
+ *
+ * Either refuses with 400 BACKUP_AUDIT_CHAIN_INVALID and the report the Backup page already shows; "Restore
+ * anyway" (`force`) skips both and is recorded on the BACKUP_RESTORED row, as for JSON/BAK.
+ */
+import { prisma } from '../../lib/prisma.js';
+import { readWithoutQueryTimeouts } from '../../lib/query-timeouts.js';
+import { verifyAuditChain, type VerifyChainResult, type ChainAnomaly } from '../../lib/audit-verify.js';
+import { assertSafeIdentifier, type BackupChainReport } from './backup.repository.js';
+
+/** Verify Chain kinds that are a broken LINK (rows inserted, deleted or moved); every other counted kind is a row that does not verify. */
+const LINK_KINDS = new Set<ChainAnomaly['kind']>(['CHAIN_LINK_MISMATCH', 'CHAIN_POSITION_GAP', 'CHAIN_START_MISSING', 'CHAIN_TAIL_MISSING']);
+/** Samples kept in the report, as for JSON/BAK. */
+const MAX_SAMPLES = 5;
+
+export interface ChangedAuditRecords {
+  count: number;
+  /** The first few, in chain order. */
+  samples: Array<{ id: string; position: string | null }>;
+}
+
+/**
+ * Audit records in `<keepSchema>.audit_trail` (the live trail parked before the load) that the restored
+ * `public.audit_trail` holds under the same id with different content. Every column both tables have is
+ * compared except `id` (the join) and `chain_position`. Read with the database time limits lifted: it joins
+ * the whole trail.
+ */
+export async function findChangedAuditRecords(keepSchema: string): Promise<ChangedAuditRecords> {
+  assertSafeIdentifier(keepSchema);
+  const columnsOf = async (schema: string) => (await prisma.$queryRawUnsafe<Array<{ column_name: string }>>(
+    `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'audit_trail'`, schema,
+  )).map((c) => c.column_name);
+  const restored = new Set(await columnsOf('public'));
+  const cols = (await columnsOf(keepSchema)).filter((c) => restored.has(c) && c !== 'id' && c !== 'chain_position').sort();
+  if (!restored.has('id') || cols.length === 0) return { count: 0, samples: [] };
+  for (const c of cols) assertSafeIdentifier(c);
+  const tuple = (alias: string) => `(${cols.map((c) => `${alias}."${c}"`).join(', ')})`;
+  const rows = await readWithoutQueryTimeouts(prisma.$queryRawUnsafe<Array<{ n: bigint | number; id: string; position: bigint | number | null }>>(
+    `SELECT count(*) OVER () AS n, a.id::text AS id, a.chain_position AS position
+       FROM "${keepSchema}"."audit_trail" k
+       JOIN public.audit_trail a ON a.id = k.id
+      WHERE ${tuple('k')} IS DISTINCT FROM ${tuple('a')}
+      ORDER BY a.chain_position ASC NULLS FIRST, a.id ASC
+      LIMIT ${MAX_SAMPLES}`,
+  ));
+  return {
+    count: rows.length === 0 ? 0 : Number(rows[0].n),
+    samples: rows.map((r) => ({ id: r.id, position: r.position == null ? null : String(r.position) })),
+  };
+}
+
+/** The Backup page's report (the JSON/BAK shape) from a Verify Chain walk and the changed records. Pure. */
+export function dumpAuditReport(walk: VerifyChainResult, changed: ChangedAuditRecords): BackupChainReport {
+  const counted = walk.anomalies.filter((a) => !a.informational);
+  const linkFailures = counted.filter((a) => LINK_KINDS.has(a.kind)).length;
+  const samples: BackupChainReport['samples'] = [
+    ...counted.map((a) => ({ index: a.position, id: a.id, position: String(a.position), kind: LINK_KINDS.has(a.kind) ? 'link' as const : 'checksum' as const })),
+    ...changed.samples.map((s) => ({ index: s.position == null ? -1 : Number(s.position), id: s.id, position: s.position, kind: 'changed' as const })),
+  ].slice(0, MAX_SAMPLES);
+  return {
+    totalRows: walk.totalRowsChecked,
+    preChainRows: walk.preChainRows,
+    chainedRows: walk.chainedRows,
+    checksumFailures: counted.length - linkFailures,
+    linkFailures,
+    changedRecords: changed.count,
+    samples,
+  };
+}
+
+/** True when the archive's audit history may be restored without "Restore anyway". Pure. */
+export function dumpAuditHistoryOk(walk: VerifyChainResult, changed: ChangedAuditRecords): boolean {
+  return walk.intact && changed.count === 0;
+}
+
+const EMPTY_WALK: VerifyChainResult = {
+  totalRowsChecked: 0, preChainRows: 0, chainedRows: 0, highestPosition: null, anomalies: [],
+  legacyKeyOrderRows: { proven: 0, unverifiable: 0 }, intact: true,
+};
+
+/**
+ * Both checks, on the database as the archive left it (call right after pg_restore, before anything is carried
+ * back). The walk stops at the archive's last position: it judges the archive's rows only, as JSON/BAK does.
+ */
+export async function checkDumpAuditHistory(keepSchema: string): Promise<{ ok: boolean; report: BackupChainReport }> {
+  const changed = await findChangedAuditRecords(keepSchema);
+  const [{ m }] = await prisma.$queryRawUnsafe<Array<{ m: bigint | number | null }>>(
+    'SELECT max(chain_position) AS m FROM public.audit_trail',
+  );
+  const walk = m == null ? EMPTY_WALK : await verifyAuditChain({ toPosition: Number(m) });
+  return { ok: dumpAuditHistoryOk(walk, changed), report: dumpAuditReport(walk, changed) };
+}

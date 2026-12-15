@@ -30,7 +30,7 @@ assessment, IQ/OQ/PQ and the audit-trail review procedure are the client's respo
 | CORS | explicit origin allowlist from `ALLOWED_ORIGINS` (`app.ts:184`) | driven by `digilog-addresses.ini` |
 | API docs | `API_DOCS=on` in the dev `.env` — serves the full API surface without login | **must be unset on the customer machine** (CLAUDE.md; F-01 / API-07) |
 | Rate limits | exactly three: login 100/min, verify 50/min, change-password 50/min; no global limit | operator decision 2026-10-10 |
-| Input | HTML stripped on all text fields (`lib/sanitize.ts`); request body limit 10 MB (4 KB on login); `maxProperties` caps on cycle payloads | — |
+| Input | Text stored exactly as typed, trimmed (`lib/typed-text.ts`, 2026-12-15, DECISIONS #83), escaped at output (React, e-mail templates; the old `lib/sanitize.ts` escaped `& < >` into records and is removed); request body limit 10 MB (4 KB on login); `maxProperties` caps on cycle payloads | — |
 | Error leakage | every unmapped Prisma error → generic `400 DATA_CONSTRAINT` (`app.ts:404-416`), so no source paths reach clients | but capacity failures are mislabelled as client errors — 04 §2a |
 | Outbound | admin-configured URLs only, through `lib/ssrf.ts` | not exercised |
 

@@ -36,7 +36,8 @@ vi.mock('../../../lib/uploads-dir.js', () => ({ UPLOADS_ROOT: h.uploads }));
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
-import deploymentCheckRoutes, { checkEnvironment } from '../routes.js';
+import os from 'node:os';
+import deploymentCheckRoutes, { checkEnvironment, checkStrayEnvFiles } from '../routes.js';
 
 const ROLE_ROWS = [
   { name: 'SUPER_ADMIN', permissions: Array(60).fill('P') },
@@ -417,5 +418,53 @@ describe('checkEnvironment', () => {
     expect(sub('CORS_ORIGIN')).toBeUndefined();
     delete process.env.NODE_ENV;
     expect(sub('NODE_ENV')).toEqual({ name: 'NODE_ENV', status: 'PASS', found: 'undefined' });
+  });
+});
+
+// G-07 (security audit 2026-12-10, closed 2026-12-15): a .env beside the API that is not
+// the configured settings file is named (never read), so it cannot add settings unseen.
+describe('checkStrayEnvFiles (G-07)', () => {
+  let root: string;
+  let apiDir: string;
+  let cwd: string;
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'g07-'));
+    apiDir = path.join(root, 'runtime', 'api');
+    cwd = apiDir;
+    fs.mkdirSync(path.join(apiDir, 'prisma'), { recursive: true });
+  });
+  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+  const settings = () => path.join(root, 'config', 'digilog.env');
+
+  it('installed layout, no .env beside the API: PASS', () => {
+    expect(checkStrayEnvFiles({ cwd, apiDir, configured: settings() })).toMatchObject({ name: 'stray_env_files', status: 'PASS' });
+  });
+
+  it('a .env in the API folder or next to the schema: WARN naming each file, never its contents', () => {
+    fs.writeFileSync(path.join(apiDir, '.env'), 'API_DOCS=on\n');
+    fs.writeFileSync(path.join(apiDir, 'prisma', '.env'), 'JWT_SECRET=do-not-show-me\n');
+    const c = checkStrayEnvFiles({ cwd, apiDir, configured: settings() });
+    expect(c.status).toBe('WARN');
+    expect(c.found).toBe(`${path.join(apiDir, '.env')}; ${path.join(apiDir, 'prisma', '.env')}`);
+    expect(JSON.stringify(c)).not.toMatch(/API_DOCS|do-not-show-me/);
+  });
+
+  it('a working folder that is not the API folder is checked too', () => {
+    const other = path.join(root, 'elsewhere');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, '.env'), 'X=1\n');
+    expect(checkStrayEnvFiles({ cwd: other, apiDir, configured: settings() })).toMatchObject({ status: 'WARN', found: path.join(other, '.env') });
+  });
+
+  it('development, no DOTENV_CONFIG_PATH: the .env in the working folder IS the settings file (PASS)', () => {
+    fs.writeFileSync(path.join(apiDir, '.env'), 'X=1\n');
+    expect(checkStrayEnvFiles({ cwd, apiDir, configured: undefined })).toMatchObject({ status: 'PASS' });
+    // ... and named by DOTENV_CONFIG_PATH as a relative path, too
+    expect(checkStrayEnvFiles({ cwd, apiDir, configured: '.env' })).toMatchObject({ status: 'PASS' });
+  });
+
+  it('checkEnvironment carries it', () => {
+    expect(checkEnvironment().some((c) => c.name === 'stray_env_files')).toBe(true);
   });
 });

@@ -11,6 +11,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const dns = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock('node:dns/promises', () => ({ lookup: dns.lookup }));
+// SEC-14 (2026-12-14): the connection is lib/pinned-fetch.ts, handed the checked addresses.
+const pin = vi.hoisted(() => ({ fetch: vi.fn() }));
+vi.mock('../pinned-fetch.js', () => ({ pinnedFetch: pin.fetch }));
 
 import { checkOutboundUrl, hardenedFetch, isBlockedAddress } from '../ssrf.js';
 
@@ -68,12 +71,13 @@ describe('checkOutboundUrl', () => {
 describe('hardenedFetch', () => {
   it('calls out only after the check, never following redirects', async () => {
     const fetchMock = vi.fn(async () => new Response('pong', { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
+    pin.fetch.mockImplementation(fetchMock);
     const res = await hardenedFetch('https://gw.cvl.lan/ping', { method: 'POST', headers: { 'x-a': '1' } });
     expect(await res.text()).toBe('pong');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://gw.cvl.lan/ping');
+    const [url, init, addresses] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit, unknown];
+    expect(String(url)).toBe('https://gw.cvl.lan/ping');
+    expect(addresses).toEqual([{ address: '192.168.10.5', family: 4 }]);
     expect(init).toMatchObject({ method: 'POST', headers: { 'x-a': '1' }, redirect: 'error' });
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(init.signal!.aborted).toBe(false);
@@ -81,14 +85,14 @@ describe('hardenedFetch', () => {
 
   it('throws before any network call for a blocked destination', async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    pin.fetch.mockImplementation(fetchMock);
     await expect(hardenedFetch('https://mixed.cvl.lan/')).rejects.toThrow('Blocked outbound request: Destination address not allowed');
     await expect(hardenedFetch('ftp://gw.cvl.lan/')).rejects.toThrow('Blocked outbound request: URL must use http or https');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('aborts a call that outlives its timeout', async () => {
-    vi.stubGlobal('fetch', vi.fn((_u: string, init: RequestInit) => new Promise((_resolve, reject) => {
+    pin.fetch.mockImplementation(vi.fn((_u: string, init: RequestInit) => new Promise((_resolve, reject) => {
       init.signal!.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
     })));
     const started = Date.now();

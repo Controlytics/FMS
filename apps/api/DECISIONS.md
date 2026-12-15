@@ -266,6 +266,8 @@
 **Trade-offs:** Under the default REAPPROVE, a PM visit's date change no longer keeps the old date in force while it waits (the 2026-08 `pendingPlannedDate` staging, QA only); changes staged before this migration still finish the old way (`approveEntries` honours `pendingPlannedDate`). A filter edit takes the filter out of service until two other people approve it; an approved filter used to be edited directly. Replacement rows gained an edit they never had. The replacement edit uses the UPLOAD permission, not a new `replacement_schedule.edit_entry` privilege as the plan first proposed: the operator's answer was "the upload roles", and a separate toggle would have been one more privilege to keep equal to upload on every role. The marker is set only under REAPPROVE (DIRECT leaves the record approved, so there is nothing to wait for; the audit row carries the change). Exports do not print the marker. Because an edited filter keeps counting while it cannot be cleaned, its AHU's open PM visit / replacement row / FCR item / AHU completion wait for the re-approval, and a PM visit can go overdue meanwhile (the operator's choice over recording work done without that filter). Its cleaning and replacement are refused (`FILTER_NOT_APPROVED`) where My Tasks or the tablet list it. Guard: `pm-schedules/__tests__/edited-filter-still-counted.e2e.test.ts` (fails on the old rule).
 
 ## 59. Backups in D:\FMS-backups (7 days), a server copy of every downloaded report in D:\FMS-reports (2026-12-08)
+> **Backups half reversed 2026-12-14 (#72):** the approved OQ script TS-01 12.12 says C:\ProgramData\DigiLog\backups,
+> 14 days; the app does that again. The report copies in D:\FMS-reports are unchanged.
 **Decision:**
 - A fresh install keeps the database backups in `D:\FMS-backups` and report copies in `D:\FMS-reports` (`BACKUP_DIR` / `REPORT_COPY_DIR` in `digilog.env`, `scripts/data-folders.ps1`). Setup (`DigiLog.iss` `InitializeSetup`) and `install.ps1` STOP a fresh install when D: is missing or is not a local fixed disk (the backup task and the API run as SYSTEM, which sees no mapped drive). An upgrade adds the keys and falls back to `<DataRoot>\backups` / `<DataRoot>\reports` with a WARN. Both folders are locked to SYSTEM + Administrators (`Protect-DigilogPath`, `(OI)(CI)`), and uninstall never removes them.
 - Nightly backups: the newest **7 dates that have a backup** are kept (`backup-retention.ps1`); the 8th day's backup removes the oldest day's file, only after the new dump was written and checked. `pre-upgrade-*` / `pre-restore-*` are never pruned. `LAST-BACKUP-STATUS.txt` ("FMS database backup", Result OK / FAIL, Timestamp, File, Size, Detail) is rewritten on every run.
@@ -280,7 +282,7 @@
 ## 60. Security audit: four HIGH findings fixed (AUTH-01, DB-01 part 1, AZ-01, AZ-02) (2026-12-10)
 **Decision:**
 - **AUTH-01, the 3-strike lock:** a failed login is ONE atomic increment (`authRepository.incrementFailedLoginAttempts`), and the lock is a conditional update (`lockAccountIfNotLocked`: only while the account is not already LOCKED). Wrong passwords sent in parallel lock the account at the configured count. Exactly one of them writes `ACCOUNT_LOCKED` and the notices. Before this, the count was read, increased and written back, so parallel requests read the same count: in the audit, 30 wrong passwords sent at once left the account open with 1 strike. Guard: `e2e/auth01-parallel-lockout.test.ts`.
-- **DB-01 part 1, the full dump:** `GET /api/backup/export?format=dump` (pg_dump, which holds the stored password hashes) is SUPER_ADMIN only. Anyone else gets 403 `BACKUP_DUMP_SUPER_ADMIN_ONLY` before the signature (`backupService.assertCanExportDump`). The Backup page offers the DUMP card only to a Super Admin. When the configured default is dump, everyone else starts on JSON. Its Restore box offers another role only `.json` / `.bak`, the only files the server lets it restore (a pre-existing rule the hint did not show). JSON / BAK / SQL / CSV already put `__BACKUP_STRIPPED__` in place of every stored hash; an e2e test now holds that.
+- **DB-01 part 1, the full dump** (REVERSED 2026-12-14, #72: the approved OQ script TS-01 12.1 offers the Admin DUMP; accepted risk): `GET /api/backup/export?format=dump` (pg_dump, which holds the stored password hashes) is SUPER_ADMIN only. Anyone else gets 403 `BACKUP_DUMP_SUPER_ADMIN_ONLY` before the signature (`backupService.assertCanExportDump`). The Backup page offers the DUMP card only to a Super Admin. When the configured default is dump, everyone else starts on JSON. Its Restore box offers another role only `.json` / `.bak`, the only files the server lets it restore (a pre-existing rule the hint did not show). JSON / BAK / SQL / CSV already put `__BACKUP_STRIPPED__` in place of every stored hash; an e2e test now holds that.
 - **AZ-01, the generic filter edit:** `PUT /api/assets/instances/:id` refuses a FILTER with 409 `USE_FILTER_EDIT`. The refusal comes before the AHU check and the signature, for every role. A filter is edited through `PUT /api/hierarchy/filters/:id`, which applies the approved-record rule (#58), the upload role, the cleaning-in-progress refusal and `APPROVED_RECORD_CHANGED`. Before this, a Supervisor or Shift Officer could rename an approved filter through the generic route, and it stayed APPROVED. No screen sends a filter there: the web uses that route for Block / Area / AHU only, and the tablet runs the same code.
 - **AZ-02, the PM schedule new version:** `PUT /api/pm-schedules/:id` now only ADDS visits and removes visits with no evidence.
   - A date already on the schedule must be sent exactly as stored (month, tolerance, notes), whatever its status. Otherwise 409 `PM_VISIT_CHANGE_NOT_ALLOWED`, before the signature.
@@ -422,7 +424,7 @@
   - AZ-06: every saved report copy writes `REPORT_COPY_SAVED` (file, sha256, bytes, format), bound to the export's REPORT_GENERATED row or to the review. The copy is the bytes the browser sent, attested by that row (#59). An audit failure keeps the file, logs its sha256 and answers 503 `REPORT_COPY_NOT_RECORDED`; the browser says "Server copy not recorded".
 - **Settings that reach the network (INJ-03, INJ-04, INJ-07).**
   - INJ-03: an SMS gateway answer is judged into a safe sentence (status code + which pattern matched). The gateway's reply goes only to the services log, never to the answer or the delivery log.
-  - INJ-04: an instrument URL test is audited (`INSTRUMENT_URL_TESTED`: who, the address without user / password / credential parameters, success) and answers ONE sentence for every failure at the far side. The cause goes to the services log. The live reading fetch (stored address) keeps its causes.
+  - INJ-04: an instrument URL test is audited (`INSTRUMENT_URL_TESTED`: who, the address without user / password / credential parameters, success) and answers ONE sentence for every failure at the far side (since 2026-12-14, #72, exactly "Request failed", as the approved OQ script TS-11 5.8 expects). The cause goes to the services log. The live reading fetch (stored address) keeps its causes.
   - INJ-07: every administrator-typed regular expression (User ID format, SMS success pattern) runs in `node:vm` with a timeout (`lib/admin-regex.ts`: 50 ms User ID, 100 ms SMS). A length cap alone was not enough (29 characters of `(a+)+` take 2 s). A User ID over 50 characters is refused first. A save checks its pattern BEFORE the signature. At send time a slow or invalid success pattern is SKIPPED and the default check decides; it is never a failure (a failure retries, which sends a duplicate SMS). An SMS reply is read up to 64 KiB (`lib/read-capped.ts`). `{message}` is encoded for the body's Content-Type; a message holding `$&` no longer puts the placeholder back. `{phone}` is not encoded (it is E.164-checked, and `%2B` would break gateways).
 - **Secrets and start-up (INF-12, DB-09).**
   - INF-12: a secret equal to an example published in the repository (`lib/example-secrets.ts`, sha256 of each) is FATAL in production for the JWT, verification and offline-replay secrets. The Deployment Check reports every one, plus the audit chain key.
@@ -444,7 +446,7 @@
 - **LOG-05:** directory LOGIN_FAILED rows are not capped. They are bounded by the 100/min sign-in limit per address, like a Super Admin's wrong passwords. Unknown User IDs still write no row (operator decision pending).
 - **LOG-01, left as is:** the 503 database-fault `detail` (the last line of a timeout / lock / connection message; it holds no request values) and the development-only slow-query parameters (installs run with NODE_ENV=production).
 - **DB-09:** a published example key copied by hand into an installed server's `digilog.env` is not replaced by the upgrade (Setup never writes one). The API then refuses to start after the upgrade, and its message says why. After an upgrade that adds a key, back up `digilog.env`: the key is needed to verify the audit records written from then on. Setup.exe must be rebuilt to carry the upgrade step.
-- **INJ-06, open (reported, not fixed):** the pg_dump restore path has no audit-chain gate. An archive row carrying a live row's id replaces it.
+- **INJ-06, open (reported, not fixed):** the pg_dump restore path has no audit-chain gate. An archive row carrying a live row's id replaces it. **Fixed 2026-12-14, #69.**
 - **FE-06, second half (operator):** a queued row with no owner (queued before 2026-09-02, or while no profile was cached) still drains under whoever signs in. That was decided on 2026-09-02, because holding work no one can claim loses it for certain. No such row can be created now. Holding them and asking "was this yours?" on the tablet is the operator's call.
 - **G-06:** `DigiLog-FilterOps.apk` must be rebuilt; the copy in the repository still holds source maps.
 - **AZ-08:** a role holding `ROLE_MANAGE` still reads the role and per-user configuration it may change. That is by design: it is the Roles & Access page's own permission.
@@ -473,6 +475,644 @@
 - **DB-10, going back to an older version:** an upgrade has no automatic rollback. Its documented way back is "restore the pre-upgrade backup AND reinstall the previous version"; that backup is taken before the new API first starts, so its passwords are still as typed and the older version reads them. Reinstalling an older version WITHOUT restoring that backup leaves it reading the scrambled text as the password: e-mail, SMS and directory sign-in fail until each password is typed again in the older version. An older version cannot be taught the new format.
 - **DB-10, this development PC:** `apps/api/.env` has no `CONFIG_SECRET_KEY`, so digilog_db keeps its passwords as typed until one is added (the next API start then scrambles them and writes one audit row).
 - Setup.exe and the APKs must be rebuilt to carry these changes.
+
+## 66. Security audit: G-01 kept as it is; LOG-11 offline time limit 72 h + "Entered Late" (2026-12-14)
+**Decision (operator answers 2026-12-14, asked one finding at a time):**
+- **G-01, "Keep as is":** three wrong passwords still lock any account but Super Admin until an administrator unlocks it (DECISIONS #46 unchanged). No per-address counting, no short automatic lock first. What already narrows it: the public user lookup is limited to 10 a minute per address (G-03, #62), the sign-in to 100 a minute per address, and parallel wrong passwords count one each (AUTH-01, #60).
+- **LOG-11, "Shorter limit (72 h)" + "Flag late entries":**
+  - A replayed step's recorded time (`offlinePerformedAt`) may be at most **72 hours** back (was 30 days): 400 `OFFLINE_TIME_TOO_STALE`, "This step was done more than 72 hours before it reached the server, so it cannot be recorded. Enter it again." (`lib/offline-time-window.ts`, `MAX_OFFLINE_STALENESS_HOURS`). Server only, no new tablet app: the tablet shows "<filter>: <message>", keeps the step for up to 5 sync attempts, then marks it failed.
+  - A cycle with a REPLAYED step that reached the server **4 hours or more** after its recorded time carries `lateEntryMinutes` (the largest such delay) on `GET /api/filters/cycles` and `/cycles/:id` (`lib/late-entry.ts`, `LATE_ENTRY_THRESHOLD_HOURS`). The web shows it on the Cleaning Record (since 2026-12-14, #72: a line INSIDE Stage Remarks, never a column, as the approved OQ scripts list the columns; amber on screen, in the Excel and the PDF's second table), in the Filter Lifecycle report's remarks ("Entered late: 5 h 10 min after the recorded time"), on the cycle detail page (+ its PDF table and Excel row), as a column of Filter Traceability's Cycle History, and on the tablet's cycle cards. Nothing is refused.
+  - "Replayed" is read from a marker written only when the server took the client's time: `__offlineReplay` (start, complete, terminate; new, additive), `__offlineEntry` (advance, bypass; since 2026-07-10), `offlinePerformedAt` (checklist). `created_at - performed_at` alone is NOT the signal: the Super Admin console edits a step's time, and a manual status change / manual cycle store a chosen time.
+- **Also fixed (found while testing):** a manual status update row on the Cleaning Record had no Dry By cell, so its status badge sat under "Dry By" and every later cell one column left. One cell per column now; the page test checks every row against the header.
+
+**Rationale:** the operator: "when ever user do a action take that time only right, when system is online again sync when action happened time only". Genuine offline work keeps the time it was done. The audit's concern is a time sent on purpose outside the app (any signed-in operator can mint a replay grant while online), or a wrong tablet clock: 72 h caps how far back such a time can go, and the flag shows every late arrival inside it.
+
+**Trade-offs / accepted risks:**
+- **G-01:** an unauthenticated person on the plant network can still lock operators and QA approvers, at up to about 33 accounts a minute per address; each needs an administrator's Unlock (and, for a local account, a new temporary password). The account list comes from the rate-limited lookup or from knowing the employee IDs.
+- **LOG-11:** inside 72 h a back-dated step is still accepted, flagged only from 4 h late. The flag is shown, not enforced: a late PM cleaning still completes its PM visit (option "No PM credit for late entries" was not chosen), and the replay still skips the gates it skips today (recorded in `replayExemptGates`). Work queued on a tablet that stayed offline more than 72 h is refused and must be entered again. Replays recorded before 2026-07-10 (advance / bypass) or before 2026-12-14 (start / complete / terminate) carry no marker and are not flagged. 4 h is a constant, not a setting.
+- The 72 h limit is server-only: it works with the tablet app already installed. The tablet's Filter Cleaning Record cards show "Entered late: …" too (same helper), but only from the next APK build. Setup.exe must be rebuilt to carry the change.
+
+## 67. Security audit: SEC-06 closed, the generic asset routes check the record's kind (2026-12-14)
+**Decision (operator 2026-12-14, "Fix it", asked one finding at a time):** `POST` / `PUT` / `DELETE /api/assets/instances` serve every kind of record, so their preHandler accepts both the filter permissions and the Block / Area / AHU permissions. The permission must now match the RECORD's kind (`assets/kind-permission.ts`, `assertKindPermission`):
+- a FILTER: `ASSET_*` or `FILTER_CREATE` / `FILTER_EDIT` / `FILTER_DELETE`;
+- every other kind (Block, Area, AHU and any kind an administrator adds): `ASSET_*` or `FILTER_HIERARCHY_CREATE` / `_EDIT` / `_DELETE`.
+
+**Why:** before this, "Delete Filters" alone could delete a whole AHU, and every filter under it, through the API; "Create Filters" could create a Block; "Edit Filters" could rename or move an AHU; the Block / Area / AHU permissions could create or delete a filter. The web never offered any of this (each button follows its own toggle), so it was an API-only hole. With the roles of 2026-12-14 it changed nothing: Supervisor and Shift Officer hold both create / edit sets, only Super Admin holds either delete. It would have opened the moment a Super Admin split the two sets for a role.
+
+**How:**
+- Run BEFORE the AHU gate and the signature (D03-09): a refused caller gets 403 `FORBIDDEN` "Insufficient permissions" (the rbac decorators' answer; outside production `details.requiredPermissions`), no password prompt, no `REAUTH_*` row, and learns nothing about the record (the delete check runs before `assertCanDelete`, which names cycles in progress).
+- On PUT it runs AFTER `assertCanUpdate`, so a filter is still 409 `USE_FILTER_EDIT` (AZ-01) for every role.
+- An unknown template / record is not checked here: the route's own 400 / 404 answers.
+- SUPER_ADMIN passes; rules through `getRolePerms` + `hasEffectivePermission`, like `requireAnyPermission`.
+- "Every other kind", never a fixed list: template kinds are an administrator-editable lookup.
+- `ASSET_*` stays an alternative on both sides, as on the typed filter routes (`hierarchy/routes.ts`). Only Super Admin holds it.
+- Unchanged on purpose: the preHandler unions and the re-auth action arrays (the always-on guard test reads them), and a Block / Area / AHU delete still deactivates the filters below it with only "Delete Block / Area / AHU" (the web's button always has).
+- The typed filter routes (`/api/hierarchy/filters`) needed nothing: they read the filters table, so a Block / Area / AHU id there is 404.
+
+**Guard:** `assets/__tests__/instances.e2e.test.ts` "SEC-06" (create, edit, delete; one role per permission, each with its signature rows configured). All three fail on the old code (401 `REAUTH_REQUIRED` instead of 403).
+
+**Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
+
+## 83. Text is stored exactly as typed; S16 closed without widening the HTML cleaner (2026-12-15)
+
+**Operator 2026-12-15: "Save exactly as typed".** Found while checking S16 (the audit's "sanitisation is opt-in"
+item, which suggested cleaning more text fields): the cleaner the API already ran on 11 kinds of text,
+`lib/sanitize.ts` `stripHtml` / `sanitizeStrings` (sanitize-html with `disallowedTagsMode: 'recursiveEscape'`), did not
+remove markup, it turned `&`, `<` and `>` into `&amp;`, `&lt;` and `&gt;` before saving. Effects:
+
+- a cleaning stage remark "dp > 2 mm OK" was saved, and shown in the Cleaning Record, its PDF and Excel, as
+  "dp &gt; 2 mm OK": a GMP record that does not say what the operator wrote (also bypass / terminate / start
+  justifications, admin-request remarks, replacement execution remarks);
+- a user's or a requester's name or department "R&D" showed "R&amp;D", and an e-mail showed it escaped twice;
+- a replacement-schedule upload row for an AHU named "AHU 1&2" was refused ("No AHU named "AHU 1&amp;2"");
+- an equipment group's gateway Reading URL with a query (`?a=1&b=2`) was saved as `?a=1&amp;b=2`, so the gateway
+  was asked for a parameter `amp;b`;
+- a name inside its length limit could overflow its column once escaped (VAPT-5's 500).
+
+It protected nothing: every place that shows stored text treats it as text. React escapes on render (the web has no
+`dangerouslySetInnerHTML` / `innerHTML`), PDFs and Excel files hold text, and e-mail templates escape each value in HTML
+mode (`notification-delivery/template-engine.ts` `resolveTemplate`; the subject through `safeSubject`). The 2026-07-04
+audit had already reverted a wider rollout for this reason, and `sanitize.test.ts` pinned the mangling as "lossy, known".
+
+- `lib/typed-text.ts` (`typedText`, `trimStrings`) replaces it at all 11 call sites: the text is trimmed and kept as
+  typed. `trimStrings` keeps the old shape (nested objects, arrays, skipped keys such as passwords) and now leaves a
+  Date or other class instance as it is.
+- The stage remark's "markup only, nothing readable survives" refusal is gone with it: it could not happen under
+  `recursiveEscape` either.
+- `sanitize-html` (and its types) is removed from `apps/api/package.json`; `typed-text.test.ts` fails if API source
+  imports it or `lib/sanitize` again. **Escape at output, never at input**: a new place that puts stored text into HTML
+  calls `escapeHtml` there.
+- S16 is therefore closed by NOT widening the cleaner (doing so would have spread the defect to more records).
+- Records saved before this change keep their escaped text: none on digilog_db (checked users, filter events, cycles,
+  admin requests, equipment groups, replacement rows and executions, audit trail). **Installed servers (Granules) were
+  NOT checked**; on the next visit, count read-only with `to_jsonb(row)::text ~ '&(amp|lt|gt);'` per table.
+- **Operator 2026-12-15: "yes correct the Granules rows at next upgrade".** Done ONCE, at the upgrade that carries
+  this change, by the system (`lib/typed-text-restore.ts`, start-up step `typed_text_restore`):
+  - which rows: user full name + department; equipment group name + Reading URL and the instruments' description,
+    serial number, instrument ID, unit, response key (the old cleaner escaped the whole saved group, instruments
+    included); PENDING admin requests' requester name + requested department (an approval copies them into the new
+    account, `newAccountFrom`, so a request made before the upgrade would bring the escaped text back). Records
+    stay as saved: filter events, cycles, remarks, replacement rows and executions, decided requests, filter
+    attributes (approved records, #58), the audit trail, old version snapshots.
+  - how: migration `20261215100000_typed_text_restore_marker` (data only) leaves the marker
+    `pending-fix:typed-text-restore` ONLY when such text exists; the step, at API start, decodes in ONE pass
+    (`&amp;` `&lt;` `&gt;` only: the cleaner decoded every entity first and escaped just those three, quotes never;
+    measured before the package was removed), takes a version snapshot of each changed equipment group first
+    (Phase A.4), removes the marker and writes ONE `TYPED_TEXT_RESTORED` audit row (`system`, every value before
+    and after, LAST), all in one transaction. Nothing found = marker removed, nothing written. New audit action +
+    template (audit actions 121 -> 122, templates 186 -> 187).
+  - once, never at every start: text is saved as typed now, so a later "&amp;" may be what someone typed. Without the
+    marker nothing happens, so restoring a backup taken before the upgrade brings its escaped text back and it is NOT
+    corrected again (as the guest purge, #48). Text a directory (LDAP) sign-in wrote never went through the cleaner;
+    a directory name holding a literal "&amp;" would be decoded too (none expected).
+  - A Super Admin can see it on the Services page (start-up steps) and in the Audit Trail.
+- No OQ step types `&`, `<` or `>` into any of these fields (all 12 approved documents searched); the change can only
+  make a typed value read back as typed.
+
+Guards: `lib/__tests__/typed-text.test.ts` (as typed, trimmed, skipped keys, Date kept, no sanitize-html import),
+`coverage-advance-bypass.e2e.test.ts` (a final stage remark "final <i>stage</i>: dp > 2 & OK" stored exactly),
+`replacement-schedule/__tests__/upload.coverage.test.ts` (an AHU named "... & <B>" is found by the upload),
+`e2e/error-leak-prisma.test.ts` (the 90-character VAPT-5 name full of & < > is stored exactly; a name over the limit
+is refused by validation with no Prisma internals; `lib/__tests__/error-handler.test.ts` still pins P2000 →
+VALUE_TOO_LONG), `auth-routes.coverage.test.ts` (a 99-character profile name with < and & is stored as typed),
+`admin-requests.coverage.test.ts`, `coverage-start-cycle.e2e.test.ts`, `workflow-tasks.coverage.test.ts`,
+`users/__tests__/user.service.test.ts` (the department limit counts "&" as one character). The e-mail body stays
+escaped at output: `notification-dispatcher.test.ts` (a value `Tank "A&B" <north>` reaches the body as
+`&quot;A&amp;B&quot; &lt;north&gt;` and the title escaped) and `delivery-service.test.ts` (`<script>` in a value →
+`&lt;script&gt;` in the body). Every e-mail body is a template resolved in `html` mode (the rule dispatcher, or the
+fixed test message); the web has no HTML sink (`dangerouslySetInnerHTML`, `innerHTML`, `srcdoc`, `DOMParser`,
+`createContextualFragment`, jsPDF `.html(`: none). The one-time restore: `lib/__tests__/typed-text-restore.test.ts`
+(the measured stored -> typed pairs, one pass, the exact inverse of the old escaping, nothing else touched) and
+`e2e/typed-text-restore.test.ts` (with the marker: user, pending request, group + instrument restored, a version
+snapshot holding the old text, one audit row, marker gone; a second run and a run without the marker change
+nothing, so a literal "&amp;" typed after the upgrade stays; a decided request keeps its text).
+
+## 82. Security audit: the remaining INFO findings (LOG-10, DB-13, DB-14, INF-13, G-07; AUTH-08 and FE-09 closed without a change) (2026-12-15)
+
+**Operator 2026-12-15: "skip P-7 and LOG-09, continue other fixes".** P-7 (compressed API answers, needs the new
+package `@fastify/compress`) and LOG-09 (automatic alerts, a new feature) are NOT done, by that decision. No change
+below touches anything an OQ step does or reads (no message, page, column, menu, folder or format list).
+
+- **LOG-10** the audit-action registry keeps entries nothing writes (21 CFR §11 never-delete policy), so reading it
+  suggested coverage that does not exist (for example a refused request, 403, is only a security-log line, never an
+  audit row). `NOT_EMITTED_AUDIT_ACTIONS` (`packages/shared/src/types/audit-actions.ts`) now names exactly the 34
+  entries no code writes, with what is written instead where there is something (idle sign-out = LOGOUT, a role
+  change = USER_UPDATED, a report download = REPORT_GENERATED). Nothing is removed or renamed.
+- **DB-14** (lock order) was already fixed by DB-08 (#60/#61, 2026-12-10): both places the audit cited (the Filter
+  Data Management retirement edit and generic delete) now write their rows first and the audit row last. The only
+  transactions that still take the audit-chain lock early lock nothing after it but audit_trail rows (redact, edit,
+  delete, the record edits; the F-24 order), plus the restore, which takes it first on purpose before its TRUNCATE.
+  New guard: the exact list of `lockAuditChain` call sites; a new one fails until it is reviewed.
+- **DB-13** `ahu_state_requests.ahu_id` is `ON DELETE RESTRICT` (was CASCADE; migration
+  `20261215090000_ahu_state_requests_restrict`, `schema.prisma`). A hard delete of an AHU row, straight or through the
+  asset_instances mirror trigger, can no longer erase its signed ON/OFF requests; it is refused. The app never
+  hard-deletes a Block, Area or AHU (it deactivates them; the two console hard deletes remove filters only), so nothing
+  the app does is refused. Restore empties tables with `TRUNCATE ... CASCADE`, which ON DELETE rules do not affect. The
+  migration is safe to run twice: an in-app restore of a pg_dump archive taken before 2026-12-15 brings the CASCADE rule
+  back (and an older `_prisma_migrations`) until the next upgrade re-applies it; harmless meanwhile, as no app path
+  hard-deletes an AHU. Deliberately NOT added to `verify-migrations.required.sql` / the restore's protection check:
+  that would refuse such an archive at restore. The test fixture now deletes an AHU's requests before the AHU.
+  Applied to digilog_db + digilog_test_db; drift guard PASS (307 objects). Reaches customers with the next Setup.
+- **INF-13** install secrets no longer outlive the child that needs them. `apply-schema.ps1` runs in its caller's
+  process (provision-db, upgrade, restore-database), so `DATABASE_URL` (with the app database password),
+  `INITIAL_ADMIN_PASSWORD` (the superadmin password typed in Setup) and `SEED_INSTALL_BASELINE` stayed set for every
+  later child of Setup (WinSW, netsh, openssl, schtasks). They are now put back as they were in its `finally` (removed
+  on an install). `upgrade.ps1` drops `PGPASSWORD` right after each of its four psql / pg_dump calls (it stayed set
+  for node, schtasks and the database restart, which waits with `pg_isready` and needs none), and its throwaway seed
+  password comes from the CSPRNG instead of `Get-Random`. Checked that nothing after `apply-schema.ps1` read the
+  leftover value (every restore helper call after it sets its own; install.ps1 starts no node child that reads it).
+  NOT rehearsed on a real upgrade (needs the next Setup rehearsal); the apply-schema part was run for real in the test.
+- **G-07** a `.env` other than the configured settings file is named by the deployment check (`GET
+  /api/deployment-check`, Super Admin; sub-check `stray_env_files`, WARN, the file names only, never their values):
+  in the API folder, next to the Prisma schema, or in the working folder when it is not the file the API was told to
+  read. Setup already never ships one: the installer build generates the Prisma client in a `git archive` clean room
+  (the client records no .env path) and refuses any `.env` in the payload, and the service names its file
+  (`DOTENV_CONFIG_PATH` = digilog.env); both are now locked by tests. The audit's Swagger-on observation was this dev
+  tree (`apps/api/.env` recorded in the dev-generated client).
+- **AUTH-08** closed by measurement, no change. 30 wrong sign-ins each, interleaved, in-process with LDAP off:
+  known User ID median 555 ms (p90 629, max 634), unknown 533 ms (p90 608, max 623). The ranges overlap; bcrypt is
+  most of both. The audit rated it "only worth fixing after AUTH-05", and the user lookup returns whether an account
+  exists (with its real name and role) by operator decision, rate-limited 10/min since G-03: existence is disclosed
+  more cheaply by design. A fixed minimum answer time was considered and not added (it slows every refused sign-in
+  and closes nothing the lookup leaves open). Residuals recorded, not fixed: forgot-password returns at once for an
+  unknown User ID (a known one writes a request, its audit row and a notification); with LDAP on, an unknown User ID
+  makes a directory round trip.
+- **FE-09** closed by S9 (#75), no change: the tablet loads no image cross-origin any more. Profile photos come
+  through the token as a `blob:` address, the branding logo is stored inline (`data:`, checked on digilog_db), the
+  default logo and checklist captures are the page's own. Helmet's CORP `same-origin` therefore blocks nothing.
+- **INF-15 not done here**: a CSP inside the APK and a ServerScan limited to the API port change the WebView and the
+  tablet's server discovery; they need a device check with a rebuilt APK. Kept for the next APK build with the operator.
+
+Guards: `lib/__tests__/audit-actions-not-emitted.test.ts` (LOG-10, both directions; fails on a listed action that is
+written and on an unlisted one that is not), `lib/__tests__/audit-chain-lock-sites.test.ts` (DB-14),
+`ahu-state/__tests__/ahu-state.e2e.test.ts` "DB-13" (a direct and a mirrored hard delete are refused, the request
+stays; fails with CASCADE), `lib/__tests__/windows-scripts.test.ts` "INF-13" (apply-schema run for real: the children
+get the values, the caller has none afterwards and keeps one it had; fails on the old script; every PGPASSWORD span
+holds one psql / pg_dump and every such call has one; no Get-Random) and "G-07" (clean-room generate, payload refusal,
+DOTENV_CONFIG_PATH), `deployment-check/__tests__/deployment-check-branches.test.ts` "G-07" (real files: none, two
+strays, another working folder, the development .env that IS the settings file).
+
+## 81. Security audit: seven INFO findings closed (AUTH-09, AUTH-10, AUTH-11, AUTH-12, AUTH-13, AZ-09, INJ-09) (2026-12-15)
+
+**Operator 2026-12-15: "fix everything what ever not impact on documents".** None of these changes anything an OQ
+step does or reads; each closes a door nothing uses today, so a future change cannot open it by accident. P-5 was
+closed the same day by re-measuring (no change: the largest name look-up of an audit page piece, 1,000 cycle ids on
+the one-year copy, took 212 ms on the primary-key index).
+
+- **AUTH-09** `ldapService.authenticateUser` refuses an empty password itself, before reading the settings or opening
+  a connection. An LDAP bind with an empty password is an anonymous bind that many directories accept (RFC 4513
+  5.1.2), so it would have passed for any account; every caller refused it first, this one did not.
+- **AUTH-10** the offline replay grant is checked with `algorithms: ['HS256']`, the method it is signed with (as
+  `lib/jwt.ts` does for the session token). Before, any HMAC method with the same secret passed.
+- **AUTH-11** `POST /api/auth/verify` no longer mints a verification token: it answers `{ success: true }`. Nothing
+  ever accepted the token; the endpoint stays because the tablet's sign-once stage prompt uses it to check a password
+  in the dialog (it reads only whether the call succeeded). Its audit row, lock counting and rate limit are unchanged.
+  No web or tablet build ever read the token (no commit in the history of apps/web, apps/android or packages names
+  it), so APKs already in the field are unaffected. The settings row `ldap` has one writer, `ldapService.saveConfig`,
+  reached only from the checked save route (restore brings back a backup's row as it was).
+  `signVerificationToken` / `verifyVerificationToken` and `VERIFICATION_TOKEN_SECRET` are kept: the secret is written
+  into every installed env file and checked at boot, and removing it is installer work with nothing to gain.
+- **AUTH-12** `temporaryPassword` (the answer of an approved password-reset request) joins the log redaction list, at
+  every level. `_currentPassword` was already there (LOG-01).
+- **AUTH-13** directory (LDAP) settings: the save's body schema lists the settings (`ldap/ldap-config-input.ts`;
+  Fastify DROPS any other key, so nothing foreign is stored; the page's own requests are unaffected), and every role
+  a save names (each group mapping and the default role) must be an ACTIVE role and not Super Admin, checked before
+  the signature: 400 `UNKNOWN_ROLE` / `LDAP_ROLE_NOT_ALLOWED`, naming the mapping. The directory never gave Super
+  Admin (`mapGroupsToRole` skips it), so such a mapping only looked as if it worked. The LDAP page no longer offers
+  Super Admin and shows a stored role it does not offer as "<role> (not available)". The user edit page tells, under
+  Role, that a directory account's role is set from its groups at each sign-in while the settings sync attributes
+  (the server re-applies it then; unchanged). **A site whose stored settings name Super Admin or a switched-off role
+  cannot save the LDAP page until that row is changed** (the page shows which).
+- **AZ-09** a block-change decision with no caller id is refused (403 `SELF_APPROVAL_FORBIDDEN`), like the PM,
+  replacement and filter workflows: it cannot prove the decider is not the requester. Unreachable from the routes
+  (every session has an id).
+- **INJ-09** the e-mail OAuth2 return address comes from one helper (`notification-delivery/oauth-redirect-uri.ts`)
+  on Fastify's `req.host` / `req.protocol`: a forwarded host or scheme counts only from a proxy the server trusts
+  (`TRUST_PROXY`, none by default), otherwise the request's own Host and connection. **Also fixed with it:** without
+  a forwarded header the old code always wrote `http://`, though the server answers only HTTPS; the address the
+  e-mail settings page showed for the Microsoft / Google app registration, and sent to them, was therefore one they
+  would not return to on a direct HTTPS install. The page box, the consent link and the token exchange read the one
+  helper, so the three still match exactly.
+
+Guards: `offline-replay-token.test.ts` "AUTH-10" (an HS512 grant with the right secret is refused; fails without the
+pin), `logger-redaction.test.ts` (`temporaryPassword` at three levels), `ldap-service.coverage.test.ts` "AUTH-09"
+(no connection, no settings read), `block-change-requests/__tests__/service-branches.test.ts` "AZ-09",
+`notification-delivery/__tests__/oauth-redirect-uri.test.ts` (real Fastify with and without a trusted proxy),
+`e2e/notification-settings-routes.test.ts` (a forwarded host from an untrusted sender is ignored on all three routes),
+`e2e/auth.test.ts` + `auth/__tests__/auth-routes.coverage.test.ts` + `auth.service.test.ts` (AUTH-11: `{ success:
+true }`, no token minted), `ldap/__tests__/ldap-routes.coverage.test.ts` "AUTH-13" (four refusals before the signature:
+nothing stored, no signature row; an inactive role; a foreign key dropped) and the web `ldap-page.test.tsx` /
+`user-edit-page.test.tsx` "AUTH-13".
+
+## 80. Security audit: P-6 closed, an in-app restore refreshes the planner statistics (2026-12-15)
+
+**Operator 2026-12-15: "fix everything what ever not impact on documents".** No OQ step is affected: the restore
+asks, answers and records exactly what it did; it only takes a few seconds longer. The finding: after an in-app
+restore (JSON / BAK / SQL through `restore()`, pg_dump archive through `restoreDump()`) Postgres still planned
+queries from the statistics of the database that was there before, until autovacuum's analyze reached each table, so
+the first searches after a large restore could choose a full scan. `upgrade.ps1` and `restore-database.ps1` already ran
+ANALYZE; the in-app restore did not.
+
+- **One database-wide ANALYZE at the end of every in-app restore that happened** (`modules/backup/refresh-statistics.ts`
+  `refreshPlannerStatistics`), after the BACKUP_RESTORED row, the session end and the password scrambling, with the
+  app's time limits lifted for its own transaction (`withoutQueryTimeouts`). It changes no row and writes no audit
+  record. A refusal or a rolled-back restore does not run it.
+- **A failure never fails the restore** (it has already happened): logged as a warning, autovacuum catches up later.
+- Measured 2026-12-15: 12 s on the one-year performance copy (12 GB, 66 tables). ANALYZE reads a sample per table,
+  so the time grows far slower than the data. Neither the web page nor the server puts a time limit on the request.
+
+Guards: `backup/__tests__/refresh-statistics.test.ts` (real test database: runs through the app's own client and
+`audit_trail`'s `last_analyze` moves; a failure returns false), `backup-restore-unit.test.ts` and
+`backup.service.test.ts` (called once, after the restore's audit row; never after a refusal or a failed load).
+
+## 79. Security audit: FE-07 closed, a sign-out drops the page's data (2026-12-15)
+
+**Operator 2026-12-15: "fix everything what ever not impact on documents".** No OQ step is affected (signing in and
+out look and behave the same; only what the page keeps in memory changed). The finding (INFO): signing out moves to the
+sign-in page WITHOUT reloading it, so every server answer the page held in memory (SWR) reached the next user of the
+tab: until each page fetched again, they saw the previous user's notifications count, My Tasks, and the list of
+actions that ask a password (`/api/config/action-reauth/my-actions`, which `useReauth` reads to decide whether to
+prompt). Only a 401 sign-out reloaded the page. The server always decided every permission and signature.
+
+- **Every sign-out and every sign-in clears it** (`apps/web/src/lib/page-data-cache.ts` `clearPageDataCache`, one
+  call on the caller's cache, `useSWRConfig().mutate`): `useAuth().logout` (Sign out button, idle sign-out),
+  `useAuth().login`, and the tablet's own sign-in page (`mobile-login.tsx`, which does not use `useAuth().login`).
+  Nothing refetches at that moment; the pages that follow fetch on mount. Branding, mounted above the router, falls
+  back to its stored copy while its data is empty (checked in a browser: the logo stays).
+- **Kept on purpose:** the tablet's offline reference copies (IndexedDB: filters, tags, checklists, profiles) are site
+  data the next operator needs offline; clearing them would stop offline scanning until a full sync. The tablet also
+  writes `my-reauth-actions` into that store, but nothing has ever read it back (its 2026-04-25 commit: "useReauth hook
+  is online-only"); left untouched (offline store, protected).
+
+Guards: `hooks/__tests__/use-auth.test.tsx` "FE-07" (sign-out and sign-in; both fail with the two calls removed) and
+`routes/mobile/__tests__/mobile-login-session-conflict.test.tsx` "FE-07". Checked in a real browser on a throwaway API
+(copy of the demo database, port 3911, dropped after): Super Admin signs out through the menu, the Manager who signs in
+next sees only their own notification count from the first moment (27, never the Super Admin's 86); tablet Logout then
+a second operator; no console or HTTP errors.
+
+## 78. Security audit: LOG-08 closed, hand-entered retirements and replacements say so (2026-12-15)
+
+**Operator 2026-12-15: "continue LOG-08", "fix everything what ever not impact on documents"; the 2026-12-14 OQ answer
+for this kind of change was "No new column, note in an existing cell".** The finding (INFO): a retirement or
+replacement keyed in on Filter Data Management carries a performer name and a time the Super Admin chose, and the lists
+showed it like any other record. The fact that it was keyed in by hand lived only on `MANUAL_RECORD_*` audit rows, which
+are Super Admin only (2026-08-27 rule).
+
+- **The lists say it, never who.** `GET /api/filters/retirements` and `/replacements` carry `manualRecord` per row:
+  `ENTERED` (the record is a Filter Data Management entry, `afterValue.manualEntry: true`), `CHANGED` (an
+  `AUDIT_RECORD_UPDATED` row targets it: edited on Filter Data Management or the Audit Trail), else `null`
+  (`filter-operations/manual-record.ts`). The web shows "Entered manually" / "Changed manually" INSIDE the existing
+  performer cell (Retired By, Performed By), and "(entered manually)" after the name in the PDF and Excel cell, the Filter
+  Lifecycle Report's "by" lines and a cycle's "Terminated by" (`apps/web/src/lib/manual-record.ts`). No column, title,
+  menu or message an approved OQ step quotes changed (checked against TS-01..TS-11 and the Protocol: the column lists
+  are the same; testers never key in a manual record, so every row they see has no note).
+- **This partly reverses the 2026-08-27 rule** that the "manual" fact is Super Admin only: lower roles now learn THAT a
+  record was keyed in or changed by hand. They still never see by whom, the reason or the before / after values (those
+  stay on the Super Admin only rows). A manual replacement stays invisible to lower roles, as before (rows by a Super
+  Admin are hidden from them, `getReplacements`); a workflow replacement a Super Admin edited stays visible and now reads
+  "Changed manually".
+- **The performer must be a real user.** The console's "Performed By" was free text (a manual retirement accepted any
+  name; edits looked the name up but only after the password). Now the four doors (`POST` / `PUT
+  /api/super-admin/filter-data/retirements[/:id]`, `.../replacements[/:id]`) check it BEFORE the signature
+  (`super-admin/performer.ts`, D03-09): an unknown name answers 404 `NOT_FOUND` `User "…" not found`, a typed User ID in
+  another case is stored in the account's own spelling (`lib/username.ts`), blank = the signed-in Super Admin. The
+  record's CURRENT performer sent back unchanged is accepted, so an older free-text record can still have its remark or
+  date edited. The console's three performer boxes are user lists (username values; an older non-user name stays
+  selectable as "(not a user)"); the Retirement / Replacement List edit dialogs already were, and send the performer
+  only when it changed. **Not covered:** the Audit Trail editor (`PUT /api/audit/:id`) stays a general editor of any
+  audit row and can still set any `userName` on these two record types; such a record reads "Changed manually".
+- **A retirement edit that changes only an unchanged performer** no longer rewrites the `FILTER_RETIRED` row (it used to
+  overwrite `user_id` with the same name, breaking the chain for nothing): `chainBroken: false`, no
+  `AUDIT_RECORD_UPDATED` row.
+
+Not changed: the other console checks of these four routes (filter not found, a bad date) still run after the password
+(pre-existing). Filter events and cleaning cycles have their own `manualEntry` column, not shown to lower roles either
+(related, not in this finding). Guards: `e2e/super-admin-filter-data-records.test.ts` "LOG-08" (6 tests), the web
+`lib/__tests__/manual-record.test.ts`, the Retirement / Replacement List, Filter Lifecycle Report, cycle detail and
+console tests. The `CHANGED` look-up reads every `AUDIT_RECORD_UPDATED` target on each list call, through the
+`target_type` index: 0.23 ms on the one-year performance copy.
+Checked in a real browser on a throwaway API (copy of the demo database, port 3911, dropped after): the console picker,
+404 before the password, the note inside its cell (one line) for Super Admin and Manager, no Super Admin name in a
+Manager's row, the lifecycle report lines, no console errors.
+
+## 77. Security audit: AZ-10 closed, four writes that asked no password (2026-12-14)
+
+**Operator 2026-12-14, asked three questions: "Remove the 2 API commands", "Super Admin only + same row", "Always ask
+the password".** The finding (INFO): four writes were gated and audited but could not take a signature. No OQ step
+names any of them (checked against the approved TS-01..TS-11 and Protocol text: templates there are upload
+templates; no sweep, notification-template or PM-schedule-delete step).
+
+- **The two sweep commands are gone:** `POST /api/users/password-expiry-sweep` (any `CONFIG_UPDATE` holder) and
+  `POST /api/pm-schedules/deviations/sweep` (any `PM_UPDATE` holder). They asked no password, no web page called them,
+  and they ran a job even while the Super Admin had STOPPED it. The same sweeps still run daily and from the Services
+  page's Run now (Super Admin, always-on password, audited, runs a stopped job once on purpose). Both answer 404 now.
+  `sweepOverdueDeviations(ctx?)` keeps its optional caller: no production caller passes one today (the daily job and
+  Run now write the system actor), only tests do.
+- **Message templates: Super Admin only + the rules' password row.** `POST/PUT/DELETE
+  /api/notification-settings/templates*` took `CONFIG_UPDATE` (an Admin could change the wording of every outgoing
+  e-mail / SMS) while their page (Notification Rules) is Super Admin only. Now `requireSuperAdmin()` + `enforceReauth(
+  'MANAGE_NOTIFICATION_RULES')`, policy-driven like the rules on the same page. Checked BEFORE the password (D03-09):
+  the schema, an unknown id (404), and a taken name (409 `A template named "…" already exists.`, on create and on a
+  rename; the unique index still decides two saves at once, and its old answer named a "concurrent change"). The list
+  stays on `CONFIG_READ`. The row's label is now "Create / Edit / Delete Notification Rule or Template" (no approved
+  document quotes it). **Today that row names nobody** on this PC and in the install baseline, so template writes ask
+  no password until a Super Admin ticks Super Admin on it (Action Re-auth page). Left as the policy says (operator's
+  choice of a switchable row); when ticked, the web asks up front like every switchable row.
+- **PM schedule delete is ALWAYS signed** (`DELETE_PM_SCHEDULE` joins `ALWAYS_REAUTH_ACTIONS`, `enforceReauthAlways`).
+  It destroys a whole schedule, is Super Admin only, and its policy row named ADMIN and SUPERVISOR (install baseline),
+  who cannot delete: nobody who could was ever asked. Its stored roles are left alone (always-on rows ignore them; the
+  policy pages show "Always required"). History (409 `HAS_HISTORY`, DB-12) and an execution in progress are still
+  refused before the password. The web page needed no change: it sends the delete, the server answers 401
+  `REAUTH_REQUIRED`, the prompt opens, the retry carries the password.
+
+Checked in a real browser on a throwaway API (copy of the demo database, port 3911, dropped after), with the template
+row naming Super Admin: create and delete a template each asked the password; a taken name was refused with its
+message and wrote no signature row; a PM schedule with a deviation was refused with no password asked; one with no
+history went 401 → prompt → deleted, its `DELETED` row linked to the one `REAUTH_SUCCESS`; the password dialog sits
+above the delete dialog (z 60 / 50) and takes a real click; the Module Guide no longer names the removed endpoint.
+Console: only the browser's own lines for the expected 401 / 409s. Guards: `e2e/od01-always-reauth.test.ts` (new
+`DELETE_PM_SCHEDULE` case; fails 3/3 with the old gate), `e2e/notification-settings-routes.test.ts` templates block
+(Super Admin only, password, checks before it), `e2e/pm-schedules-due-tasks.test.ts` + `users-routes.coverage.test.ts`
+(both commands 404), web `notification-rules-fixes.test.tsx` (+3), `pm-list-actions.test.tsx` (+1),
+`always-reauth-actions.test.ts` (list = call sites).
+
+## 76. Security audit: S10, switched-off server checks are kept and warned about (2026-12-14)
+
+**Operator 2026-12-14, asked: "Keep switch + warning".** The Super Admin may switch off the certificate check of the
+e-mail (SMTP) server and of the directory (LDAP) server, for an internal server whose certificate cannot be checked.
+While one is off, anyone on the network could pretend to be that server and read its password (LDAP: every user's
+sign-in password too). Before: Super Admin only (FE-02), password, audited (`tlsRejectUnauthorized` and `startTls` are
+in both audit allowlists), but nothing said it was off. No OQ step names the e-mail or directory settings.
+
+- **Kept:** the switches. The connections' rule is unchanged: off only when stored `false` (`?? true`).
+- **Warning:** `GET /api/system-health/tls-checks` (SUPER_ADMIN, names only) + dashboard banner
+  (`components/tls-check-banner.tsx`, next to the stored-passwords one) for as long as any is off: the e-mail
+  certificate check, the directory certificate check, and StartTLS off on an ldap:// address (no TLS at all; added
+  beyond the question because the connection's own test already treats it as the same loosening). One pure rule,
+  `lib/tls-check-status.ts`, fed by the readers the connections use (`getEmailConfig`, `ldapService.getConfig`): no
+  new reader of those rows (`config-secrets-boundary.test.ts` unchanged and green).
+- **The pages can switch them on again.** The e-mail page had no control: a stored `false` was invisible there and
+  every save kept it (react-hook-form sends unregistered keys). Now "Verify the mail server's certificate" (default on;
+  a save writes it out). The LDAP page had no StartTLS control: now "Encrypt ldap:// connections (StartTLS)". Each
+  shows an amber note while off. The LDAP page's built-in default said `tlsRejectUnauthorized: false` (the server's is
+  `true`); harmless (the read always carries the stored value, Save waits for it) but corrected.
+
+Checked in a real browser on a throwaway API (copy of the demo database, port 3911, dropped after): banner names both
+switched-off checks, the e-mail box unticked with its note, the LDAP StartTLS box unticked with its note, controls
+aligned, no console error, no failed request. Guards: `e2e/s10-tls-checks.test.ts` (6: none when on or not stored,
+both certificate checks named, StartTLS only on ldap://, a save through the LDAP page and through the e-mail page
+(its own cache clear) shows at once and clears, Admin
+with CONFIG rights 403 / no sign-in 401, no stored value in the answer), `lib/__tests__/tls-check-status.test.ts` (4),
+web `tls-check-banner.test.tsx` (3), `email-settings.test.tsx` (+2), `ldap-page.test.tsx` (+3). API touch points 108
+files 1,472 passed; web config / dashboard / components / guards 126 files 1,610 passed; both type checks clean.
+
+## 75. Security audit: S9 closed, a profile photo needs a sign-in (2026-12-14)
+
+**Operator 2026-12-14: "fix all safe ones one by one".** `/uploads/photos/` was in `PUBLIC_GET_PATHS`: anyone with a
+photo's address (a log, a shared screenshot, browser history) fetched it with no sign-in; the random name was its only
+protection. No OQ step mentions a profile photo (checked in all 12 OQ texts).
+
+- **API:** `/uploads/photos/` left `PUBLIC_GET_PATHS` (`plugins/auth.ts`). `/uploads/branding/` stays public: the
+  sign-in page shows the logo before anyone signs in. Any signed-in role may read a photo (the header shows your own;
+  nothing shows anyone else's).
+- **Web:** an `<img>` cannot send the token, so the two places that show a photo (header, both avatars; My Profile,
+  card + photo field) go through ONE hook, `hooks/use-photo-src.ts`: fetch with the token, show from a `blob:` address,
+  release it on change / unmount; a photo that cannot be loaded shows the initials (no message). Not through
+  api-client, whose 401 handling signs the user out. The token goes only to `/uploads/photos/...` paths (the only kind
+  a save accepts); an older absolute address is used as it is.
+- **CSP:** `img-src 'self' data: blob:` (was `'self' data:`), else the served app blocks the photo.
+
+Checked in a real browser against a throwaway API serving the built app (copy of the demo database, port 3911,
+dropped after): the photo shows in all three places from `blob:` (real 40×40 image), no CSP violation, no console
+error, no failed request; the same address without a token answers 401. Guards: `e2e/s9-photos-need-sign-in.test.ts`
+(7: no token / wrong token / encoded path 401, signed-in 200, branding public, preflight answered before the sign-in
+check, CSP; the two no-token cases fail on the old rule), web `header.test.tsx` (+3) and `profile-page.test.tsx`.
+API touch points 26 files 372 passed; web components / profile / hooks / guards / lib 171 files 2,697 passed; both
+type checks clean.
+
+## 74. Security audit: SEC-20, one rule for the session length (2026-12-14)
+
+**Operator 2026-12-14: "fix all safe ones one by one" + "which are disturb oq dont change that".** The finding asks for
+one source for session settings. Idle logout already reads the Password Policy (General & Password Settings, since
+2026-10-19). The session length (`sessionDurationHours`, a sliding expiry, 1-24 h, default 8) is still on the old
+`session` row, with no page.
+
+- **Not done: moving the length onto General & Password Settings.** That adds a field to a page the approved OQ
+  TS-01 lists field by field (#72). It stays on the `session` row (`PUT /api/config/session`, re-auth).
+- **Done: ONE rule and ONE cache** (`lib/session-length.ts`). The row was read in three places with three copies of
+  the rule: sign-in, token refresh, and every request (with its own 1-minute cache that a save did not clear). None
+  checked the stored value (the save does, a database edit or an old backup does not). Measured on the old code:
+  - a non-number made EVERY sign-in fail, Super Admin included (the token library refuses "NaNh");
+  - 0 ended each session the moment it began;
+  - after a save, each new session's first renewal still used the old length for up to a minute (8 h after a save of 5).
+- `sessionDurationHoursFrom` (flat or older `{ value }` shape; a number 1-24, else 8) is the one rule.
+  `getSessionDurationHours` (refresh + every request) is cached 1 minute and cleared by a save of `session`
+  (`config.service`); sign-in reads the row fresh through the same rule.
+
+No screen, message or OQ step changes. Guards: `e2e/sec20-session-length.test.ts` (5; the non-number, 0 and
+request-renewal cases fail on the old code), `lib/__tests__/session-length.test.ts` (4). Auth, plugin and config test
+files: 38 files, 589 passed.
+
+## 73. Security audit: SEC-16 closed, one upload carries one file and at most 10 form fields (2026-12-14)
+
+**Operator 2026-12-14: "fix all safe ones one by one"** (the items that change no approved OQ step). Only the file size
+and `files: 1` were set on the multipart parser; busboy's defaults let one signed-in request carry up to 1,000 parts
+(the plugin's own cap) of up to 1 MB each, all held in memory. The pages send one file and at most four short fields.
+
+- **`MULTIPART_LIMITS`** (`lib/upload-limits.ts`, used by both registrations, app.ts and the e2e helper): `files` 1,
+  `fields` 10, `parts` 11, `fieldSize` 16 KB, `headerPairs` 20, `fileSize` `MAX_FILE_SIZE`. A route's own
+  `req.file({ limits: { fileSize } })` (backup, report copy: 100 MB) is deep-merged over them.
+- **One refusal, 413 `UPLOAD_FORM_TOO_LARGE`** ("An upload carries one file and at most 10 form fields."), from
+  `uploadFormLimitError`: the global error handler and the five upload routes that catch every error (photo, PM upload,
+  report copy, filter upload, replacement). On the old code 11 fields were simply accepted; only past the plugin's
+  1,000-part cap did a limit error appear, and then the photo and PM uploads answered 500 and the report copy "send
+  multipart".
+- **A field over 16 KB is cut by busboy, not refused.** That can never become a different VALID value: the only free
+  text is a reason, checked at most 2,000 characters after reading, and 16 KB holds at least 4,096 characters even of
+  4-byte UTF-8; every other field is an id, a number or a fixed word, checked exactly. A test holds the arithmetic.
+- A second FILE: the routes that read every part (filter bulk upload, replacement upload) refuse it as above; the
+  `req.file()` routes stop at the first file and never read the second (nothing of it is held), as before.
+
+No OQ step quotes any of this (no step sends more than one file or extra fields). Guards: `e2e/sec16-upload-form-limits.test.ts`
+(11: every upload route at 11 fields, the read-every-part routes at two files, four fields + a file still accepted; the 7
+limit cases fail on the old registration), `lib/__tests__/upload-limits.test.ts` (limits, the reason arithmetic, the
+mapping). Every test file that sends an upload: 74 files, 1,020 passed / 3 skipped.
+
+## 72. The app follows the approved OQ documents (2026-12-14)
+
+**Operator 2026-12-14:** "check the updated oq documents also those are already approved move everything as per that
+also"; then "dont update documents now, becuase those are already approved documents by Granules QA team and other
+departments". The OQ set in `oq_updated/Updated_02-12-2026/` (Protocol + TestCase01..11, saved 8..10 Dec) is approved
+by Granules QA and other departments and is NOT changed. Every app change made since then was checked against it; where
+one contradicts an approved step, the app follows the document. Asked one conflict at a time:
+
+- **TS-01 12.1, the Admin's backup formats ("Offer DUMP to Admin again").** Every role with the backup download
+  permission is offered DUMP, JSON, BAK, SQL and CSV (ZIP) again, and a DUMP default stays DUMP. Reverses DB-01 part 1
+  (#60): `assertCanExportDump` and 403 `BACKUP_DUMP_SUPER_ADMIN_ONLY` are gone. **Accepted risk:** a pg_dump archive
+  carries every stored password hash (the Super Admin's included); an Admin who downloads one can try to crack them
+  offline. Restoring a dump stays Super Admin only; every other format still strips the hashes.
+- **TS-11 5.8, the gateway with its cable pulled ("One message: Request failed").** A typed instrument address that
+  fails at the far side answers exactly `Request failed` (`TYPED_ADDRESS_FAILED`, `instrument-fetch.ts`), one of the
+  step's own examples, and each "Latest value" box shows it instead of a reading, as the step says (the boxes said
+  "Not read" since 2026-12-11). Still ONE answer for every far-side failure (timeout, refused, wrong port, not JSON), so
+  INJ-04's protection against mapping the plant network stays; the cause stays in the services log. "Destination
+  address not allowed" and 'Key "…" not in response' are unchanged.
+- **TS-02 13.13, TS-04 12.12 / 12.15, TS-05 9.11, the Cleaning Record ("No new column, note in Stage Remarks").** The
+  screen, the Excel and the PDF keep exactly the approved columns (… Status, Justification, Termination Reason, Stage
+  Remarks, View) and the PDF table title "Justification, termination reason and stage remarks (by S.No above)". A
+  cycle entered late (LOG-11, #66) shows "Entered late: 5 h 10 min after the recorded time" INSIDE its Stage Remarks
+  cell: its own amber line on screen, after the remarks ("; ") in the PDF / Excel / report review
+  (`cycleStageRemarksWithLateEntry`, `lib/cleaning-cycle-report.ts`). The `lateEntry` column label of the Cleaning Record
+  is removed. The cycle detail page, the Lifecycle report's Details, Filter Traceability and the tablet cycle cards keep
+  their notes (no approved step lists those exactly). The Dry By cell fix of #66 stays.
+- **TS-01 12.12, the nightly backups ("Back to ProgramData, 14 days").** `<data root>\backups`
+  (C:\ProgramData\DigiLog\backups) and the newest 14 days that have a backup (`RetainDays` 14 in backup-db,
+  register-backup-task, install, upgrade; the Services page says so). Reverses the backups half of #59. An upgrade moves
+  a `BACKUP_DIR` still on the former default `D:\FMS-backups` (any case, trailing `\`) to the data root and says the
+  backups already there stay; a folder the operator chose stays (`Set-DigilogDataFolders`, `data-folders.ps1`). Report
+  copies stay in `D:\FMS-reports`, so a fresh install still needs a local D: (Setup's message now names only them).
+  `uninstall.ps1 -PurgeData` keeps the backups folder now that it is inside the data root (the "uninstall never
+  removes backups" rule of #59). The restore tool finishes an interrupted restore whose state file is in the former
+  folder. The day-count rule of #59 stays (a server that was off keeps its last 14 backups); on a server that runs
+  every day it is the 14 files the step checks. 12.12's precondition (15 days of running) counts from the upgrade.
+
+**Checked and NOT in conflict (no change):** the 72 h offline limit (no step tests an offline age), the tablet login
+refusal text (TS-10 row 45, word for word), the lock / disabled / wrong-password messages, AUTH-04 (no step types three
+wrong signature passwords in one session except TS-01 17.4, whose lock answer stands), "Identity not verified" on Admin
+Requests (an extra line; TS-01 13.3 / 13.4 still hold), the "Server:" line on the tablet sign-in (extra), SEC-06 (no role
+loses a right), the SEC-15 list limit.
+
+Guards: `history-page.test.tsx` "OQ: exactly the approved columns" / "OQ TS-04 12.15", `instrument-fetch.test.ts`
+(exactly "Request failed"), `equipment-groups-page.test.tsx` (each box shows it), `backup-page.test.tsx` (an Admin is
+offered all five), `e2e/backup-routes.test.ts` (an Admin downloads a real dump, signed, BACKUP_CREATED),
+`windows-scripts.test.ts` (14 days everywhere, no D: default, and `Set-DigilogDataFolders` run for real moves the former
+folder; that case fails on the committed script). **Setup.exe and the APK must be rebuilt to carry these.**
+
+## 71. Security audit: SEC-15 closed, at most 5,000 items in one list of one request (2026-12-14)
+
+**Asked one at a time; operator's answers: "Limit to 5,000 per request", then "Don't count the report table".** Bulk
+routes took any number of ids, so one request could hold a whole table's worth and make the server do it all inside
+one transaction (and one password).
+
+- **One global check, before validation, permission and password:** `lib/list-size-guard.ts` `listSizeGuard`, a
+  `preValidation` hook registered in `app.ts` (and in the e2e helper). It walks the parsed JSON body (iteratively, so a
+  deeply nested body cannot overflow the stack) and answers 400 `TOO_MANY_ITEMS` for the first array above 5,000
+  items, naming it: `"ids" has 5,001 items. At most 5,000 are accepted in one request: send the rest in another.`,
+  `details { field, items, max }` (a nested list is named like `roles[1].permissions`). No `REAUTH_*` row, no audit
+  row, nothing written.
+- **Two routes are exempt, by operator decision, and only by name** (`LIST_LIMIT_EXEMPT_ROUTES`): `POST
+  /api/filters/bulk-operate` (the tablet's batch scan, unlimited since 2026-09-04) and `POST /api/report-reviews` (a
+  report sent for review carries its whole table, up to the export limit of 15,000). Never add one without the operator.
+- **The pages send in pieces of 5,000, with ONE password:** `MAX_LIST_ITEMS` + `inPieces()` in `@digilog/shared`.
+  Stage Approvals bulk decide, PM approve / review / reject, Replacement schedule review / approve / reject loop over the
+  pieces inside the one re-auth callback (results merged). Each piece is its own request, so a big decision writes one
+  `REAUTH_SUCCESS` row per piece: one password, one signature row per request.
+
+Guards: `lib/__tests__/list-size-guard.test.ts` (8), `e2e/sec15-list-limit.test.ts` (9 bulk routes refused at 5,001
+with no signature row; exactly 5,000 accepted; both exemptions), `packages/shared` `list-limit.test.ts`,
+`stage-approvals-pieces.test.tsx` (two pieces, one merged result; fails on the committed page). 60 affected API files,
+1,372 tests green.
+
+## 70. Security audit: SEC-14 closed, an HTTP call to an administrator-typed address connects to the checked address (2026-12-14)
+
+**Asked one at a time; operator's answer: "Fix, no new package".** `checkOutboundUrl` resolved the typed name and
+refused loopback / link-local / metadata, then the global `fetch` resolved the name AGAIN to connect. A DNS server that
+answered an allowed address first and 127.0.0.1 second (DNS rebinding) made FMS call a refused address, e.g. its own
+API. LDAP and SMTP already connect to the checked address (SEC-08, 2026-10-22).
+
+- **`lib/pinned-fetch.ts` `pinnedFetch(url, init, addresses)`**: node:http / node:https, the checked addresses handed to
+  the connection as its `lookup` (no second resolution), the typed name kept as the `Host` header and the TLS server
+  name (the certificate is still verified against it), `agent: false` (no pooled socket outlives its check), no
+  redirect followed. It answers like fetch where the callers can see it: a WHATWG `Response` (gzip / deflate / br
+  decoded), the body normalised by `new Request()`, `TypeError('fetch failed')` with the detail only in `cause` (no
+  address or certificate text in a message, SEC-08), an abort rejects with an `AbortError`.
+- `checkOutboundUrl` now also returns the addresses it checked. `hardenedFetch` (SMS HTTP gateway, the e-mail OAuth2
+  token calls and the OAuth2 callback) and the instrument reading fetch (`instrument-fetch.ts`, which called plain
+  `fetch` after the check) both go through `pinnedFetch`.
+- No new dependency: the global fetch can only be given a connection lookup through the `undici` package.
+
+**Trade-offs / accepted:** a request goes to the first checked address only when Node does not ask for all of them
+(it does with automatic family selection, the default). No connection reuse between calls (a few ms per call; these are
+single calls). Default request headers are fetch's (`accept: */*`, `user-agent: node`, `accept-encoding`).
+
+Guards: `lib/__tests__/pinned-fetch.test.ts` (10, real sockets on this PC's LAN address with names real DNS cannot
+resolve: reaches the checked address, one DNS answer, Host kept, body / form / gzip, redirect refused, timeout,
+"fetch failed" only, TLS server name + certificate verified, the instrument path; 8 fail on the committed code),
+`ssrf.mutation.test.ts` + `ssrf-fetch.coverage.test.ts` (the call carries the checked addresses). The channel and
+route tests hand the pinned call to their stubbed fetch. 108 files, 1508 tests green (lib, notification delivery,
+equipment groups incl. the real LAN instrument e2e, LDAP, the two e-mail / SMS route files).
+
+## 69. Security audit: INJ-06 closed, a .dump restore checks the audit history it brings (2026-12-14)
+
+**Asked one at a time; operator's answer: "Check both".** INJ-06's open part (DECISIONS #64, "reported, not fixed"):
+a pg_dump restore loaded the archive's `audit_trail` without any check, unlike a JSON/BAK restore
+(`verifyBackupAuditChain`, 400 `BACKUP_AUDIT_CHAIN_INVALID` unless "Restore anyway"). And an archive row with the id
+of a live row REPLACED it unchecked (`preserveUnbackedAuditRows` carries back only the live rows the archive lacks).
+
+- **Two checks, right after `pg_restore` and before any live row is carried back** (`modules/backup/dump-audit-check.ts`,
+  `checkDumpAuditHistory`), so a refusal still rolls back to the safety dump:
+  1. the archive's audit history verifies: the Verify Chain walk (`verifyAuditChain`) up to the archive's last
+     position; anything Verify Chain counts against `intact` refuses, informational kinds do not;
+  2. no audit record this server already has comes back changed: same id, any other column different
+     (`findChangedAuditRecords`, the parked live trail against the loaded one). The chain position is not compared:
+     an earlier restore may have renumbered a carried-over row without changing it. This catches what a recomputed
+     UNKEYED chain hides from check 1.
+- **Refusal = the Backup page's chain refusal:** 400 `BACKUP_AUDIT_CHAIN_INVALID` + `chainReport` (now with
+  `changedRecords`), after the database is put back. "Restore anyway" (`force`, which the route now passes to the
+  dump path too) skips both checks and is recorded: `forced: true` and "audit-history verification BYPASSED" on the
+  BACKUP_RESTORED row. A checked restore records `auditHistoryChecked.rowsVerified`.
+- A check that cannot run (an archive without a usable `audit_trail`) is a failed restore like any other:
+  RESTORE_FAILED, rolled back, its raw text only in the server log.
+
+**Trade-offs / accepted:**
+- The check runs AFTER the load (a .dump cannot be read row by row before it): a refused restore loads the archive,
+  then restores the safety dump, so it costs about two restores of time, plus one Verify Chain walk (minutes at one
+  year of data). Anything other users write during that window is lost by the rollback, as with any failed restore.
+- A database whose own chain is already broken (an audit record deleted with Delete Permanently, the 2026-12-03 guest
+  purge) produces .dump files that are refused until "Restore anyway", as its JSON/BAK files already were.
+- A record redacted or edited (Super Admin audit edit) after the backup was taken counts as changed: restoring that
+  file would bring the old version back, so it is the operator's call ("Restore anyway").
+
+Guards: `modules/backup/__tests__/dump-audit-check.test.ts` (8: the comparison's real SQL on digilog_test_db in a
+scratch schema, and the decision), `backup-restore-unit.test.ts` (refusal, rollback, force, a failed check;
+44), `backup-routes-mapping.test.ts` (force reaches the dump path; the refusal's answer; 29), web
+`backup-page.test.tsx` (changed records need the acknowledgment; 38). On the committed code 8 of them fail.
+
+## 68. Security audit: SEC-05 closed, an uploaded Excel file is limited to 50 MB unpacked (2026-12-14)
+
+**Asked one at a time; operator's answer: "Fix, 50 MB limit".** SEC-05 (security assessment 2026-10-22, P2; still open
+in the 2026-12-10 audit §3.6): the filter bulk upload, the PM schedule upload and the replacement schedule upload open
+the whole .xlsx with ExcelJS 4.4.0 (`xlsx.load` -> JSZip.loadAsync -> every part unpacked in full). Only the PACKED
+file was limited (5 MB). A crafted 5 MB file can unpack to about 5 GB and stall the one API process.
+
+**Measured before choosing the number (2026-12-14):** two real upload files unpack to 3-4x; a 100,000-row filter
+upload with every column filled is 5.5 MB packed / 49.1 MB unpacked, a 100,000-row PM upload 1.9 / 18.1 MB. So 50 MB
+holds about 100,000 filters or 276,000 PM visits, more than the 5 MB packed limit already lets through: only a crafted
+file is refused.
+
+- **One way in:** `lib/xlsx-guard.ts` `loadUploadedWorkbook` is the only way an uploaded workbook is opened (the three
+  readers: `bulk-upload-filter.service.ts`, `pm-schedules/routes.ts` `parseUploadRows`, `replacement-schedule/service.ts`).
+  Never `new ExcelJS.Workbook().xlsx.load(upload)` directly. (Our own exports and templates write workbooks; they do not
+  read uploads.)
+- **Measured, not believed:** `checkXlsxUnpacked` reads the zip's central directory the way JSZip does (every record while
+  the signature repeats, even past the declared count) and unpacks each part with Node's zlib under `maxOutputLength`,
+  so it stops at the limit and the oversized buffer is never built. The sizes the file declares are not used. Several
+  records pointing at one packed part are each counted (JSZip keeps one per name): stricter, never looser.
+- **Unmeasurable = refused:** zip64, several disks, data before the archive, encryption, a method other than store /
+  deflate, a damaged deflate stream: 400 `INVALID_XLSX` ("This file could not be read as an Excel workbook ...").
+  Over the limit: 413 `FILE_TOO_LARGE_UNPACKED` ("This Excel file is too large when opened (more than 50 MB). Split it
+  into smaller files and upload each one."). Bytes with no zip end record at all (not an Excel file) pass to the reader,
+  which answers them as before (PM: 400 `PARSE_ERROR`; filter / replacement: the row error "Invalid .xlsx file").
+- **Before the signature (D03-09):** the filter upload route checks before `enforceReauth` (it parses only after the
+  signature); the PM upload and the replacement validate / upload already parse before it. The readers' catch-alls pass
+  the limit's refusal through with its own code instead of turning it into "Invalid .xlsx file".
+- **Cost:** a legitimate file is unpacked once more by the check (a 5,000-row workbook: well under a second).
+
+Guards: `lib/__tests__/xlsx-guard.test.ts` (15: a real workbook measured exactly as JSZip unpacks it; a 60 MB bomb that
+JSZip itself opens; the limit's edge; sizes that lie; overlapping records; records past the declared count; every
+unmeasurable shape; not-a-zip), `e2e/sec05-xlsx-unpacked-limit.test.ts` (all five upload routes: 413 with the right
+password attached, no REAUTH row, no audit row, no internal error; on the old code the filter upload answered 200 after
+taking the password and unpacking all 60 MB). Shared fixture: `lib/__tests__/zip-fixture.ts`.
 
 ## Phase 2 Decisions
 

@@ -8,6 +8,9 @@ import { getLogger } from '../../lib/logger.js';
 import { servedCertificateInfo, CERTIFICATE_WARN_DAYS } from '../../lib/served-certificate.js';
 import { lastHistoryReferenceCheck } from '../../lib/history-reference-check.js';
 import { unreadableConfigSecrets } from '../../lib/config-secrets.js';
+import { loosenedTlsChecks } from '../../lib/tls-check-status.js';
+import { getEmailConfig } from '../notification-delivery/config-loader.js';
+import { ldapService } from '../ldap/ldap.service.js';
 
 const log = getLogger('system-health', 'services');
 
@@ -358,6 +361,42 @@ const systemHealthRoutes: FastifyPluginAsync = async (app) => {
     async () => {
       const { keyed, unreadable } = await unreadableConfigSecrets();
       return { keyed, warning: unreadable.length > 0, unreadable };
+    },
+  );
+
+  // GET /api/system-health/tls-checks — the certificate / StartTLS checks of the e-mail and directory servers that
+  // are switched off (S10, security audit 2026-12-10; operator 2026-12-14 "Keep switch + warning", DECISIONS #76).
+  // Read through the readers the connections use (no new reader of those rows: config-secrets-boundary.test.ts).
+  // SUPER_ADMIN only, like the dashboard banner that reads it and the two pages. Names only, never a value.
+  app.get(
+    '/tls-checks',
+    {
+      preHandler: [app.requireRole('SUPER_ADMIN')],
+      schema: {
+        tags: ['System Health'],
+        summary: 'Server checks that are switched off (e-mail, directory)',
+        description: 'Names each switched-off check: the e-mail (SMTP) server certificate, the directory (LDAP) server certificate, StartTLS on an ldap:// address. `warning` is true when any is off; `page` is where it is switched on again. SUPER_ADMIN only.',
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              warning: { type: 'boolean' },
+              off: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { key: { type: 'string' }, label: { type: 'string' }, page: { type: 'string' } },
+                },
+              },
+            },
+          },
+          ...errorResponses,
+        },
+      },
+    },
+    async () => {
+      const off = loosenedTlsChecks(await getEmailConfig(), await ldapService.getConfig());
+      return { warning: off.length > 0, off };
     },
   );
 

@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useSWRConfig } from 'swr';
 import { apiClient } from '../../lib/api-client';
 import { AuthShell, AuthError } from '../../components/auth-shell';
 import { getApiBase } from '../../lib/api-base';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { mintOfflineReplayGrant } from '../../hooks/use-auth';
 import { clearOfflineReplayGrant } from '../../lib/offline-replay-grant';
+import { clearPageDataCache } from '../../lib/page-data-cache';
 
 // 2026-05-21: raw fetch() calls below must hit the API host directly, not the
 // Capacitor SPA origin. On the tablet the WebView serves from
@@ -26,6 +28,7 @@ const ACCOUNT_LOCKED_TEXT = 'Your account is locked. Contact administrator.';
 
 export function MobileLoginPage() {
   const navigate = useNavigate();
+  const { mutate: swrMutate } = useSWRConfig();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -119,6 +122,8 @@ export function MobileLoginPage() {
         setLoading(false);
         return;
       }
+      // FE-07: nothing an earlier session fetched in this tab is shown to this one.
+      await clearPageDataCache(swrMutate);
       sessionStorage.setItem('access_token', res.token);
       // 2026-05-21: skip mintOfflineGrant when the operator must change their
       // password first. The /api/auth/offline-grant endpoint isn't in the

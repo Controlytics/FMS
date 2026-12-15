@@ -1,16 +1,22 @@
 <#
 .SYNOPSIS
-  The two folders FMS keeps outside its data root (operator 2026-12-08):
-    D:\FMS-backups  - every database backup (nightly, pre-upgrade, pre-restore)
-    D:\FMS-reports  - a copy of every report a user downloads, one folder per
-                      report type, kept for ever
+  The two folders that hold FMS records outside its database:
+    <data root>\backups - every database backup (nightly, pre-upgrade, pre-restore):
+                          C:\ProgramData\DigiLog\backups on an install, as the approved OQ
+                          script TS-01 step 12.12 says (operator 2026-12-14, DECISIONS #72).
+                          From 2026-12-08 to 2026-12-14 it was D:\FMS-backups (#59); an
+                          upgrade moves that setting back, and the backups already in
+                          D:\FMS-backups stay there.
+    D:\FMS-reports       - a copy of every report a user downloads, one folder per
+                          report type, kept for ever (operator 2026-12-08)
   Dot-sourced by install.ps1 and upgrade.ps1, after secure-paths.ps1 and
   address-config.ps1 (it uses Protect-DigilogPath and the digilog.env helpers).
 
 .DESCRIPTION
   Where: BACKUP_DIR and REPORT_COPY_DIR in digilog.env. backup-db.ps1, upgrade.ps1
   and restore-database.ps1 read BACKUP_DIR; the API reads REPORT_COPY_DIR
-  (apps/api/src/lib/report-copy.ts). A key the operator already has is never changed.
+  (apps/api/src/lib/report-copy.ts). A key the operator already has is never changed,
+  except BACKUP_DIR still set to the former default D:\FMS-backups (moved to the data root).
 
   A LOCAL FIXED DISK only. The nightly backup task and the DigiLogAPI service run
   as SYSTEM, and SYSTEM does not see a mapped network drive: backups and report
@@ -25,8 +31,18 @@
   and upgrade (idempotent), so a folder made by hand is locked too.
 #>
 
-$script:DigilogDefaultBackupDir = 'D:\FMS-backups'
 $script:DigilogDefaultReportDir = 'D:\FMS-reports'
+# The backups default of 2026-12-08..2026-12-14. An install that still names it is moved to the data root.
+$script:DigilogFormerBackupDir = 'D:\FMS-backups'
+
+<# Where database backups go: the data root's backups folder (approved OQ TS-01 12.12, DECISIONS #72). #>
+function Get-DigilogDefaultBackupDir([string]$DataRoot) { return (Join-Path $DataRoot 'backups') }
+
+<# $true when two folder paths name the same folder (case and a trailing \ ignored). #>
+function Test-DigilogSameFolder([string]$A, [string]$B) {
+  if (-not $A -or -not $B) { return $false }
+  return ($A.Trim().TrimEnd('\').ToLowerInvariant() -eq $B.Trim().TrimEnd('\').ToLowerInvariant())
+}
 
 <# $null when $Path is on a local fixed disk of this computer that is ready; otherwise
    the reason, in words an installer can show. #>
@@ -46,8 +62,8 @@ function Get-DigilogDriveProblem([string]$Path) {
 
 <# Create $Path if needed and lock it to SYSTEM + Administrators. $true = done.
    -Required (a FIRST install, INF-01 2026-12-10): a folder that cannot be created or
-   locked stops the install. D:\FMS-backups may have been made in advance by any
-   Windows user, who would then read every backup; a junction there would send the
+   locked stops the install. A data folder (D:\FMS-reports, say) may have been made in
+   advance by any Windows user, who would then read every file in it; a junction there would send the
    backups, and the lock, to another folder. An upgrade keeps the warning. #>
 function Initialize-DigilogDataFolder([string]$Path, [string]$What, [switch]$DryRun, [switch]$Required) {
   if ($DryRun) { Write-Host "[dry-run] create $Path ($What) and lock it to SYSTEM + Administrators" -ForegroundColor Yellow; return $true }
@@ -70,16 +86,28 @@ function Initialize-DigilogDataFolder([string]$Path, [string]$What, [switch]$Dry
 }
 
 <# For an EXISTING digilog.env (upgrade, or Setup run again over a kept data root):
-   add BACKUP_DIR / REPORT_COPY_DIR when missing - D:\ when D: is a local disk, the
-   data root otherwise - then create and lock both folders. Returns the two paths. #>
+   add BACKUP_DIR / REPORT_COPY_DIR when missing - backups in the data root; report
+   copies on D:\ when D: is a local disk, the data root otherwise - move a BACKUP_DIR
+   still set to the former default D:\FMS-backups to the data root, then create and
+   lock both folders. Returns the two paths. #>
 function Set-DigilogDataFolders([string]$EnvFile, [string]$DataRoot, [switch]$DryRun) {
+  $backupDefault = Get-DigilogDefaultBackupDir $DataRoot
   $wanted = @(
-    @{ Key = 'BACKUP_DIR';      Default = $script:DigilogDefaultBackupDir; Fallback = (Join-Path $DataRoot 'backups'); What = 'Database backups' },
-    @{ Key = 'REPORT_COPY_DIR'; Default = $script:DigilogDefaultReportDir; Fallback = (Join-Path $DataRoot 'reports'); What = 'Report copies' }
+    @{ Key = 'BACKUP_DIR';      Default = $backupDefault;                  Fallback = $backupDefault;                 What = 'Database backups'; Former = $script:DigilogFormerBackupDir },
+    @{ Key = 'REPORT_COPY_DIR'; Default = $script:DigilogDefaultReportDir; Fallback = (Join-Path $DataRoot 'reports'); What = 'Report copies';    Former = $null }
   )
   $result = @{}
   foreach ($w in $wanted) {
     $path = Get-DigilogEnvKey $EnvFile $w.Key
+    if ($path -and $w.Former -and (Test-DigilogSameFolder $path $w.Former)) {
+      # Operator 2026-12-14 (DECISIONS #72): back where the approved OQ script TS-01 12.12 looks.
+      if ($DryRun) { Write-Host "[dry-run] set $($w.Key)=$($w.Default) in $EnvFile (was $path)" -ForegroundColor Yellow }
+      else {
+        Set-DigilogEnvKey $EnvFile $w.Key $w.Default
+        Write-Host "==> $($w.What) now go to $($w.Default) (was $path). The backups already in $path stay there." -ForegroundColor Cyan
+      }
+      $path = $w.Default
+    }
     if (-not $path) {
       $problem = Get-DigilogDriveProblem $w.Default
       if ($problem) {

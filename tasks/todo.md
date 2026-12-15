@@ -77,6 +77,104 @@ Release 2026-12-12 (operator "yes push it", then "rebuild the Setup.exe"):
 - [x] 2026-12-14 `dist\FMS-Installation-Guide-1.1.0.{docx,pdf}` = the 12 Dec edition (19 pages, TOC updated in Word,
   pages checked); the 4 Dec edition moved to `dist\superseded\*.2026-12-04-edition.*`.
 
+Pending findings, one at a time with the operator's OK (operator 2026-12-14 "fix everything asking one by one and
+confirming by me"; DECISIONS #66):
+- [x] G-01 LAN lock-out: "Keep as is" (accepted risk, #46 unchanged).
+- [x] LOG-11 back-dated cleaning: "Shorter limit (72 h)" + "Flag late entries". 72 h limit (`offline-time-window.ts`),
+  `lib/late-entry.ts` + `__offlineReplay` marker on start / complete / terminate, "Entered Late" on the Cleaning Record
+  (screen, PDF, Excel), lifecycle report remarks, cycle detail page (+ PDF / Excel), Filter Traceability, tablet cards. Also fixed: manual status rows had no Dry By cell.
+  Tests: API late-entry e2e 5/5 + offline-time unit 16/16, filter-operations + replay suites 39 files 593 passed / 5
+  skipped / 0 failed, 5 more cycle-reading files 79/79; web Cleaning Record set 242/242, tablet 485/485; both tsc clean.
+  Perf (digilog_perf, 6.2 M events), the late-entry query alone, warm: 5,000-cycle page 144 ms; 25-row page < 1 ms
+  (cold not measured). NOT committed.
+- [x] 2026-12-14 12:13 RELEASE APK rebuilt (operator "remove debug and build apk with trusting wildcard granules ssl"):
+  `DigiLog-FilterOps.apk` sha256 ac6c0f2f63af991df36b089792c532d50a495e554f88ccb250dc667e6e39697a, built from the
+  WORKING TREE = 15c84e9 + uncommitted #66 (carries the tablet "Entered late" line). Checked: not debuggable, no backup,
+  https only, trusts system + user + built-in CA (system = GlobalSign, the Granules wildcard), release key 0c477238,
+  0 source maps. Web tests before the build: 37 report files 550/550, tablet + filter pages 68 files 911/911, tsc clean.
+- [x] SEC-06 rest: "Fix it" (DECISIONS #67). `assets/kind-permission.ts` + 3 calls in `instance.routes.ts`; guard
+  instances.e2e "SEC-06" (3 tests, all fail on the old code with 401 instead of 403). Reported, NOT changed: a filter
+  created through the generic POST is checked against the template's rules, not the Filter Field Options list.
+  NOT committed; the APK ac6c0f2f does not contain it (server only, needs Setup.exe).
+  Tests: instances.e2e 21/21; every API file writing the generic route + hierarchy + install-baseline 30 files 472
+  passed / 10 skipped / 0 failed; api tsc clean; web always-reauth guard + filter-management 40 files 430/430.
+- [ ] Web flake seen 2026-12-14 (once in 5 runs, under load): filter-operations-equipment-group.test.tsx "Dry In readings
+  step, two groups, not bound" (4.5 s). Passes alone 3/3. Find the race (wait for the precondition, never a longer timeout).
+- [x] Filter fields on the generic create (operator "Check it, then fix if real"): REAL (test DB stored "BOGUS-99",
+  "2026-02-31"). `instanceService.assertCanCreate` (create checks before the signature) + `validateAndBuildFilterAttributes`
+  for a FILTER. Guard instances.e2e "a filter's fields follow…" (old code 401, fix 400). instances 22/22; the 30 files
+  writing the generic route 473 passed / 10 skipped / 0 failed; api tsc clean. Recorded in #67 + CHANGELOG.
+- [ ] Operator 2026-12-14 "fix the pending ones one by one" (each asked first), in this order: SEC-05 (Excel that
+  unpacks huge; measured: real uploads 3-4x, a 40,000-row filter file 2.2 MB -> 19.5 MB, 8.9x), G-08 (own action),
+  INJ-06 rest, SEC-09, SEC-14, SEC-15, SEC-16, SEC-20, S9, S10, P-5/P-6/P-7, then the INFO items.
+- [x] SEC-05 "Fix, 50 MB limit" (DECISIONS #68). `lib/xlsx-guard.ts` `loadUploadedWorkbook` = the only opener of an
+  uploaded .xlsx (3 readers); filter upload route checks before the signature. Tests: xlsx-guard 15/15, route e2e 1/1
+  (fails on the old code: filter upload 200 after the password); every Excel upload test file 24 files 339/339; assets
+  services + PM __tests__ 24 files 247/247; api tsc clean. NOT committed; needs Setup.exe (server only).
+- [x] G-08: operator 2026-12-14 "Keep as is" (accepted risk): the unused FMS Granules CA files stay in `~/fms-site-certs/Granules`.
+- [x] INJ-06 rest "Check both" (DECISIONS #69): `backup/dump-audit-check.ts`; a .dump restore verifies the archive's chain + refuses changed
+  live audit records, rolls back, "Restore anyway" reaches the dump path. Tests: dump-audit-check 8, restore-unit 44, routes-mapping 29,
+  web backup-page 38 (8 fail on the committed code); api + web tsc clean. NOT committed.
+- [ ] SEC-09 LEFT by the operator 12-14 ("leave this feature continue"): still OPEN, nothing built; plan kept below for later.
+  (one read mark per role notification). Operator 12-14: "provide as configuration, in super admin level i will
+  select which type of notifications should send to which role users"; then: OWN COPY PER PERSON, extra roles ADD to the
+  approvers (never replace), a NEW Configuration card. Plan (nothing edited yet):
+  - [ ] open decisions: Super Admin's own list (only what is sent to SA, SA ticked by default) + which types are on the page
+  - [ ] config def `notification-recipients` (Super Admin only, dynamic page, one role multiselect per type; "always sent
+        to" in each description); 12-touchpoint rule (config-discovery + card in config/index.tsx)
+  - [ ] `lib/notify-roles.ts`: acting roles + configured extra roles -> distinct users -> one row each (forUserId = user,
+        forRole = the role they hold), one insert, retried like notifyAfterCommit
+  - [ ] visibility.ts: a role match only on SHARED rows (forUserId null); copies only to their owner; QNN gate on shared rows only
+  - [ ] callers: request-notify (AHU/FCR), block change, stage interlock, PM overdue x3, QNN (roles = its own visibleRoles page),
+        report review (role assignee), admin request, auth (ACCOUNT_LOCKED, PASSWORD_RESET_REQUEST: a SUPER_ADMIN's request
+        only ever to SUPER_ADMIN, AZ-05), user.service x5, password-expiry (dedupe query), decision notices to the requester
+  - [ ] tests: one member's read leaves another unread (fails on committed code); extras; AZ-05; QNN; mark-all-read; delete own copy
+  - [ ] docs: DECISIONS #7x, CHANGELOG, CLAUDE.md, audit report rows, memory
+- [x] SEC-14 "Fix, no new package" (DECISIONS #70): `lib/pinned-fetch.ts` (node http/https, checked addresses = the connection lookup);
+  hardenedFetch + instrument-fetch use it. Tests: pinned-fetch 10 (8 fail on committed code), 108 files / 1508 green; api tsc clean. NOT committed.
+- [x] SEC-15 "Limit to 5,000 per request" + "Don't count the report table" (DECISIONS #71): `lib/list-size-guard.ts` (global
+  preValidation, 400 TOO_MANY_ITEMS before validation / permission / password; bulk-operate + report-reviews exempt by name);
+  `inPieces()` in shared, Stage Approvals / PM / Replacement pages send pieces inside one re-auth callback. Tests:
+  list-size-guard 8, sec15-list-limit e2e 9, shared list-limit, stage-approvals-pieces (fails on committed page); 60 API
+  files 1,372 green. NOT committed.
+- [x] OQ alignment (operator 12-14 "move everything as per [the approved OQ documents]"; the documents are NOT edited,
+  DECISIONS #72), each conflict asked: (1) Admin DUMP offered again (TS-01 12.1; DB-01 part 1 reversed, accepted risk);
+  (2) gateway error = "Request failed" in the message + each Latest value box (TS-11 5.8); (3) no Entered Late column,
+  "Entered late: …" inside Stage Remarks (TS-02 13.13, TS-04 12.12/12.15, TS-05 9.11); (4) backups back to
+  C:\ProgramData\DigiLog\backups, 14 days (TS-01 12.12): an upgrade moves BACKUP_DIR=D:\FMS-backups back, uninstall
+  -PurgeData keeps the backups folder, restore tool finds a state file in the former folder. Tests: web cleaning-cycles +
+  remarks + registries + backup-page + traceability 15 files 235/235, equipment-groups-page 33/33; API backup +
+  backup-routes e2e (an Admin downloads a real dump) + equipment-groups 25 files green; windows-scripts 67 (the
+  Set-DigilogDataFolders run fails on the committed script) + backup-retention 7; services + report-copy 22; api + web
+  tsc clean. NOT committed. ⚠ The Granules server needs the new Setup as an UPGRADE to move its backups; 12.12 can pass
+  only 15 days after that.
+- [ ] Operator 12-14 "fix all safe ones one by one" + "which are disturb oq dont change that": only items that change no
+  approved OQ step (checked against the OQ texts). NOT to do: AUTH-14 (TS-01 10.15 "4-128"), INF-16 (TS-01 12.12 .sql).
+  Parked by earlier decisions: SEC-09, DB-03, INF-07, INF-05 signing. Conditional ones only in the safe way.
+  - [x] SEC-16 (DECISIONS #73): MULTIPART_LIMITS, 413 UPLOAD_FORM_TOO_LARGE. sec16 e2e 11 (7 fail on old); 74 upload files 1,020 green.
+  - [x] SEC-20 (DECISIONS #74): one rule + cache (`lib/session-length.ts`); setting NOT moved (TS-01). sec20 e2e 5 (3 fail on old); 38 files 589 green.
+  - [x] S9 (DECISIONS #75): photos need sign-in; web hooks/use-photo-src.ts; CSP img-src blob:. Real-browser check on a throwaway API: OK.
+  - [x] S10 (DECISIONS #76, operator: keep switch + warning): dashboard banner + GET /api/system-health/tls-checks; e-mail page certificate box, LDAP StartTLS box. Real-browser check OK.
+  - [x] AZ-10 signatures on 4 writes (not in OQ) — 2026-12-14, DECISIONS #77: sweep commands removed, templates SA only + MANAGE_NOTIFICATION_RULES, PM schedule delete always signed
+  - [x] LOG-08 manual marker inside an existing cell (no new column) — DONE 2026-12-15, DECISIONS #78 (note in the performer cell; performer must be a user, before the signature)
+  - [x] FE-07 caches cleared at sign-out — DONE 2026-12-15, DECISIONS #79 (in-memory page data cleared at every sign-out / sign-in; offline reference copies kept)
+  - [x] P-6 statistics after an in-app restore — DONE 2026-12-15, DECISIONS #80 (ANALYZE at the end of every in-app restore)
+  - [x] P-5 re-measure — CLOSED 2026-12-15, no change (largest piece: 1,695 filter ids 3 ms, 1,000 cycle ids 212 ms, primary-key index; not a true cold start)
+  - [x] P-7 compression — SKIPPED 2026-12-15 (operator: "skip P-7 and LOG-09"; would need the new package @fastify/compress)
+  - [x] Test debt — DONE 2026-12-15 (operator "yes give 120 seconds"): both JSON export tests now have 120 s like their sibling whole-database exports; db06 pieced-pages "five ordinary pages" test too (operator "Give it 120 s": 26 s alone, 21 requests over the shared test DB).
+  - [x] Full suites 2026-12-15 on the final tree: API 6,255 passed / 1 failed (db06, then 120 s, 9/9) / 15 skipped (497 files); web 5,980/5,980 (411 files); shared 461/461; API + web tsc clean; drift guard PASS (307). Was: `e2e/backup-routes.test.ts` "json: signed" and `e2e/phase5-decision-tape-backup.test.ts` JSON export pass in 31.6 s against a 30 s limit: digilog_test_db's audit_trail has grown to 207,907 rows (276 MB) from suite runs, and the JSON export reads all of it. Not a product change; decide: trim the test DB or give the whole-database export tests their own limit.
+  - [x] INFO AUTH-09, AUTH-10, AUTH-12, AZ-09, INJ-09 — DONE 2026-12-15, DECISIONS #81 (INJ-09 also fixed the http:// redirect URI on HTTPS servers)
+  - [x] INFO AUTH-11 (no token from /verify), AUTH-13 (LDAP schema + roles + Users note) — DONE 2026-12-15, added to DECISIONS #81
+  - [x] LOG-09 automatic alerts — SKIPPED 2026-12-15 (operator: "skip P-7 and LOG-09"; a new feature)
+  - [x] INFO (DECISIONS #82, 2026-12-15, UNCOMMITTED): LOG-10 NOT_EMITTED_AUDIT_ACTIONS, DB-14 lock-site guard (fixed by DB-08), DB-13 RESTRICT migration 20261215090000 (both DBs, drift PASS), INF-13 apply-schema/upgrade secrets, G-07 stray .env check; AUTH-08 closed by measurement (555 vs 533 ms median), FE-09 closed by S9
+  - [ ] INF-15 (CSP inside the APK, ServerScan port) — next APK build + device check with the operator
+  - [ ] Next Setup rehearsal must cover: migration 20261215090000 + INF-13 upgrade.ps1 PGPASSWORD drops (not rehearsed) + G-07 + migration 20261215100000 / start-up step typed_text_restore (upgrade a copy holding &amp; text: restored once, one TYPED_TEXT_RESTORED row)
+  - [ ] #83 Granules: operator 2026-12-15 "yes correct the Granules rows at next upgrade" -> one-time restore built (lib/typed-text-restore.ts + marker migration 20261215100000); runs by itself at the Granules upgrade; after it, check the TYPED_TEXT_RESTORED row on that server
+  - (INF-14, INF-18, DB-15 = own actions)
+  - [x] S16 — CLOSED 2026-12-15 (DECISIONS #83, operator "Save exactly as typed"): the existing cleaner escaped & < > into records ("R&D" -> "R&amp;D", AHU "1&2" upload refused); replaced by lib/typed-text.ts, sanitize-html removed; no OQ text types & < >
+  - [x] audit report: the six outdated "open" rows corrected 2026-12-15 (SEC-04 fixed in code, SEC-10 #65, SEC-11 + SEC-17 #64, S14 #65, INFO-01 partly #64); S14/S16/S17 row split
+- [ ] Setup.exe + APK rebuild after the last one (the APK ac6c0f2f in the tree predates SEC-15 and the OQ alignment: do not hand it out).
+
 # Security audit 2026-12-10: LOW findings (operator "start fixing", 2026-12-11)
 
 The 21 LOW items that need no operator decision, one at a time, each with a test that fails on the old code, touch

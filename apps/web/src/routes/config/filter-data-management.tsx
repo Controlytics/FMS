@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useMemo, useState } from 'react';
+import { manualRecordNote } from '@/lib/manual-record';
 import { ALL_ROWS } from '@/lib/page-size';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient } from '../../lib/api-client';
@@ -241,6 +242,8 @@ interface ReplacementRecord {
   id: string; oldFilterId: string; oldFilterName: string;
   newFilterId: string; newFilterName: string;
   remarks: string | null; replacedAt: string; performedBy: string;
+  /** LOG-08: ENTERED / CHANGED by hand, or null. */
+  manualRecord?: 'ENTERED' | 'CHANGED' | null;
 }
 
 // The six data surfaces that support inline edit AND (new) create.
@@ -634,6 +637,21 @@ export function FilterDataManagementPage() {
   // and a replacement record names the two filters involved. Creating a filter
   // from scratch belongs on the Filters page, not here.
   const [manualRecordDialog, setManualRecordDialog] = useState<{ kind: 'retirement' | 'replacement' } | null>(null);
+
+  // LOG-08 (2026-12-15): "Performed By" on a manual retirement / replacement must
+  // be a real user (the API refuses any other name), so it is picked, not typed.
+  // Users by USERNAME (the record stores the username); fetched only while a
+  // manual record dialog or a row edit is open.
+  const performerUsers = useSWR<any>(manualRecordDialog || editingId ? `/api/users?page=1&limit=${ALL_ROWS}` : null);
+  const performerOptions = (current?: string | null) => {
+    const opts: { value: string; label: string }[] = ((performerUsers.data as any)?.data ?? []).map((u: any) => ({
+      value: u.username, label: `${u.fullName ?? u.username} (${u.username})`,
+    }));
+    // A record keyed in before the rule may name someone who is not a user: it
+    // stays selectable, so an edit of the other fields can send it back unchanged.
+    if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: `${current} (not a user)` });
+    return opts;
+  };
   const [manualRecordFields, setManualRecordFields] = useState<Record<string, string>>({});
   const [manualRecordSaving, setManualRecordSaving] = useState(false);
   const [reasonPrompt, setReasonPrompt] = useState<{
@@ -1774,10 +1792,17 @@ export function FilterDataManagementPage() {
                       </td>
                       <td className="px-4 py-2.5 text-[12px]">
                         {isEditing ? (
-                          <input value={editFields.performedBy ?? r.performedBy} onChange={e => setEditFields(p => ({ ...p, performedBy: e.target.value }))}
-                            className="border border-cyan-300 rounded px-2 py-1 text-[11px] bg-white w-28" />
+                          <select aria-label="Performed by" value={editFields.performedBy ?? r.performedBy ?? ''} onChange={e => setEditFields(p => ({ ...p, performedBy: e.target.value }))}
+                            className="border border-cyan-300 rounded px-2 py-1 text-[11px] bg-white w-40">
+                            {performerOptions(r.performedBy).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                          </select>
                         ) : (
-                          <span className="text-slate-600">{r.performedBy}</span>
+                          <span className="text-slate-600">
+                            {r.performedBy}
+                            {manualRecordNote(r.manualRecord) && (
+                              <span className="block whitespace-nowrap text-[11px] font-medium text-amber-700">{manualRecordNote(r.manualRecord)}</span>
+                            )}
+                          </span>
                         )}
                       </td>
                       <td className="px-4 py-2.5 text-[12px] max-w-[150px]">
@@ -2865,7 +2890,8 @@ export function FilterDataManagementPage() {
                     optionObjs={manualFilters.filter((f: any) => f.status !== 'Retired').map((f: any) => ({ value: f.id, label: f.name }))}
                     placeholder="Select a filter…" />
                   <Field label="Retired On" type="datetime-local" value={manualRecordFields.retiredAt} onChange={v => setManualRecordFields(p => ({ ...p, retiredAt: v }))} />
-                  <Field label="Performed By" value={manualRecordFields.performedBy} onChange={v => setManualRecordFields(p => ({ ...p, performedBy: v }))} />
+                  <Field label="Performed By" value={manualRecordFields.performedBy} onChange={v => setManualRecordFields(p => ({ ...p, performedBy: v }))}
+                    optionObjs={performerOptions()} placeholder="— me (the signed-in user) —" />
                   <Field label="Remarks" textarea value={manualRecordFields.remarks} onChange={v => setManualRecordFields(p => ({ ...p, remarks: v }))} />
                   <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                     The filter is moved to Retired and leaves the Block/AHU tree, exactly as the
@@ -2884,7 +2910,8 @@ export function FilterDataManagementPage() {
                     optionObjs={manualFilters.map((f: any) => ({ value: f.id, label: f.name }))}
                     placeholder="Select a filter…" />
                   <Field label="Replaced On" type="datetime-local" value={manualRecordFields.replacedAt} onChange={v => setManualRecordFields(p => ({ ...p, replacedAt: v }))} />
-                  <Field label="Performed By" value={manualRecordFields.performedBy} onChange={v => setManualRecordFields(p => ({ ...p, performedBy: v }))} />
+                  <Field label="Performed By" value={manualRecordFields.performedBy} onChange={v => setManualRecordFields(p => ({ ...p, performedBy: v }))}
+                    optionObjs={performerOptions()} placeholder="— me (the signed-in user) —" />
                   <Field label="Remarks" textarea value={manualRecordFields.remarks} onChange={v => setManualRecordFields(p => ({ ...p, remarks: v }))} />
                   <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                     This writes a new, correctly chain-linked audit record — it adds to the audit

@@ -185,29 +185,26 @@ describe('Backup - export', () => {
     expect(exportBtn()).toHaveAttribute('title', 'BACKUP_MANAGE permission required');
   });
 
-  // DB-01 (security audit 2026-12-10): a DUMP carries the stored password hashes,
-  // so the API refuses it to anyone but a Super Admin. The page never offers it
-  // to another role, and a configured DUMP default starts such a user on JSON.
-  it('a non-Super-Admin is not offered DUMP; a DUMP default preselects JSON and the export asks for JSON', async () => {
+  // Approved OQ script TS-01 step 12.1 (operator 2026-12-14, DECISIONS #72): the Admin's Select Backup Format list
+  // offers DUMP, JSON, BAK, SQL and CSV (ZIP) and shows the configured default. DB-01 (2026-12-10) had hidden DUMP.
+  it('an Admin is offered all five formats, DUMP included, and a DUMP default stays DUMP (OQ TS-01 12.1)', async () => {
     const { api } = setup({
       user: { role: 'ADMIN', permissions: ['BACKUP_EXPORT'] },
       format: { defaultFormat: 'dump' },
       extra: [{ path: EXPORT, body: { ok: true } }],
     });
-    await waitFor(() => expect(exportBtn()).toHaveTextContent('Download JSON Backup'));
-    expect(screen.queryByText('DUMP', { selector: 'p.font-semibold' })).not.toBeInTheDocument();
-    expect(formatCard('JSON')).toBeInTheDocument();
-    expect(screen.getByText(/a full dump is for a Super Admin only; JSON is preselected/)).toBeInTheDocument();
+    await waitFor(() => expect(exportBtn()).toHaveTextContent('Download DUMP Backup'));
+    for (const f of ['DUMP', 'JSON', 'BAK', 'SQL', 'CSV (ZIP)']) expect(formatCard(f), f).toBeInTheDocument();
+    expect(screen.queryByText(/Super Admin only/)).not.toBeInTheDocument();
     fireEvent.click(exportBtn());
     await waitFor(() => expect(api.calls('GET', EXPORT)).toHaveLength(1));
-    expect(api.calls('GET', EXPORT)[0].url).toContain('format=json');
+    expect(api.calls('GET', EXPORT)[0].url).toContain('format=dump');
   });
 
-  it('a Super Admin is still offered DUMP and keeps a DUMP default', async () => {
+  it('a Super Admin is offered DUMP and keeps a DUMP default', async () => {
     setup({ format: { defaultFormat: 'dump' } });
     await waitFor(() => expect(exportBtn()).toHaveTextContent('Download DUMP Backup'));
     expect(formatCard('DUMP')).toBeInTheDocument();
-    expect(screen.queryByText(/a full dump is for a Super Admin only/)).not.toBeInTheDocument();
   });
 
   // The API lets a role other than Super Admin restore only a server-signed JSON /
@@ -487,6 +484,37 @@ describe('Backup - restore', () => {
     expect(screen.getByText('ANOMALIES FOUND')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Restore Database from This Backup/ }));
     expect(screen.getByText(/4 of 50 audit/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore Anyway (Override)' })); });
+    await signReauth();
+    expect(await screen.findByText('Forced restore done')).toBeInTheDocument();
+    expect((captured.filter((c) => c.body instanceof FormData).pop()!.body as FormData).get('force')).toBe('true');
+  });
+
+  // INJ-06, rest (2026-12-14, DECISIONS #69): a .dump restore also refuses audit records that differ from this server's.
+  it('a refusal for audit records that differ from this server needs the acknowledgment too, and says what differs', async () => {
+    const captured: RequestInit[] = [];
+    const report = { totalRows: 50, preChainRows: 0, chainedRows: 50, checksumFailures: 0, linkFailures: 0, changedRecords: 2 };
+    const { container } = setup({
+      extra: [
+        { method: 'POST', path: VALIDATE, body: VALID },
+        { method: 'POST', path: RESTORE, times: 1, status: 400, body: { error: 'BACKUP_AUDIT_CHAIN_INVALID', message: 'Records differ from this server', chainReport: report } },
+        { method: 'POST', path: RESTORE, body: { success: true, message: 'Forced restore done' } },
+      ],
+    });
+    wrapFetch((_, res) => res, captured);
+    await toConfirm(container);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore Database' })); });
+    await signReauth();
+    expect(await screen.findByText('Restore Failed')).toBeInTheDocument();
+    // No checksum or link problem, yet the panel is not "intact": the changed records count.
+    expect(screen.getByText('ANOMALIES FOUND')).toBeInTheDocument();
+    expect(screen.getByText(/2 audit record\(s\) in this file differ from the same\s+record on this server\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Restore Database from This Backup/ }));
+    const note = screen.getByText(/in this backup differ from the same record/);
+    expect(note.textContent).not.toMatch(/do not verify/);
+    expect(note.textContent).toMatch(/2 audit record\(s\) in this backup differ from the same record\s+on this server \(redacted or edited here after the backup was taken, or changed in the file\)\./);
+    expect(screen.getByRole('button', { name: 'Restore Anyway (Override)' })).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore Anyway (Override)' })); });
     await signReauth();

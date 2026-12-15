@@ -15,6 +15,7 @@ import ExcelJS from 'exceljs';
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import pmScheduleRoutes from '../modules/pm-schedules/routes.js';
+import { sweepOverdueDeviations } from '../modules/pm-schedules/pm-deviations.js';
 import filterOperationsRoutes from '../modules/filter-operations/routes.js';
 import { getPendingEarlierPmTasks } from '../modules/pm-schedules/pm-pending-tasks.js';
 import {
@@ -31,6 +32,14 @@ let app: FastifyInstance;
 let cfg: ConfigOverrides;
 let blockId = '';
 const users: Record<string, { id: string; username: string; token: string }> = {};
+
+/**
+ * The overdue sweep the daily job and the Services page's Run now run, with the Super Admin as its caller (the API's
+ * own run command was removed 2026-12-14, AZ-10 / DECISIONS #77).
+ */
+const sweepAsSa = () => sweepOverdueDeviations({
+  userId: users.sa.username, userSub: users.sa.id, userRole: 'SUPER_ADMIN', ipAddress: '127.0.0.1', sessionId: 'pm-defects-sa',
+});
 
 const as = (who: string, method: string, url: string, payload?: unknown) =>
   app.inject({
@@ -78,13 +87,13 @@ describe('D1 - the overdue sweep respects a written-off visit', () => {
       plannedDate: at(-15), toleranceDays: 5,
       extra: { skippedAt: at(-1), skipReason: 'written off at cleaning start', skippedByName: users.sa.username },
     }]);
-    expect((await as('sa', 'POST', '/deviations/sweep')).statusCode).toBe(200);
+    expect(Object.keys(await sweepAsSa()).sort()).toEqual(['blocked', 'closed', 'opened']);
     expect(await prisma.deviation.findUnique({ where: { pmScheduleEntryId: s.entryIds[0] } })).toBeNull();
 
     // The cleaning that prompted the write-off must not later turn the visit
     // into a "completed late" deviation either.
     await fx.cycle(flt, users.sa.id, { status: 'COMPLETED', startedAt: at(0, -2), completedAt: at(0, -1) });
-    await as('sa', 'POST', '/deviations/sweep');
+    await sweepAsSa();
     expect(await prisma.deviation.findUnique({ where: { pmScheduleEntryId: s.entryIds[0] } })).toBeNull();
   });
 
@@ -105,7 +114,7 @@ describe('D1 - the overdue sweep respects a written-off visit', () => {
     });
     await fx.cycle(flt, users.sa.id, { status: 'COMPLETED', startedAt: at(0, -2), completedAt: at(0, -1) });
 
-    await as('sa', 'POST', '/deviations/sweep');
+    await sweepAsSa();
     const after = await prisma.deviation.findUniqueOrThrow({ where: { id: dev.id } });
     expect(after).toMatchObject({ status: 'CLOSED', closureKind: 'SKIPPED', closureReason: reason, completedAt: null, delayDays: null });
     expect(after.closedAt).not.toBeNull();
@@ -125,17 +134,17 @@ describe('D1 - the overdue sweep respects a written-off visit', () => {
         status: 'CLOSED', closureKind: 'SKIPPED', closureReason: 'not performed', closedAt: at(-1),
       },
     });
-    await as('sa', 'POST', '/deviations/sweep');
+    await sweepAsSa();
     expect(await prisma.auditTrail.count({ where: { action: 'DEVIATION_OPEN_BLOCKED', targetId: dev.id } })).toBe(0);
   });
 });
 
-describe('D6 - the manual sweep names its actor by user id, not uuid', () => {
+describe('D6 - a sweep run by a user names them by user id, not uuid', () => {
   it('records the username on the DEVIATION_OPENED audit row', async () => {
     const ahu = await fx.instance('AHU', 'D6', { parentId: blockId });
     await fx.filter('d6-f', ahu);
     const s = await fx.schedule(ahu, 2026, users.sa.id, [{ plannedDate: at(-15), toleranceDays: 5 }]);
-    await as('sa', 'POST', '/deviations/sweep');
+    await sweepAsSa();
     const dev = await prisma.deviation.findUniqueOrThrow({ where: { pmScheduleEntryId: s.entryIds[0] } });
     const row = await prisma.auditTrail.findFirst({ where: { action: 'DEVIATION_OPENED', targetId: dev.id } });
     expect(row?.userId).toBe(users.sa.username);
@@ -210,7 +219,7 @@ describe('D2 - an approved visit stays in force while a change to its date waits
     const due = (await as('sa', 'GET', '/due')).json();
     expect([...due.tasks, ...due.overdue].some((r: any) => r.entryId === id)).toBe(true);
     expect((await getPendingEarlierPmTasks(flt)).map((p) => p.entryId)).toEqual([id]);
-    await as('sa', 'POST', '/deviations/sweep');
+    await sweepAsSa();
     expect(await prisma.deviation.findUnique({ where: { pmScheduleEntryId: id } })).not.toBeNull();
   });
 

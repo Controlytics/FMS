@@ -131,7 +131,8 @@ describe('Services page API', () => {
     // 2026-12-11: + history_reference_check (DB-12, security audit LOW decisions).
     expect(b.jobs.map((j: { id: string }) => j.id)).toEqual(['session_sweep', 'password_expiry_check', 'pm_overdue_check', 'log_retention', 'photo_orphan_sweep', 'history_reference_check']);
     // 2026-12-12: + config_secret_scramble (DB-10, the stored passwords scrambled at start).
-    expect(b.startupSteps.map((s: { id: string }) => s.id)).toEqual(['notification_retry_recovery', 'stage_approval_orphans', 'removed_guest_audit_purge', 'config_secret_scramble']);
+    // 2026-12-15: + typed_text_restore (DECISIONS #83, the one-time restore of text saved escaped).
+    expect(b.startupSteps.map((s: { id: string }) => s.id)).toEqual(['notification_retry_recovery', 'stage_approval_orphans', 'removed_guest_audit_purge', 'config_secret_scramble', 'typed_text_restore']);
     // nothing registered in this test app: shown, not offered
     expect(b.jobs[0]).toMatchObject({ available: false, stopped: null, nextRunAt: null });
   });

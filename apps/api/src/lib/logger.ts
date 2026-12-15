@@ -252,6 +252,8 @@ const REDACT_PATHS = [
     'password', 'currentPassword', '_currentPassword', 'newPassword', 'confirmPassword', 'passwordHash',
     'token', 'accessToken', 'refreshToken', 'secret', 'clientSecret', 'bindPassword',
     'twilioAuthToken', 'vonageApiSecret', 'httpGatewayUrl', 'httpGatewayBodyTemplate', 'httpGatewayHeaders',
+    // AUTH-12 (2026-12-15): the temporary password an approved admin request answers with.
+    'temporaryPassword',
   ].flatMap((key) => (
     ['password', 'currentPassword', 'newPassword', 'passwordHash', 'token', 'secret'].includes(key)
       ? [`*.*.${key}`] // top level and one level down are listed above

@@ -10,6 +10,7 @@ import { enforceReauth } from '../../lib/reauth-check.js';
 import { signOfflineReplayToken } from '../../lib/offline-replay-token.js';
 import { rateLimitKeyGenerator } from '../../lib/rate-limit-key.js';
 import { getLogger } from '../../lib/logger.js';
+import { getSessionDurationHours } from '../../lib/session-length.js';
 
 /** Log type 7 — the security channel. Login, logout, and who was refused. */
 const securityLog = getLogger('auth', 'security');
@@ -171,9 +172,8 @@ export default async function authRoutes(app: FastifyInstance) {
       return reply.code(401).send({ error: 'SESSION_INVALID', message: 'Session terminated' });
     }
 
-    // Get session duration from config
-    const sessionCfg = await prisma.systemConfig.findUnique({ where: { configKey: 'session' } });
-    const durationHours = (sessionCfg?.configValue as any)?.sessionDurationHours ?? 8;
+    // The one session-length rule (SEC-20, lib/session-length.ts): a stored value outside 1-24 is 8.
+    const durationHours = await getSessionDurationHours();
 
     // Read current user from DB to get latest role (in case it was changed by an admin)
     const currentUser = await prisma.user.findUnique({ where: { id: req.user.sub }, select: { role: true, username: true, status: true } });
@@ -354,14 +354,14 @@ export default async function authRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Auth'],
       summary: 'Re-authenticate',
-      description: 'Re-verify password for sensitive operations. Returns a 5-min verification token.',
+      description: 'Checks the signed-in user\'s password (the tablet\'s sign-once stage prompt). Writes REAUTH_SUCCESS / REAUTH_FAILED; wrong answers count toward the lock and end the session after the policy\'s limit. Returns no token (AUTH-11, 2026-12-15).',
       body: {
         type: 'object',
         required: ['password'],
         properties: { password: { type: 'string' } },
       },
       response: {
-        200: { type: 'object', properties: { success: { type: 'boolean' }, verificationToken: { type: 'string' } } },
+        200: { type: 'object', properties: { success: { type: 'boolean' } } },
         ...errorResponses,
       },
     },
@@ -371,8 +371,8 @@ export default async function authRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'VALIDATION', message: 'Password is required' });
     }
 
-    const verificationToken = await authService.verify(req.user.sub, body.password, req.ip, req.headers['user-agent'], req.user.sessionId);
-    return { success: true, verificationToken };
+    await authService.verify(req.user.sub, body.password, req.ip, req.headers['user-agent'], req.user.sessionId);
+    return { success: true };
   });
 
   // POST /api/auth/forgot-password (public endpoint for password reset requests)

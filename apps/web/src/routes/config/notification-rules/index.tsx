@@ -763,32 +763,34 @@ function TemplatesTab() {
   const [editing, setEditing] = useState<Partial<Template> | null>(null);
   const [saving, setSaving] = useState(false);
   const { toast } = useToast();
+  // AZ-10 (operator 2026-12-14, DECISIONS #77): template writes take the rules' password row,
+  // MANAGE_NOTIFICATION_RULES (they took none). A dismissed prompt is not a failure.
+  const reauth = useReauth();
 
   const saveTemplate = async () => {
     if (!editing?.name || !editing?.bodyTemplate) return;
     setSaving(true);
     try {
-      if (editing.id) {
-        await apiClient.put(`/api/notification-settings/templates/${editing.id}`, editing);
-      } else {
-        await apiClient.post('/api/notification-settings/templates', editing);
-      }
+      const url = editing.id ? `/api/notification-settings/templates/${editing.id}` : '/api/notification-settings/templates';
+      await reauth.executeWithResult('MANAGE_NOTIFICATION_RULES', (pw) => editing.id
+        ? (pw ? apiClient.putWithReauth(url, editing, pw) : apiClient.put(url, editing))
+        : (pw ? apiClient.postWithReauth(url, editing, pw) : apiClient.post(url, editing)));
       mutate();
       setEditing(null);
     } catch (err: any) {
-      toast.error('Save failed', err?.message || 'The template could not be saved.');
+      if (!isReauthCancelled(err)) toast.error('Save failed', err?.message || 'The template could not be saved.');
     }
     setSaving(false);
   };
 
   const deleteTemplate = async (id: string) => {
     if (!confirm('Delete this template?')) return;
-    // The template routes take no signature (CONFIG_UPDATE only), so there is
-    // no cancel case here. A refusal used to be an unhandled rejection.
     try {
-      await apiClient.delete(`/api/notification-settings/templates/${id}`);
+      await reauth.executeWithResult('MANAGE_NOTIFICATION_RULES', (pw) => pw
+        ? apiClient.deleteWithReauth(`/api/notification-settings/templates/${id}`, pw)
+        : apiClient.delete(`/api/notification-settings/templates/${id}`));
     } catch (err: any) {
-      toast.error('Delete failed', err?.message || 'The template could not be deleted.');
+      if (!isReauthCancelled(err)) toast.error('Delete failed', err?.message || 'The template could not be deleted.');
       return;
     }
     mutate();
@@ -856,12 +858,14 @@ function TemplatesTab() {
             {saving ? 'Saving...' : editing.id ? 'Update' : 'Create'}
           </Button>
         </div>
+        <ReauthPrompt reauth={reauth} />
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
+      <ReauthPrompt reauth={reauth} />
       <div className="flex justify-between items-center">
         <p className="text-sm text-slate-500">{templates?.length ?? 0} templates</p>
         <Button onClick={() => setEditing({ name: '', channel: 'EMAIL', subject: '', bodyTemplate: '', isActive: true })}>+ New Template</Button>

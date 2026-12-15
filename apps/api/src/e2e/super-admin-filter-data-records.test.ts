@@ -22,6 +22,7 @@ import { prisma } from '../lib/prisma.js';
 import { auditLog } from '../lib/audit.js';
 import { dateRangeGuard } from '../lib/date-range-guard.js';
 import superAdminRoutes from '../modules/super-admin/routes.js';
+import filterOperationsRoutes from '../modules/filter-operations/routes.js';
 import {
   runSuffix, createRole, createUser, login, deleteUsers, deleteRoles, cleanupAll,
   createHierarchy, createFilter, deleteFilters, deleteHierarchy, createCleaningProfile,
@@ -92,7 +93,7 @@ beforeAll(async () => {
     prefix: '/api/super-admin',
     // Production registers dateRangeGuard globally (app.ts) before the routes.
     plugin: async (a) => { a.addHook('preHandler', dateRangeGuard); await a.register(superAdminRoutes); },
-  }]);
+  }, { prefix: '/api/filters', plugin: filterOperationsRoutes }]);
   saId = await createUser(SA, 'SUPER_ADMIN', SA_PW);
   await createRole(LOW_ROLE, ['AUDIT_READ', 'ASSET_READ']);
   lowId = await createUser(LOW, LOW_ROLE, LOW_PW);
@@ -185,7 +186,7 @@ describe('POST /filter-data/retirements (manual retire)', () => {
     const retiredAt = '2025-02-03T04:05:06.000Z';
 
     const res = await call('POST', '/api/super-admin/filter-data/retirements', {
-      _changeReason: REASON, filterId: id, remarks: 'damaged frame', retiredAt, performedBy: 'field.tech',
+      _changeReason: REASON, filterId: id, remarks: 'damaged frame', retiredAt, performedBy: LOW,
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ success: true });
@@ -202,7 +203,7 @@ describe('POST /filter-data/retirements (manual retire)', () => {
 
     const retiredRow = await lastAudit(id, 'FILTER_RETIRED');
     expect(retiredRow?.timestamp.toISOString()).toBe(retiredAt); // back-dated
-    expect(retiredRow?.userName).toBe('field.tech');
+    expect(retiredRow?.userName).toBe(LOW);
     expect(retiredRow?.userId).toBe(SA); // the actor who keyed it in, as a username (compliance F3)
     expect(retiredRow?.reason).toBe(REASON);
     expect(retiredRow?.afterValue).toMatchObject({ remarks: 'damaged frame', filterName: `${PREFIX}-MANRET`, manualEntry: true });
@@ -354,8 +355,12 @@ describe('PUT /filter-data/retirements/:id (edit a retirement record)', () => {
     const badDate = await call('PUT', `/api/super-admin/filter-data/retirements/${id}`, { _changeReason: REASON, retiredAt: 'garbage' });
     expect(badDate.statusCode).toBe(400);
     expect(badDate.json().error).toBe('INVALID_VALUE');
+    const signaturesBefore = await prisma.auditTrail.count({ where: { userId: SA, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
     const ghost = await call('PUT', `/api/super-admin/filter-data/retirements/${id}`, { _changeReason: REASON, retiredBy: `nobody_${SUF}` });
     expect(ghost.statusCode).toBe(404);
+    expect(ghost.json().message).toBe(`User "nobody_${SUF}" not found`);
+    // LOG-08 / D03-09: refused before the signature, so no password was taken.
+    expect(await prisma.auditTrail.count({ where: { userId: SA, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(signaturesBefore);
 
     const after = await prisma.auditTrail.findUnique({ where: { id: row!.id } });
     expect(after?.timestamp.toISOString()).toBe(row?.timestamp.toISOString());
@@ -646,11 +651,11 @@ describe('replacement records (audit rows)', () => {
     expect(await prisma.auditTrail.count({ where: { targetId: oldF } })).toBe(0);
 
     const replacedAt = '2023-11-12T10:00:00.000Z';
-    const ok = await bad({ oldFilterId: oldF, newFilterId: newF, replacedAt, performedBy: 'night.shift', remarks: 'torn media' });
+    const ok = await bad({ oldFilterId: oldF, newFilterId: newF, replacedAt, performedBy: LOW, remarks: 'torn media' });
     expect(ok.statusCode).toBe(200);
     const row = await lastAudit(oldF, 'FILTER_REPLACED');
     expect(row?.timestamp.toISOString()).toBe(replacedAt);
-    expect(row?.userName).toBe('night.shift');
+    expect(row?.userName).toBe(LOW);
     expect(row?.userId).toBe(SA);
     expect(row?.afterValue).toEqual({
       oldFilterId: oldF, oldFilterName: `${PREFIX}-REPOLD`, newFilterId: newF, newFilterName: `${PREFIX}-REPNEW`,
@@ -678,13 +683,13 @@ describe('replacement records (audit rows)', () => {
     expect((await call('PUT', `/api/super-admin/filter-data/replacements/${wrongKind!.id}`, { _changeReason: REASON })).statusCode).toBe(404);
 
     const res = await call('PUT', `/api/super-admin/filter-data/replacements/${row!.id}`, {
-      _changeReason: REASON, remarks: 'second', performedBy: 'other.tech', replacedAt: '2022-02-02T02:02:02.000Z',
+      _changeReason: REASON, remarks: 'second', performedBy: LOW, replacedAt: '2022-02-02T02:02:02.000Z',
       newFilterName: 'Renamed new', oldFilterName: 'Renamed old',
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ success: true, chainBroken: true });
     const edited = await prisma.auditTrail.findUnique({ where: { id: row!.id } });
-    expect(edited?.userName).toBe('other.tech');
+    expect(edited?.userName).toBe(LOW);
     expect(edited?.timestamp.toISOString()).toBe('2022-02-02T02:02:02.000Z');
     expect(edited?.afterValue).toMatchObject({ remarks: 'second', newFilterName: 'Renamed new', oldFilterName: 'Renamed old', newFilterId: newF });
     const meta = await lastAudit(row!.id, 'AUDIT_RECORD_UPDATED');
@@ -697,15 +702,15 @@ describe('replacement records (audit rows)', () => {
     });
     expect((meta?.beforeValue as any).timestamp).toBe(row!.timestamp.toISOString());
     expect(meta?.userId).toBe(SA); // the actor column carries the username (compliance F3)
-    expect(meta?.afterValue).toMatchObject({ userName: 'other.tech', afterValue: { remarks: 'second' } });
+    expect(meta?.afterValue).toMatchObject({ userName: LOW, afterValue: { remarks: 'second' } });
     expect(meta?.reason).toBe(REASON);
 
     // performedBy-only edit leaves afterValue untouched.
-    const res2 = await call('PUT', `/api/super-admin/filter-data/replacements/${row!.id}`, { _changeReason: REASON, performedBy: 'third.tech' });
+    const res2 = await call('PUT', `/api/super-admin/filter-data/replacements/${row!.id}`, { _changeReason: REASON, performedBy: SA });
     expect(res2.statusCode).toBe(200);
     const meta2 = await lastAudit(row!.id, 'AUDIT_RECORD_UPDATED');
     expect((meta2?.afterValue as any).afterValue).toMatchObject({ remarks: 'second' });
-    expect((await prisma.auditTrail.findUnique({ where: { id: row!.id } }))?.userName).toBe('third.tech');
+    expect((await prisma.auditTrail.findUnique({ where: { id: row!.id } }))?.userName).toBe(SA);
 
     // An unparseable date fails INSIDE the transaction: the meta row written
     // first rolls back with it, and the record is untouched.
@@ -794,5 +799,111 @@ describe('SUPER_ADMIN_DATA_EDIT re-authentication', () => {
     });
     expect(sig).not.toBeNull();
     expect(row?.signatureAuditId).toBe(sig!.id);
+  });
+});
+
+describe('LOG-08: a real performer, and manual records say so in the lists', () => {
+  const signatures = () => prisma.auditTrail.count({ where: { userId: SA, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+  const feed = async (path: 'retirements' | 'replacements', token: string) => {
+    const res = await call('GET', `/api/filters/${path}`, undefined, { token, reauth: false });
+    expect(res.statusCode).toBe(200);
+    return res.json() as any[];
+  };
+  /** A replacement written by the workflow (an operator's FILTER_REPLACED row, no manualEntry). */
+  const workflowReplacement = async (oldF: string, newF: string) => auditLog({
+    userId: LOW, userName: LOW, userRole: LOW_ROLE, action: 'FILTER_REPLACED', targetType: 'filter', targetId: oldF,
+    afterValue: { oldFilterId: oldF, oldFilterName: 'o', newFilterId: newF, newFilterName: 'n', remarks: 'workflow' },
+  });
+
+  it('an unknown performer is refused before the signature on all four doors, and nothing is written', async () => {
+    const ghost = `nobody_${SUF}`;
+    const live = await newFilter('L8-LIVE');
+    const other = await newFilter('L8-OTHER');
+    const before = await signatures();
+
+    const r1 = await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: live, performedBy: ghost });
+    const r2 = await call('POST', '/api/super-admin/filter-data/replacements', { _changeReason: REASON, oldFilterId: live, newFilterId: other, performedBy: ghost });
+    const wf = await workflowReplacement(live, other);
+    const r3 = await call('PUT', `/api/super-admin/filter-data/replacements/${wf}`, { _changeReason: REASON, performedBy: ghost });
+    for (const r of [r1, r2, r3]) {
+      expect(r.statusCode).toBe(404);
+      expect(r.json()).toEqual({ error: 'NOT_FOUND', message: `User "${ghost}" not found` });
+    }
+    expect(await signatures()).toBe(before);
+    expect(await prisma.assetInstance.findUnique({ where: { id: live } })).toMatchObject({ status: 'Active', isActive: true });
+    expect(await prisma.auditTrail.count({ where: { targetId: live, action: 'FILTER_RETIRED' } })).toBe(0);
+    expect(await prisma.auditTrail.count({ where: { targetId: live, action: 'FILTER_REPLACED' } })).toBe(1); // only the workflow row
+    expect((await prisma.auditTrail.findUnique({ where: { id: wf } }))?.userName).toBe(LOW);
+  });
+
+  it('a User ID typed in another case is stored with its own spelling', async () => {
+    const id = await newFilter('L8-CASE');
+    const res = await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: id, performedBy: LOW.toUpperCase() });
+    expect(res.statusCode).toBe(200);
+    expect((await lastAudit(id, 'FILTER_RETIRED'))?.userName).toBe(LOW);
+  });
+
+  it('a free-text performer written before the rule may be sent back unchanged; only the remark changes', async () => {
+    const oldF = await newFilter('L8-LEGOLD');
+    const newF = await newFilter('L8-LEGNEW');
+    const legacy = await auditLog({
+      userId: SA, userName: 'legacy free text', userRole: 'SUPER_ADMIN', action: 'FILTER_REPLACED', targetType: 'filter', targetId: oldF,
+      afterValue: { oldFilterId: oldF, newFilterId: newF, remarks: 'old', manualEntry: true },
+    });
+    const res = await call('PUT', `/api/super-admin/filter-data/replacements/${legacy}`, { _changeReason: REASON, performedBy: 'legacy free text', remarks: 'new' });
+    expect(res.statusCode).toBe(200);
+    const row = await prisma.auditTrail.findUnique({ where: { id: legacy } });
+    expect(row?.userName).toBe('legacy free text');
+    expect(row?.afterValue).toMatchObject({ remarks: 'new' });
+  });
+
+  it('a retirement edit that sends only the unchanged performer leaves the row and the chain alone', async () => {
+    const id = await newFilter('L8-SAME');
+    expect((await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: id, performedBy: LOW })).statusCode).toBe(200);
+    const row = await lastAudit(id, 'FILTER_RETIRED');
+    expect(row).toMatchObject({ userId: SA, userName: LOW });
+    const res = await call('PUT', `/api/super-admin/filter-data/retirements/${id}`, { _changeReason: REASON, retiredBy: LOW });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().chainBroken).toBe(false);
+    // Before, re-sending the shown performer rewrote the actor column too (SA -> LOW).
+    expect(await prisma.auditTrail.findUnique({ where: { id: row!.id } })).toMatchObject({ userId: SA, userName: LOW });
+    expect(await prisma.auditTrail.count({ where: { targetId: row!.id, action: 'AUDIT_RECORD_UPDATED' } })).toBe(0);
+  });
+
+  it('the Retirement List feed marks a hand-entered row ENTERED and an edited workflow row CHANGED, for every reader', async () => {
+    const manual = await newFilter('L8-RMAN');
+    await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: manual, performedBy: LOW });
+    const wfId = await retiredFilter('L8-RWF');
+    await auditLog({ userId: LOW, userName: LOW, userRole: LOW_ROLE, action: 'FILTER_RETIRED', targetType: 'filter', targetId: wfId, afterValue: { remarks: 'by the workflow' } });
+
+    let rows = await feed('retirements', lowToken);
+    expect(rows.find((r) => r.id === manual)).toMatchObject({ retiredBy: LOW, manualRecord: 'ENTERED' });
+    expect(rows.find((r) => r.id === wfId)).toMatchObject({ retiredBy: LOW, manualRecord: null });
+
+    expect((await call('PUT', `/api/super-admin/filter-data/retirements/${wfId}`, { _changeReason: REASON, remarks: 'corrected' })).statusCode).toBe(200);
+    rows = await feed('retirements', lowToken);
+    expect(rows.find((r) => r.id === wfId)).toMatchObject({ manualRecord: 'CHANGED', remarks: 'corrected' });
+    // Never who keyed it in: the row carries no Super Admin name.
+    expect(JSON.stringify(rows.find((r) => r.id === wfId))).not.toContain(SA);
+  });
+
+  it('the Replacement List feed marks an edited operator row CHANGED for the operator; a hand-entered one is ENTERED', async () => {
+    const oldF = await newFilter('L8-PWOLD');
+    const newF = await newFilter('L8-PWNEW');
+    const wf = await workflowReplacement(oldF, newF);
+    let lowRows = await feed('replacements', lowToken);
+    expect(lowRows.find((r) => r.id === wf)).toMatchObject({ performedBy: LOW, manualRecord: null });
+
+    expect((await call('PUT', `/api/super-admin/filter-data/replacements/${wf}`, { _changeReason: REASON, remarks: 'fixed' })).statusCode).toBe(200);
+    lowRows = await feed('replacements', lowToken);
+    expect(lowRows.find((r) => r.id === wf)).toMatchObject({ performedBy: LOW, remarks: 'fixed', manualRecord: 'CHANGED' });
+
+    const mOld = await newFilter('L8-PMOLD');
+    const mNew = await newFilter('L8-PMNEW');
+    await call('POST', '/api/super-admin/filter-data/replacements', { _changeReason: REASON, oldFilterId: mOld, newFilterId: mNew, performedBy: LOW });
+    const manualRow = await lastAudit(mOld, 'FILTER_REPLACED');
+    expect((await feed('replacements', saToken)).find((r) => r.id === manualRow!.id)).toMatchObject({ performedBy: LOW, manualRecord: 'ENTERED' });
+    // Keyed in by a Super Admin, so lower roles never see it at all (getReplacements' existing rule).
+    expect((await feed('replacements', lowToken)).find((r) => r.id === manualRow!.id)).toBeUndefined();
   });
 });

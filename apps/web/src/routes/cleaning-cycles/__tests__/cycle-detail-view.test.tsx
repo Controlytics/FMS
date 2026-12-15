@@ -68,6 +68,19 @@ describe('CycleDetailView — info card', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThan(0); // no reason, no block
   });
 
+  // Security audit LOG-11 (2026-12-14): the server's lateEntryMinutes.
+  it('a cycle with a late offline step says "Entered late", in amber; one without says nothing', async () => {
+    await show({ id: 'c', filterName: 'F', status: 'COMPLETED', startedAt: ISO(8), completedAt: ISO(9), lateEntryMinutes: 310, events: [] });
+    const line = screen.getByText('Entered late:').parentElement!;
+    expect(line).toHaveTextContent('Entered late: 5 h 10 min after the recorded time');
+    expect(line).toHaveClass('text-amber-700');
+  });
+
+  it('no lateEntryMinutes: no "Entered late" line', async () => {
+    await show({ id: 'c', filterName: 'F', status: 'COMPLETED', startedAt: ISO(8), completedAt: ISO(9), lateEntryMinutes: null, events: [] });
+    expect(screen.queryByText('Entered late:')).toBeNull();
+  });
+
   it.each([
     ['RETIRED', 'Retired', { retiredBy: 'qa-retirer' }, 'qa-retirer', 'bg-amber-50'],
     ['REPLACED', 'Replaced', { replacedBy: 'qa-replacer' }, 'qa-replacer', 'bg-purple-50'],

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { cycleEndFallback } from '@/lib/manual-record';
 import { useParams, useNavigate } from 'react-router-dom';
 import useSWR from 'swr';
 import { useAuth } from '../../hooks/use-auth';
@@ -9,7 +10,7 @@ import { appendCycleDetailToReport } from './cycle-detail-pdf';
 import { exportToExcel } from '@/lib/excel-export';
 import { ExportMenu } from '@/components/ExportMenu';
 import { SendForReviewButton } from '@/components/SendForReviewButton';
-import { effectiveCycleStatus, cycleStatusLabel, performerLabel, transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText } from '../../lib/cleaning-cycle-report';
+import { effectiveCycleStatus, cycleStatusLabel, performerLabel, transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText, cycleLateEntryText } from '../../lib/cleaning-cycle-report';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
 import { useToast } from '@/hooks/use-toast';
 import { useReauth } from '@/hooks/use-reauth';
@@ -52,10 +53,11 @@ export function CleaningCycleTimelinePage() {
   const needsAuditPerformer = eff === 'RETIRED' || eff === 'REPLACED';
   const { data: retirementsData } = useSWR<any[]>(needsAuditPerformer ? '/api/filters/retirements' : null);
   const { data: replacementsData } = useSWR<any[]>(needsAuditPerformer ? '/api/filters/replacements' : null);
-  const fallback = useMemo(() => ({
-    replacedBy: (replacementsData ?? []).find((r) => r.oldFilterId === cycle?.filterId)?.performedBy ?? null,
-    retiredBy: (retirementsData ?? []).find((r) => r.id === cycle?.filterId)?.retiredBy ?? null,
-  }), [replacementsData, retirementsData, cycle?.filterId]);
+  // LOG-08: with the note when the record was keyed in or changed by hand.
+  const fallback = useMemo(() => cycleEndFallback(
+    (replacementsData ?? []).find((r) => r.oldFilterId === cycle?.filterId),
+    (retirementsData ?? []).find((r) => r.id === cycle?.filterId),
+  ), [replacementsData, retirementsData, cycle?.filterId]);
 
   if (isLoading) return (
     <div className="flex flex-col items-center justify-center h-full gap-3">
@@ -140,8 +142,9 @@ export function CleaningCycleTimelinePage() {
       // PDF: under the timeline, one labelled row each, only when present.
       const justification = cycleJustificationText(cycle);
       const termination = cycleTerminationText(cycle);
-      const summary: string[][] = justification || termination
-        ? [[], ...(justification ? [['Justification', justification]] : []), ...(termination ? [['Termination reason', termination]] : [])]
+      const lateEntry = cycleLateEntryText(cycle); // LOG-11, 2026-12-14
+      const summary: string[][] = justification || termination || lateEntry
+        ? [[], ...(justification ? [['Justification', justification]] : []), ...(termination ? [['Termination reason', termination]] : []), ...(lateEntry ? [['Entered late', lateEntry]] : [])]
         : [];
       // Through downloadName, like the PDF: the filter path (CWH/F1/…) and a
       // DD/MM/YYYY date both put slashes in the raw name, which browsers mangle.

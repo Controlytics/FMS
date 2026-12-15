@@ -9,7 +9,7 @@
 // FilterDetails sidecar + fires the mirror trigger). No templateId / generic
 // attributes are accepted from the file. Invalid cells are rejected with
 // row + column + value + message.
-import ExcelJS from 'exceljs';
+import { loadUploadedWorkbook } from '../../../lib/xlsx-guard.js';
 import type { RequestContext } from '../../../types/context.js';
 import { auditLog } from '../../../lib/audit.js';
 import { prisma } from '../../../lib/prisma.js';
@@ -103,8 +103,8 @@ function cellToString(v: unknown): string {
 }
 
 function parseWorkbook(buffer: Buffer): Promise<{ rows: ParsedRow[]; error?: string }> {
-  const wb = new ExcelJS.Workbook();
-  return wb.xlsx.load(buffer as any).then(() => {
+  // SEC-05 (2026-12-14): opened only through the unpacked-size limit (lib/xlsx-guard.ts).
+  return loadUploadedWorkbook(buffer).then((wb) => {
     const ws = wb.worksheets.find((w) => w.name === 'Filters' && w.state !== 'veryHidden') ?? wb.worksheets[0];
     if (!ws) return { rows: [], error: 'Workbook has no readable sheet' };
 
@@ -140,7 +140,11 @@ function parseWorkbook(buffer: Buffer): Promise<{ rows: ParsedRow[]; error?: str
       if (any) rows.push(r);
     });
     return { rows };
-  }).catch(() => ({ rows: [] as ParsedRow[], error: 'Invalid .xlsx file' }));
+  }).catch((err) => {
+    // The limit's refusal (413 FILE_TOO_LARGE_UNPACKED / 400 INVALID_XLSX) keeps its own answer.
+    if (err instanceof AppError) throw err;
+    return { rows: [] as ParsedRow[], error: 'Invalid .xlsx file' };
+  });
 }
 
 type Named = { id: string; name: string };

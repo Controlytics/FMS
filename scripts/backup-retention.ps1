@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
   Which nightly backup files to delete: everything older than the newest N DAYS
-  that have a backup. Dot-sourced by backup-db.ps1 (operator decision 2026-12-08).
+  that have a backup. Dot-sourced by backup-db.ps1 (operator decision 2026-12-08;
+  N = 14 since 2026-12-14, the approved OQ script TS-01 step 12.12, DECISIONS #72).
 
 .DESCRIPTION
-  "Keep 7 days. When the 8th day's backup is made, delete the oldest day's file."
+  "Keep N days. When the next day's backup is made, delete the oldest day's file."
   So the rule counts DAYS THAT HAVE A BACKUP, not calendar days back from today:
-    - a server that was off for a week still keeps its last 7 backups (an age
-      cut-off of 7 calendar days would have deleted every one of them);
+    - a server that was off for a week still keeps its last N backups (an age
+      cut-off of N calendar days could have deleted every one of them);
     - a day with two backups (the nightly run plus a "Run now" from the Services
       page) still counts as ONE day, so a manual run never pushes a day out.
   The day is read from the file NAME (nightly-<db>-<yyyyMMdd>-<HHmmss>.sql), the

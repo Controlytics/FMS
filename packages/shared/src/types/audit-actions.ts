@@ -9,17 +9,11 @@
  * events; removing an entry would orphan any operator-customised template
  * tied to it and would force a regulatory documentation update.
  *
- * **Currently unemitted entries (audit 2026-05-16):** the following 20
- * entries have zero `audit.log({ action: 'X' })` call-sites in apps/api/src
- * but are retained per the policy above. If you wire one up, no annotation
- * change is needed — emitting it just makes the contract truthful again.
- *
- *   ROLE_ASSIGNED, APPROVAL_REQUESTED, APPROVAL_GRANTED, APPROVAL_REJECTED,
- *   DATA_VIEWED, DATA_EXPORTED, ALARM_ESCALATED, CHECKLIST_REVIEWED,
- *   CHECKLIST_APPROVED, CHECKLIST_REJECTED, CHECKLIST_REOPENED,
- *   SEPARATION_OF_DUTIES_DISABLED, RULE_CHAIN_SET_ROOT, RULE_CHAIN_IMPORTED,
- *   DEVICE_CREDENTIAL_REGENERATED, RETENTION_POLICY_UPDATED, DATA_ARCHIVED,
- *   RETENTION_EXECUTED, SYSTEM_CONFIG_UPDATED, SERVER_RESTART_TRIGGERED
+ * **Not recorded today:** `NOT_EMITTED_AUDIT_ACTIONS` below is the exact list
+ * of entries the API no longer writes (kept for older rows and their
+ * templates). `lib/__tests__/audit-actions-not-emitted.test.ts` keeps it true:
+ * wiring one up, or leaving one unwritten, fails the test until the list is
+ * changed with it (security audit LOG-10, 2026-12-15).
  *
  * Future code reviewers: do NOT delete unemitted entries on dead-code
  * cleanup grounds. See tasks/CLEANUP-ANALYSIS-2026-05-16.md §3.7 + Tier 3
@@ -189,6 +183,10 @@ export const AUDIT_ACTIONS = {
   // with this server's CONFIG_SECRET_KEY, at API start or after a restore, by the system: which settings and
   // fields, never a value (DB-10, security audit 2026-12-10).
   CONFIG_SECRETS_SCRAMBLED: 'CONFIG_SECRETS_SCRAMBLED',
+  // Text saved before 2026-12-15 with &amp; / &lt; / &gt; where & < > were typed (the removed HTML cleaner) was
+  // restored as typed, ONCE, at the upgrade, by the system: user names / departments, equipment groups and their
+  // instruments, pending admin requests; every value before and after (DECISIONS #83).
+  TYPED_TEXT_RESTORED: 'TYPED_TEXT_RESTORED',
 
   // Help
   HELP_ARTICLE_CREATED: 'HELP_ARTICLE_CREATED',
@@ -251,3 +249,34 @@ export const AUDIT_ACTIONS = {
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
+
+/**
+ * Registry entries that NO code writes today (security audit LOG-10, 2026-12-15).
+ * Kept for the rows written before (21 CFR §11, never-delete policy) and for their
+ * templates, but nothing creates a new one, so their presence in the registry is
+ * not coverage. In particular: a refused request (403) is NOT an audit row, only a
+ * security-log line (`UNAUTHORIZED_ACTION_ATTEMPT`); an idle sign-out writes LOGOUT
+ * (`SESSION_TIMEOUT`); a role change writes USER_UPDATED (`ROLE_ASSIGNED`); a report
+ * download writes REPORT_GENERATED (`DATA_EXPORTED`).
+ * `apps/api/src/lib/__tests__/audit-actions-not-emitted.test.ts` holds this list equal
+ * to the API source: emit one and remove it here in the same change.
+ */
+export const NOT_EMITTED_AUDIT_ACTIONS: readonly AuditAction[] = [
+  // Authentication / users
+  'ROLE_ASSIGNED', 'SESSION_TIMEOUT', 'UNAUTHORIZED_ACTION_ATTEMPT',
+  // Generic approvals and data events never wired to a feature
+  'APPROVAL_REQUESTED', 'APPROVAL_GRANTED', 'APPROVAL_REJECTED',
+  'DATA_VIEWED', 'DATA_EXPORTED',
+  // Removed data-ingestion / checklist-review / alarm / rule-chain / UNS / retention features
+  'DATA_ATTRIBUTES_UPDATED', 'DATA_CHECKLIST_SUBMITTED',
+  'ALARM_CREATED', 'ALARM_ACKNOWLEDGED', 'ALARM_CLEARED', 'ALARM_ESCALATED',
+  'CHECKLIST_REVIEWED', 'CHECKLIST_APPROVED', 'CHECKLIST_REJECTED', 'CHECKLIST_REOPENED',
+  'SEPARATION_OF_DUTIES_DISABLED',
+  'RULE_CHAIN_CREATED', 'RULE_CHAIN_UPDATED', 'RULE_CHAIN_DELETED', 'RULE_CHAIN_SET_ROOT', 'RULE_CHAIN_IMPORTED',
+  'DEVICE_CREDENTIAL_REGENERATED', 'UNS_PATH_OVERRIDDEN', 'UNS_CONFIG_UPDATED',
+  'RETENTION_POLICY_UPDATED', 'DATA_ARCHIVED', 'RETENTION_EXECUTED',
+  // System
+  'SYSTEM_CONFIG_UPDATED', 'SERVER_RESTART_TRIGGERED',
+  // Replaced by a newer action (AHU switch 2026-12-05, FCR acknowledge 2026-12-03)
+  'AHU_STATE_APPROVED', 'FCR_APPROVED',
+];

@@ -252,3 +252,31 @@ describe('Replacement List page — initial tab follows the permissions once the
     expect(await screen.findByText('No replacement schedule yet')).toBeInTheDocument();
   });
 });
+
+// LOG-08 (2026-12-15): a record keyed in or changed by hand says so INSIDE the
+// Performed By cell (screen, PDF, Excel). The approved OQ column list stays as it is.
+describe('Replacement List page - LOG-08 manual note', () => {
+  const MANUAL = [
+    { ...ROWS[0], id: 'm1', oldFilterName: 'FLT-M1', manualRecord: 'ENTERED' },
+    { ...ROWS[0], id: 'm2', oldFilterName: 'FLT-M2', manualRecord: 'CHANGED' },
+    { ...ROWS[0], id: 'm3', oldFilterName: 'FLT-M3', manualRecord: null },
+  ];
+
+  it('shows the note under the performer, and in the Excel cell; initials and columns are unchanged', async () => {
+    const api = setup([], {}, MANUAL);
+    open(role('QA', ['REPLACEMENT_LIST_VIEW', 'REPLACEMENT_LIST_EXPORT']), api);
+    await screen.findByText('FLT-M1');
+    const row = (name: string) => screen.getByText(name).closest('tr')!;
+    expect(within(row('FLT-M1')).getByTestId('manual-record-note')).toHaveTextContent(/^Entered manually$/);
+    expect(within(row('FLT-M2')).getByTestId('manual-record-note')).toHaveTextContent(/^Changed manually$/);
+    expect(within(row('FLT-M3')).queryByTestId('manual-record-note')).toBeNull();
+    expect(within(row('FLT-M1')).getByText('RK')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    const arg = vi.mocked(exportToExcel).mock.calls[0][0];
+    expect(arg.head).toEqual(['S.No', 'AHU / Block', 'Old Filter ID', 'New Filter ID', 'Replaced On', 'Performed By', 'Remarks']);
+    expect(arg.rows.map((r) => r[5])).toEqual(['ravi kumar (entered manually)', 'ravi kumar (changed manually)', 'ravi kumar']);
+  });
+});

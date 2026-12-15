@@ -73,6 +73,15 @@ if ($DryRun) {
   exit 0
 }
 
+# INF-13 (security audit 2026-12-10, fixed 2026-12-15): the database address and
+# the superadmin password are set ONLY for the two children that need them (migrate,
+# seed) and put back as they were in the finally below. This script runs IN the
+# caller's process (provision-db.ps1, upgrade.ps1, restore-database.ps1), so
+# without that every later child of Setup (WinSW, netsh, openssl, schtasks)
+# inherited them.
+$secretEnvNames = 'DATABASE_URL', 'INITIAL_ADMIN_PASSWORD', 'SEED_INSTALL_BASELINE'
+$envBefore = @{}
+foreach ($n in $secretEnvNames) { $envBefore[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
 Push-Location $ApiDir
 try {
   # Explicit env wins over any .env prisma might load.
@@ -97,7 +106,10 @@ try {
   else { Write-Host "FAILED: no seed.mjs or seed.ts in $ApiDir\prisma" -ForegroundColor Red; exit 1 }
   if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: seed (exit $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
 }
-finally { Pop-Location }
+finally {
+  Pop-Location
+  foreach ($n in $secretEnvNames) { [Environment]::SetEnvironmentVariable($n, $envBefore[$n], 'Process') }
+}
 
 Write-Host "Schema applied (migrate deploy + seed OK)." -ForegroundColor Green
 exit 0  # explicit so callers reading $LASTEXITCODE see success

@@ -13,7 +13,7 @@ import { rateLimitBucket, rateLimitKeyGenerator } from '../rate-limit-key.js';
 import { isPasswordExpired, daysUntilPasswordExpiry } from '../password-expiry.js';
 import { validateAgainstSettings } from '../config-settings-validate.js';
 import type { SettingDefinition } from '../config-registry.js';
-import { sanitizeStrings } from '../sanitize.js';
+import { trimStrings } from '../typed-text.js';
 import { validateOfflinePerformedAt } from '../offline-time-window.js';
 import { dateRangeGuard } from '../date-range-guard.js';
 import { getAuditChainKeyedFrom, __setAuditChainKeyedFromForTest, getAuditChainKey, __setAuditChainKeyForTest } from '../hash-chain.js';
@@ -167,9 +167,9 @@ describe('validateAgainstSettings', () => {
 });
 
 describe('small edge cases', () => {
-  it('sanitizeStrings keeps non-text array items as they are', () => {
-    expect(sanitizeStrings({ list: ['<b>x</b>', 5, null, { n: '<i>y</i>' }] }))
-      .toEqual({ list: ['&lt;b&gt;x&lt;/b&gt;', 5, null, { n: '&lt;i&gt;y&lt;/i&gt;' }] });
+  it('trimStrings keeps non-text array items as they are', () => {
+    expect(trimStrings({ list: [' <b>x</b> ', 5, null, { n: '<i>y</i> ' }] }))
+      .toEqual({ list: ['<b>x</b>', 5, null, { n: '<i>y</i>' }] });
   });
 
   it('validateOfflinePerformedAt measures against the real clock when no "now" is given', () => {

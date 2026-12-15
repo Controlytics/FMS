@@ -29,7 +29,7 @@ import type { CleaningCycle, FilterInstance, PaginatedResponse } from '../../typ
 // dryer-duration submission time; 'Dry By' + cycle-duration dropped).
 import { CC_COL_KEYS as CC_COLS, getStageInfo, getReading, fmtMinutes, getDryerStart, effectiveCycleStatus,
   maxReachedStageIndex, resolveStageCell, stageCellText, performerLabel,
-  CC_REMARK_KEYS, cycleRemarkCells, MSU_COL_KEYS, manualStatusUpdateRows, cycleStatusLabel } from '@/lib/cleaning-cycle-report';
+  CC_REMARK_KEYS, cycleRemarkCells, cycleStageRemarks, cycleLateEntryNote, MSU_COL_KEYS, manualStatusUpdateRows, cycleStatusLabel } from '@/lib/cleaning-cycle-report';
 import { DateRangeFilter } from '@/components/ui/date-range-filter';
 import { downloadName } from '@/lib/download-name';
 import { readCleaningRecordExport, type CleaningRecordExport } from '@/lib/cleaning-record-export';
@@ -344,6 +344,8 @@ export function CleaningCycleHistoryPage() {
       .filter(({ cells }) => cells.some((v) => v !== '-'))
       .map(({ c, i, cells }) => [String(i + 1), c.filterName ?? '-', ...cells]);
     if (remarkRows.length > 0) {
+      // Title as the approved OQ script TS-04 12.15 quotes it. A late offline entry (LOG-11) is a line of the
+      // Stage Remarks cell, not a column (operator 2026-12-14, DECISIONS #72).
       report.addSectionTitle('Justification, termination reason and stage remarks (by S.No above)');
       report.addTable({
         head: [ccHead[0], ccHead[1], ...ccRemarkHead],
@@ -581,6 +583,10 @@ export function CleaningCycleHistoryPage() {
                       <td className="px-4 py-2.5 text-[13px] text-slate-600 whitespace-nowrap tabular-nums">{manualCell('DRY_IN')}</td>
                       <td className="px-4 py-2.5 text-[13px] text-slate-400 font-mono tabular-nums whitespace-nowrap">-</td>
                       <td className="px-4 py-2.5 text-[13px] text-slate-600 whitespace-nowrap tabular-nums">{manualCell('DRY_OUT')}</td>
+                      {/* Dry By. Missing until 2026-12-14: every cell after it sat one
+                          column left (the status badge under "Dry By", View under the
+                          last remark header). One cell per CC_COL_KEYS entry. */}
+                      <td className="px-4 py-2.5 text-[13px] text-slate-400 whitespace-nowrap">-</td>
                       <td className="px-4 py-2.5">
                         <span className={`inline-flex items-center px-2.5 py-1 text-[11px] font-bold rounded-full whitespace-nowrap border ${mInfo.color}`}>{mInfo.label}</span>
                       </td>
@@ -676,11 +682,22 @@ export function CleaningCycleHistoryPage() {
                         {sc?.label ?? eff}
                       </span>
                     </td>
-                    {/* Justification / Termination reason / Stage remarks, in full
-                        (2026-12-01) — wrapped, never hover-only. */}
-                    {cycleRemarkCells(c).map((v, ri) => (
-                      <td key={`rm-${ri}`} className={`px-4 py-2.5 text-[13px] whitespace-pre-wrap break-words ${ri === 2 ? 'min-w-[14rem] max-w-md' : 'min-w-[10rem] max-w-xs'} ${v === '-' ? 'text-slate-300' : 'text-slate-600'}`}>{v}</td>
+                    {/* Justification / Termination reason, in full (2026-12-01) — wrapped, never hover-only. */}
+                    {cycleRemarkCells(c).slice(0, 2).map((v, ri) => (
+                      <td key={`rm-${ri}`} className={`px-4 py-2.5 text-[13px] whitespace-pre-wrap break-words min-w-[10rem] max-w-xs ${v === '-' ? 'text-slate-300' : 'text-slate-600'}`}>{v}</td>
                     ))}
+                    {/* Stage remarks, then a late offline entry (LOG-11) on its own amber line in the SAME cell: the
+                        approved OQ scripts list these columns exactly (operator 2026-12-14, DECISIONS #72). */}
+                    {(() => {
+                      const stageText = cycleStageRemarks(c.events ?? []);
+                      const lateNote = cycleLateEntryNote(c);
+                      return (
+                        <td className={`px-4 py-2.5 text-[13px] whitespace-pre-wrap break-words min-w-[14rem] max-w-md ${stageText || lateNote ? 'text-slate-600' : 'text-slate-300'}`}>
+                          {stageText || (lateNote ? null : '-')}
+                          {lateNote && <div className={`text-amber-700 font-medium ${stageText ? 'mt-1' : ''}`}>{lateNote}</div>}
+                        </td>
+                      );
+                    })()}
                     <td className="px-4 py-2.5">
                       <span className="inline-flex items-center gap-1">
                         {isSuperAdmin && <SuperAdminEditButton onClick={() => setSaEdit({ cycle: c, events: c.events ?? [], title: `Edit cleaning record - ${c.filterName ?? ''}` })} />}

@@ -484,8 +484,9 @@ describe('userService', () => {
       expect(mockUserRepo.createAudited).not.toHaveBeenCalled();
     });
 
-    it('create refuses a department over 50 characters (after sanitising)', async () => {
-      await expect(userService.create({ username: 'EMP009', fullName: 'T', department: 'R&D '.repeat(12), role: 'OP', password: 'Test@Pass1234' }, ctx))
+    it('create refuses a department over 50 characters, counted as typed (& is one character, DECISIONS #83)', async () => {
+      // 'R&D ' x 13 = 51 after trimming. (12 copies, 47 characters, used to be refused: escaped to 'R&amp;D ' x 12 = 96.)
+      await expect(userService.create({ username: 'EMP009', fullName: 'T', department: 'R&D '.repeat(13), role: 'OP', password: 'Test@Pass1234' }, ctx))
         .rejects.toMatchObject({ statusCode: 400, code: 'DEPARTMENT_TOO_LONG' });
     });
 

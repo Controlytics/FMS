@@ -181,6 +181,9 @@ export function cycleStatusLabel(key: string | null | undefined): string {
  * PDF prints them as a second table keyed by the same S.No. Their headers are the
  * report-labels 'cleaning-cycles' entries of the same keys.
  */
+// Exactly these three (approved OQ scripts TS-02 13.13, TS-04 12.12 / 12.15, TS-05 9.11 list the columns and the
+// PDF table title). A late offline entry (LOG-11) rides INSIDE Stage Remarks, never as a column of its own
+// (operator 2026-12-14, DECISIONS #72): see cycleStageRemarksWithLateEntry.
 export const CC_REMARK_KEYS = ['justification', 'terminationReason', 'stageRemarks'] as const;
 export type CycleRemarkKey = (typeof CC_REMARK_KEYS)[number];
 
@@ -231,12 +234,51 @@ export function cycleStageRemarks(events: any[]): string {
     .join('; ');
 }
 
+/** "5 h 10 min", "2 d 3 h", "45 min" — a delay given in whole minutes. */
+export function formatDelayMinutes(total: number): string {
+  const min = Math.max(0, Math.floor(total));
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
+  const m = min % 60;
+  const parts = [d ? `${d} d` : '', h ? `${h} h` : '', !d && m ? `${m} min` : ''].filter(Boolean);
+  return parts.length ? parts.join(' ') : '0 min';
+}
+
+/**
+ * "Entered late" (security audit LOG-11, operator 2026-12-14): a step done
+ * offline keeps the time the operator did it, but the server cannot prove that
+ * time. When a replayed step of the cycle reached the server 4 h or more after
+ * its recorded time, the server sends `lateEntryMinutes` (the largest such
+ * delay; rule in the API's lib/late-entry.ts). '' when it did not.
+ */
+export function cycleLateEntryText(cycle: any): string {
+  const v = cycle?.lateEntryMinutes;
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '';
+  return `${formatDelayMinutes(v)} after the recorded time`;
+}
+
+/** "Entered late: 5 h 10 min after the recorded time", or '' when the cycle was not entered late. */
+export function cycleLateEntryNote(cycle: any): string {
+  const late = cycleLateEntryText(cycle);
+  return late ? `Entered late: ${late}` : '';
+}
+
+/**
+ * The Stage Remarks cell of the Cleaning Record (PDF, Excel, report review): the stage remarks, then the late-entry
+ * note, joined like the remarks themselves. The approved OQ scripts list the Cleaning Record's columns exactly, so
+ * the note has no column of its own (operator 2026-12-14, DECISIONS #72). The screen shows the same two parts, the
+ * note on its own amber line.
+ */
+export function cycleStageRemarksWithLateEntry(cycle: any): string {
+  return [cycleStageRemarks(cycle?.events ?? []), cycleLateEntryNote(cycle)].filter(Boolean).join('; ');
+}
+
 /** The three remark cells of one cycle, in CC_REMARK_KEYS order ('-' when empty). */
 export function cycleRemarkCells(cycle: any): [string, string, string] {
   return [
     cycleJustificationText(cycle) || '-',
     cycleTerminationText(cycle) || '-',
-    cycleStageRemarks(cycle?.events ?? []) || '-',
+    cycleStageRemarksWithLateEntry(cycle) || '-',
   ];
 }
 
@@ -250,7 +292,7 @@ export function cycleRemarkSummary(cycle: any): string {
   const j = cycleJustificationText(cycle);
   const t = cycleTerminationText(cycle);
   const s = cycleStageRemarks(cycle?.events ?? []);
-  return [j && `Justification: ${j}`, t && `Terminated: ${t}`, s && `Stage remarks: ${s}`].filter(Boolean).join('; ');
+  return [j && `Justification: ${j}`, t && `Terminated: ${t}`, s && `Stage remarks: ${s}`, cycleLateEntryNote(cycle)].filter(Boolean).join('; ');
 }
 
 /**

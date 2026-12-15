@@ -5,11 +5,11 @@
 // past, tolerance integer), computes the +/- tolerance window, and creates one
 // ReplacementSchedule batch + ReplacementScheduleEntry rows. Also exposes list
 // + due-entry reads. Mirrors bulk-upload-filter.service.ts conventions.
-import ExcelJS from 'exceljs';
+import { loadUploadedWorkbook } from '../../lib/xlsx-guard.js';
 import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
-import { stripHtml } from '../../lib/sanitize.js';
+import { typedText } from '../../lib/typed-text.js';
 import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { toDateColumnDay, dateColumnDayStart, dateColumnDayEnd } from '../../lib/date-range-guard.js';
@@ -70,8 +70,8 @@ function cellToString(v: unknown): string {
 }
 
 async function parseWorkbook(buffer: Buffer): Promise<{ rows: ParsedRow[]; error?: string }> {
-  const wb = new ExcelJS.Workbook();
-  return wb.xlsx.load(buffer as any).then(() => {
+  // SEC-05 (2026-12-14): opened only through the unpacked-size limit (lib/xlsx-guard.ts).
+  return loadUploadedWorkbook(buffer).then((wb) => {
     const ws = wb.worksheets.find((w) => w.name === 'Replacements' && w.state !== 'veryHidden') ?? wb.worksheets[0];
     if (!ws) return { rows: [], error: 'Workbook has no readable sheet' };
     const colKey: Record<number, string> = {};
@@ -97,7 +97,11 @@ async function parseWorkbook(buffer: Buffer): Promise<{ rows: ParsedRow[]; error
       if (any) rows.push(r);
     });
     return { rows };
-  }).catch(() => ({ rows: [] as ParsedRow[], error: 'Invalid .xlsx file' }));
+  }).catch((err) => {
+    // The limit's refusal (413 FILE_TOO_LARGE_UNPACKED / 400 INVALID_XLSX) keeps its own answer.
+    if (err instanceof AppError) throw err;
+    return { rows: [] as ParsedRow[], error: 'Invalid .xlsx file' };
+  });
 }
 
 /**
@@ -129,7 +133,7 @@ async function buildAhuNameMap(): Promise<Map<string, string[]>> {
 
 // Normalize a micron value for comparison (trim + lowercase).
 function normMicron(s: unknown): string {
-  return stripHtml(String(s ?? '')).trim().toLowerCase();
+  return typedText(String(s ?? '')).trim().toLowerCase();
 }
 /** A row covers the AHU's filters of its micron; a row with no micron (uploaded before micron was required) covers them all. */
 function rowCoversMicron(rowMicron: string | null | undefined, filterMicron: string): boolean {
@@ -220,9 +224,9 @@ export async function processUpload(
 
   for (const r of rows) {
     const rowErrs: RowError[] = [];
-    const ahuNameRaw = stripHtml(r.ahuName).trim();
-    const micron = stripHtml(r.filterMicron).trim();
-    const size = stripHtml(r.filterSize).trim();
+    const ahuNameRaw = typedText(r.ahuName).trim();
+    const micron = typedText(r.filterMicron).trim();
+    const size = typedText(r.filterSize).trim();
 
     // AHU resolution
     let ahuId = '';
@@ -553,7 +557,7 @@ export async function executeReplacement(entryId: string, oldFilterId: string, r
     data: {
       entryId, oldFilterId, newFilterId: (result as any).newFilterId ?? null,
       performedBy: ctx.userSub, performedByName: ctx.userId, isWithinWindow,
-      remarks: stripHtml(remarks).trim() || null,
+      remarks: typedText(remarks).trim() || null,
     },
   });
 

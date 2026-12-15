@@ -1,4 +1,4 @@
-import { sanitizeStrings } from "../../lib/sanitize.js";
+import { trimStrings } from "../../lib/typed-text.js";
 import type { RequestContext } from '../../types/context.js';
 import { auditLog } from '../../lib/audit.js';
 import { hashPassword } from '../../lib/password.js';
@@ -202,7 +202,7 @@ export const userService = {
     username: string; fullName: string; email?: string; department?: string;
     role: string; password: string; status?: string;
   }, ctx: RequestContext) {
-    data = sanitizeStrings(data, ['password', 'email']);
+    data = trimStrings(data, ['password', 'email']);
     // Email is optional. Store NULL (not '') when omitted so the @unique index
     // doesn't collide across multiple no-email users (Postgres treats NULLs as
     // distinct). '' is never stored, so the uniqueness probe below can pass ''
@@ -245,12 +245,10 @@ export const userService = {
     username: string; fullName: string; email?: string; department?: string;
     role: string; password: string; status?: string;
   }, ctx: RequestContext, inTx?: InCallerTx) {
-    // assertCanCreate sanitizes its own copy: given the RAW data, so a value is
-    // escaped once for its checks (escaping twice turned `&` into `&amp;amp;`
-    // and could refuse a department the column holds).
+    // assertCanCreate trims its own copy (given the RAW data).
     await userService.assertCanCreate(data, ctx);
-    // Sanitize text inputs to prevent XSS
-    data = sanitizeStrings(data, ['password', 'email']);
+    // Text fields are stored as typed, trimmed (DECISIONS #83).
+    data = trimStrings(data, ['password', 'email']);
     const email = (data.email ?? '').trim() || null;
 
     const passwordHash = await hashPassword(data.password);
@@ -319,7 +317,7 @@ export const userService = {
    * the existing row.
    */
   async assertCanUpdate(id: string, data: Record<string, any>, ctx: RequestContext) {
-    data = sanitizeStrings(data, ['password', 'passwordHash', 'email']);
+    data = trimStrings(data, ['password', 'passwordHash', 'email']);
     const existing = await userRepository.findByIdFull(id);
     if (!existing) throw new NotFoundError('User not found');
     // Privilege boundary: can't manage a target above your own role (audit C2).
@@ -367,11 +365,10 @@ export const userService = {
     const why = changeReason(reason);
     // Never let a stray `reason` key reach the user row (Prisma has no such column).
     const { reason: _r, ...fields } = data;
-    // assertCanUpdate sanitizes its own copy (given the raw fields, so nothing is
-    // escaped twice for its checks); the write below uses one sanitized copy.
+    // assertCanUpdate trims its own copy (given the raw fields); the write below uses one trimmed copy.
     const existing = await userService.assertCanUpdate(id, fields, ctx);
-    // Sanitize text inputs to prevent XSS
-    data = sanitizeStrings(fields, ['password', 'passwordHash', 'email']);
+    // Text fields are stored as typed, trimmed (DECISIONS #83).
+    data = trimStrings(fields, ['password', 'passwordHash', 'email']);
     // Normalize email: store NULL (not '') when blank (mirrors assertCanUpdate).
     if ('email' in data) {
       data.email = (data.email ?? '').trim() || null;
@@ -383,8 +380,8 @@ export const userService = {
       fullName: existing.fullName, email: existing.email, department: existing.department, role: existing.role, status: existing.status,
     };
 
-    // Never let a password reach the (immutable) audit trail. sanitizeStrings
-    // only strips HTML from these keys; it does not remove them.
+    // Never let a password reach the (immutable) audit trail. trimStrings
+    // skips these keys; it does not remove them.
     const { password: _pw, passwordHash: _ph, ...auditData } = data;
     // 2026-12-02: the change and its USER_UPDATED row commit together (the row
     // used to be written after the commit, on its own). Sessions and the auth

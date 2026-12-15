@@ -2,7 +2,7 @@
 export { ROLES, DEFAULT_ROLES, ROLE_HIERARCHY, DEFAULT_ROLE_HIERARCHY, CREATABLE_ROLES, USER_STATUS } from './types/roles.js';
 export type { Role, UserStatus, RoleData } from './types/roles.js';
 
-export { AUDIT_ACTIONS } from './types/audit-actions.js';
+export { AUDIT_ACTIONS, NOT_EMITTED_AUDIT_ACTIONS } from './types/audit-actions.js';
 export type { AuditAction } from './types/audit-actions.js';
 
 export { PERMISSIONS, MANAGE_PERMISSION_SUFFIXES, hasEffectivePermission } from './types/permissions.js';
@@ -105,6 +105,8 @@ export * from './pipeline-executor/index.js';
 // The one remarks / reason rule (operator 2026-12-01): mandatory everywhere, trimmed.
 export { REMARK_MIN, CHANGE_REASON_MIN, JUSTIFICATION_MIN, REMARK_MAX, REMARK_MIN_BY_KIND, trimRemark, remarkShortfall, isRemarkValid, remarkRequiredMessage } from './remarks.js';
 export type { RemarkKind } from './remarks.js';
+// The most items one request may carry in a list (SEC-15, operator 2026-12-14).
+export { MAX_LIST_ITEMS, inPieces } from './list-limit.js';
 // The one operating-limit rule of an equipment-group instrument (operator 2026-12-07): both limits are whole
 // steps of the least count, because the operator's reading list starts at Operating Min and steps by it.
 export { leastCountDecimals, isWholeStepOfLeastCount, operatingLimitStepProblem } from './instrument-steps.js';

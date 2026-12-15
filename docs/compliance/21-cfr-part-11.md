@@ -12,7 +12,7 @@ DigiLog implements the following 21 CFR Part 11 requirements across both core Io
 | (c) Record protection | PostgreSQL 18 with role-based access, Prisma ORM (57 models), encrypted connections |
 | (d) System access limits | 6 hierarchical roles, 52+ permissions, session management |
 | (e) Audit trail | SHA-256 hash-chain, before/after snapshots, immutable via DB trigger |
-| (f) Operational checks | Input validation, schema enforcement, rate limiting, input sanitization (lib/sanitize.ts) |
+| (f) Operational checks | Input validation, schema enforcement, rate limiting, text stored as typed and escaped at output (lib/typed-text.ts, DECISIONS #83) |
 | (g) Authority checks | Permission-based route guards, re-authentication for sensitive ops (action-reauth config) |
 | (h) Device checks | Device credential validation, IP allowlists, rate limiting |
 | (i) Training | Role-based UI, 28+ in-app help articles with version history |

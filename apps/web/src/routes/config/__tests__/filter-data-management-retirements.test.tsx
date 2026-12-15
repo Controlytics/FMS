@@ -362,6 +362,13 @@ describe('Filter Data Management — restore (unretire)', () => {
   });
 });
 
+// LOG-08 (2026-12-15): "Performed By" is picked from the users (by username), never typed.
+const PERFORMERS = { path: '/api/users', body: { data: [
+  { id: 'u1', username: 'nightshift', fullName: 'Night Shift' },
+  { id: 'u2', username: 'jdoe2', fullName: 'J Doe Two' },
+  { id: 'u3', username: 'contractor', fullName: null },
+] } };
+
 describe('Filter Data Management — manual retirement record', () => {
   const FILTERS = { data: [
     { id: 'f1', name: 'LIVE-1', status: 'Active' },
@@ -372,6 +379,7 @@ describe('Filter Data Management — manual retirement record', () => {
     const api = renderFdm([
       { path: '/api/hierarchy/filters', body: FILTERS },
       { method: 'POST', path: RET, body: {} },
+      PERFORMERS,
     ]);
     await screen.findByText('FLT-001');
     await click(screen.getByRole('button', { name: 'Create' }));
@@ -389,12 +397,14 @@ describe('Filter Data Management — manual retirement record', () => {
 
     setField(dlg, 'Filter being retired', 'f1');
     setField(dlg, 'Retired On', '2026-06-01T08:15');
-    setField(dlg, 'Performed By', 'Night shift');
+    await waitFor(() => expect(within(field(dlg, 'Performed By') as any).getByRole('option', { name: 'Night Shift (nightshift)' })).toBeInTheDocument());
+    expect(field(dlg, 'Performed By').tagName).toBe('SELECT');
+    setField(dlg, 'Performed By', 'nightshift');
     setField(dlg, 'Remarks', 'Torn media');
     await click(create);
     const [post] = await waitForCalls(api, 'POST', RET, 1);
     expect(post.json).toEqual({
-      filterId: 'f1', remarks: 'Torn media', retiredAt: '2026-06-01T08:15:00.000Z', performedBy: 'Night shift', _changeReason: 'Back-dated retirement',
+      filterId: 'f1', remarks: 'Torn media', retiredAt: '2026-06-01T08:15:00.000Z', performedBy: 'nightshift', _changeReason: 'Back-dated retirement',
     });
     expect(await ackMessage('Created')).toContain('Retirement record added and audited');
     expect(screen.queryByRole('heading', { name: 'Create retirement record' })).toBeNull();
@@ -489,14 +499,19 @@ describe('Filter Data Management — replacements tab', () => {
   });
 
   it('editing warns that the hash chain breaks, and PUTs only the edited fields with _changeReason', async () => {
-    const api = renderFdm([{ method: 'PUT', path: `${REP}/p1`, body: { chainBroken: true } }]);
+    const api = renderFdm([{ method: 'PUT', path: `${REP}/p1`, body: { chainBroken: true } }, PERFORMERS]);
     await openTab('Replacements');
     await screen.findByText('FLT-OLD');
     await click(within(row('FLT-OLD')).getByRole('button', { name: /Edit/ }));
     const r = screen.getByDisplayValue('FLT-OLD').closest('tr') as HTMLElement;
     fireEvent.change(within(r).getByDisplayValue('damaged'), { target: { value: 'seal failure' } });
     fireEvent.change(within(r).getByLabelText('Replaced at'), { target: { value: '2026-07-21T09:45' } });
-    fireEvent.change(within(r).getByDisplayValue('jdoe'), { target: { value: 'jdoe2' } });
+    // A user list now: the stored 'jdoe' is not a user here, so it stays selectable as "(not a user)".
+    const performer = within(r).getByLabelText('Performed by') as HTMLSelectElement;
+    await waitFor(() => expect(within(performer).getByRole('option', { name: 'J Doe Two (jdoe2)' })).toBeInTheDocument());
+    expect(performer.value).toBe('jdoe');
+    expect(within(performer).getByRole('option', { name: 'jdoe (not a user)' })).toBeInTheDocument();
+    fireEvent.change(performer, { target: { value: 'jdoe2' } });
     fireEvent.change(within(r).getByDisplayValue('FLT-NEW'), { target: { value: 'FLT-NEW2' } });
     fireEvent.change(within(r).getByDisplayValue('new-uuid-7654321'), { target: { value: 'new-uuid-x' } });
     fireEvent.change(within(r).getByDisplayValue('old-uuid-1234567'), { target: { value: 'old-uuid-x' } });
@@ -590,6 +605,7 @@ describe('Filter Data Management — manual replacement record', () => {
     const api = renderFdm([
       { path: '/api/hierarchy/filters', body: FILTERS },
       { method: 'POST', path: REP, body: {} },
+      PERFORMERS,
     ]);
     await openTab('Replacements');
     await screen.findByText('FLT-OLD');
@@ -606,12 +622,13 @@ describe('Filter Data Management — manual replacement record', () => {
 
     setField(dlg, 'Filter that replaced it', 'b');
     setField(dlg, 'Replaced On', '2026-05-05T05:05');
-    setField(dlg, 'Performed By', 'Contractor');
+    await waitFor(() => expect(within(field(dlg, 'Performed By') as any).getByRole('option', { name: 'contractor (contractor)' })).toBeInTheDocument());
+    setField(dlg, 'Performed By', 'contractor');
     setField(dlg, 'Remarks', 'Planned swap');
     await click(within(dlg).getByRole('button', { name: 'Create Record' }));
     const [post] = await waitForCalls(api, 'POST', REP, 1);
     expect(post.json).toEqual({
-      oldFilterId: 'a', newFilterId: 'b', remarks: 'Planned swap', replacedAt: '2026-05-05T05:05:00.000Z', performedBy: 'Contractor', _changeReason: 'Swap done on paper',
+      oldFilterId: 'a', newFilterId: 'b', remarks: 'Planned swap', replacedAt: '2026-05-05T05:05:00.000Z', performedBy: 'contractor', _changeReason: 'Swap done on paper',
     });
     expect(await ackMessage('Created')).toContain('Replacement record added and audited');
   });
@@ -649,5 +666,20 @@ describe('Filter Data Management — manual replacement record', () => {
     dlg = modal('Create replacement record');
     expect(reasonBox(dlg).value).toBe('');
     expect((field(dlg, 'Remarks') as any).value).toBe('');
+  });
+});
+
+describe('Filter Data Management - LOG-08 manual note on the Replacements tab', () => {
+  it('a replacement keyed in or changed by hand says so under its performer', async () => {
+    renderFdm([], { replacements: [
+      { id: 'p1', oldFilterId: 'o1', oldFilterName: 'FLT-HAND', newFilterId: 'n1', newFilterName: 'FLT-N1', remarks: null, replacedAt: '2026-07-20T08:00:00.000Z', performedBy: 'jdoe', manualRecord: 'ENTERED' },
+      { id: 'p2', oldFilterId: 'o2', oldFilterName: 'FLT-EDIT', newFilterId: 'n2', newFilterName: 'FLT-N2', remarks: null, replacedAt: '2026-07-21T08:00:00.000Z', performedBy: 'jdoe', manualRecord: 'CHANGED' },
+      { id: 'p3', oldFilterId: 'o3', oldFilterName: 'FLT-FLOW', newFilterId: 'n3', newFilterName: 'FLT-N3', remarks: null, replacedAt: '2026-07-22T08:00:00.000Z', performedBy: 'jdoe', manualRecord: null },
+    ] });
+    await openTab('Replacements');
+    await screen.findByText('FLT-HAND');
+    expect(row('FLT-HAND')).toHaveTextContent('jdoeEntered manually');
+    expect(row('FLT-EDIT')).toHaveTextContent('jdoeChanged manually');
+    expect(row('FLT-FLOW')).not.toHaveTextContent(/manually/);
   });
 });

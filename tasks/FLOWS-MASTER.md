@@ -541,7 +541,7 @@ Tombstones drain BEFORE operations so deletes/terminations apply in audit-correc
 - **Purpose:** tablet wall-clock IS the source of truth for offline action time, but server enforces sanity
 - **Constants:**
   - `FUTURE_SKEW_TOLERANCE_MS = 5 * 60 * 1000` (5 minutes)
-  - `MAX_STALENESS_MS = 30 * 24 * 60 * 60 * 1000` (30 days)
+  - `MAX_STALENESS_MS = MAX_OFFLINE_STALENESS_HOURS * 60 * 60 * 1000` (72 hours; was 30 days until 2026-12-14, LOG-11, DECISIONS #66)
 - **Rules:**
   1. `isReplay === false` → silently return `undefined` (server uses its own clock for online requests; can't be tricked by an online forger sending the field)
   2. `now > t + FUTURE_SKEW_TOLERANCE_MS` → throw `OFFLINE_TIME_FUTURE`

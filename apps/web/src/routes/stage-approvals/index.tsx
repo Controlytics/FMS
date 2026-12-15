@@ -9,6 +9,7 @@ import { useCan } from '@/hooks/use-can';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { prettyStage, detailRows, type StageApprovalSummary } from '@/lib/stage-approval';
 import { ALL_ROWS } from '@/lib/page-size';
+import { inPieces } from '@digilog/shared';
 import { StageApprovalDetailsCard } from '@/components/stage-approval-details';
 import { SuperAdminRecordEditDialog, SuperAdminEditButton, useIsSuperAdmin, userOptions, type EditFieldSpec } from '@/components/super-admin-record-edit';
 import { SuperAdminCycleEditDialog } from '@/components/super-admin-cycle-edit';
@@ -231,12 +232,17 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
       // N sequential POSTs. Per-item failures come back in results[]; REAUTH errors
       // propagate (not caught) so useReauth opens/keeps the password dialog.
       const url = '/api/stage-approvals/bulk-decide';
-      const body: Record<string, unknown> = { ids, action, remarks: cleanRemarks };
       type BulkResp = { results: { id: string; status: string; error?: { message?: string } }[] };
-      const resp = pw
-        ? await apiClient.postWithReauth<BulkResp>(url, body, pw)
-        : await apiClient.post<BulkResp>(url, body);
-      bulkFailures.current = (resp?.results ?? [])
+      // SEC-15 (2026-12-14): at most 5,000 ids per request; a longer selection goes in pieces, all under this one password.
+      const results: BulkResp['results'] = [];
+      for (const piece of inPieces(ids)) {
+        const body: Record<string, unknown> = { ids: piece, action, remarks: cleanRemarks };
+        const resp = pw
+          ? await apiClient.postWithReauth<BulkResp>(url, body, pw)
+          : await apiClient.post<BulkResp>(url, body);
+        results.push(...(resp?.results ?? []));
+      }
+      bulkFailures.current = results
         .filter((r) => r.status === 'failed')
         .map((r) => {
           const item = queue.find((q) => q.id === r.id);

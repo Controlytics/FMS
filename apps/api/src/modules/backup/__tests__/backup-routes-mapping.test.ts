@@ -17,7 +17,6 @@ const svc = vi.hoisted(() => ({
   exportDump: vi.fn(), exportSql: vi.fn(), exportCsv: vi.fn(), exportBak: vi.fn(), exportJson: vi.fn(),
   restore: vi.fn(), restoreDump: vi.fn(), validate: vi.fn(),
   // DB-01 (2026-12-10): the route asks this before the signature for a dump.
-  assertCanExportDump: vi.fn(),
 }));
 vi.mock('../backup.service.js', () => svc);
 // Route-mapping unit test: the signature gate is stubbed open here. The real gate on
@@ -99,13 +98,13 @@ describe('GET /export', () => {
     await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
   });
 
-  it('DB-01: a dump (named or by default) asks the Super-Admin check with the caller role; other formats do not', async () => {
+  it('a dump (named or by default) goes to exportDump; other formats do not (DECISIONS #72: no role check of its own)', async () => {
     svc.exportJson.mockResolvedValue({ backup: { metadata: {}, data: {} }, filename: 'b.json' });
     await app.inject({ method: 'GET', url: '/api/backup/export?format=json' });
-    expect(svc.assertCanExportDump).not.toHaveBeenCalled();
+    expect(svc.exportDump).not.toHaveBeenCalled();
     svc.exportDump.mockResolvedValue({ filePath: join(tmpdir(), `cov-missing-${Date.now()}.dump`), filename: 'x.dump', cleanup: vi.fn(async () => {}) });
     await app.inject({ method: 'GET', url: '/api/backup/export' });
-    expect(svc.assertCanExportDump).toHaveBeenCalledWith('SUPER_ADMIN');
+    expect(svc.exportDump).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -143,8 +142,30 @@ describe('POST /restore', () => {
     svc.restoreDump.mockResolvedValue({ success: true, message: 'ok', backupTimestamp: '2026-01-01T00:00:00.000Z', backupVersion: 'pg_dump' });
     const res = await post('/api/backup/restore', PGDMP);
     expect(res.statusCode).toBe(200);
-    expect(svc.restoreDump).toHaveBeenCalledWith(PGDMP, expect.objectContaining({ userId: 'cov' }), { reason: RESTORE_TEST_REASON });
+    expect(svc.restoreDump).toHaveBeenCalledWith(PGDMP, expect.objectContaining({ userId: 'cov' }), { reason: RESTORE_TEST_REASON, force: false });
     expect(svc.restore).not.toHaveBeenCalled();
+  });
+
+  // INJ-06, rest (2026-12-14, DECISIONS #69): a .dump's audit history is checked too, and "Restore anyway" reaches it.
+  it('"Restore anyway" (force=true) reaches the pg_restore path', async () => {
+    svc.restoreDump.mockResolvedValue({ success: true, message: 'ok', backupTimestamp: '2026-01-01T00:00:00.000Z', backupVersion: 'pg_dump' });
+    await post('/api/backup/restore', PGDMP, { force: 'true' });
+    expect(svc.restoreDump.mock.calls.at(-1)![2]).toEqual({ reason: RESTORE_TEST_REASON, force: true });
+  });
+
+  it('a .dump whose audit history is refused answers as the Backup page\'s chain refusal: 400 BACKUP_AUDIT_CHAIN_INVALID with its report', async () => {
+    const chainReport = { totalRows: 40, preChainRows: 0, chainedRows: 40, checksumFailures: 0, linkFailures: 0, changedRecords: 2, samples: [] };
+    svc.restoreDump.mockRejectedValue(Object.assign(
+      new Error('BACKUP_AUDIT_CHAIN_INVALID: 2 audit record(s) differ ... The database was rolled back to its pre-restore state.'),
+      { statusCode: 400, chainReport },
+    ));
+    const res = await post('/api/backup/restore', PGDMP);
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: 'BACKUP_AUDIT_CHAIN_INVALID',
+      message: 'BACKUP_AUDIT_CHAIN_INVALID: 2 audit record(s) differ ... The database was rolled back to its pre-restore state.',
+      chainReport,
+    });
   });
 
   it.each([
@@ -204,7 +225,7 @@ describe('POST /restore', () => {
     expect(res.json().error).toBe('REMARKS_REQUIRED');
     svc.restoreDump.mockResolvedValue({ success: true, message: 'ok', backupTimestamp: '2026-01-01T00:00:00.000Z', backupVersion: 'pg_dump' });
     await post('/api/backup/restore', PGDMP, { reason: '  Roll back to Monday  ' });
-    expect(svc.restoreDump.mock.calls.at(-1)![2]).toEqual({ reason: 'Roll back to Monday' });
+    expect(svc.restoreDump.mock.calls.at(-1)![2]).toEqual({ reason: 'Roll back to Monday', force: false });
   });
 
   it('a chain refusal carries its report (or null when the error has none)', async () => {

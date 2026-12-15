@@ -24,6 +24,8 @@ const m = vi.hoisted(() => ({
   clearReferenceListCache: vi.fn(),
   readSchemaGuards: vi.fn(),
   realReadSchemaGuards: undefined as unknown as (tx?: unknown) => Promise<unknown>,
+  checkDumpAuditHistory: vi.fn(),
+  refreshPlannerStatistics: vi.fn(async () => true),
 }));
 vi.mock('../../../lib/prisma.js', () => ({ prisma: m.prisma }));
 // P-1 (2026-12-03): a restore must drop the in-process copies of the reference lists.
@@ -50,6 +52,12 @@ vi.mock('../required-schema.js', async (importOriginal) => {
   m.realReadSchemaGuards = real.readSchemaGuards as (tx?: unknown) => Promise<unknown>;
   return { ...real, readSchemaGuards: m.readSchemaGuards };
 });
+
+// INJ-06, rest (2026-12-14): the archive's audit-history check reads the real database (its SQL and the decision
+// are tested in dump-audit-check.test.ts); here a recording fake answers OK or a refusal.
+vi.mock('../dump-audit-check.js', () => ({ checkDumpAuditHistory: m.checkDumpAuditHistory }));
+// P-6 (2026-12-15): the ANALYZE after a restore runs on the real database (refresh-statistics.test.ts); here a recording fake.
+vi.mock('../refresh-statistics.js', () => ({ refreshPlannerStatistics: m.refreshPlannerStatistics }));
 
 import { restoreFromBackup, preserveUnbackedAuditRows } from '../backup.repository.js';
 import { REQUIRED_SCHEMA_QUERY, type SchemaGuardState } from '../required-schema.js';
@@ -473,6 +481,9 @@ describe('preserveUnbackedAuditRows', () => {
 describe('restoreDump (pg_dump archive restore)', () => {
   /** How a reading of the protections (INJ-06) shows in the recorded order. */
   const READ_GUARDS = 'READ PROTECTIONS';
+  /** How the archive's audit-history check (INJ-06, rest) shows in the recorded order. */
+  const CHECK_HISTORY = 'CHECK AUDIT HISTORY';
+  const CLEAN_HISTORY = { totalRows: 12, preChainRows: 0, chainedRows: 12, checksumFailures: 0, linkFailures: 0, changedRecords: 0, samples: [] };
   const CLEAN: SchemaGuardState = { problems: [], bodies: { block_audit_trail_delete: 'b1' } };
   const sa = { userId: 'cov-sa', userSub: 's', userRole: 'SUPER_ADMIN', ipAddress: '127.0.0.1', userAgent: 'vitest', sessionId: 'sess' } as any;
   const archive = Buffer.concat([Buffer.from('PGDMP'), Buffer.alloc(64)]);
@@ -493,9 +504,14 @@ describe('restoreDump (pg_dump archive restore)', () => {
   }
 
   /** SHOW server_version, the keep-schema DDL and the reset all go through $executeRawUnsafe / $queryRawUnsafe. */
-  function wireDump(opts: { restoreFails?: number; rollbackFails?: boolean; dumpFails?: boolean; preserveFails?: boolean; liveParks?: string[]; archiveParks?: string[]; guardReadings?: SchemaGuardState[] } = {}) {
+  function wireDump(opts: { restoreFails?: number; rollbackFails?: boolean; dumpFails?: boolean; preserveFails?: boolean; liveParks?: string[]; archiveParks?: string[]; guardReadings?: SchemaGuardState[]; auditHistory?: { ok: boolean; report: unknown } } = {}) {
     order = [];
     park = '';
+    // INJ-06, rest: the archive's audit history, checked against this run's park (OK by default).
+    m.checkDumpAuditHistory.mockImplementation(async (keep: string) => {
+      order.push(`${CHECK_HISTORY} ${keep === park ? 'park' : keep}`);
+      return opts.auditHistory ?? { ok: true, report: { ...CLEAN_HISTORY } };
+    });
     // INJ-06: each reading of the protections (before, after) answers the next state given (clean by default).
     const readings = [...(opts.guardReadings ?? [])];
     m.readSchemaGuards.mockImplementation(async () => { order.push(READ_GUARDS); return readings.shift() ?? CLEAN; });
@@ -556,6 +572,8 @@ describe('restoreDump (pg_dump archive restore)', () => {
       'DROP SCHEMA public CASCADE',
       'CREATE SCHEMA public',
       'pg_restore upload',
+      // INJ-06, rest (2026-12-14): the archive's audit history, against this run's park, before any live row comes back.
+      `${CHECK_HISTORY} park`,
       'preserve audit rows',
       // ... and again after the load, while a refusal can still roll back to the safety dump.
       READ_GUARDS,
@@ -571,11 +589,73 @@ describe('restoreDump (pg_dump archive restore)', () => {
     expect(m.runPgDump.mock.calls[0][1]).toEqual({ serverMajor: 18 });
     expect(m.auditLog).toHaveBeenCalledWith(expect.objectContaining({
       action: 'BACKUP_RESTORED', userId: 'cov-sa',
-      afterValue: expect.objectContaining({ format: 'dump', bytes: archive.length, auditRowsPreserved: 7, schemaProtectionsChecked: true, schemaProblemsRemaining: [] }),
+      afterValue: expect.objectContaining({ format: 'dump', bytes: archive.length, auditRowsPreserved: 7, schemaProtectionsChecked: true, schemaProblemsRemaining: [],
+        forced: false, auditHistoryChecked: { rowsVerified: 12 } }),
+      signatureMeaning: 'Database restored from pg_dump archive by administrator (full schema + data)',
     }));
+    // P-6 (2026-12-15): the planner statistics are refreshed once, after the BACKUP_RESTORED row.
+    expect(m.refreshPlannerStatistics).toHaveBeenCalledTimes(1);
+    expect(m.refreshPlannerStatistics.mock.invocationCallOrder[0]).toBeGreaterThan(m.auditLog.mock.invocationCallOrder[0]);
     // the temp dir (archive + safety dump) is removed
     const uploadPath = m.runPgRestore.mock.calls[0][0] as string;
     expect(existsSync(dirname(uploadPath))).toBe(false);
+  });
+
+  describe('INJ-06, rest (2026-12-14): the archive\'s audit history', () => {
+    const BAD = { totalRows: 40, preChainRows: 0, chainedRows: 40, checksumFailures: 1, linkFailures: 2, changedRecords: 3,
+      samples: [{ index: 9, id: 'row-9', position: '9', kind: 'checksum' }] };
+
+    it('a history that does not verify, or changes a record this server has, is rolled back: 400 with the report, nothing carried, nothing audited', async () => {
+      wireDump({ auditHistory: { ok: false, report: BAD } });
+      const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
+      // The shape the route answers as 400 BACKUP_AUDIT_CHAIN_INVALID + chainReport (the Backup page's "Restore anyway").
+      expect(err).toMatchObject({ statusCode: 400, chainReport: BAD });
+      expect(err.code).toBeUndefined();
+      expect(err.message).toBe(
+        'BACKUP_AUDIT_CHAIN_INVALID: 1 of 40 audit rows do not match their stored checksum; 2 chain link(s) are broken (rows inserted or deleted); '
+        + '3 audit record(s) differ from the same record on this server (redacted or edited here after the backup was taken, or changed in the file). '
+        + 'This means the audit history in this file cannot be proven intact — either it was altered, or those rows already failed verification in the source database when the backup was taken. '
+        + 'Review before proceeding; restoring anyway is permitted and is recorded in the audit trail. The database was rolled back to its pre-restore state.',
+      );
+      const at = order.indexOf(`${CHECK_HISTORY} park`);
+      expect(order.slice(at - 1)).toEqual([
+        'pg_restore upload', `${CHECK_HISTORY} park`,
+        LIFT, 'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety',
+        `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
+      ]);
+      expect(order).not.toContain('preserve audit rows');
+      expect(order).not.toContain(BUMP);
+      expect(m.auditLog).not.toHaveBeenCalled();
+      expect(m.refreshPlannerStatistics).not.toHaveBeenCalled(); // P-6: only after a restore that happened
+    });
+
+    it('"Restore anyway" (force) skips the check and says so on the BACKUP_RESTORED row', async () => {
+      wireDump({ auditHistory: { ok: false, report: BAD } });
+      const res = await restoreDump(archive, sa, { reason: 'Unit test restore reason', force: true });
+      expect(res.success).toBe(true);
+      expect(m.checkDumpAuditHistory).not.toHaveBeenCalled();
+      const row = (m.auditLog.mock.calls as unknown as Array<[{ afterValue: Record<string, unknown>; signatureMeaning: string }]>)[0][0];
+      expect(row.afterValue).toMatchObject({ format: 'dump', forced: true });
+      expect(row.afterValue).not.toHaveProperty('auditHistoryChecked');
+      expect(row.signatureMeaning).toBe('Database restored from pg_dump archive by administrator (full schema + data; audit-history verification BYPASSED)');
+    });
+
+    it('a refusal whose rollback fails is RESTORE_FAILED_NO_ROLLBACK, naming the refusal and the safety copy', async () => {
+      wireDump({ auditHistory: { ok: false, report: BAD }, rollbackFails: true });
+      const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
+      expect(err.code).toBe('RESTORE_FAILED_NO_ROLLBACK');
+      expect(err.message).toMatch(/^BACKUP_AUDIT_CHAIN_INVALID: 1 of 40 audit rows .* CRITICAL: the rollback ALSO failed/);
+      await rm(err.keepDir, { recursive: true, force: true });
+    });
+
+    it('a check that cannot run is a failed restore like any other: rolled back, its raw text kept out of the answer', async () => {
+      wireDump();
+      m.checkDumpAuditHistory.mockRejectedValueOnce(new Error('relation "audit_trail" does not exist at C:/app/dump-audit-check.ts:40'));
+      const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
+      expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
+      expect(err.message).toBe('An internal error stopped the restore (details are in the server log). The database was rolled back to its pre-restore state.');
+      expect(order).not.toContain('preserve audit rows');
+    });
   });
 
   it('a failed load is rolled back from the safety dump → RESTORE_FAILED, temp dir removed, nothing audited', async () => {
@@ -583,6 +663,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
     expect(err.message).toBe('pg_restore: error: could not execute query The database was rolled back to its pre-restore state.');
+    expect(m.refreshPlannerStatistics).not.toHaveBeenCalled();
     // ...then the parked audit trail is dropped (D-DB-10).
     expect(order.slice(-4, -1)).toEqual(['DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety']);
     expect(m.auditLog).not.toHaveBeenCalled();

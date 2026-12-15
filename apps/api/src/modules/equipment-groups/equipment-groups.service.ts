@@ -20,7 +20,7 @@ import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { operatingLimitStepProblem } from '@digilog/shared';
 import { AppError } from '../../lib/errors.js';
-import { sanitizeStrings } from '../../lib/sanitize.js';
+import { trimStrings } from '../../lib/typed-text.js';
 import { fetchReadingObject, typedAddressResult, recordableAddress, type ReadingObjectResult } from './instrument-fetch.js';
 import { getLogger } from '../../lib/logger.js';
 import { requireRemark } from '../../lib/remarks.js';
@@ -42,12 +42,14 @@ const changeReason = (reason: unknown): string => requireRemark(reason, { kind: 
  * then bump the live version pointer. Caller is expected to be inside a
  * transaction and is responsible for the actual mutation that follows.
  * Mirrors the A.1 ChecklistProfile / A.3 FilterProfile pattern.
+ * Exported for the one-time typed-text restore (lib/typed-text-restore.ts, DECISIONS #83), which
+ * changes a group as the system (no user: `createdBy` stays null).
  */
-async function snapshotAndBump(
+export async function snapshotAndBump(
   tx: Tx,
   groupId: string,
   changeNotes: string | null,
-  ctx: RequestContext,
+  ctx: { userSub?: RequestContext['userSub'] },
 ): Promise<void> {
   const group = await tx.equipmentGroup.findUnique({
     where: { id: groupId },
@@ -192,9 +194,9 @@ export class EquipmentGroupsService {
   // row) and again by the write itself.
 
   async assertCanCreate(data: any) {
-    const sanitized = sanitizeStrings(data ?? {});
-    const { name, blockId, instruments } = sanitized;
-    normalizeReadingUrl(sanitized.readingUrl);
+    const trimmed = trimStrings(data ?? {});
+    const { name, blockId, instruments } = trimmed;
+    normalizeReadingUrl(trimmed.readingUrl);
 
     if (!name?.trim()) throw new AppError(400, 'VALIDATION', 'Group name is required');
     if (!blockId) throw new AppError(400, 'VALIDATION', 'Block ID is required');
@@ -209,14 +211,14 @@ export class EquipmentGroupsService {
   }
 
   async assertCanUpdate(id: string, data: any) {
-    const sanitized = sanitizeStrings(data ?? {});
-    normalizeReadingUrl(sanitized.readingUrl);
+    const trimmed = trimStrings(data ?? {});
+    normalizeReadingUrl(trimmed.readingUrl);
     const existing = await prisma.equipmentGroup.findFirst({
       where: { id },
       include: { instruments: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!existing) throw new AppError(404, 'NOT_FOUND', 'Equipment group not found');
-    assertThreeValidInstruments(sanitized.instruments);
+    assertThreeValidInstruments(trimmed.instruments);
     return existing;
   }
 
@@ -235,9 +237,9 @@ export class EquipmentGroupsService {
 
   async create(ctx: RequestContext, data: any, reason: string) {
     const why = changeReason(reason);
-    const sanitized = sanitizeStrings(data);
-    const { name, blockId, instruments } = sanitized;
-    const readingUrl = normalizeReadingUrl(sanitized.readingUrl);
+    const trimmed = trimStrings(data);
+    const { name, blockId, instruments } = trimmed;
+    const readingUrl = normalizeReadingUrl(trimmed.readingUrl);
     await this.assertCanCreate(data);
 
     // 2026-07-16: a block may now have MULTIPLE active equipment groups. The old
@@ -305,9 +307,9 @@ export class EquipmentGroupsService {
 
   async update(ctx: RequestContext, id: string, data: any, reason: string) {
     const why = changeReason(reason);
-    const sanitized = sanitizeStrings(data);
-    const { name, instruments } = sanitized;
-    const readingUrl = normalizeReadingUrl(sanitized.readingUrl);
+    const trimmed = trimStrings(data);
+    const { name, instruments } = trimmed;
+    const readingUrl = normalizeReadingUrl(trimmed.readingUrl);
 
     const existing = await this.assertCanUpdate(id, data);
 

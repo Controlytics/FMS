@@ -111,7 +111,9 @@ beforeAll(async () => {
 
   hier = await createHierarchy(`cvoR${S}`);
   AHU = `cvoR${S}-AHU`;
-  AHU2 = `cvoR${S}-AHU2`;
+  // '&' and '<' in the name (DECISIONS #83): the upload matched the ESCAPED cell text and answered
+  // 'No AHU named "...&amp;..."' for an AHU that exists; row 12 below names it and must find it.
+  AHU2 = `cvoR${S}-AHU2 & <B>`;
   ahu2Id = (await prisma.assetInstance.create({ data: { name: AHU2, templateId: hier.ahuTemplateId, parentId: hier.blockId } })).id;
   const mk = async (name: string, attributes: Record<string, unknown>) => {
     const f = await prisma.filter.create({ data: { ahuId: hier!.ahuId, name, status: 'Active', attributes } as any });

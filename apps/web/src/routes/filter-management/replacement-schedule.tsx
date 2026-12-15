@@ -9,6 +9,7 @@ import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { useDateColumnFormat } from '@/lib/date-column';
 import { DateInput } from '@/components/ui/date-input';
 import { useReauth } from '@/hooks/use-reauth';
+import { inPieces } from '@digilog/shared';
 import { DecisionRemarksDialog } from '@/components/decision-remarks-dialog';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { apiClient, apiErrorFromResponse } from '@/lib/api-client';
@@ -267,24 +268,38 @@ export function ReplacementSchedulePage() {
   // A dismissed password prompt is not a failure: re-enable the buttons, say nothing.
   const onActionCancel = () => setBusy(false);
 
+  // SEC-15 (2026-12-14): send `ids` in pieces of at most 5,000 (the server's limit per request) and add up what each
+  // piece processed; a piece whose answer carries no count counts as all its ids, as one request always did.
+  const sendInPieces = async (ids: string[], send: (piece: string[]) => Promise<unknown>): Promise<number> => {
+    let total = 0;
+    for (const piece of inPieces(ids)) {
+      const res: any = await send(piece);
+      total += typeof res?.processed === 'number' ? res.processed : piece.length;
+    }
+    return total;
+  };
+
   // ─── Workflow actions (reuse the PM workflow config; reauth-gated) ───
   // Each takes a LIST of entry ids — one row or a bulk selection, one signature.
   const reviewApprove = (ids: string[], remarks: string) => {
     setBusy(true);
     let processed = ids.length;
     reauth.execute('REVIEW_REPLACEMENT_SCHEDULE', async (pw?: string) => {
-      const body = { entryIds: ids, action: 'approve' as const, remarks };
-      const res: any = pw ? await apiClient.postWithReauth('/api/replacement-schedules/entries/review', body, pw) : await apiClient.post('/api/replacement-schedules/entries/review', body);
-      if (typeof res?.processed === 'number') processed = res.processed;
+      // SEC-15: at most 5,000 ids per request; a longer selection goes in pieces under this one password.
+      processed = await sendInPieces(ids, (piece) => {
+        const body = { entryIds: piece, action: 'approve' as const, remarks };
+        return pw ? apiClient.postWithReauth('/api/replacement-schedules/entries/review', body, pw) : apiClient.post('/api/replacement-schedules/entries/review', body);
+      });
     }, { onSuccess: () => { setDecideFor(null); done('Reviewed', `${plural(processed)} sent for approval`); }, onError: onActionError, onCancel: onActionCancel });
   };
   const approve = (ids: string[], remarks: string) => {
     setBusy(true);
     let processed = ids.length;
     reauth.execute('APPROVE_REPLACEMENT_SCHEDULE', async (pw?: string) => {
-      const body = { entryIds: ids, comment: remarks };
-      const res: any = pw ? await apiClient.postWithReauth('/api/replacement-schedules/entries/approve', body, pw) : await apiClient.post('/api/replacement-schedules/entries/approve', body);
-      if (typeof res?.processed === 'number') processed = res.processed;
+      processed = await sendInPieces(ids, (piece) => {
+        const body = { entryIds: piece, comment: remarks };
+        return pw ? apiClient.postWithReauth('/api/replacement-schedules/entries/approve', body, pw) : apiClient.post('/api/replacement-schedules/entries/approve', body);
+      });
     }, { onSuccess: () => { setDecideFor(null); done('Approved', `${plural(processed)} approved`); }, onError: onActionError, onCancel: onActionCancel });
   };
   const submitReject = () => {
@@ -295,9 +310,10 @@ export function ReplacementSchedulePage() {
     const action = stage === 'review' ? 'REVIEW_REPLACEMENT_SCHEDULE' : 'REJECT_REPLACEMENT_SCHEDULE';
     reauth.execute(action, async (pw?: string) => {
       const url = stage === 'review' ? '/api/replacement-schedules/entries/review' : '/api/replacement-schedules/entries/reject';
-      const body = stage === 'review' ? { entryIds: ids, action: 'reject' as const, remarks: rejectRemarks.trim() } : { entryIds: ids, remarks: rejectRemarks.trim() };
-      const res: any = pw ? await apiClient.postWithReauth(url, body, pw) : await apiClient.post(url, body);
-      if (typeof res?.processed === 'number') processed = res.processed;
+      processed = await sendInPieces(ids, (piece) => {
+        const body = stage === 'review' ? { entryIds: piece, action: 'reject' as const, remarks: rejectRemarks.trim() } : { entryIds: piece, remarks: rejectRemarks.trim() };
+        return pw ? apiClient.postWithReauth(url, body, pw) : apiClient.post(url, body);
+      });
     }, { onSuccess: () => { setRejectFor(null); done('Rejected', `${plural(processed)} rejected`); }, onError: onActionError, onCancel: onActionCancel });
   };
 

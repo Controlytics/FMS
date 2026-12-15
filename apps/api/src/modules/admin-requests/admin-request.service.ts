@@ -1,7 +1,7 @@
 import { prisma } from '../../lib/prisma.js';
 import { storedUsername } from '../../lib/username.js';
 import { auditLog, type AuditTx } from '../../lib/audit.js';
-import { stripHtml } from '../../lib/sanitize.js';
+import { typedText } from '../../lib/typed-text.js';
 import { AppError, NotFoundError, ValidationError } from '../../lib/errors.js';
 import { userService, assertCanManageTarget, assertNotLocked, type InCallerTx } from '../users/user.service.js';
 import { userRepository } from '../users/user.repository.js';
@@ -197,15 +197,15 @@ export const adminRequestService = {
     remarks?: string;
   }) {
     // 2026-12-01: mandatory on the server too (only the page asked before). The
-    // stored and audited text is the trimmed, HTML-stripped remark.
-    const remarks = requireRequesterRemarks(typeof data.remarks === 'string' ? stripHtml(data.remarks) : data.remarks);
+    // stored and audited text is the remark as typed, trimmed (DECISIONS #83).
+    const remarks = requireRequesterRemarks(typeof data.remarks === 'string' ? typedText(data.remarks) : data.remarks);
     // Audit 2026-09-04 (Low #3): the public user-lookup now returns a MASKED name,
     // which the form echoes back as requesterName. When the employee ID matches a
     // user, the record carries that user's real name from the users table, not
     // whatever the caller typed.
-    let requesterName = stripHtml(data.requesterName);
+    let requesterName = typedText(data.requesterName);
     if (data.requesterEmployeeId) {
-      const knownName = await storedUsername(prisma, stripHtml(data.requesterEmployeeId));
+      const knownName = await storedUsername(prisma, typedText(data.requesterEmployeeId));
       const known = knownName == null ? null : await prisma.user.findUnique({ where: { username: knownName }, select: { fullName: true } });
       if (known?.fullName) requesterName = known.fullName;
     }
@@ -213,11 +213,11 @@ export const adminRequestService = {
       data = { ...data, requestData: await validateRoleChangeRequest(data.requestData ?? {}) };
     }
     if (data.requestType === 'CREATE_USER') {
-      // 2026-12-01: a new account needs a department; stored trimmed and HTML-stripped.
+      // 2026-12-01: a new account needs a department; stored as typed, trimmed.
       const department = requireRequestDepartment((data.requestData ?? {}).department);
-      data = { ...data, requestData: { ...(data.requestData ?? {}), department: requireRequestDepartment(stripHtml(department)) } };
+      data = { ...data, requestData: { ...(data.requestData ?? {}), department: requireRequestDepartment(typedText(department)) } };
     }
-    const requesterEmployeeId = data.requesterEmployeeId ? stripHtml(data.requesterEmployeeId) : null;
+    const requesterEmployeeId = data.requesterEmployeeId ? typedText(data.requesterEmployeeId) : null;
     // A read, resolved before the transaction opens (same value the audit row
     // always carried: the role of the user the stored employee id names).
     const requesterRole = await resolveRequesterRole(requesterEmployeeId);
@@ -398,7 +398,7 @@ export const adminRequestService = {
       where: { id, status: 'PENDING' },
       data: {
         status: newStatus,
-        adminRemarks: adminRemarks ? stripHtml(adminRemarks) : null,
+        adminRemarks: adminRemarks ? typedText(adminRemarks) : null,
         processedBy: ctx.userId,
         processedAt: new Date(),
       },

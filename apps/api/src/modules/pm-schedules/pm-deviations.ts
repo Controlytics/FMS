@@ -218,8 +218,10 @@ async function recordBlockedDeviation(
 
 /**
  * Idempotent open+close sweep. Safe to call from cron or on-demand any number of
- * times. `ctx` is optional — present for the manual admin trigger, absent for
- * the cron (open/close audit then attributes to the system actor).
+ * times. `ctx` is optional: absent for the daily job and the Services page's
+ * Run now (open/close audit then attributes to the system actor; the Run now
+ * itself is a signed SCHEDULED_JOB_RUN_REQUESTED row). The API's manual
+ * trigger (POST /deviations/sweep) was removed 2026-12-14 (AZ-10, DECISIONS #77).
  *
  * `blocked` counts re-overdue entries whose deviation could not be recorded
  * because a CLOSED deviation already occupies the task — see
@@ -228,7 +230,7 @@ async function recordBlockedDeviation(
  * One sweep at a time in this process (2026-12-02, C §6 "Overlap"): a call made
  * while one runs waits for it, then runs on what is there then. The cron's own
  * in-flight guard (app.ts runSweep) only stops a tick overlapping the previous
- * tick; the manual POST /deviations/sweep went around it, and two CLOSE halves
+ * tick; the manual POST /deviations/sweep (removed 2026-12-14) went around it, and two CLOSE halves
  * at once both closed the same deviation — two DEVIATION_CLOSED rows and two
  * completion notifications (its update is unconditional and the
  * completionNotifiedAt read was stale). Waiting, not refusing: the manual run

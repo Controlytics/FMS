@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
 import { formatRecordedReading } from '@/lib/format-by-least-count';
-import { fmtMinutes, cycleEndInfo, effectiveCycleStatus, stageProgress, STAGE_ORDER, performerLabel, transitionEndpoints, phaseSuffix, cycleTerminationText } from '../../lib/cleaning-cycle-report';
+import { fmtMinutes, cycleEndInfo, effectiveCycleStatus, stageProgress, STAGE_ORDER, performerLabel, transitionEndpoints, phaseSuffix, cycleTerminationText, cycleLateEntryText } from '../../lib/cleaning-cycle-report';
 
 // Presentational constants for a single cleaning-cycle's detail view. Shared by
 // the View detail page (timeline.tsx) and the Filter Lifecycle Report
@@ -107,6 +107,7 @@ export function CycleDetailView({ cycle, fallback }: {
   // cannot be used as a stage index.
   const { reached: reachedStages, current: currentStage } = stageProgress(events, profileStages, eff);
   const terminationText = cycleTerminationText(cycle);
+  const lateEntryText = cycleLateEntryText(cycle);
 
   return (
     <div className="space-y-4">
@@ -185,6 +186,14 @@ export function CycleDetailView({ cycle, fallback }: {
           {terminationText && (
             <div className="mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 whitespace-pre-wrap break-words">
               <span className="font-semibold">Termination reason: </span>{terminationText}
+            </div>
+          )}
+
+          {/* Security audit LOG-11 (2026-12-14): a step that came from the tablet's
+              offline queue reached the server 4 h+ after its recorded time. */}
+          {lateEntryText && (
+            <div className="mt-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-700">
+              <span className="font-semibold">Entered late: </span>{lateEntryText}
             </div>
           )}
 

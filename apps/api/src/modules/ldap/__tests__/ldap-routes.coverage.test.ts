@@ -99,7 +99,10 @@ describe('PUT /api/ldap/config — re-auth, merge, masking, audit', () => {
     expect(res.json()).toEqual({ success: true, message: 'LDAP configuration updated' });
 
     const stored = await storedLdap();
-    expect(stored).toMatchObject({ ...body, searchFilter: '(sAMAccountName={{username}})', tlsRejectUnauthorized: true, defaultRole: 'OPERATOR' });
+    const { apiToken: _dropped, ...settings } = body;
+    expect(stored).toMatchObject({ ...settings, searchFilter: '(sAMAccountName={{username}})', tlsRejectUnauthorized: true, defaultRole: 'OPERATOR' });
+    // AUTH-13 (2026-12-15): a key that is not a setting is dropped by the schema, never stored.
+    expect(stored).not.toHaveProperty('apiToken');
     const row = await prisma.systemConfig.findUnique({ where: { configKey: 'ldap' } });
     expect(row!.updatedBy).toBe(U.cfg);
 
@@ -107,7 +110,7 @@ describe('PUT /api/ldap/config — re-auth, merge, masking, audit', () => {
     expect(audit).toBeTruthy();
     const after = audit!.afterValue as Record<string, unknown>;
     expect(after.bindPassword).toBe('[redacted]');
-    expect(after.apiToken).toBe('[redacted]');
+    expect(after).not.toHaveProperty('apiToken');
     expect(after.serverUrl).toBe(CLOSED);
     expect(after.roleMappings).toEqual([{ ldapGroup: 'Cleanroom Admins', role: 'ADMIN' }]);
     expect(JSON.stringify(audit!.beforeValue)).not.toContain('BindS3cret!');
@@ -116,6 +119,42 @@ describe('PUT /api/ldap/config — re-auth, merge, masking, audit', () => {
     expect((audit as any).signatureAuditId).toBe(sig!.id);
     const prev = await prisma.auditTrail.findFirst({ where: { chainPosition: { lt: audit!.chainPosition! } }, orderBy: { chainPosition: 'desc' } });
     expect(audit!.previousChecksum).toBe(prev!.checksum);
+  });
+
+  // AUTH-13 (2026-12-15): every role a save names must be an active role, and never Super Admin, checked before the
+  // signature: no password asked, no REAUTH row, nothing stored.
+  it.each([
+    [{ roleMappings: [{ ldapGroup: 'QA Team', role: 'NO_SUCH_ROLE' }] }, 'UNKNOWN_ROLE', 'Mapping 1 (QA Team): role "NO_SUCH_ROLE" does not exist or is not active. Choose an active role.'],
+    [{ defaultRole: 'NO_SUCH_ROLE' }, 'UNKNOWN_ROLE', 'Default role: role "NO_SUCH_ROLE" does not exist or is not active. Choose an active role.'],
+    [{ roleMappings: [{ ldapGroup: 'QA Team', role: 'QA' }, { ldapGroup: 'IT', role: 'SUPER_ADMIN' }] }, 'LDAP_ROLE_NOT_ALLOWED', 'Mapping 2 (IT): a directory group cannot give the Super Admin role. Choose another role.'],
+    [{ defaultRole: 'SUPER_ADMIN' }, 'LDAP_ROLE_NOT_ALLOWED', 'Default role: a directory group cannot give the Super Admin role. Choose another role.'],
+  ])('AUTH-13: %j is refused before the signature', async (change, code, message) => {
+    const before = await storedLdap();
+    const signatures = await prisma.auditTrail.count({ where: { action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] }, userId: U.cfg } });
+    const res = await authPut(app, '/api/ldap/config', tok.cfg, change);
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: code, message });
+    expect(await storedLdap()).toEqual(before);
+    expect(await prisma.auditTrail.count({ where: { action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] }, userId: U.cfg } })).toBe(signatures);
+  });
+
+  it('AUTH-13: what the page reads, sent back unchanged, saves (the closed schema accepts every setting the read returns)', async () => {
+    const read = await authGet(app, '/api/ldap/config', tok.cfg);
+    expect(read.statusCode).toBe(200);
+    const res = await authPut(app, '/api/ldap/config', tok.cfg, read.json(), PW);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('AUTH-13: an inactive role is refused like a missing one', async () => {
+    const name = `AUTH13_OFF_${Date.now()}`;
+    await prisma.role.create({ data: { name, displayName: 'Auth13 off', isActive: false, hierarchyLevel: 1, permissions: [] } as any });
+    try {
+      const res = await authPut(app, '/api/ldap/config', tok.cfg, { roleMappings: [{ ldapGroup: 'G', role: name }] }, PW);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe('UNKNOWN_ROLE');
+    } finally {
+      await prisma.role.delete({ where: { name } });
+    }
   });
 
   it('the masked placeholder keeps the stored bind password', async () => {

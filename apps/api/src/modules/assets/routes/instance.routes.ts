@@ -4,7 +4,7 @@ import { enforceReauth, enforceReauthAlways } from '../../../lib/reauth-check.js
 import { AppError } from '../../../lib/errors.js';
 import { buildContext } from '../../../lib/build-context.js';
 import { errorResponses } from '../../../lib/error-schemas.js';
-import { MAX_UPLOAD_FILE_SIZE } from '../../../lib/upload-limits.js';
+import { MAX_UPLOAD_FILE_SIZE, uploadFormLimitError } from '../../../lib/upload-limits.js';
 import { createAssetInstanceSchema, updateAssetInstanceSchema, assetQuerySchema } from '@digilog/shared';
 import { instanceService } from '../services/instance.service.js';
 import { bulkUploadFilters, type UploadScope } from '../services/bulk-upload-filter.service.js';
@@ -21,6 +21,8 @@ import { requireMasterDataReason, reasonFromRequest, masterDataDeleteReasonSchem
 import { filterEditBodyProperties, pickFilterEditFields } from '../filter-edit-fields.js';
 import { assertAhuIdsNotRunning, ahuIdsForInstanceWrite, ahuIdsOfFilters, onlyAhuIds } from '../ahu-gate-targets.js';
 import { reconcileFcrForAhus } from '../../fcr/fcr-cycle-hooks.js';
+import { assertKindPermission, kindOfInstance, kindOfTemplate } from '../kind-permission.js';
+import { assertXlsxUnpackedWithinLimit } from '../../../lib/xlsx-guard.js';
 import { sendReferenceList, canonicalCacheKey } from '../../../lib/reference-list-cache.js';
 
 // Opt-in visibility scoping (EntityAssignment / TemplateAssignment) is unused
@@ -324,6 +326,12 @@ export default async function instanceRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     }
+    // SEC-06 (2026-12-14): the permission must match what is created (a filter: Create Filters;
+    // anything else: Create Block / Area / AHU). Before the AHU gate and the signature.
+    await assertKindPermission(req.user?.role, 'create', await kindOfTemplate(parsed.data.templateId));
+    // D03-09 (2026-12-14): template, duplicate name, attributes, parent, a filter's
+    // field values and the workflow role, before the signature; create() re-runs them.
+    await instanceService.assertCanCreate(parsed.data, buildContext(req));
     // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
     // Only a filter is created under an AHU, so a running parent refuses it.
     await assertAhuIdsNotRunning(await onlyAhuIds([parsed.data.parentId]));
@@ -446,8 +454,11 @@ export default async function instanceRoutes(app: FastifyInstance) {
     return { fileBuffer, scope, defaultFilterSet };
   }
 
-  /** 413 for the multipart size-limit throw (see readBulkUploadParts); null for anything else. */
+  /** 413 for the multipart size-limit throw (see readBulkUploadParts) and the form-part
+   *  limits (SEC-16, uploadFormLimitError); null for anything else. */
   function fileTooLarge(err: any, reply: any) {
+    const formLimit = uploadFormLimitError(err);
+    if (formLimit) return reply.code(413).send({ error: formLimit.code, message: formLimit.message });
     if (err?.code !== 'FST_REQ_FILE_TOO_LARGE') return null;
     return reply.code(413).send({ error: 'FILE_TOO_LARGE', message: `Upload exceeds the maximum file size (${MAX_UPLOAD_FILE_SIZE / 1024 / 1024} MB).` });
   }
@@ -492,6 +503,8 @@ export default async function instanceRoutes(app: FastifyInstance) {
       }
       const scopeErr = badScope(scope);
       if (scopeErr) return reply.code(400).send({ error: 'VALIDATION', message: scopeErr });
+      // SEC-05 (2026-12-14): a file that unpacks past the limit costs no password.
+      await assertXlsxUnpackedWithinLimit(fileBuffer);
 
       // CREATE_ASSET rides along (2026-10-08): the upload may create AHUs /
       // Areas, which on the Structure view sign CREATE_ASSET — an enabled
@@ -751,6 +764,9 @@ export default async function instanceRoutes(app: FastifyInstance) {
     // lifecycle-owned status and a retired filter are refused before the
     // signature too (they were refused only after it).
     await instanceService.assertCanUpdate(id, parsed.data);
+    // SEC-06 (2026-12-14): a Block / Area / AHU edit needs Edit Block / Area / AHU, never Edit Filters.
+    // After assertCanUpdate on purpose: a filter is answered 409 USE_FILTER_EDIT (AZ-01) for every role.
+    await assertKindPermission(req.user?.role, 'update', await kindOfInstance(id));
     // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
     // A filter's own AHU, and on a move the AHU it goes into. A Block / Area /
     // AHU edit touches no filter and is not gated.
@@ -923,6 +939,10 @@ export default async function instanceRoutes(app: FastifyInstance) {
     // D03-09 / F-42 (2026-12-01): the reason, an unknown record and a cycle still
     // in progress are refused BEFORE the always-on signature (it signed first).
     const reason = requireMasterDataReason(reasonFromRequest(req));
+    // SEC-06 (2026-12-14): a filter needs Delete Filters, a Block / Area / AHU needs Delete Block / Area / AHU
+    // (whose delete still deactivates the filters below it, as the web's button always has). Before
+    // assertCanDelete, which names the cycles in progress, and before the AHU gate and the signature.
+    await assertKindPermission(req.user?.role, 'delete', await kindOfInstance(id));
     await instanceService.assertCanDelete(id);
     // AHU ON/OFF (2026-12-01): a filter of a running AHU is refused (409 AHU_RUNNING) before the signature.
     // A Block / Area / AHU delete cascades onto the filters of every AHU below it.

@@ -15,6 +15,7 @@
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
 import { AppError, isClientDataPrismaError, fastifyClientError } from './errors.js';
 import { OfflineTimeError } from './offline-time-window.js';
+import { uploadFormLimitError } from './upload-limits.js';
 
 export interface ErrorHandlerOptions {
   log: FastifyBaseLogger;
@@ -26,6 +27,12 @@ export interface ErrorHandlerOptions {
 
 export function buildErrorHandler(opts: ErrorHandlerOptions) {
   return (err: Error & { statusCode?: number }, _req: FastifyRequest, reply: FastifyReply) => {
+    // SEC-16 (DECISIONS #73): an upload form over the parts / fields / files limit.
+    const formLimit = uploadFormLimitError(err);
+    if (formLimit) {
+      opts.log.warn({ url: _req.url, code: (err as any).code }, 'Upload form over the multipart limits');
+      return reply.code(413).send({ error: formLimit.code, message: formLimit.message });
+    }
     if (err instanceof AppError) {
       return reply.code(err.statusCode).send({
         error: err.code,

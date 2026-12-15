@@ -141,7 +141,8 @@ export async function verifyOfflineReplayToken(
   }
   let claims: jose.JWTPayload;
   try {
-    const result = await jose.jwtVerify(token, OFFLINE_REPLAY_SECRET);
+    // AUTH-10 (2026-12-15): only the method it is signed with, like lib/jwt.ts.
+    const result = await jose.jwtVerify(token, OFFLINE_REPLAY_SECRET, { algorithms: ['HS256'] });
     claims = result.payload;
   } catch (err: any) {
     if (err?.code === 'ERR_JWT_EXPIRED') {

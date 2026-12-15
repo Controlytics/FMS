@@ -16,7 +16,8 @@
     3. Stop the API service (the installer normally already did, before copying
        the new files over the running exe; this is defensive).
     4. pg_dump the app database to <BACKUP_DIR>\pre-upgrade-<ver>-<ts>.sql
-       (D:\FMS-backups since 2026-12-08; ProgramData\DigiLog\backups before).
+       (ProgramData\DigiLog\backups; an install of 2026-12-08..14 named D:\FMS-backups,
+       which step 1a2 moves back, DECISIONS #72).
        FATAL if the backup fails - we do not migrate an audited DB unbacked.
     5. Apply schema: migrate deploy + idempotent seed (shared apply-schema.ps1;
        same node-only path as fresh install). Admin password is a throwaway - the
@@ -41,7 +42,7 @@ param(
   [string]$Version = 'unknown',
   [string]$DbService  = 'DigiLogDB',
   [string]$ApiService = 'DigiLogAPI',
-  [int]$BackupRetainDays = 7,
+  [int]$BackupRetainDays = 14,
   [switch]$DryRun
 )
 
@@ -136,8 +137,10 @@ else {
 }
 
 # 1a2. The backups and report-copy folders (operator 2026-12-08). An install from
-#      before then has neither key: BACKUP_DIR / REPORT_COPY_DIR are added (D:\ when
-#      D: is a local disk, the data root otherwise), never changed once set, and
+#      before then has neither key: BACKUP_DIR / REPORT_COPY_DIR are added (backups in
+#      the data root; report copies on D:\ when D: is a local disk, the data root
+#      otherwise), never changed once set (except a BACKUP_DIR still on the former
+#      default D:\FMS-backups: moved to the data root, DECISIONS #72), and
 #      both folders are created and locked to SYSTEM + Administrators. The OLD
 #      backups folder in the data root was never locked and still holds full
 #      database dumps, so it is locked too. data-folders.ps1 says why.
@@ -220,6 +223,7 @@ else {
   $env:PGPASSWORD = $dbPass
   $clashSql = "SELECT 'User IDs ' || string_agg(username, ', ' ORDER BY username) FROM users GROUP BY lower(username) HAVING count(*) > 1 UNION ALL SELECT 'one directory entry for ' || string_agg(username, ', ' ORDER BY username) FROM users WHERE ldap_dn IS NOT NULL GROUP BY lower(ldap_dn) HAVING count(*) > 1;"
   $clashes = @(& (Join-Path $pgBin 'psql.exe') -X -q -A -t -h $dbHost -p $dbPort -U $dbUser -d $dbName -c $clashSql)
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue  # INF-13: only psql / pg_dump get it
   if ($LASTEXITCODE -ne 0) {
     Write-Host "FATAL: could not check the user accounts before the upgrade (psql exit $LASTEXITCODE). Nothing was changed." -ForegroundColor Red; exit 1
   }
@@ -246,7 +250,9 @@ if ($DryRun) {
   Write-Host "==> Backing up $dbName -> $backupFile" -ForegroundColor Cyan
   $env:PGPASSWORD = $dbPass
   & $pgDump -h $dbHost -p $dbPort -U $dbUser -d $dbName -f $backupFile
-  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $backupFile) -or (Get-Item $backupFile).Length -eq 0) {
+  $dumpExit = $LASTEXITCODE
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue  # INF-13
+  if ($dumpExit -ne 0 -or -not (Test-Path $backupFile) -or (Get-Item $backupFile).Length -eq 0) {
     Write-Host "FATAL: pre-upgrade backup failed. NO schema change applied. Aborting." -ForegroundColor Red; exit 1
   }
   Write-Host "    backup OK ($([int]((Get-Item $backupFile).Length/1KB)) KB)" -ForegroundColor DarkGray
@@ -258,7 +264,11 @@ if ($DryRun) {
 if ($DryRun) {
   Write-Host "[dry-run] apply-schema.ps1 (migrate deploy + seed) against $dbName" -ForegroundColor Yellow
 } else {
-  $throwaway = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 20 | ForEach-Object { [char]$_ })
+  # INF-13: a CSPRNG value (Get-Random is not one). The seed never sets it on the existing
+  # superadmin; it only satisfies the seed's required INITIAL_ADMIN_PASSWORD.
+  $throwawayBytes = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($throwawayBytes)
+  $throwaway = -join ($throwawayBytes | ForEach-Object { $_.ToString('x2') })
   & (Join-Path $PSScriptRoot 'apply-schema.ps1') -NodeExe $nodeExe -ApiDir $apiDir -DatabaseUrl $dbUrl -AdminPassword $throwaway
   if ($LASTEXITCODE -ne 0) {
     Write-Host "FATAL: schema apply failed. The DB may be partially migrated." -ForegroundColor Red
@@ -329,9 +339,11 @@ if ($DryRun) {
   $env:PGPASSWORD = $dbPass
   $nextSql = "SELECT COALESCE((SELECT last_position FROM audit_chain_head WHERE id = 1), GREATEST(COALESCE((SELECT max(chain_position) FROM audit_trail), 0), (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM audit_trail_chain_position_seq))) + 1;"
   $nextOut = @(& (Join-Path $pgBin 'psql.exe') -X -q -A -t -h $dbHost -p $dbPort -U $dbUser -d $dbName -c $nextSql)
+  $nextExit = $LASTEXITCODE
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue  # INF-13
   $nextText = (@($nextOut | Where-Object { $_ -and $_.Trim() }) | Select-Object -First 1)
-  if ($LASTEXITCODE -ne 0 -or -not ($nextText -match '^\s*\d+\s*$')) {
-    Write-Host "FATAL: could not read the audit trail's next position (psql exit $LASTEXITCODE). The schema is already upgraded; FMS needs its audit trail key before it can start." -ForegroundColor Red
+  if ($nextExit -ne 0 -or -not ($nextText -match '^\s*\d+\s*$')) {
+    Write-Host "FATAL: could not read the audit trail's next position (psql exit $nextExit). The schema is already upgraded; FMS needs its audit trail key before it can start." -ForegroundColor Red
     Write-Host "ROLLBACK: restore $backupFile and reinstall the previous DigiLog version, or run Setup again." -ForegroundColor Yellow
     exit 1
   }
@@ -376,8 +388,10 @@ if ($DryRun) {
   # application table; the catalogs it may not analyse are skipped quietly.
   $env:PGPASSWORD = $dbPass
   & (Join-Path $pgBin 'psql.exe') -X -q -h $dbHost -p $dbPort -U $dbUser -d $dbName -c 'SET client_min_messages = error; ANALYZE;' | Out-Null
-  if ($LASTEXITCODE -eq 0) { Write-Host '==> Planner statistics refreshed (ANALYZE)' -ForegroundColor Cyan }
-  else { Write-Host "WARNING: ANALYZE failed (psql exit $LASTEXITCODE); autovacuum refreshes the statistics later." -ForegroundColor Yellow }
+  $analyzeExit = $LASTEXITCODE
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue  # INF-13
+  if ($analyzeExit -eq 0) { Write-Host '==> Planner statistics refreshed (ANALYZE)' -ForegroundColor Cyan }
+  else { Write-Host "WARNING: ANALYZE failed (psql exit $analyzeExit); autovacuum refreshes the statistics later." -ForegroundColor Yellow }
 }
 
 # The port the API will actually listen on (digilog.env PORT, now in step with the ini).

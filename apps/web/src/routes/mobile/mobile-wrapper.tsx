@@ -12,7 +12,7 @@ import { useOffline } from '../../hooks/use-offline';
 import { useReauth } from '@/hooks/use-reauth';
 import { useAndroidBackButton } from '@/hooks/use-android-back-button';
 import { retireOrReplaceFilter } from '@/lib/filter-lifecycle-actions';
-import { cycleEndInfo, effectiveCycleStatus, performerLabel, transitionEndpoints, phaseSuffix, cycleTerminationText } from '@/lib/cleaning-cycle-report';
+import { cycleEndInfo, effectiveCycleStatus, performerLabel, transitionEndpoints, phaseSuffix, cycleTerminationText, cycleLateEntryText } from '@/lib/cleaning-cycle-report';
 import { useRfidScanField } from '@/hooks/use-rfid-scan-field';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { scopeFiltersToCascade, countByStage } from '@/lib/filter-status-scope';
@@ -2621,6 +2621,11 @@ function MobileShell() {
                       <div className="text-[11.5px] text-slate-700 font-medium truncate leading-tight mt-0.5">{cyc.cleaningReasonLabel ?? '—'}</div>
                     </div>
                   </div>
+                  {/* Security audit LOG-11 (2026-12-14): same text as the web
+                      Cleaning Record's note inside Stage Remarks (DECISIONS #72). */}
+                  {cycleLateEntryText(cyc) && (
+                    <div className="mt-2 text-[11px] font-medium text-amber-700">Entered late: {cycleLateEntryText(cyc)}</div>
+                  )}
                 </button>
               );
             })}

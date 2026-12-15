@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { FMS_TASKS, FMS_RESTART_TASKS } from '../../modules/services/windows-control.js';
@@ -242,13 +243,111 @@ describe('Database accounts typed in Setup', () => {
   });
 });
 
-// Operator 2026-12-08: database backups in D:\FMS-backups (7 days), a copy of every
-// downloaded report in D:\FMS-reports (one folder per report type, never deleted).
-describe('Backup and report-copy folders (D:\\FMS-backups, D:\\FMS-reports)', () => {
+// Database backups in the data root's backups folder, 14 days: the approved OQ script TS-01 step 12.12
+// (C:\ProgramData\DigiLog\backups, operator 2026-12-14, DECISIONS #72; D:\FMS-backups and 7 days from
+// 2026-12-08). A copy of every downloaded report in D:\FMS-reports (one folder per report type, never deleted).
+// INF-13 (security audit 2026-12-10, fixed 2026-12-15): apply-schema.ps1 runs IN its caller's
+// process (provision-db, upgrade, restore-database), so what it puts in the environment every
+// later child of Setup inherited: the database address with its password, and the superadmin
+// password typed in Setup. upgrade.ps1 left PGPASSWORD set for node, schtasks and the rest.
+describe('INF-13: install secrets live only as long as the child that needs them', () => {
+  it('apply-schema.ps1 puts DATABASE_URL, INITIAL_ADMIN_PASSWORD and SEED_INSTALL_BASELINE back as they were, in its finally', () => {
+    const src = withoutComments(read('scripts/apply-schema.ps1'));
+    expect(src).toMatch(/\$secretEnvNames = 'DATABASE_URL', 'INITIAL_ADMIN_PASSWORD', 'SEED_INSTALL_BASELINE'/);
+    const saved = src.indexOf("$envBefore[$n] = [Environment]::GetEnvironmentVariable($n, 'Process')");
+    expect(saved).toBeGreaterThan(0);
+    expect(saved).toBeLessThan(src.indexOf('$env:DATABASE_URL = $DatabaseUrl'));
+    const fin = src.slice(src.lastIndexOf('finally {'));
+    expect(fin).toMatch(/\[Environment\]::SetEnvironmentVariable\(\$n, \$envBefore\[\$n\], 'Process'\)/);
+  });
+
+  it('upgrade.ps1 drops PGPASSWORD right after each psql / pg_dump, and its throwaway password is from a CSPRNG', () => {
+    const src = withoutComments(read('scripts/upgrade.ps1'));
+    const sets = [...src.matchAll(/\$env:PGPASSWORD = /g)].map((m) => m.index!);
+    expect(sets.length).toBe(4);
+    sets.forEach((at, i) => {
+      const next = i + 1 < sets.length ? sets[i + 1] : src.length;
+      const drop = src.indexOf('Remove-Item Env:PGPASSWORD', at);
+      expect(drop, `PGPASSWORD set #${i + 1} is never dropped`).toBeGreaterThan(at);
+      expect(drop, `PGPASSWORD set #${i + 1} must be dropped before the next step`).toBeLessThan(next);
+      // between the set and the drop: one psql / pg_dump call, nothing else that starts a process
+      const span = src.slice(at, drop);
+      expect((span.match(/psql\.exe|\$pgDump/g) ?? []).length, span).toBe(1);
+      expect(span).not.toMatch(/apply-schema|schtasks|node|sc\.exe/);
+    });
+    expect(src.indexOf("apply-schema.ps1')")).toBeGreaterThan(src.indexOf('Remove-Item Env:PGPASSWORD', sets[1]));
+    // ... and the other way: every psql / pg_dump call has the password, i.e. sits inside a set -> drop span.
+    // pg_isready ($pgReady, used by Restart-DigilogDb while the database restarts) authenticates nothing.
+    const spans = sets.map((at) => [at, src.indexOf('Remove-Item Env:PGPASSWORD', at)] as const);
+    const calls = [...src.matchAll(/psql\.exe|& \$pgDump\b/g)].map((m) => m.index!);
+    expect(calls.length).toBe(4);
+    for (const c of calls) expect(spans.some(([a, b]) => c > a && c < b), `a database call at ${c} runs without PGPASSWORD`).toBe(true);
+    expect(src).toMatch(/& \$pgReady -h \$dbHost -p \$dbPort/);
+    expect(src).not.toMatch(/Get-Random/);
+    expect(src).toMatch(/\[System\.Security\.Cryptography\.RandomNumberGenerator\]::Create\(\)\.GetBytes\(\$throwawayBytes\)/);
+  });
+
+  it.skipIf(process.platform !== 'win32')('run for real: the children get the values, the caller has none of them afterwards (and a value it had is kept)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'inf13-'));
+    try {
+      const api = join(dir, 'api');
+      const seen = join(dir, 'seen.txt');
+      for (const d of [join(api, 'prisma'), join(api, 'node_modules', 'prisma', 'build')]) {
+        spawnSync('cmd.exe', ['/c', 'mkdir', d]);
+      }
+      // stand-ins for prisma migrate deploy and the seed: they record what they inherited
+      const rec = (who: string) => `require('fs').appendFileSync(${JSON.stringify(seen)}, '${who} ' + [!!process.env.DATABASE_URL, process.env.INITIAL_ADMIN_PASSWORD || '-', process.env.SEED_INSTALL_BASELINE || '-'].join(' ') + '\\n');`;
+      writeFileSync(join(api, 'node_modules', 'prisma', 'build', 'index.js'), rec('migrate'));
+      writeFileSync(join(api, 'prisma', 'seed.mjs'), `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); ${rec('seed')}`);
+      writeFileSync(join(api, 'prisma', 'install-baseline.json'), '{}');
+      const wrapper = join(dir, 'wrapper.ps1');
+      writeFileSync(wrapper, [
+        "$env:DATABASE_URL = 'kept-by-caller'",
+        `& '${join(REPO, 'scripts', 'apply-schema.ps1')}' -NodeExe node -ApiDir '${api}' -DatabaseUrl 'postgresql://u:secret@h/db' -AdminPassword 'typed-in-setup' -UseInstallBaseline | Out-Null`,
+        "Write-Output ('EXIT=' + $LASTEXITCODE)",
+        "Write-Output ('URL=' + $env:DATABASE_URL)",
+        "Write-Output ('PW=' + [string]$env:INITIAL_ADMIN_PASSWORD)",
+        "Write-Output ('BASE=' + [string]$env:SEED_INSTALL_BASELINE)",
+      ].join('\r\n'));
+      const out = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', wrapper], { encoding: 'utf8' });
+      expect(out.stdout, out.stderr).toContain('EXIT=0');
+      expect(out.stdout).toContain('URL=kept-by-caller');
+      expect(out.stdout).toMatch(/PW=\r?\n/);
+      expect(out.stdout).toMatch(/BASE=\r?\n/);
+      expect(readFileSync(seen, 'utf8').trim().split(/\r?\n/)).toEqual(['migrate true - -', 'seed true typed-in-setup 1']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// G-07 (security audit 2026-12-10, closed 2026-12-15): Prisma reads a .env beside the app by
+// itself. Setup must never ship one, and the Prisma client must be generated where none exists
+// (it records the .env path it saw at generate time). deployment-check names a stray one.
+describe('G-07: no .env ships, and the Prisma client is generated without one', () => {
+  it('build-installer.ps1 generates the client in a git-archive clean room and refuses any .env in the payload', () => {
+    const src = withoutComments(read('scripts/build-installer.ps1'));
+    const archive = src.indexOf('git archive --format=zip -o $archiveZip HEAD');
+    const generate = src.indexOf('node node_modules/prisma/build/index.js generate --schema apps/api/prisma/schema.prisma');
+    expect(archive).toBeGreaterThan(0);
+    expect(generate).toBeGreaterThan(archive);
+    expect(src).toContain("($_.Name -match '^\\.env($|\\.)' -and $_.FullName -notmatch '\\\\node_modules\\\\')");
+    expect(src).toMatch(/if \(\$leaks\.Count -gt 0\) \{[\s\S]{0,400}exit 1/);
+  });
+
+  it('the service names its settings file (DOTENV_CONFIG_PATH), so the API never falls back to a .env in its folder', () => {
+    expect(read('scripts/register-services.ps1')).toMatch(/<env name="DOTENV_CONFIG_PATH" value="\$EnvFile" \/>/);
+  });
+});
+
+describe('Backup and report-copy folders (<data root>\\backups, D:\\FMS-reports)', () => {
   it('the defaults live once, in data-folders.ps1, and both folders are shipped', () => {
     const df = withoutComments(read('scripts/data-folders.ps1'));
-    expect(df).toContain("$script:DigilogDefaultBackupDir = 'D:\\FMS-backups'");
+    expect(df).toMatch(/function Get-DigilogDefaultBackupDir\(\[string\]\$DataRoot\) \{ return \(Join-Path \$DataRoot 'backups'\) \}/);
+    expect(df).not.toContain('DigilogDefaultBackupDir =');
+    expect(df).toContain("$script:DigilogFormerBackupDir = 'D:\\FMS-backups'");
     expect(df).toContain("$script:DigilogDefaultReportDir = 'D:\\FMS-reports'");
+    expect(withoutComments(read('scripts/install.ps1'))).toContain('if (-not $BackupDir) { $BackupDir = Get-DigilogDefaultBackupDir $DataRoot }');
     expect(stagedScripts()).toEqual(expect.arrayContaining(['data-folders.ps1', 'backup-retention.ps1']));
     for (const s of ['install.ps1', 'upgrade.ps1']) {
       expect(withoutComments(read(`scripts/${s}`)), `${s} must dot-source data-folders.ps1`).toContain("(Join-Path $PSScriptRoot 'data-folders.ps1')");
@@ -296,11 +395,22 @@ describe('Backup and report-copy folders (D:\\FMS-backups, D:\\FMS-reports)', ()
     expect(up).toMatch(/\$backupDir = \$folders\['BACKUP_DIR'\]/);
   });
 
-  it('the nightly backup keeps 7 days by default (backup-db, register, install, upgrade agree)', () => {
-    expect(withoutComments(read('scripts/backup-db.ps1'))).toMatch(/\[int\]\$RetainDays\s*=\s*7\b/);
-    expect(withoutComments(read('scripts/register-backup-task.ps1'))).toMatch(/\[int\]\$RetainDays\s*=\s*7\b/);
-    expect(withoutComments(read('scripts/install.ps1'))).toMatch(/\$BackupRetainDays\s*=\s*7\b/);
-    expect(withoutComments(read('scripts/upgrade.ps1'))).toMatch(/\$BackupRetainDays\s*=\s*7\b/);
+  it('the nightly backup keeps 14 days by default (backup-db, register, install, upgrade, Services page agree; OQ TS-01 12.12)', () => {
+    expect(withoutComments(read('scripts/backup-db.ps1'))).toMatch(/\[int\]\$RetainDays\s*=\s*14\b/);
+    expect(withoutComments(read('scripts/register-backup-task.ps1'))).toMatch(/\[int\]\$RetainDays\s*=\s*14\b/);
+    expect(withoutComments(read('scripts/install.ps1'))).toMatch(/\$BackupRetainDays\s*=\s*14\b/);
+    expect(withoutComments(read('scripts/upgrade.ps1'))).toMatch(/\$BackupRetainDays\s*=\s*14\b/);
+    expect(FMS_TASKS['nightly-backup'].description).toContain('keeps the backups of the newest 14 days');
+  });
+
+  it('Setup asks for a disk D: only for the report copies; uninstall never removes the backups folder, -PurgeData included', () => {
+    const iss = read('installer/DigiLog.iss');
+    expect(iss).not.toContain('FMS-backups');
+    expect(iss).toContain("'FMS keeps a copy of every downloaded report in D:\\FMS-reports, so the server '");
+    const un = withoutComments(read('scripts/uninstall.ps1'));
+    // the purge skips the backups folder when it sits in the data root
+    expect(un).toMatch(/Where-Object \{ \$_\.Name -ne \$keepTop \}/);
+    expect(un).toContain("$backupsKept = Join-Path $DataRoot 'backups'");
   });
 
   it('the status file is rewritten on success AND failure, in the backups folder', () => {
@@ -374,4 +484,118 @@ describe('restore-database.ps1 checks the database protections (INJ-06)', () => 
     expect(helper).not.toMatch(/pg_trigger|pg_rewrite|pg_proc/);
   });
 
+});
+
+// The upgrade's folder step, run for real (Windows PowerShell 5.1): a BACKUP_DIR still on the former default
+// D:\FMS-backups (installs of 2026-12-08..14) moves to the data root, as the approved OQ script TS-01 12.12 expects;
+// any other value is the operator's and stays; a missing one is added (DECISIONS #72). The folder creation and lock
+// are stubbed out: they need Administrator rights and are covered above.
+describe.skipIf(process.platform !== 'win32')('Set-DigilogDataFolders moves the former D:\\FMS-backups to the data root', () => {
+  const run = (envText: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'fms-folders-'));
+    try {
+      const envFile = join(dir, 'digilog.env');
+      const root = join(dir, 'DigiLog');
+      writeFileSync(envFile, envText.replace(/\n/g, '\r\n'), 'utf8');
+      const ps = [
+        `. '${join(REPO, 'scripts', 'address-config.ps1').replace(/'/g, "''")}'`,
+        `. '${join(REPO, 'scripts', 'data-folders.ps1').replace(/'/g, "''")}'`,
+        'function Initialize-DigilogDataFolder([string]$Path, [string]$What, [switch]$DryRun, [switch]$Required) { return $true }',
+        '$r = Set-DigilogDataFolders -EnvFile $env:T_ENV -DataRoot $env:T_ROOT',
+        "'RESULT=' + $r['BACKUP_DIR']",
+        "'ENV=' + (Get-DigilogEnvKey $env:T_ENV 'BACKUP_DIR')",
+        "'REPORTS=' + (Get-DigilogEnvKey $env:T_ENV 'REPORT_COPY_DIR')",
+      ].join('\n');
+      const out = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
+      { encoding: 'utf8', env: { ...process.env, T_ENV: envFile, T_ROOT: root }, timeout: 60_000 });
+      expect(out.status, out.stderr).toBe(0);
+      const value = (k: string) => out.stdout.split(/\r?\n/).find((l) => l.startsWith(`${k}=`))?.slice(k.length + 1).trim();
+      return { root, result: value('RESULT'), env: value('ENV'), reports: value('REPORTS'), stdout: out.stdout };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('D:\\FMS-backups (any case, trailing \\) becomes <data root>\\backups in digilog.env and in the answer', () => {
+    for (const former of ['D:\\FMS-backups', 'd:\\fms-backups\\']) {
+      const r = run(`BACKUP_DIR=${former}\nREPORT_COPY_DIR=E:\\Reports\n`);
+      expect(r.result, former).toBe(join(r.root, 'backups'));
+      expect(r.env, former).toBe(join(r.root, 'backups'));
+      expect(r.stdout).toContain('stay there');
+      expect(r.reports).toBe('E:\\Reports'); // the report copies are never moved
+    }
+  }, 120_000);
+
+  it('a folder the operator chose stays; a missing BACKUP_DIR is added as <data root>\\backups', () => {
+    const kept = run('BACKUP_DIR=E:\\OurBackups\nREPORT_COPY_DIR=E:\\Reports\n');
+    expect(kept.env).toBe('E:\\OurBackups');
+    expect(kept.result).toBe('E:\\OurBackups');
+    const added = run('REPORT_COPY_DIR=E:\\Reports\n');
+    expect(added.env).toBe(join(added.root, 'backups'));
+  }, 120_000);
+});
+
+// uninstall.ps1 -PurgeData, run for real on throwaway folders: since the backups folder is back inside the data root
+// (DECISIONS #72) the purge removes everything there EXCEPT the backups folder; a backups folder outside the data root
+// is never touched; a dry run and a plain uninstall delete nothing. The block is cut out of the script by its first and
+// last lines, so this runs the shipped code, not a copy.
+describe.skipIf(process.platform !== 'win32')('uninstall.ps1 -PurgeData keeps the backups folder', () => {
+  const src = read('scripts/uninstall.ps1');
+  const start = src.indexOf("$backupsKept = Join-Path $DataRoot 'backups'");
+  const endMark = src.indexOf('(report copies) are never removed by uninstall.');
+  const purgeBlock = src.slice(start, src.indexOf('\n', endMark));
+
+  const run = (envText: string, flags: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'fms-purge-'));
+    try {
+      const root = join(dir, 'DigiLog');
+      const outside = join(dir, 'OutsideBackups');
+      const blockFile = join(dir, 'purge-block.ps1');
+      writeFileSync(blockFile, 'param([string]$DataRoot,[switch]$PurgeData,[switch]$DryRun)\r\n' + purgeBlock + '\r\n', 'utf8');
+      const ps = [
+        "$ErrorActionPreference = 'Stop'",
+        "foreach ($d in 'backups','db','config','logs','uploads') { New-Item -ItemType Directory -Force (Join-Path $env:T_ROOT $d) | Out-Null }",
+        "New-Item -ItemType Directory -Force $env:T_OUT | Out-Null; Set-Content (Join-Path $env:T_OUT 'keep.sql') 'x'",
+        "Set-Content (Join-Path $env:T_ROOT 'backups\\nightly-dfms-20261201-013000.sql') 'x'",
+        "Set-Content (Join-Path $env:T_ROOT 'db\\PG_VERSION') '18'",
+        "Set-Content (Join-Path $env:T_ROOT 'config\\digilog.env') ($env:T_ENVTEXT -replace '<OUT>', $env:T_OUT)",
+        `& $env:T_BLOCK -DataRoot $env:T_ROOT ${flags} | Out-Null`,
+        "'LEFT=' + ((Get-ChildItem -LiteralPath $env:T_ROOT -Force -ErrorAction SilentlyContinue | ForEach-Object Name | Sort-Object) -join ',')",
+        "'ROOT=' + (Test-Path $env:T_ROOT)",
+        "'NIGHTLY=' + (Test-Path (Join-Path $env:T_ROOT 'backups\\nightly-dfms-20261201-013000.sql'))",
+        "'OUTSIDE=' + (Test-Path (Join-Path $env:T_OUT 'keep.sql'))",
+      ].join('\n');
+      const out = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
+      { encoding: 'utf8', env: { ...process.env, T_ROOT: root, T_OUT: outside, T_BLOCK: blockFile, T_ENVTEXT: envText }, timeout: 60_000 });
+      expect(out.status, out.stderr).toBe(0);
+      const value = (k: string) => out.stdout.split(/\r?\n/).find((l) => l.startsWith(`${k}=`))?.slice(k.length + 1).trim();
+      return { left: value('LEFT'), root: value('ROOT'), nightly: value('NIGHTLY'), outside: value('OUTSIDE') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('the block was found in the script', () => {
+    expect(start).toBeGreaterThan(0);
+    expect(purgeBlock).toContain('if ($PurgeData)');
+  });
+
+  it('backups in the data root: the purge leaves only the backups folder, its files intact', () => {
+    const r = run('DATABASE_URL=x', '-PurgeData');
+    expect(r.left).toBe('backups');
+    expect(r.nightly).toBe('True');
+  }, 60_000);
+
+  it('BACKUP_DIR outside the data root: the data root goes, the backups folder is not touched', () => {
+    const r = run('BACKUP_DIR=<OUT>', '-PurgeData');
+    expect(r.root).toBe('False');
+    expect(r.outside).toBe('True');
+  }, 60_000);
+
+  it('a dry run and an uninstall without -PurgeData delete nothing', () => {
+    expect(run('DATABASE_URL=x', '-PurgeData -DryRun').left).toBe('backups,config,db,logs,uploads');
+    expect(run('DATABASE_URL=x', '').left).toBe('backups,config,db,logs,uploads');
+  }, 120_000);
 });

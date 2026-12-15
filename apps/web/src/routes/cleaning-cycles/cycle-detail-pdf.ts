@@ -1,7 +1,7 @@
 import {
   fmtMinutes, cycleEndInfo, effectiveCycleStatus, performerLabel,
   STAGE_ORDER, maxReachedStageIndex, resolveStageCell, stageCellText,
-  transitionEndpoints, phaseSuffix, cycleTerminationText, cycleJustificationText,
+  transitionEndpoints, phaseSuffix, cycleTerminationText, cycleJustificationText, cycleLateEntryText,
 } from '../../lib/cleaning-cycle-report';
 import { STAGE_LABELS } from './cycle-detail-view';
 
@@ -100,6 +100,16 @@ export function appendCycleDetailToReport(
       head: ['Termination Reason'],
       body: [[terminationReason]],
       headColor: [185, 28, 28],
+    });
+  }
+  // Security audit LOG-11 (2026-12-14): an offline step that reached the server
+  // 4 h+ after its recorded time (the server's lateEntryMinutes).
+  const lateEntry = cycleLateEntryText(cycle);
+  if (lateEntry) {
+    report.addTable({
+      head: ['Entered Late'],
+      body: [[lateEntry]],
+      headColor: [180, 83, 9],
     });
   }
 

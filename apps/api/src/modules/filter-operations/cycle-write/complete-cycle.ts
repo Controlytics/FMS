@@ -68,7 +68,11 @@ export async function completeCycleTx(
   const completeEvent = {
     filterId, cycleId, eventType: 'CYCLE_COMPLETED' as const,
     performedBy: ctx.userSub,
-    attributes: withClientOpId({ sequenceNumber: args.sequenceNumber, ...(args.attributes ?? {}) }, args.clientOpId ?? null),
+    attributes: withClientOpId({
+      sequenceNumber: args.sequenceNumber, ...(args.attributes ?? {}),
+      // 2026-12-14 (LOG-11): time from the tablet's queue (lib/late-entry.ts).
+      ...(offlineTime ? { __offlineReplay: true } : {}),
+    }, args.clientOpId ?? null),
   };
   await tx.filterEvent.create({
     data: {

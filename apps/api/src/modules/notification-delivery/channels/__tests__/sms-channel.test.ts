@@ -14,6 +14,9 @@ import { snapshotConfig, restoreConfig, setConfig, type ConfigSnapshot } from '.
 
 const { lookup } = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock('node:dns/promises', () => ({ lookup, default: { lookup } }));
+// SEC-14 (2026-12-14): an admin-typed URL is fetched by lib/pinned-fetch.ts, at the checked address. Here it hands
+// the call to the stubbed global fetch, so these tests keep watching the request; the connection: pinned-fetch.test.ts.
+vi.mock('../../../../lib/pinned-fetch.js', () => ({ pinnedFetch: (url: URL, init: unknown) => (globalThis.fetch as any)(url.toString(), init) }));
 
 const fetchMock = vi.fn();
 let snap: ConfigSnapshot;

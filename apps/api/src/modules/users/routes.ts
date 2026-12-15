@@ -6,7 +6,6 @@ import { errorResponses } from '../../lib/error-schemas.js';
 import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
 import { reasonFromRequest } from '../../lib/change-reason.js';
 import { userService } from './user.service.js';
-import { sweepPasswordExpiryNotifications } from '../auth/password-expiry-sweep.js';
 
 /**
  * Operator 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md, Phase 4): every change
@@ -487,21 +486,7 @@ export default async function userRoutes(app: FastifyInstance) {
     return { success: true, message: 'Password reset successfully. User must change on next login.' };
   });
 
-  // POST /api/users/password-expiry-sweep — run the password-expiry notification
-  // sweep now (on-demand; the daily 00:00 cron already runs with the API).
-  // Gated by CONFIG_UPDATE — the same permission that governs the password policy.
-  app.post('/password-expiry-sweep', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
-    schema: {
-      tags: ['Users'],
-      summary: 'Run the password-expiry notification sweep now',
-      description: 'Warns users whose passwords are nearing expiry and sends a one-time expiry notice. Idempotent.',
-      response: {
-        200: { type: 'object', properties: { warned: { type: 'integer' }, expired: { type: 'integer' } }, additionalProperties: false },
-        ...errorResponses,
-      },
-    },
-  }, async () => {
-    return sweepPasswordExpiryNotifications();
-  });
+  // POST /api/users/password-expiry-sweep was removed 2026-12-14 (AZ-10, operator; DECISIONS #77): it asked no
+  // password, ran for any CONFIG_UPDATE holder and ran the job even while the Super Admin had stopped it. The daily
+  // job and the Services page's Run now (Super Admin, always-on password) run the same sweep.
 }

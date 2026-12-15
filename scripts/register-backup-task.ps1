@@ -33,7 +33,7 @@
 param(
   [string]$InstallDir = 'C:\Program Files\DigiLog',
   [string]$DataRoot   = 'C:\ProgramData\DigiLog',
-  [int]$RetainDays    = 7,
+  [int]$RetainDays    = 14,
   [string]$AtTime     = '01:30',
   [switch]$DryRun
 )

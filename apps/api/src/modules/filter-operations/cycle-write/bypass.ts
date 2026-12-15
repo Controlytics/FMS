@@ -17,7 +17,7 @@
 import type { RequestContext } from '../../../types/context.js';
 import { prisma } from '../../../lib/prisma.js';
 import { auditLog } from '../../../lib/audit.js';
-import { stripHtml } from '../../../lib/sanitize.js';
+import { typedText } from '../../../lib/typed-text.js';
 import { AppError } from '../../../lib/errors.js';
 import { findExistingByClientOpId, findExistingByClientOpIdInLatestCycle, withClientOpId } from '../../../lib/idempotency.js';
 import { validateOfflinePerformedAt, assertOfflineReplayPayload, latestEventAt } from '../../../lib/offline-time-window.js';
@@ -47,12 +47,9 @@ export async function bypassImpl(
   data: any,
 ) {
   const { targetState, parameters } = data;
-  // Server-only: full HTML sanitization (sanitize-html via stripHtml) before
-  // guards. Hand-rolled `<` / `>` escapes missed entity-encoded payloads,
-  // javascript: URIs, and event handlers — replaced with the canonical
-  // helper that the rest of the codebase uses.
+  // Stored as typed, trimmed (DECISIONS #83: every screen, PDF and e-mail shows it as text).
   const justification = typeof data.justification === "string"
-    ? stripHtml(data.justification)
+    ? typedText(data.justification)
     : data.justification;
   const clientOpId: string | null = data.clientOpId ?? null;
   // A request presenting the replay grant must look like a replay (2026-09-25).

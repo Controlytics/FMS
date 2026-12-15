@@ -5,6 +5,7 @@ import { unlabeledControls, captureConsole, reauthActions, commonConfigRoutes, t
 import { brandingRoute, holdRequests, findDialog } from '@/routes/auth/__tests__/support';
 import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
 import { ProfilePage } from '../index';
+import { stubObjectUrls } from '@/test-utils/object-url';
 
 /**
  * My Profile. Real useAuth (/me), useRoleColors (/api/roles/active), useBranding,
@@ -12,7 +13,8 @@ import { ProfilePage } from '../index';
  */
 
 let con: ConsoleCapture;
-beforeEach(() => { con = captureConsole(); });
+let urls: ReturnType<typeof stubObjectUrls>;
+beforeEach(() => { con = captureConsole(); urls = stubObjectUrls(); });
 afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); con.restore(); vi.unstubAllGlobals(); });
 
 const ME = {
@@ -336,6 +338,7 @@ describe('Profile — photo', () => {
     const api = page({
       routes: [
         { method: 'POST', path: '/api/uploads/photo', body: { photoUrl: '/uploads/photos/p1.png' } },
+        { path: '/uploads/photos/p1.png', body: { image: 'bytes' } },
         { method: 'PUT', path: '/api/auth/profile', body: (r: MockRequest) => { server = { ...server, ...r.json }; return server; } },
         { path: '/api/auth/me', body: () => server },
       ],
@@ -347,9 +350,12 @@ describe('Profile — photo', () => {
     expect(screen.getByRole('button', { name: 'Change profile photo' })).toBeDisabled();
     hold.release();
 
-    expect(await screen.findByAltText('Profile')).toHaveAttribute('src', '/uploads/photos/p1.png');
-    expect(screen.getByAltText('Jane Doe')).toHaveAttribute('src', '/uploads/photos/p1.png');
+    // S9: the new photo is loaded WITH the token and shown from a blob: address (both places, one request)
+    expect(await screen.findByAltText('Profile')).toHaveAttribute('src', 'blob:test/1');
+    expect(screen.getByAltText('Jane Doe')).toHaveAttribute('src', 'blob:test/1');
     expect(api.calls('POST', '/api/uploads/photo')[0].headers.authorization).toBe(signedInBearer());
+    expect(api.calls('GET', '/uploads/photos/p1.png')).toHaveLength(1);
+    expect(api.calls('GET', '/uploads/photos/p1.png')[0].headers.authorization).toBe(signedInBearer());
     expect(fileInput().value).toBe('');
 
     save();
@@ -360,6 +366,7 @@ describe('Profile — photo', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(screen.queryByAltText('Profile')).toBeNull();
     expect(screen.getByText('JD')).toBeInTheDocument();
+    expect(urls.released).toHaveBeenCalledWith('blob:test/1'); // the blob: address is released with the photo
   });
 
   it('an upload refusal shows the server message; without one, "Upload failed"', async () => {

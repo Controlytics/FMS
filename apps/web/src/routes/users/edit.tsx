@@ -382,6 +382,13 @@ export function EditUserPage() {
                     ))}
                   </Select>
                 </div>
+                {/* AUTH-13 (2026-12-15): say what the server does, so a change here is not a surprise. */}
+                {userData?.directoryManaged && (
+                  <p className="text-xs text-slate-500">
+                    Company directory account: while the directory settings sync attributes, its role is set from its
+                    directory groups at each sign-in, so a role chosen here can be replaced at its next sign-in.
+                  </p>
+                )}
               </div>
             </div>
           </div>

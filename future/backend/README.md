@@ -57,7 +57,7 @@ Defined in `plugins/auth.ts`:
 | `password.ts` + `password-validator.ts` | Hash/verify, policy enforcement |
 | `hash-chain.ts` | 21 CFR audit integrity chain |
 | `reauth-check.ts` | Re-authentication gate for sensitive actions |
-| `sanitize.ts` | Strips HTML from text fields (uses `sanitize-html`) |
+| `typed-text.ts` | Trims typed text and stores it as typed (replaced `sanitize.ts` 2026-12-15, DECISIONS #83; escape at output) |
 | `config-discovery.ts` + `config-registry.ts` | Auto-register config modules that expose `moduleKey` + Zod schema |
 | `swagger.ts` | Registers `@fastify/swagger` + `@fastify/swagger-ui` (UI at `/docs`) |
 | `errors.ts` + `error-schemas.ts` | `AppError` class + Fastify error schema helpers |

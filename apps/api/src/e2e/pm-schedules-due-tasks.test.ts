@@ -18,6 +18,8 @@ import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import { toDateColumnDay } from '../lib/date-range-guard.js';
 import pmScheduleRoutes from '../modules/pm-schedules/routes.js';
+import { sweepOverdueDeviations } from '../modules/pm-schedules/pm-deviations.js';
+import type { RequestContext } from '../types/context.js';
 import { getPendingEarlierPmTasks, applyPmSkips, getPendingPmTasksMap } from '../modules/pm-schedules/pm-pending-tasks.js';
 import { loadCountedFilters as loadPmCountedFilters } from '../modules/pm-schedules/pm-shared.js';
 import { loadCountedFilters as loadAhuGateFilters } from '../modules/filter-operations/ahu-completion-gate.js';
@@ -37,6 +39,11 @@ let app: FastifyInstance;
 let cfg: ConfigOverrides;
 let notifyRole: string;
 const u: Record<string, { id: string; username: string }> = {};
+const roleOf: Record<string, string> = {};
+/** `k` as the caller of a sweep (username = the audit actor, compliance F3). */
+const ctxOf = (k: string): RequestContext => ({
+  userId: u[k].username, userSub: u[k].id, userRole: roleOf[k], ipAddress: '127.0.0.1', sessionId: `pm-due-${k}`,
+});
 const tok: Record<string, string> = {};
 const ahu: Record<string, string> = {};
 const entryOf: Record<string, string> = {};
@@ -80,7 +87,9 @@ const myDeviation = (key: string) => prisma.deviation.findUnique({ where: { pmSc
  */
 async function sweep(k = 'sa') {
   const before = new Date();
-  const res = await call('POST', '/deviations/sweep', k);
+  // The sweep the daily job and the Services page's Run now run (the API's own run command was removed 2026-12-14,
+  // AZ-10 / DECISIONS #77), with `k` as its caller.
+  const res = await sweepOverdueDeviations(ctxOf(k));
   const opened = await prisma.auditTrail.findMany({
     where: { action: 'DEVIATION_OPENED', timestamp: { gte: before }, userId: { in: [u[k].id, u[k].username] } },
     select: { targetId: true },
@@ -100,6 +109,7 @@ beforeAll(async () => {
   const NONE = await fx.role('NONE', ['DASHBOARD_VIEW']);
   for (const [k, role] of [['sa', 'SUPER_ADMIN'], ['exe', EXE], ['ro', RO], ['upd', UPD], ['none', NONE]] as const) {
     u[k] = await fx.user(k, role);
+    roleOf[k] = role;
     tok[k] = await fx.login(app, u[k].username);
   }
 
@@ -418,17 +428,16 @@ describe('GET /pending-tasks-map — the tablet\'s offline missed-PM cache', () 
 });
 
 describe('overdue deviations', () => {
-  it('the sweep needs PM_UPDATE', async () => {
-    const res = await call('POST', '/deviations/sweep', 'ro');
-    expect(res.statusCode).toBe(403);
-    expect(res.json().requiredPermission).toBe('PM_UPDATE');
+  // AZ-10 (operator 2026-12-14, DECISIONS #77): no API run command. It asked no password, ran for any PM_UPDATE
+  // holder and ran a job the Super Admin had stopped; the Services page's Run now (Super Admin, password) remains.
+  it('the API has no run command for the sweep any more, for any role', async () => {
+    for (const k of ['sa', 'upd']) expect((await call('POST', '/deviations/sweep', k)).statusCode).toBe(404);
   });
 
   it('opens one deviation per overdue, not-fully-PM-cleaned visit — and notifies + audits it', async () => {
     const res = await sweep('upd');
-    expect(res.statusCode).toBe(200);
-    expect(Object.keys(res.json()).sort()).toEqual(['blocked', 'closed', 'opened']);
-    expect(res.json().opened).toBeGreaterThanOrEqual(5);
+    expect(Object.keys(res).sort()).toEqual(['blocked', 'closed', 'opened']);
+    expect(res.opened).toBeGreaterThanOrEqual(5);
 
     const dev = await myDeviation('ODUE');
     expect(dev).toMatchObject({
@@ -465,8 +474,7 @@ describe('overdue deviations', () => {
 
   it('a second sweep is idempotent: no duplicate, no "blocked" signal for a still-open deviation', async () => {
     const before = await prisma.deviation.count({ where: { ahuId: { in: Object.values(ahu) } } });
-    const res = await sweep();
-    expect(res.statusCode).toBe(200);
+    await sweep();
     expect(await prisma.deviation.count({ where: { ahuId: { in: Object.values(ahu) } } })).toBe(before);
     const dev = await myDeviation('ODUE');
     expect(await prisma.auditTrail.count({ where: { action: 'DEVIATION_OPEN_BLOCKED', targetId: dev!.id } })).toBe(0);
@@ -535,7 +543,7 @@ describe('overdue deviations', () => {
     await prisma.deviation.update({ where: { pmScheduleEntryId: entryOf.NOEV }, data: { completionNotifiedAt: at(-1) } });
 
     const res = await sweep();
-    expect(res.json().closed).toBeGreaterThanOrEqual(4);
+    expect(res.closed).toBeGreaterThanOrEqual(4);
 
     const odue = await myDeviation('ODUE');
     expect(odue).toMatchObject({ status: 'CLOSED', completedBy: u.exe.id, completedByName: u.exe.username, delayDays: 14 });
@@ -575,7 +583,7 @@ describe('overdue deviations', () => {
     await fx.filter('o4', ahu.ODUE);
     const dev = await myDeviation('ODUE');
     const res = await sweep();
-    expect(res.json().blocked).toBeGreaterThanOrEqual(1);
+    expect(res.blocked).toBeGreaterThanOrEqual(1);
     const audit = await prisma.auditTrail.findFirst({ where: { action: 'DEVIATION_OPEN_BLOCKED', targetId: dev!.id } });
     expect(audit?.beforeValue).toEqual({ existingDeviationNumber: dev!.deviationNumber, existingStatus: 'CLOSED' });
     expect(audit?.afterValue).toMatchObject({ pmScheduleEntryId: entryOf.ODUE, filterCount: 4 });
@@ -665,7 +673,7 @@ describe('legacy deviation rows in the sweep\'s CLOSE half', () => {
     });
 
     cfg.missing('filter-cleaning-reasons');
-    expect((await sweep()).statusCode).toBe(200);
+    expect(Object.keys(await sweep()).sort()).toEqual(['blocked', 'closed', 'opened']);
 
     expect(await prisma.deviation.findUniqueOrThrow({ where: { id: leg1.id } })).toMatchObject({ status: 'OPEN', closedAt: null });
     const closed = await prisma.deviation.findUniqueOrThrow({ where: { id: leg2.id } });

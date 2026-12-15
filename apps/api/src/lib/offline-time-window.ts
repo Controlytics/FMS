@@ -21,9 +21,17 @@
  * Constraints enforced here (all validations are CHEAP — pure date math):
  *   1. Future skew: max 5 minutes ahead of server clock (allows for tablet
  *      clock drift + replay latency, rejects deliberate forward-dating).
- *   2. Maximum staleness: 30 days. A tablet that has been offline for more
- *      than a month should not be silently accepted; operator should
- *      re-perform the action against current state.
+ *   2. Maximum staleness: 72 hours (was 30 days until 2026-12-14, security audit
+ *      LOG-11, operator decision "Shorter limit (72 h)"). The time is what the
+ *      client SENDS, and any signed-in operator can mint a replay grant while
+ *      online, so 30 days let a cleaning be recorded 20 days in the past (executed
+ *      by the audit). 72 h covers a long offline shift; work queued longer than
+ *      that is refused at sync: the tablet shows "<filter>: <this message>", keeps
+ *      the step for up to 5 sync attempts (sync-engine MAX_RETRIES; the time only
+ *      gets older, so each is refused) and then marks it failed. It must be
+ *      entered again. Late entries inside the window are SHOWN on the Cleaning
+ *      Record ("Entered late: …" inside Stage Remarks, DECISIONS #72; lib/late-entry.ts +
+ *      web lib/cleaning-cycle-report.ts).
  *   3. Cycle-start floor (where applicable): offlinePerformedAt cannot be
  *      earlier than the cycle's startedAt — checked by callers that have
  *      cycle context.
@@ -35,7 +43,8 @@
  */
 
 const FUTURE_SKEW_TOLERANCE_MS = 5 * 60 * 1000;            //  5 minutes
-const MAX_STALENESS_MS = 30 * 24 * 60 * 60 * 1000;         // 30 days
+export const MAX_OFFLINE_STALENESS_HOURS = 72;
+const MAX_STALENESS_MS = MAX_OFFLINE_STALENESS_HOURS * 60 * 60 * 1000;  // 72 hours (LOG-11)
 
 export class OfflineTimeError extends Error {
   constructor(
@@ -160,7 +169,7 @@ export function validateOfflinePerformedAt(
   if (now.getTime() - t.getTime() > MAX_STALENESS_MS) {
     throw new OfflineTimeError(
       'OFFLINE_TIME_TOO_STALE',
-      'offlinePerformedAt is older than the maximum offline-replay window',
+      `This step was done more than ${MAX_OFFLINE_STALENESS_HOURS} hours before it reached the server, so it cannot be recorded. Enter it again.`,
       { raw, now: now.toISOString(), maxStalenessMs: MAX_STALENESS_MS },
     );
   }

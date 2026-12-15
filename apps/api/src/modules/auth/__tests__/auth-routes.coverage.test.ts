@@ -413,16 +413,18 @@ describe('auth routes', () => {
       expect(audit?.afterValue).toMatchObject({ email, department: 'New Dept' });
     });
 
-    it('re-checks the name length after sanitising (trim shortens, escaping lengthens)', async () => {
+    it('re-checks the name length after trimming; & < > are stored as typed (DECISIONS #83)', async () => {
       // ' a ' passes the schema (3 chars) but trims to 1.
       const short = await authPut(app, '/api/auth/profile', tok, { fullName: ' a ' });
       expect(short.statusCode).toBe(400);
       expect(short.json().message).toBe('Full name must be 2-100 characters');
-      // 99 chars for the schema; `<` escapes to `&lt;`, pushing it past 100.
-      const long = await authPut(app, '/api/auth/profile', tok, { fullName: '<' + 'n'.repeat(98) });
-      expect(long.statusCode).toBe(400);
-      expect(long.json().message).toBe('Full name must be 2-100 characters');
       expect((await userRow(u))?.fullName).toBe('Prof Name');
+      // 99 characters with '<' and '&': it used to be escaped past 100 and refused; now it is stored as typed.
+      const typed = '<' + '&'.repeat(3) + 'n'.repeat(95);
+      const ok = await authPut(app, '/api/auth/profile', tok, { fullName: typed });
+      expect(ok.statusCode).toBe(200);
+      expect((await userRow(u))?.fullName).toBe(typed);
+      await prisma.user.update({ where: { username: u }, data: { fullName: 'Prof Name' } });
     });
 
     it('accepts only an upload-generated photo path', async () => {
@@ -567,13 +569,13 @@ describe('auth routes', () => {
       expect(r2.json().error).toBe('ACCOUNT_LOCKED');
     });
 
-    it('the right password returns a token, clears the failure streak and audits the signature', async () => {
+    it('the right password answers success (no token, AUTH-11), clears the failure streak and audits the signature', async () => {
       const u = await mk('vok', R_USER, { failedLoginAttempts: 2 });
       const tok = await freshLogin(u);
       await prisma.user.update({ where: { username: u }, data: { failedLoginAttempts: 2 } });
       const res = await authPost(app, '/api/auth/verify', tok, { password: PW });
       expect(res.statusCode).toBe(200);
-      expect(res.json().verificationToken).toEqual(expect.any(String));
+      expect(res.json()).toEqual({ success: true });
       expect((await userRow(u))?.failedLoginAttempts).toBe(0);
       expect(await auditFor('REAUTH_SUCCESS', users[u])).toMatchObject({ signatureMeaning: 'Electronic signature applied for VERIFICATION_TOKEN' });
     });

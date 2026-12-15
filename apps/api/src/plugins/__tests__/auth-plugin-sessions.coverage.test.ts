@@ -15,6 +15,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../lib/prisma.js';
 import { signToken } from '../../lib/jwt.js';
+import { sessionDurationHoursFrom } from '../../lib/session-length.js';
 import { signOfflineReplayToken, OFFLINE_REPLAY_TOKEN_HEADER, LEGACY_OFFLINE_REPLAY_HEADER } from '../../lib/offline-replay-token.js';
 import authPlugin from '../auth.js';
 import { cleanupAll, createRole, createUser, deleteRoles, deleteUsers, runSuffix } from '../../e2e/support/owned-fixtures.js';
@@ -154,8 +155,9 @@ describe('token + session gates', () => {
 
 describe('sliding session expiry', () => {
   it('extends expiresAt by the configured session duration on the first request, then debounces', async () => {
+    // The expected length through the app's own rule (SEC-20, lib/session-length.ts), not a copy of it.
     const cfg = await prisma.systemConfig.findFirst({ where: { configKey: 'session' } });
-    const hours = (cfg?.configValue as any)?.sessionDurationHours ?? 8;
+    const hours = sessionDurationHoursFrom(cfg?.configValue);
     const old = new Date(Date.now() - 10 * 60_000);
     const s = await session(activeUser, { lastActiveAt: old, expiresAt: new Date(Date.now() + 5 * 60_000) });
 

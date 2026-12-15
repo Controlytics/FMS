@@ -17,7 +17,7 @@ node apps/api/dist/app.js
 - Source: `apps/api/src/`
 - Compiled: `apps/api/dist/`
 - Entry: `apps/api/src/app.ts`
-- Prisma schema: `apps/api/prisma/schema.prisma` (**66 models, 24 enums** — verified `grep` 2026-12-10, +`AuditChainHead`; the root `CLAUDE.md` System Stats line lists every change since 2026-07-06). Step 1 added the `TemplateKind` lookup model; MT removal (2026-04-30) dropped `Organization` + 11 `organizationId` columns + 2 `orgId` columns; **Step 6 (2026-05-01)** split filter-specific cycle state (`filterProfileId`, `currentLifecycleState`, `currentCycleId`, `filterSet`) off `AssetInstance` into a 1:1 `FilterDetails` sidecar; **Phase A.3 (2026-05-01)** added the `FilterProfileVersion` sidecar; **Phase A.4 (2026-05-02)** added the `EquipmentGroupVersion` sidecar; **Step 4 (2026-05-02)** replaced `FilterProfile.applicableTemplates Json` with the `FilterProfileApplicableTemplate` join table; **2026-05-17 dropped 5 models** (`RuleChain`, `RuleChainVersion`, `RuleNode`, `RuleNodeConnection`, `Alarm`); **2026-06-11..2026-06-17 dropped 6 models** (`DeviceCredential`, `UnsMapping`, `ConnectivityStatus`, `DataStream`, `DeadLetterQueue`, `IngestionSystemConfig`) with the data-ingestion tear-out; **2026-07-01 dropped 2 orphaned tables** (`QrCode`, `LatestTelemetry` — both 0 rows; QR module gone 2026-06-06, telemetry pipeline gone Phase 7; migration `20260701071802_drop_qrcode_latesttelemetry`); **2026-07-04 dropped 2 orphaned tables** (`ChecklistReview`, `ElectronicSignature` — both 0 rows, 0 code refs; migration `20260704062157_drop_checklistreview_electronicsignature`); **2026-07-04 dropped 4 models** (`ReportTemplate`, `ReportTemplateVersion`, `ReportInstance`, `ReportSignature`) + 2 enums (`ReportTemplateStatus`, `ReportStatus`) with the reports generate/sign tear-out (migration `20260704121326_drop_reports_generate_sign`; `ReportReview` survives).
+- Prisma schema: `apps/api/prisma/schema.prisma` (**66 models, 24 enums** — verified `grep` 2026-12-10, +`AuditChainHead`; 2026-12-15 `ahu_state_requests.ahu_id` ON DELETE RESTRICT, DB-13, DECISIONS #82; the root `CLAUDE.md` System Stats line lists every change since 2026-07-06). Step 1 added the `TemplateKind` lookup model; MT removal (2026-04-30) dropped `Organization` + 11 `organizationId` columns + 2 `orgId` columns; **Step 6 (2026-05-01)** split filter-specific cycle state (`filterProfileId`, `currentLifecycleState`, `currentCycleId`, `filterSet`) off `AssetInstance` into a 1:1 `FilterDetails` sidecar; **Phase A.3 (2026-05-01)** added the `FilterProfileVersion` sidecar; **Phase A.4 (2026-05-02)** added the `EquipmentGroupVersion` sidecar; **Step 4 (2026-05-02)** replaced `FilterProfile.applicableTemplates Json` with the `FilterProfileApplicableTemplate` join table; **2026-05-17 dropped 5 models** (`RuleChain`, `RuleChainVersion`, `RuleNode`, `RuleNodeConnection`, `Alarm`); **2026-06-11..2026-06-17 dropped 6 models** (`DeviceCredential`, `UnsMapping`, `ConnectivityStatus`, `DataStream`, `DeadLetterQueue`, `IngestionSystemConfig`) with the data-ingestion tear-out; **2026-07-01 dropped 2 orphaned tables** (`QrCode`, `LatestTelemetry` — both 0 rows; QR module gone 2026-06-06, telemetry pipeline gone Phase 7; migration `20260701071802_drop_qrcode_latesttelemetry`); **2026-07-04 dropped 2 orphaned tables** (`ChecklistReview`, `ElectronicSignature` — both 0 rows, 0 code refs; migration `20260704062157_drop_checklistreview_electronicsignature`); **2026-07-04 dropped 4 models** (`ReportTemplate`, `ReportTemplateVersion`, `ReportInstance`, `ReportSignature`) + 2 enums (`ReportTemplateStatus`, `ReportStatus`) with the reports generate/sign tear-out (migration `20260704121326_drop_reports_generate_sign`; `ReportReview` survives).
 - Config definitions: `apps/api/src/modules/config/defs/` (**39 files**, verified `ls` 2026-12-07 — `approved-record-edit.def` added 2026-12-07 (DECISIONS #58); `uns.def` + `retention.def` removed 2026-06-17; `ahu-completion-process.def` added 2026-07-01; `export-limit.def` added 2026-07-14; `backup-format.def` added 2026-08-08)
 - Route modules: `apps/api/src/modules/` (**35 modules**, verified `ls` 2026-12-04 — +`ahu-state`/`fcr` 2026-12-01, −`guest` 2026-12-03, +`services` 2026-12-04; `org-admin`/`tenant-admin` deleted in MT removal; `rule-chain` deleted 2026-05-17; `qr-code` deleted 2026-06-06; **`data-ingestion`, `uns`, `connectivity`, `queries` deleted 2026-06-11..2026-06-17** with the ingestion tear-out; **`reports`, `report-templates` deleted 2026-07-04** with the reports generate/sign tear-out (`report-reviews` survives); `debug-traces` re-added 2026-06-12 reading from `audit_trail` instead of dropped `ts_pipeline_traces`)
 - Config routes: monolith split into `apps/api/src/modules/config/static-routes/<surface>.routes.ts` per tab; top-level `routes.ts` is just a registration loop (~170 LOC, was 1003)
@@ -26,7 +26,7 @@ node apps/api/dist/app.js
 - 35 route modules registered via `apps/api/src/modules/*/routes.ts`
 - Config auto-discovery at startup via `lib/config-discovery.ts`
 - Config registry pattern via `lib/config-registry.ts` (self-registering config modules)
-- Input sanitization: `lib/sanitize.ts` — opt-in per service (11 call-site files, 2026-10-19), NOT on all text inputs; see root CLAUDE.md
+- Typed text is stored as typed, trimmed: `lib/typed-text.ts` (DECISIONS #83, 2026-12-15; replaced the escaping `lib/sanitize.ts`); escape at output, see root CLAUDE.md
 - JWT auth with 30-min refresh, session management, re-auth for sensitive ops
 - Permission-based RBAC via `requirePermission()` on all protected routes
 
@@ -64,7 +64,8 @@ admin-requests, ahu-state, assets, audit, auth, backup, block-change-requests, c
   `AUDIT_CHAIN_KEY` is set it writes a keyed HMAC-SHA256 (V3, `audit_trail.checksum_version=3`)
   so a DB-level actor can't forge the chain. Verifier requires the key for v3 rows; legacy rows
   keep the unkeyed fallback. See `lib/hash-chain.ts`.
-- `sanitize.ts` — HTML stripping, called per service (not a global hook)
+- `typed-text.ts` — `typedText` / `trimStrings`: text stored as typed, trimmed (DECISIONS #83; the escaping `sanitize.ts` is gone)
+- `typed-text-restore.ts` — the ONE-TIME start-up step `typed_text_restore` (DECISIONS #83): runs only on the marker that migration `20261215100000` leaves when escaped text exists; user names / departments, equipment groups + instruments (version snapshot first), pending account requests back to the characters typed; one `TYPED_TEXT_RESTORED` row. Never make it run at every start.
 - `reference-list-cache.ts` — (2026-12-03, P-1, DECISIONS #47) one shared, versioned copy of the four big tablet
   lists (instances / identifiers / hierarchy tree / hierarchy filters). Version = `cache_versions` counters moved
   by commit-time triggers on the tables in `CACHE_DOMAIN_TABLES`; a list served from it must read only those.
@@ -163,7 +164,13 @@ has a **pre-existing intermittent flake** (unrelated to this change — passes
 in isolation and in most full runs; absent `[Config] Validation failed`
 warning rules out data corruption); single-fork masks it in practice.
 
-**Latest full run** (security audit #60–#65, uncommitted, branch `RFID`): API 2026-12-12, single-fork, 20 chunks of
+**Latest full run** (security audit #66–#83 incl. the one-time typed-text restore, uncommitted, branch `RFID`): API 2026-12-15,
+single-fork, 20 chunks of 25 files on the final tree: **6255 passed, 1 failed, 15 skipped (497 files)**. The 1 was
+`e2e/db06-pieced-pages.test.ts` over its 30 s limit (26 s alone: 21 page requests over the whole shared test DB);
+given 120 s (operator), it reran **9/9**. The two JSON export tests got 120 s the same day (operator) and passed in
+the run. Web **5980/5980 (411 files)**, 4 shards x 2 workers; web `tsc -b` clean; shared **461/461 (28 files)**.
+
+Previous full run (security audit #60–#65, uncommitted, branch `RFID`): API 2026-12-12, single-fork, 20 chunks of
 25 files: **6076 passed, 3 failed, 15 skipped (478 files)**. The 3 were one file, `e2e/super-admin-data-console.test.ts`,
 still pinning the cycle / PM-visit delete that DB-12 (#65) now refuses; updated to the refusal, that file reran
 **32/32** (so 6079 / 0 / 15).
@@ -303,7 +310,7 @@ GET  /api/equipment-groups           — List equipment groups
 - Pipeline graph validation (connectivity, stateKeys, checklist profiles)
 - Transaction wrapping for cycle start and profile versioning
 - Server-side checklist enforcement in `advance()`
-- Input sanitization on user-provided text fields
+- Text stored as typed (trimmed); escaped at output (DECISIONS #83)
 - Events as immutable log with SHA-256 checksums for 21 CFR Part 11 compliance
 - **FilterCleaningProfile versioning** — immutable-rowful via `lineageId` UUID set at first create; updates archive the old row and insert a new row with `version+1` carrying the same lineageId. Cycles freeze `profileId` at start, so audit replay reads the exact archived row that was active at cycle start. Phase A.2 (2026-05-01) introduced `lineageId` (replacing `name`-based grouping) and exposed version history endpoints.
 - **FilterProfile versioning** — Phase A.3 (2026-05-01). Sidecar pattern (mirrors A.1 ChecklistProfile): `FilterProfile.version` is a monotonic counter on the live row; `FilterProfileVersion` is a snapshot-then-bump sidecar capturing the OUTGOING state on every `update()`. First version is created lazily — live row IS v1 until first edit. No cycle pinning needed because cycles already pin `cleaning_cycles.profileId` to a FilterCleaningProfile row at start; FilterProfile drift cannot reach a running cycle. Per-block override is explicitly out of scope (FilterProfile uniform across all blocks).

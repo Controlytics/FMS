@@ -7,12 +7,13 @@ import { ReportPageWrapper } from '@/components/report-page-wrapper';
 import { Pagination, formatListTotal } from '@/components/ui/pagination';
 import { usePaginationDefaults } from '@/hooks/use-pagination-config';
 import type { CleaningCycle, FilterEvent, PaginatedResponse } from '../../types/filter';
-import { transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText } from '@/lib/cleaning-cycle-report';
+import { transitionEndpoints, phaseSuffix, cycleJustificationText, cycleTerminationText, cycleLateEntryText } from '@/lib/cleaning-cycle-report';
 import { LoadError, loadFailure } from '@/components/ui/load-error';
 
 // `justification` / `termination` (2026-12-01): the start justification and why
 // a cycle was ended, which the Cycle History tab did not show.
-const TRACE_COLS = ['code', 'reason', 'status', 'started', 'completed', 'justification', 'termination', 'seq'];
+// 'lateEntry': security audit LOG-11 (2026-12-14), the server's lateEntryMinutes.
+const TRACE_COLS = ['code', 'reason', 'status', 'started', 'completed', 'justification', 'termination', 'lateEntry', 'seq'];
 
 export function FilterTraceabilityPage() {
   const { id } = useParams<{ id: string }>();
@@ -126,6 +127,7 @@ export function FilterTraceabilityPage() {
                   {/* In full, wrapped — no hover-only text on a tablet. */}
                   <td className="px-4 py-2.5 text-slate-600 text-sm min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{cycleJustificationText(c) || '-'}</td>
                   <td className="px-4 py-2.5 text-slate-600 text-sm min-w-[10rem] max-w-xs whitespace-pre-wrap break-words">{cycleTerminationText(c) || '-'}</td>
+                  <td className={`px-4 py-2.5 text-sm whitespace-nowrap ${cycleLateEntryText(c) ? 'text-amber-700 font-medium' : 'text-slate-400'}`}>{cycleLateEntryText(c) || '-'}</td>
                   <td className="px-4 py-2.5 text-slate-500">#{c.sequenceNumber}</td>
                 </tr>
               ))}

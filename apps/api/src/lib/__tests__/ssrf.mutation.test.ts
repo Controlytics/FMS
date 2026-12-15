@@ -3,11 +3,14 @@
  * written against the Stryker survivors of 2026-10-23: which addresses are
  * refused, which URLs are refused and why, and what hardenedFetch actually asks
  * fetch to do. DNS and fetch are mocked. Listed in vitest.stryker.config.ts.
+ * SEC-14 (2026-12-14): the call goes to lib/pinned-fetch.ts with the CHECKED addresses, never to the global fetch.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const dns = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock('node:dns/promises', () => ({ lookup: dns.lookup }));
+const pin = vi.hoisted(() => ({ fetch: vi.fn() }));
+vi.mock('../pinned-fetch.js', () => ({ pinnedFetch: pin.fetch }));
 
 import { isBlockedAddress, checkOutboundHost, checkOutboundUrl, hardenedFetch, DEFAULT_TIMEOUT_MS } from '../ssrf.js';
 
@@ -91,14 +94,17 @@ describe('checkOutboundUrl', () => {
 });
 
 describe('hardenedFetch', () => {
-  it('calls fetch with the checked URL, the caller options, redirects refused and an abort signal', async () => {
+  it('calls the pinned fetch with the checked URL and addresses, the caller options, redirects refused and an abort signal', async () => {
     const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
+    pin.fetch.mockImplementation(fetchMock);
     const res = await hardenedFetch('https://lan.example/hook', { method: 'POST', body: 'x' });
     expect(res.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://lan.example/hook');
+    const [url, init, addresses] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit, unknown];
+    expect(String(url)).toBe('https://lan.example/hook');
+    // SEC-14: the connection is handed the addresses the check resolved, so it never resolves the name again.
+    expect(addresses).toEqual([{ address: '192.168.1.20', family: 4 }]);
+    expect(dns.lookup).toHaveBeenCalledTimes(1);
     expect(init.method).toBe('POST');
     expect(init.body).toBe('x');
     expect(init.redirect).toBe('error');
@@ -108,7 +114,7 @@ describe('hardenedFetch', () => {
 
   it('a refused destination throws and never calls fetch', async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    pin.fetch.mockImplementation(fetchMock);
     await expect(hardenedFetch('http://loop.example/')).rejects.toThrow('Blocked outbound request: Destination address not allowed');
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -116,7 +122,7 @@ describe('hardenedFetch', () => {
   it('aborts a call that outlives the timeout (default 5 s, or the one given)', async () => {
     expect(DEFAULT_TIMEOUT_MS).toBe(5000);
     let seen: AbortSignal | undefined;
-    vi.stubGlobal('fetch', vi.fn((_u: string, init: RequestInit) => new Promise((_res, rej) => {
+    pin.fetch.mockImplementation(vi.fn((_u: string, init: RequestInit) => new Promise((_res, rej) => {
       seen = init.signal!;
       init.signal!.addEventListener('abort', () => rej(new Error('aborted')));
     })));
@@ -135,7 +141,7 @@ describe('hardenedFetch', () => {
 
   it('a call that finishes in time clears its timer (the signal is never aborted later)', async () => {
     let seen: AbortSignal | undefined;
-    vi.stubGlobal('fetch', vi.fn(async (_u: string, init: RequestInit) => { seen = init.signal!; return new Response('ok'); }));
+    pin.fetch.mockImplementation(vi.fn(async (_u: string, init: RequestInit) => { seen = init.signal!; return new Response('ok'); }));
     vi.useFakeTimers();
     await hardenedFetch('https://lan.example/fast', {}, 1000);
     await vi.advanceTimersByTimeAsync(5000);

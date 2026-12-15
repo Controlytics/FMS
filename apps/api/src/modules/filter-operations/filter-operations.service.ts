@@ -5,6 +5,7 @@ import type { RequestContext } from '../../types/context.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { findInChunks } from '../../lib/in-chunks.js';
+import { loadLateEntryMinutes } from '../../lib/late-entry.js';
 import { createCountCache } from '../../lib/count-cache.js';
 import { cappedCount, cappedTotalPages } from '../../lib/capped-count.js';
 import { assertAnswerWithinCap } from './page-row-cap.js';
@@ -18,6 +19,7 @@ import { supersedeOrphanedApprovalsTx } from '../stage-approvals/supersede.js';
 import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 import { assertFilterOperable } from '../assets/filter-workflow.js';
 import { computeChecksum } from './helpers.js';
+import { manualRecordKinds } from './manual-record.js';
 import {
   getFilter,
   filterInstanceWhere,
@@ -719,6 +721,8 @@ export class FilterOperationsService {
       if (r.last_stage_by) lastStagePerformerByCycle.set(r.cycle_id, r.last_stage_by);
       if (r.terminal_by) terminalPerformerByCycle.set(r.cycle_id, r.terminal_by);
     }
+    // LOG-11 (2026-12-14): "Entered late" per cycle (lib/late-entry.ts).
+    const lateByCycle = await loadLateEntryMinutes(cycleIds);
 
     // Resolve performedBy UUIDs to user display names (event performers when
     // includeEvents, plus every cycle's terminal-event performer).
@@ -766,6 +770,9 @@ export class FilterOperationsService {
       // stay honestly named: a username field never carries a uuid.
       lastStageBy: lastStagePerformerByCycle.get(c.id) ?? null,
       completedBy: terminalPerformerByCycle.get(c.id) ?? null,
+      // LOG-11: minutes between a replayed step's recorded time and its arrival,
+      // when 4 h or more; null otherwise. The web shows "Entered late".
+      lateEntryMinutes: lateByCycle.get(c.id) ?? null,
       ...((c as any).events ? {
         events: (c as any).events.map((e: any) => {
           const u = e.performedBy ? userMap.get(e.performedBy) : null;
@@ -918,9 +925,12 @@ export class FilterOperationsService {
     // Ordered stage set of this cycle's profile, so the detail view can render
     // stages NOT in the profile as "NA" (matches the Cleaning Record list).
     const profileStages = cycle.profileId ? await getProfileOrderedStages(cycle.profileId) : [];
+    // LOG-11 (2026-12-14): same field as the /cycles rows (lib/late-entry.ts).
+    const lateEntryMinutes = (await loadLateEntryMinutes([cycle.id])).get(cycle.id) ?? null;
 
     return {
       ...cycle,
+      lateEntryMinutes,
       events: enrichedEvents,
       filterName: filter?.name ?? null,
       filterSet: filter?.filterSet ?? null,
@@ -1379,18 +1389,22 @@ export class FilterOperationsService {
     const retireAudits = retiredIds.length > 0
       ? await prisma.auditTrail.findMany({
           where: { action: 'FILTER_RETIRED', targetId: { in: retiredIds } },
-          select: { targetId: true, afterValue: true, timestamp: true, userName: true, userId: true },
+          select: { id: true, targetId: true, afterValue: true, timestamp: true, userName: true, userId: true },
           orderBy: { timestamp: 'desc' },
         })
       : [];
     const retireByFilter = new Map<string, {
+      auditId: string;
       remarks: string | null; retiredBy: string | null; retiredAt: Date;
       terminationReason: 'RETIRED' | 'REPLACED' | null;
     }>();
+    const shownRetireRows: Array<{ id: string; afterValue: unknown }> = [];
     for (const a of retireAudits) {
       if (!a.targetId || retireByFilter.has(a.targetId)) continue; // desc order → first seen is the most recent
       const v = (a.afterValue as any) ?? {};
+      shownRetireRows.push({ id: a.id, afterValue: a.afterValue });
       retireByFilter.set(a.targetId, {
+        auditId: a.id,
         remarks: v.remarks ?? null,
         retiredBy: a.userName ?? a.userId ?? null,
         retiredAt: a.timestamp,
@@ -1400,6 +1414,8 @@ export class FilterOperationsService {
         terminationReason: v.terminationReason === 'RETIRED' || v.terminationReason === 'REPLACED' ? v.terminationReason : null,
       });
     }
+    // LOG-08 (2026-12-15): a retirement keyed in or changed by hand says so.
+    const manualKinds = await manualRecordKinds(shownRetireRows);
     // The performer's FULL name (2026-12-01). The audit row's userId is the
     // username; `retiredBy` keeps it (unchanged field), `retiredByName` is the
     // person's name, falling back to the username for a deleted user.
@@ -1437,6 +1453,7 @@ export class FilterOperationsService {
         retiredByName: audit?.retiredBy ? (performerNames.get(audit.retiredBy) ?? audit.retiredBy) : null,
         retiredAt: audit?.retiredAt ?? r.updatedAt,
         terminationReason: audit?.terminationReason ?? null,
+        manualRecord: audit ? (manualKinds.get(audit.auditId) ?? null) : null,
       };
     });
   }
@@ -1468,6 +1485,8 @@ export class FilterOperationsService {
       select: { id: true, userId: true, userName: true, timestamp: true, afterValue: true },
       orderBy: { timestamp: 'desc' },
     });
+    // LOG-08 (2026-12-15): a replacement keyed in or changed by hand says so.
+    const manualKinds = await manualRecordKinds(records);
 
     const mapped = records.map(r => {
       const val = r.afterValue as any ?? {};
@@ -1480,6 +1499,7 @@ export class FilterOperationsService {
         remarks: val.remarks ?? null,
         replacedAt: r.timestamp,
         performedBy: r.userName ?? r.userId,
+        manualRecord: manualKinds.get(r.id) ?? null,
       };
     });
 

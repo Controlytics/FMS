@@ -40,8 +40,10 @@
                           in FMS_SETUP_CERT_PASSWORD, never as a parameter. A certificate
                           that cannot be used does not fail the install (operator
                           decision 2026-12-04): FMS stays on its own certificate, WARN.
-.PARAMETER BackupDir      Where every database backup goes (operator 2026-12-08). Empty =
-                          D:\FMS-backups. Written as BACKUP_DIR into digilog.env.
+.PARAMETER BackupDir      Where every database backup goes. Empty = <DataRoot>\backups
+                          (C:\ProgramData\DigiLog\backups, the approved OQ script TS-01 12.12;
+                          operator 2026-12-14, DECISIONS #72; D:\FMS-backups 2026-12-08..14).
+                          Written as BACKUP_DIR into digilog.env.
 .PARAMETER ReportDir      Where a copy of every downloaded report goes, one folder per
                           report type, kept for ever. Empty = D:\FMS-reports. Written as
                           REPORT_COPY_DIR. Both must be on a LOCAL FIXED disk: a fresh
@@ -68,7 +70,7 @@ param(
   [string]$CertRootCa,
   [string]$BackupDir,
   [string]$ReportDir,
-  [int]$BackupRetainDays = 7,
+  [int]$BackupRetainDays = 14,
   [switch]$Upgrade,
   [switch]$DryRun
 )
@@ -115,7 +117,7 @@ Remove-Item Env:FMS_SETUP_CERT_PASSWORD -ErrorAction SilentlyContinue
 . (Join-Path $PSScriptRoot 'data-folders.ps1')
 . (Join-Path $PSScriptRoot 'config-secret-key.ps1')
 # Resolved here, not in param(): the defaults live once, in data-folders.ps1.
-if (-not $BackupDir) { $BackupDir = $script:DigilogDefaultBackupDir }
+if (-not $BackupDir) { $BackupDir = Get-DigilogDefaultBackupDir $DataRoot }
 if (-not $ReportDir) { $ReportDir = $script:DigilogDefaultReportDir }
 
 # 0a. INF-01(c) (security assessment 2026-12-10): settings this run did not write are
@@ -208,8 +210,8 @@ if ($CertPfx -or $CertFile) {
   }
 }
 
-# 0d. The backups and report-copy folders of a FRESH install (operator 2026-12-08:
-#     D:\FMS-backups, D:\FMS-reports). Both must be on a local fixed disk, checked
+# 0d. The backups and report-copy folders of a FRESH install (<DataRoot>\backups,
+#     DECISIONS #72; D:\FMS-reports, operator 2026-12-08). Both must be on a local fixed disk, checked
 #     before anything is written: the backup task and FMS run as SYSTEM, which
 #     cannot see a mapped drive, so every backup would fail from the first night.
 #     Setup checks the same before it copies a file (DigiLog.iss InitializeSetup).
@@ -299,7 +301,7 @@ else {
     else { Write-Host "WARN: could not restrict access to $d ($script:DigilogLockProblem). Every local user may read or add files there; run Setup again, or restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
   }
 }
-# The two D:\ folders of a fresh install: created and locked before anything can
+# The backups and report-copy folders of a fresh install: created and locked before anything can
 # write into them (data-folders.ps1 says why they are locked).
 if (-not (Test-Path $envFile)) {
   $null = Initialize-DigilogDataFolder -Path $BackupDir -What 'Database backups' -DryRun:$DryRun -Required
@@ -410,7 +412,8 @@ if (Test-Path $envFile) {
     Set-DigilogEnvKey $envFile 'ALLOWED_ORIGINS' $allowedOrigins
   }
   # BACKUP_DIR / REPORT_COPY_DIR a kept env file lacks (2026-12-08): added when
-  # missing, never changed; both folders created and locked (data-folders.ps1).
+  # missing, never changed (but a BACKUP_DIR still on the former D:\FMS-backups moves to the
+  # data root, DECISIONS #72); both folders created and locked (data-folders.ps1).
   $folders = Set-DigilogDataFolders -EnvFile $envFile -DataRoot $DataRoot -DryRun:$DryRun
   $BackupDir = $folders['BACKUP_DIR']; $ReportDir = $folders['REPORT_COPY_DIR']
   # DB-10 (2026-12-12): the key the e-mail / SMS / directory passwords are stored scrambled with. Added when
@@ -490,7 +493,7 @@ UPLOAD_DIR=$uploadDir
 LOG_DIR=$logDir
 # Every database backup: the nightly task, the one taken before an upgrade and the
 # one taken before a restore (backup-db.ps1, upgrade.ps1, restore-database.ps1).
-# The nightly task keeps the backups of the newest 7 days. Local disk only;
+# The nightly task keeps the backups of the newest 14 days. Local disk only;
 # SYSTEM + Administrators only (scripts\data-folders.ps1).
 BACKUP_DIR=$BackupDir
 # A copy of every report a user downloads (PDF / Excel), in one folder per report

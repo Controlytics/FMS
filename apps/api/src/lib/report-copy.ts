@@ -3,6 +3,7 @@ import { mkdir, stat, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyRequest } from 'fastify';
 import { AppError } from './errors.js';
+import { uploadFormLimitError } from './upload-limits.js';
 import { getLogger } from './logger.js';
 import { auditLog } from './audit.js';
 
@@ -87,10 +88,9 @@ export function reportCopyFileName(o: { reportType: string; label?: string; form
 
 /**
  * What the report-copy drive keeps free (INJ-02, security audit 2026-12-10):
- * D:\FMS-reports shares its drive with D:\FMS-backups, and copies are never
- * deleted, so a copy that would leave less than this is refused (logged at error
- * level; the user keeps the file and sees "Server copy not saved"). The nightly
- * backup always has room.
+ * copies are never deleted, so a copy that would leave less than this is refused
+ * (logged at error level; the user keeps the file and sees "Server copy not saved").
+ * Whatever else shares the drive (the backups did, 2026-12-08..14) always has room.
  */
 export const REPORT_COPY_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -121,7 +121,7 @@ export async function withReportCopyUpload<T>(
     data = await req.file({ limits: { fileSize: REPORT_COPY_MAX_BYTES } });
   } catch (err: any) {
     if (err?.code === 'FST_REQ_FILE_TOO_LARGE') throw new AppError(413, 'FILE_TOO_LARGE', 'The report is larger than the server keeps a copy of (100 MB).');
-    throw new AppError(400, 'INVALID_REQUEST', 'Send the report as multipart/form-data with the file.');
+    throw uploadFormLimitError(err) ?? new AppError(400, 'INVALID_REQUEST', 'Send the report as multipart/form-data with the file.');
   }
   if (!data) throw new AppError(400, 'INVALID_REQUEST', 'No file was sent.');
   const file = data.file;

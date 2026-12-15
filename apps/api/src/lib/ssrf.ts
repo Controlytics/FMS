@@ -22,9 +22,12 @@
  *     on-prem SMS gateways legitimately live there
  *   - never follow redirects (a 302 to 169.254.169.254 is the classic bypass)
  *   - hard timeout
+ *   - connect to the CHECKED address, never a second resolution of the name (SEC-14, 2026-12-14: the global fetch
+ *     resolved the name again, so a DNS server answering differently the second time reached a refused address)
  */
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
+import { pinnedFetch, type PinnedInit } from './pinned-fetch.js';
 
 export const DEFAULT_TIMEOUT_MS = 5000;
 
@@ -67,7 +70,8 @@ export function isBlockedAddress(ip: string, _family?: number): boolean {
   }
 }
 
-export type UrlCheck = { ok: true; url: URL } | { ok: false; error: string };
+/** A passed check carries the addresses it checked: connect to those (lib/pinned-fetch.ts), never resolve again. */
+export type UrlCheck = { ok: true; url: URL; addresses: { address: string; family: number }[] } | { ok: false; error: string };
 export type HostCheck =
   | { ok: true; addresses: { address: string; family: number }[] }
   | { ok: false; error: string };
@@ -113,17 +117,18 @@ export async function checkOutboundUrl(rawUrl: string | null | undefined): Promi
 
   const dest = await checkOutboundHost(url.hostname);
   if (!dest.ok) return dest;
-  return { ok: true, url };
+  return { ok: true, url, addresses: dest.addresses };
 }
 
 /**
- * `fetch` with the SSRF guard applied: destination checked, redirects refused,
- * hard timeout. Throws a plain Error when the destination is not allowed so
- * callers that already have try/catch error reporting surface it normally.
+ * `fetch` with the SSRF guard applied: destination checked, the connection made to
+ * the checked address (SEC-14), redirects refused, hard timeout. Throws a plain
+ * Error when the destination is not allowed so callers that already have
+ * try/catch error reporting surface it normally.
  */
 export async function hardenedFetch(
   rawUrl: string,
-  init: RequestInit = {},
+  init: Pick<PinnedInit, 'method' | 'headers' | 'body'> = {},
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<Response> {
   const check = await checkOutboundUrl(rawUrl);
@@ -132,11 +137,13 @@ export async function hardenedFetch(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(check.url.toString(), {
-      ...init,
+    return await pinnedFetch(check.url, {
+      method: init.method,
+      headers: init.headers,
+      body: init.body,
       redirect: 'error', // a redirect aborts the call (SSRF defense)
       signal: controller.signal,
-    });
+    }, check.addresses);
   } finally {
     clearTimeout(timer);
   }

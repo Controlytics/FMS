@@ -4,6 +4,13 @@
 **Authentication:** JWT Bearer token (header: `Authorization: Bearer <token>`)
 **Content-Type:** `application/json`
 
+**Size limits on every route (2026-12-14):**
+- A JSON list (array) of more than 5,000 items anywhere in a request body: 400 `TOO_MANY_ITEMS`, before validation,
+  permission and password (SEC-15, DECISIONS #71). Exempt: `POST /api/filters/bulk-operate`, `POST /api/report-reviews`.
+- An upload (multipart/form-data) carries one file and at most 10 form fields of 16 KB each: more answers 413
+  `UPLOAD_FORM_TOO_LARGE` (SEC-16, DECISIONS #73). The file size limit is `MAX_FILE_SIZE` (default 5 MB; backup and
+  report copy 100 MB).
+
 ## Authentication
 
 ### Login
@@ -34,9 +41,9 @@ Response: { token, expiresIn }
 POST /api/auth/verify
 Auth: Bearer token
 Body: { password }
-Response: { verified: true, verificationToken }
+Response: { success: true } (no token since 2026-12-15, AUTH-11; a wrong password is 401 INVALID_PASSWORD and counts toward the lock)
 ```
-Verification token valid for 5 minutes. A gated write does NOT take this token: it takes the
+Used by the tablet's sign-once stage prompt to check a password in the dialog. A gated write takes the
 PASSWORD itself, in the `x-reauth-password` header or the body field `_currentPassword`
 (`lib/reauth-check.ts`; the gate strips `_currentPassword` before the handler runs).
 
@@ -322,7 +329,13 @@ GET /api/filters/cycles                Permission: ASSET_READ
 GET /api/filters/cycles/:cycleId       Permission: ASSET_READ
 GET /api/filters/events                Permission: ASSET_READ
 GET /api/filters/events/:eventId       Permission: ASSET_READ
+GET /api/filters/retirements           Permission: RETIREMENT_LIST_VIEW | ASSET_READ
+GET /api/filters/replacements          Permission: REPLACEMENT_LIST_VIEW | ASSET_READ
 ```
+
+Each retirement / replacement row carries `manualRecord` (LOG-08, 2026-12-15, DECISIONS #78): `ENTERED` = keyed in
+on Filter Data Management, `CHANGED` = changed there or on the Audit Trail, `null` = as the workflow wrote it. It
+never names who keyed it in. Replacement rows written by a Super Admin stay hidden from other roles, as before.
 
 Since 2026-12-02 one answer of `/cycles` or `/events` carries at most 5,000 rows: a page that would really
 send more answers 400 `PAGE_TOO_LARGE` (`details.maxRows: 5000`). Both take an optional `search` (cycles: cycle
@@ -421,7 +434,9 @@ POST   /api/pm-schedules/entries/:id/resubmit           PM_RESUBMIT, Reauth RESU
 PUT    /api/pm-schedules/entries/:id/edit               PM_EDIT_ENTRY, Reauth EDIT_PM_SCHEDULE
 PUT    /api/pm-schedules/entries/:id/review-edit        PM_REVIEW, Reauth REVIEW_PM_SCHEDULE
 
-POST   /api/pm-schedules/deviations/sweep               PM_UPDATE
+(POST  /api/pm-schedules/deviations/sweep and POST /api/users/password-expiry-sweep were REMOVED 2026-12-14,
+ AZ-10 / DECISIONS #77: run either job from the Services page, POST /api/services/jobs/:id/run, Super Admin,
+ always-on password.)
 GET    /api/pm-schedules/deviations                     PM_READ
 POST   /api/pm-schedules/deviations/:id/acknowledge     PM_EXECUTE, Reauth always ACKNOWLEDGE_PM_OVERDUE
 GET    /api/pm-schedules/pending-tasks-map              PM_READ
@@ -435,7 +450,7 @@ GET    /api/pm-schedules/:entityId/history              PM_READ
 POST   /api/pm-schedules                                PM_CREATE, Reauth CREATE_PM_SCHEDULE
 POST   /api/pm-schedules/visits                         PM_CREATE, Reauth CREATE_PM_SCHEDULE
 PUT    /api/pm-schedules/:id                            PM_UPDATE, Reauth UPDATE_PM_SCHEDULE — new version: only ADDS visits (upload role, approval workflow) and removes visits with no evidence; a stored date must be sent exactly as stored (409 PM_VISIT_CHANGE_NOT_ALLOWED); ACTIVE version only (409 PM_SCHEDULE_NOT_ACTIVE) (2026-12-10, AZ-02)
-DELETE /api/pm-schedules/:id                            SUPER_ADMIN only, Reauth DELETE_PM_SCHEDULE
+DELETE /api/pm-schedules/:id                            SUPER_ADMIN only, Reauth always DELETE_PM_SCHEDULE (2026-12-14, AZ-10: always-on, OD-01 list)
 
 POST   /api/pm-executions                               PM_EXECUTE, Reauth START_PM_TASK
 ```
@@ -554,6 +569,10 @@ POST   /api/report-reviews/:id/copy   REPORT_REVIEW_SUBMIT | REPORT_REVIEW | REP
 Filter Data Management (`/api/super-admin/filter-data/*`, `/api/super-admin/data/*`) and the
 Super Admin record edits on the user-facing pages: every POST / PUT / DELETE is SUPER_ADMIN only,
 `Reauth always: SUPER_ADMIN_DATA_EDIT`, and needs `_changeReason` (min 5 chars).
+A manual retirement / replacement (`POST` / `PUT .../filter-data/retirements[/:id]`, `.../replacements[/:id]`):
+`performedBy` / `retiredBy` must name a user (typed User ID, any case; stored in the account's spelling; blank =
+the signed-in Super Admin; the record's current name may be sent back unchanged), else 404 `NOT_FOUND`
+`User "…" not found` BEFORE the signature (LOG-08, 2026-12-15, DECISIONS #78).
 
 ---
 
@@ -562,8 +581,10 @@ Super Admin record edits on the user-facing pages: every POST / PUT / DELETE is 
 ```
 GET  /api/backup/export?format=dump|json|sql|csv|bak   (default dump)
 Permission: BACKUP_EXPORT, Reauth: EXPORT_BACKUP
-format=dump (full pg_dump, stored password hashes included): SUPER_ADMIN only —
-  403 BACKUP_DUMP_SUPER_ADMIN_ONLY before the signature (2026-12-10, DB-01).
+format=dump (full pg_dump, stored password hashes included): every role with BACKUP_EXPORT
+  (2026-12-14, DECISIONS #72: the approved OQ script TS-01 12.1 offers the Admin DUMP; the
+  Super-Admin-only rule of 2026-12-10, DB-01, was reversed as an accepted risk). Restoring a
+  dump stays SUPER_ADMIN only.
   json / sql / csv / bak replace every stored password hash with __BACKUP_STRIPPED__.
 Response: File download
 
@@ -604,6 +625,13 @@ Role: SUPER_ADMIN
 Response: { keyed, warning, unreadable: [{ configKey, field, label, page }] }
             - the stored e-mail / SMS / directory passwords this server cannot read (scrambled with another
             server's CONFIG_SECRET_KEY); each counts as empty until typed again. Names only, never a value.
+
+GET  /api/system-health/tls-checks   (2026-12-14, S10)
+Role: SUPER_ADMIN
+Response: { warning, off: [{ key, label, page }] }
+            - the server checks that are switched off (dashboard banner): key email-certificate (e-mail
+            settings tlsRejectUnauthorized stored false), ldap-certificate (LDAP tlsRejectUnauthorized false),
+            ldap-starttls (LDAP startTls false on an ldap:// address). Absent = on. Names only, never a value.
 ```
 
 **Refused deletes (2026-12-12, DB-12):** `DELETE /api/pm-schedules/:id` and the Filter Data Management deletes of a
@@ -686,9 +714,9 @@ GET    /api/notification-settings/logs                      CONFIG_READ
 GET    /api/notification-settings/logs/stats                CONFIG_READ
 DELETE /api/notification-settings/logs/:id                  CONFIG_UPDATE · Reauth: DELETE_NOTIFICATION_LOG
 GET    /api/notification-settings/templates                 CONFIG_READ
-POST   /api/notification-settings/templates                 CONFIG_UPDATE
-PUT    /api/notification-settings/templates/:id             CONFIG_UPDATE
-DELETE /api/notification-settings/templates/:id             CONFIG_UPDATE
+POST   /api/notification-settings/templates                 SUPER_ADMIN only, Reauth MANAGE_NOTIFICATION_RULES (2026-12-14, AZ-10; was CONFIG_UPDATE, no signature); a taken name 409 before the signature
+PUT    /api/notification-settings/templates/:id             SUPER_ADMIN only, Reauth MANAGE_NOTIFICATION_RULES; unknown id 404 / taken name 409 before the signature
+DELETE /api/notification-settings/templates/:id             SUPER_ADMIN only, Reauth MANAGE_NOTIFICATION_RULES; unknown id 404 before the signature
 ```
 - **Test-sends are audited (SEC-03, 2026-10-22).** Every `/email/test` and `/sms/test` call writes one
   `NOTIFICATION_TEST_SENT` row: who, `targetId` `notification-email` / `notification-sms`, and
@@ -730,7 +758,7 @@ Common error codes:
 - `SESSION_ENDED_PASSWORD_FAILURES` (401) — the Password Policy's `maxFailedAttempts` wrong passwords in a row inside one session (re-auth, `/verify`, `/change-password`, `/offline-grant`) ended that session; sign in again. A Super Admin too; not a lockout (AUTH-04, 2026-12-11)
 - `USER_ID_PATTERN_INVALID` / `USER_ID_PATTERN_TOO_SLOW` (400) — `PUT /api/config/user-id` pattern that does not compile / takes too long on a 50-character probe; checked before the signature (INJ-07, 2026-12-11)
 - `SMS_SUCCESS_PATTERN_INVALID` / `SMS_SUCCESS_PATTERN_TOO_SLOW` (400) — the same for the SMS gateway success pattern, `PUT /api/notification-settings/sms` (INJ-07, 2026-12-11)
-- Instrument URL test (equipment groups): a failure at the far side answers `{ ok: false, error: "Could not get readings from this address. The cause is in the server's services log." }` whatever the cause; every test is audited `INSTRUMENT_URL_TESTED` (INJ-04, 2026-12-11)
+- Instrument URL test (equipment groups): a failure at the far side answers `{ ok: false, error: "Request failed" }` whatever the cause (INJ-04, 2026-12-11; the exact text since 2026-12-14, DECISIONS #72, as the approved OQ script TS-11 5.8 expects; the cause is in the services log); every test is audited `INSTRUMENT_URL_TESTED`
 - `RESTORE_REMOVES_PROTECTIONS` (400) — a restore (any path) that would lose or change an audit-trail protection (trigger, function, chain head, partial unique index) or add a trigger / rule on the audit tables; the database is put back (INJ-06, 2026-12-11)
 - `REPORT_COPY_NOT_RECORDED` (503) — a report copy was saved but its `REPORT_COPY_SAVED` audit row was not written; the file is kept (AZ-06, 2026-12-11)
 - `PAGE_TOO_LARGE` (400) — one `/api/filters/cycles` or `/events` page over 5,000 rows (2026-12-02)

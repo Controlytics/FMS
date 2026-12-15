@@ -1,4 +1,5 @@
 import { getLogger } from './logger.js';
+import { AppError } from './errors.js';
 
 /**
  * The ONE upload size limit (D-OPS-7, 2026-10-22).
@@ -44,3 +45,53 @@ function resolveMaxUploadFileSize(): number {
 }
 
 export const MAX_UPLOAD_FILE_SIZE = resolveMaxUploadFileSize();
+
+/**
+ * The form parts of ONE upload (SEC-16, security audit 2026-12-10, DECISIONS #73).
+ *
+ * Before this only `fileSize` and `files: 1` were set; busboy's defaults let one
+ * signed-in request carry up to 1,000 parts (the plugin's own cap) of up to 1 MB
+ * each, every one held in memory (`req.file()` keeps the fields that precede the
+ * file). The pages send ONE file and at most four short fields (filter upload:
+ * the scope ids + defaultFilterSet; restore: reason + force; report copy:
+ * exportId + part; PM / replacement upload: reason), so:
+ *   - files 1, fields 10, parts 11 (= fields + the file): more answers 413
+ *     UPLOAD_FORM_TOO_LARGE (`uploadFormLimitError`);
+ *   - fieldSize 16 KB: busboy TRUNCATES a longer value (it does not refuse it).
+ *     That can never turn into a different VALID value: the only free text is a
+ *     reason, checked at most REMARK_MAX (2,000) characters after reading, and
+ *     16 KB holds at least 4,096 characters even of 4-byte UTF-8, so a truncated
+ *     reason is still refused as too long; every other field is an id, a number
+ *     or a fixed word, checked exactly. Locked by upload-limits.test.ts;
+ *   - headerPairs 20 (a browser part has two: Content-Disposition + Content-Type).
+ * A route's own `req.file({ limits: { fileSize } })` (backup, report copy) is
+ * deep-merged over these, so it changes only the file size.
+ */
+export const UPLOAD_FORM_MAX_FIELDS = 10;
+export const UPLOAD_FORM_MAX_FIELD_BYTES = 16 * 1024;
+
+export const MULTIPART_LIMITS = Object.freeze({
+  fileSize: MAX_UPLOAD_FILE_SIZE,
+  files: 1,
+  fields: UPLOAD_FORM_MAX_FIELDS,
+  fieldSize: UPLOAD_FORM_MAX_FIELD_BYTES,
+  parts: UPLOAD_FORM_MAX_FIELDS + 1,
+  headerPairs: 20,
+});
+
+const FORM_LIMIT_CODES = new Set(['FST_PARTS_LIMIT', 'FST_FIELDS_LIMIT', 'FST_FILES_LIMIT']);
+
+export const UPLOAD_FORM_TOO_LARGE_MESSAGE =
+  `An upload carries one file and at most ${UPLOAD_FORM_MAX_FIELDS} form fields. Send the file again from its page.`;
+
+/**
+ * 413 UPLOAD_FORM_TOO_LARGE for the multipart plugin's parts / fields / files
+ * limit errors; null for anything else. Upload routes that catch every error
+ * call it first (several answered these with 500 or "must be multipart"); the
+ * global error handler calls it too, for the routes that let errors through.
+ */
+export function uploadFormLimitError(err: unknown): AppError | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code !== 'string' || !FORM_LIMIT_CODES.has(code)) return null;
+  return new AppError(413, 'UPLOAD_FORM_TOO_LARGE', UPLOAD_FORM_TOO_LARGE_MESSAGE);
+}

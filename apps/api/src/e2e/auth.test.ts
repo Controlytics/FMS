@@ -171,7 +171,7 @@ describe('Auth endpoints', () => {
   // POST /api/auth/verify (re-auth)
   // =============================================
   describe('POST /api/auth/verify', () => {
-    it('returns verification token for correct password', async () => {
+    it('answers success for the correct password, and no token (AUTH-11)', async () => {
       const token = await loginAs(app);
       const res = await authPost(app, '/api/auth/verify', token, {
         password: 'Admin@123',
@@ -179,8 +179,7 @@ describe('Auth endpoints', () => {
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
-      expect(body.success).toBe(true);
-      expect(body.verificationToken).toBeTruthy();
+      expect(body).toEqual({ success: true });
     });
 
     it('returns 401 for wrong password', async () => {

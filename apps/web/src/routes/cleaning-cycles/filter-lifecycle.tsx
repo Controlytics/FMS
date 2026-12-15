@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { withManualNote, cycleEndFallback as lifecycleFallback } from '@/lib/manual-record';
 import useSWR from 'swr';
 import { useCan } from '../../hooks/use-can';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
@@ -57,10 +58,11 @@ function buildLifecycle(
 ): LifecycleEvent[] {
   const out: LifecycleEvent[] = [];
   const born = replByNew.get(filterId);
-  if (born) out.push({ at: born.replacedAt, by: born.performedBy ?? null, label: `Created as replacement of ${born.oldFilterName ?? 'a previous filter'}`, remarks: born.remarks ?? null, kind: 'created' });
+  // LOG-08: "by" carries the manual note, so screen, PDF and Excel show it after the user.
+  if (born) out.push({ at: born.replacedAt, by: withManualNote(born.performedBy, born.manualRecord), label: `Created as replacement of ${born.oldFilterName ?? 'a previous filter'}`, remarks: born.remarks ?? null, kind: 'created' });
   const repl = replByOld.get(filterId);
-  if (repl) out.push({ at: repl.replacedAt, by: repl.performedBy ?? null, label: `Replaced by ${repl.newFilterName ?? 'a new filter'}`, remarks: repl.remarks ?? null, kind: 'replaced' });
-  else { const ret = retireMap.get(filterId); if (ret) out.push({ at: ret.retiredAt, by: ret.retiredBy ?? null, label: 'Retired', remarks: ret.remarks ?? null, kind: 'retired' }); }
+  if (repl) out.push({ at: repl.replacedAt, by: withManualNote(repl.performedBy, repl.manualRecord), label: `Replaced by ${repl.newFilterName ?? 'a new filter'}`, remarks: repl.remarks ?? null, kind: 'replaced' });
+  else { const ret = retireMap.get(filterId); if (ret) out.push({ at: ret.retiredAt, by: withManualNote(ret.retiredBy, ret.manualRecord), label: 'Retired', remarks: ret.remarks ?? null, kind: 'retired' }); }
   return out
     .filter((e) => e.at && (!fromIso || new Date(e.at) >= new Date(fromIso)) && (!toIso || new Date(e.at) <= new Date(toIso)))
     .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
@@ -730,7 +732,7 @@ export function FilterLifecycleReportPage() {
           // writes no CYCLE_TERMINATED event, so without this the per-cycle
           // section has no terminator to name. Same value the compact branch
           // and the on-screen accordion pass.
-          const fb = { replacedBy: replByOld.get(g.filter.id)?.performedBy ?? null, retiredBy: retireMap.get(g.filter.id)?.retiredBy ?? null };
+          const fb = lifecycleFallback(replByOld.get(g.filter.id), retireMap.get(g.filter.id));
           // The cycle number counts CYCLES only, so "Cycle 3" still means the
           // third cycle however many manual updates sit between them.
           let cycleNo = 0;
@@ -779,7 +781,7 @@ export function FilterLifecycleReportPage() {
           // "everything cleaned, then separately everything overridden".
           const merged = mergeTimeline(g.summaries, g.manual);
           if (merged.length) {
-            const fb = { replacedBy: replByOld.get(g.filter.id)?.performedBy ?? null, retiredBy: retireMap.get(g.filter.id)?.retiredBy ?? null };
+            const fb = lifecycleFallback(replByOld.get(g.filter.id), retireMap.get(g.filter.id));
             let n = 0;
             report.addTable({
               // Neutral "End Time" / "By" because a filter's table mixes
@@ -885,7 +887,7 @@ export function FilterLifecycleReportPage() {
           fetchAllCycleSummaries(f.id, fromIso, toIso).then((s) => s.sort(asc)),
           fetchManualChanges(f.id, fromIso, toIso),
         ]);
-        const fb = { replacedBy: replByOld.get(f.id)?.performedBy ?? null, retiredBy: retireMap.get(f.id)?.retiredBy ?? null };
+        const fb = lifecycleFallback(replByOld.get(f.id), retireMap.get(f.id));
         const events = buildLifecycle(f.id, retireMap, replByOld, replByNew, fromIso, toIso);
         rows.push(...lifecycleExcelRows(f.name, sums, manual, events, formatDateTime, fb));
       }
@@ -1022,7 +1024,7 @@ export function FilterLifecycleReportPage() {
                   defaultOpen={singleFilter}
                   compact={!isSingleFilterScope}
                   lifecycle={buildLifecycle(f.id, retireMap, replByOld, replByNew, fromIso, toIso)}
-                  fallback={{ replacedBy: replByOld.get(f.id)?.performedBy ?? null, retiredBy: retireMap.get(f.id)?.retiredBy ?? null }}
+                  fallback={lifecycleFallback(replByOld.get(f.id), retireMap.get(f.id))}
                   formatDateTime={formatDateTime}
                 />
               ))}

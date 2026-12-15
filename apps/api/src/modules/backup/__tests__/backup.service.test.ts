@@ -1,14 +1,18 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { gunzipSync, gzipSync } from 'zlib';
 
-const { mockFetchPrisma, mockFetchRaw, mockRestoreFromBackup, mockAuditLog, mockComputeChecksum, mockClearCache } = vi.hoisted(() => ({
+const { mockFetchPrisma, mockFetchRaw, mockRestoreFromBackup, mockAuditLog, mockComputeChecksum, mockClearCache, mockRefreshStats } = vi.hoisted(() => ({
   mockFetchPrisma: vi.fn(),
   mockFetchRaw: vi.fn(),
   mockRestoreFromBackup: vi.fn(),
   mockAuditLog: vi.fn(),
   mockComputeChecksum: vi.fn(),
   mockClearCache: vi.fn(),
+  mockRefreshStats: vi.fn(async () => true),
 }));
+
+// P-6 (2026-12-15): the ANALYZE after a restore runs on the real database in refresh-statistics.test.ts.
+vi.mock('../refresh-statistics.js', () => ({ refreshPlannerStatistics: mockRefreshStats }));
 
 // P-1 (2026-12-03): a restore drops the in-process copies of the reference lists.
 vi.mock('../../../lib/reference-list-cache.js', async (importOriginal) => ({
@@ -174,6 +178,9 @@ describe('backup.service', () => {
       expect(mockAuditLog).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'BACKUP_RESTORED' }));
       // P-1: restoreFromBackup moved the cache counters in its transaction; the in-process copies go too.
       expect(mockClearCache).toHaveBeenCalledTimes(1);
+      // P-6 (2026-12-15): then the planner statistics are refreshed, once, after the restore committed.
+      expect(mockRefreshStats).toHaveBeenCalledTimes(1);
+      expect(mockRefreshStats.mock.invocationCallOrder[0]).toBeGreaterThan(mockRestoreFromBackup.mock.invocationCallOrder[0]);
     });
 
     it('rejects backup with checksum mismatch', async () => {
@@ -182,6 +189,7 @@ describe('backup.service', () => {
       mockComputeChecksum.mockReturnValue('wrong');
 
       await expect(restore(buf, ctx, { reason: 'Unit test restore reason' })).rejects.toThrow();
+      expect(mockRefreshStats).not.toHaveBeenCalled(); // P-6: nothing restored, nothing to refresh
     });
 
     // Audit 2026-09-24 (api #1): a non-SUPER_ADMIN may restore only a file this

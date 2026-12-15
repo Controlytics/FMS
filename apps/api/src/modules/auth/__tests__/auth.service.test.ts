@@ -616,13 +616,13 @@ describe('authService', () => {
 
   // ── verify ──
   describe('verify', () => {
-    it('returns verification token on valid password', async () => {
+    it('a valid password resolves with no token (AUTH-11, 2026-12-15) and records the signature', async () => {
       mockRepo.findUserById.mockResolvedValue(makeUser());
       mockVerifyPassword.mockResolvedValue(true);
-      mockSignVerificationToken.mockResolvedValue('vtoken');
 
       const result = await authService.verify('user-1', 'pass', '127.0.0.1', 'test-agent');
-      expect(result).toBe('vtoken');
+      expect(result).toBeUndefined();
+      expect(mockSignVerificationToken).not.toHaveBeenCalled();
     });
 
     it('throws for wrong password', async () => {

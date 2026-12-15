@@ -19,7 +19,7 @@ admin-requests, ahu-state, assets (templates, instances, identifiers), audit, au
 ## Review Focus Areas
 
 ### Security (Critical — 21 CFR Part 11)
-- All user input must be sanitized (lib/sanitize.ts strips HTML)
+- Text is stored exactly as typed (trimmed, lib/typed-text.ts) and escaped at OUTPUT (React, e-mail `escapeHtml`); never add an input escaper (DECISIONS #83)
 - SQL injection: only use Prisma parameterized queries, never raw string interpolation
 - Authentication: JWT tokens with role-based access control
 - Audit trail: all data mutations must create audit log entries
@@ -57,7 +57,7 @@ admin-requests, ahu-state, assets (templates, instances, identifiers), audit, au
 - Shared types go in packages/shared, not duplicated
 - Follow existing patterns in the codebase
 - Check for unused imports and dead code
-- Input sanitization on all user-facing text fields
+- Escape stored text where it reaches HTML (e-mail), never before storing it
 
 ---
 

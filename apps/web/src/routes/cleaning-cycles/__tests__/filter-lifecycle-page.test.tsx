@@ -413,3 +413,19 @@ describe('Filter Lifecycle Report — export', () => {
     expect(await screen.findByText('PDF engine crashed')).toBeInTheDocument();
   });
 });
+
+// LOG-08 (2026-12-15): a retirement keyed in by hand says so after the user, in the
+// Lifecycle Events line and in the cycle's "Terminated by" (both read the feed).
+describe('Filter Lifecycle Report - LOG-08 manual note', () => {
+  it('"by" carries the note for a hand-entered retirement', async () => {
+    open(SA, [{ path: '/api/filters/retirements', body: [
+      { id: 'fR', name: 'FLT-RET', preRetireParentId: 'h2', retiredAt: d('09-25'), retiredBy: 'qa3', remarks: null, manualRecord: 'ENTERED' },
+    ] }]);
+    await pick(0, 'b2');
+    fireEvent.click(groupBtn('FLT-RET'));
+    expect(await screen.findByText('1 cycle(s) · 1 event(s)')).toBeInTheDocument();
+    const ret = groupBtn('FLT-RET').parentElement!;
+    expect(within(ret).getByText('by qa3 (entered manually)')).toBeInTheDocument();
+    expect(within(ret).getByText(/Terminated by:/).parentElement).toHaveTextContent('qa3 (entered manually)');
+  });
+});

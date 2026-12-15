@@ -26,7 +26,7 @@ const { mockRepo, mockVerify, mockHash, mockSign, mockAudit, mockNotify, mockDis
 const TX = { transaction: 'auth-defaults-test' };
 vi.mock('../auth.repository.js', () => ({ authRepository: mockRepo }));
 vi.mock('../../../lib/password.js', () => ({ hashPassword: mockHash, verifyPassword: mockVerify }));
-vi.mock('../../../lib/jwt.js', () => ({ signToken: mockSign, signVerificationToken: vi.fn(), verifyToken: vi.fn() }));
+vi.mock('../../../lib/jwt.js', () => ({ signToken: mockSign, verifyToken: vi.fn() }));
 vi.mock('../../../lib/audit.js', () => ({ auditLog: mockAudit }));
 vi.mock('../../notifications/notification.service.js', () => ({ createNotification: mockNotify }));
 vi.mock('../../notification-delivery/notification-dispatcher.js', () => ({ dispatchNotification: mockDispatch }));

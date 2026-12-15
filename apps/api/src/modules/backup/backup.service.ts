@@ -40,8 +40,10 @@ import {
   preserveUnbackedAuditRows,
   dropRecordedDeletions,
   resyncSequencesAfterRestore,
+  describeChainReport,
   type BackupChainReport,
 } from './backup.repository.js';
+import { checkDumpAuditHistory } from './dump-audit-check.js';
 import {
   computeBackupChecksum,
   signBackup,
@@ -56,6 +58,7 @@ import { requireRemark } from '../../lib/remarks.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { bumpAllCacheVersions, clearReferenceListCache } from '../../lib/reference-list-cache.js';
 import { endAllSessionsAfterRestore } from './end-sessions.js';
+import { refreshPlannerStatistics } from './refresh-statistics.js';
 import { reapplySchemaGuards } from './schema-guards.js';
 import { readSchemaGuards, assertRestoreKeepsGuards } from './required-schema.js';
 import { clearAuthCaches } from '../../plugins/auth.js';
@@ -730,28 +733,18 @@ export async function exportBak(
  * reaches the operator as a truncated-but-plausible download.
  */
 /**
- * DB-01 (security audit 2026-12-10): a pg_dump archive is the one format that
- * carries the stored password hashes (`users.password_hash`, the
- * `password_history` table) — every other format replaces them with
- * `PASSWORD_STRIPPED_SENTINEL` (backup.repository.ts). An Administrator holding
- * BACKUP_EXPORT downloaded every hash, the Super Admin's included, and could
- * crack them offline. Restoring a dump was already Super Admin only
- * (`restoreDump`); taking one is now too. The route calls this before the
- * signature (D03-09: a refused request costs no password); exportDump repeats it.
+ * Who may TAKE a dump: every role with the backup download permission, as the approved OQ script TS-01 step 12.1
+ * says (the Admin's format list offers DUMP, JSON, BAK, SQL and CSV). Operator 2026-12-14, DECISIONS #72, which
+ * reversed DB-01 part 1 (2026-12-10, #60: a dump was Super Admin only). Accepted risk, written down in #72: a pg_dump
+ * archive is the one format that carries the stored password hashes (`users.password_hash`, `password_history`);
+ * every other format replaces them with `PASSWORD_STRIPPED_SENTINEL` (backup.repository.ts). RESTORING a dump stays
+ * Super Admin only (`restoreDump`).
  */
-export const DUMP_SUPER_ADMIN_ONLY_MESSAGE =
-  'A full database dump can be downloaded only by a Super Admin. Choose JSON or BAK, which hold the same records without stored passwords.';
-export function assertCanExportDump(userRole: string | undefined): void {
-  if (userRole !== 'SUPER_ADMIN') {
-    throw new AppError(403, 'BACKUP_DUMP_SUPER_ADMIN_ONLY', DUMP_SUPER_ADMIN_ONLY_MESSAGE);
-  }
-}
 
 export async function exportDump(
   username: string,
   ctx: RequestContext,
 ): Promise<{ filePath: string; filename: string; cleanup: () => Promise<void> }> {
-  assertCanExportDump(ctx.userRole);
   const serverMajor = await getServerMajorVersion();
   const filename = `digilog_backup_${dateStamp()}.dump`;
   const dir = await mkdtemp(join(tmpdir(), 'digilog-backup-'));
@@ -829,7 +822,7 @@ function restoreFailureReason(err: unknown): string {
 export async function restoreDump(
   fileBuffer: Buffer,
   ctx: RequestContext,
-  opts: { reason?: string } = {},
+  opts: { reason?: string; force?: boolean } = {},
 ): Promise<{ success: boolean; message: string; backupTimestamp: string; backupVersion: string }> {
   // 2026-12-01: a restore carries a typed reason (>= 5), checked before anything
   // destructive and recorded on the BACKUP_RESTORED row.
@@ -880,6 +873,9 @@ export async function restoreDump(
   let schemaProblemsRemaining: string[] = [];
   let auditRowsFromEarlierFailedRestore = 0;
   let auditRowsSkippedAsDeleted = 0;
+  // INJ-06, rest (2026-12-14, DECISIONS #69): the archive's audit history, as checked after the load.
+  let auditHistory: BackupChainReport | null = null;
+  const forced = opts.force === true;
   try {
     await writeFile(archivePath, fileBuffer);
 
@@ -910,6 +906,20 @@ export async function restoreDump(
     try {
       await resetPublicSchema();
       await runPgRestore(archivePath);
+      // INJ-06, rest (2026-12-14, DECISIONS #69): the archive's audit history must verify and must not change
+      // a record this server already has. Checked now, on the archive's rows alone (before any live row is
+      // carried back from the park), so a refusal rolls back to the safety dump below. "Restore anyway"
+      // (`force`) skips it, as for JSON/BAK, and is recorded on the BACKUP_RESTORED row.
+      if (!forced) {
+        const check = await checkDumpAuditHistory(park);
+        auditHistory = check.report;
+        if (!check.ok) {
+          throw Object.assign(
+            new AppError(400, 'BACKUP_AUDIT_CHAIN_INVALID', describeChainReport(check.report)),
+            { chainReport: check.report },
+          );
+        }
+      }
       auditRowsPreserved = await prisma.$transaction(
         async (tx: any) => {
           // Long job: limits lifted for this transaction only (2026-12-02); the 300 s below still bounds it.
@@ -964,7 +974,13 @@ export async function restoreDump(
       await dropParkSchemas();
       keepParked = false;
     } catch (restoreErr: unknown) {
-      backupLog.error({ err: restoreErr }, 'pg_dump restore failed — rolling back from the safety dump');
+      const historyRefused = restoreErr instanceof AppError && restoreErr.code === 'BACKUP_AUDIT_CHAIN_INVALID';
+      if (historyRefused) {
+        backupLog.warn({ chainReport: (restoreErr as AppError & { chainReport?: unknown }).chainReport },
+          'pg_dump restore refused: the archive\'s audit history does not verify or changes records this server has; rolling back from the safety dump');
+      } else {
+        backupLog.error({ err: restoreErr }, 'pg_dump restore failed — rolling back from the safety dump');
+      }
       // 4. Put the database back the way we found it.
       let rollbackNote = '';
       try {
@@ -984,6 +1000,13 @@ export async function restoreDump(
         throw Object.assign(new Error(`${restoreFailureReason(restoreErr)}${rollbackNote}`), {
           code: 'RESTORE_FAILED_NO_ROLLBACK',
           keepDir: dir,
+        });
+      }
+      if (historyRefused) {
+        // The Backup page's chain refusal (400 BACKUP_AUDIT_CHAIN_INVALID + its report), which offers "Restore anyway".
+        throw Object.assign(new Error(`${restoreErr.message}${rollbackNote}${earlierNote()}`), {
+          statusCode: 400,
+          chainReport: (restoreErr as AppError & { chainReport?: unknown }).chainReport,
         });
       }
       throw Object.assign(new Error(`${restoreFailureReason(restoreErr)}${rollbackNote}${earlierNote()}`), { code: 'RESTORE_FAILED' });
@@ -1014,18 +1037,25 @@ export async function restoreDump(
       targetId: 'database_restore',
       afterValue: {
         format: 'dump', timestamp, bytes: fileBuffer.length, auditRowsPreserved, allSessionsEnded,
+        // INJ-06, rest (2026-12-14): the archive's audit history was checked (rows walked), or skipped by "Restore anyway".
+        forced,
+        ...(auditHistory ? { auditHistoryChecked: { rowsVerified: auditHistory.totalRows } } : {}),
         // INJ-06: checked before and after the load; what is still missing (not caused by the restore).
         schemaProtectionsChecked: true, schemaProblemsRemaining,
         ...(userIndexClashes.length > 0 ? { userIndexesNotRecreated: userIndexClashes } : {}),
         ...(earlierParks.length > 0 ? { auditRowsFromEarlierFailedRestore, auditRowsSkippedAsDeleted } : {}),
       },
       reason,
-      signatureMeaning: 'Database restored from pg_dump archive by administrator (full schema + data)',
+      signatureMeaning: forced
+        ? 'Database restored from pg_dump archive by administrator (full schema + data; audit-history verification BYPASSED)'
+        : 'Database restored from pg_dump archive by administrator (full schema + data)',
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,
       sessionId: ctx.sessionId,
     });
     await scrambleSecretsAfterRestore();
+    // P-6 (2026-12-15): the planner statistics still describe the database before the restore.
+    await refreshPlannerStatistics();
 
     return {
       success: true,
@@ -1408,6 +1438,8 @@ export async function restore(
   // A12 (2026-12-03): restoreFromBackup ended every session in its transaction; drop the cached ones.
   clearAuthCaches();
   await scrambleSecretsAfterRestore();
+  // P-6 (2026-12-15): the planner statistics still describe the database before the restore.
+  await refreshPlannerStatistics();
 
   return {
     success: true,

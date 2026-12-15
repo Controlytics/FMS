@@ -69,6 +69,15 @@ beforeEach(() => { ldap.instances.length = 0; ldap.queue.length = 0; });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('authenticateUser', () => {
+  it('AUTH-09: an empty password is refused before any connection (an empty bind is anonymous on many directories)', async () => {
+    useConfig();
+    ldap.queue.push({ search: async () => ({ searchEntries: [{ dn: 'cn=jdoe,dc=cvo,dc=local' }] }) }, {});
+    expect(await ldapService.authenticateUser('jdoe', '')).toBeNull();
+    expect(await ldapService.authenticateUser('jdoe', undefined as unknown as string)).toBeNull();
+    expect(ldap.instances).toHaveLength(0);
+    expect(ldapService.getConfig).not.toHaveBeenCalled();
+  });
+
   it('returns null without touching the directory when LDAP is disabled', async () => {
     useConfig({ enabled: false });
     expect(await ldapService.authenticateUser('jdoe', 'pw')).toBeNull();

@@ -13,6 +13,7 @@ import { Pagination } from '@/components/ui/pagination';
 import { BlockAhuFilter, useBlockAhuScope } from '@/components/block-ahu-filter';
 import { createReport } from '@/lib/pdf-report';
 import { exportToExcel } from '@/lib/excel-export';
+import { manualRecordNote, withManualNote } from '@/lib/manual-record';
 import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log';
 import { useExportLimit } from '@/hooks/use-export-limit';
 import { useReportLabels } from '@/hooks/use-report-labels';
@@ -40,7 +41,8 @@ export function replacementReportRows(rows: any[], formatDate: (d: string) => st
     r.oldFilterName ?? '-',
     r.newFilterName ?? '-',
     r.replacedAt ? formatDate(r.replacedAt) : '-',
-    r.performedBy ?? '-',
+    // LOG-08: a record keyed in or changed by hand says so, inside this cell (no new column).
+    withManualNote(r.performedBy, r.manualRecord) ?? '-',
     r.remarks?.trim() ? r.remarks.trim() : '-',
   ]);
 }
@@ -364,7 +366,13 @@ export function ReplacementListPage() {
                           <div className="w-7 h-7 rounded-full bg-brand-50 flex items-center justify-center text-xs font-bold text-brand-700 shrink-0">
                             {getInitials(r.performedBy)}
                           </div>
-                          <span className="text-sm text-slate-700 font-medium">{r.performedBy}</span>
+                          <span className="text-sm text-slate-700 font-medium">
+                            {r.performedBy}
+                            {/* LOG-08: keyed in or changed by hand (never who did it). */}
+                            {manualRecordNote(r.manualRecord) && (
+                              <span className="block whitespace-nowrap text-[11px] font-medium text-amber-700" data-testid="manual-record-note">{manualRecordNote(r.manualRecord)}</span>
+                            )}
+                          </span>
                         </div>
                       ) : <span className="text-xs text-slate-300">—</span>}
                     </td>
