@@ -284,7 +284,10 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/config/filter-setup" element={<RequireRole roles={['SUPER_ADMIN']}><Suspense fallback={<LazyFallback />}><FilterSetupPage /></Suspense></RequireRole>} />
             {/* Audit 2026-09-24: CONFIG_READ alone let ADMIN in, and the page's first call (/api/hierarchy/blocks, ASSET_READ) 403'd. Gate on what the page reads. */}
             <Route path="/config/equipment-groups" element={<RequireRole permissions={[PERMISSIONS.EG_VIEW, PERMISSIONS.ASSET_READ]}><Suspense fallback={<LazyFallback />}><EquipmentGroupsConfigPage /></Suspense></RequireRole>} />
-            <Route path="/config/ahu-filter-set-config" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.ASSET_VIEW]}><Suspense fallback={<LazyFallback />}><AhuFilterSetConfigPage /></Suspense></RequireRole>} />
+            {/* WAPT-02 (operator 2026-12-16, DECISIONS #84): the page's own permissions, held by no role by default
+                (Super Admin only). PM_READ / ASSET_VIEW let every PM role open it by its address. Also the
+                "AHU Filter Set" menu item. */}
+            <Route path="/config/ahu-filter-set-config" element={<RequireRole permissions={[PERMISSIONS.AHU_FILTER_SET_VIEW, PERMISSIONS.AHU_FILTER_SET_UPDATE]}><Suspense fallback={<LazyFallback />}><AhuFilterSetConfigPage /></Suspense></RequireRole>} />
             <Route path="/pm-schedules" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.PM_CREATE, PERMISSIONS.PM_UPDATE, PERMISSIONS.PM_DELETE, PERMISSIONS.PM_EXECUTE, PERMISSIONS.PM_APPROVE]}><Suspense fallback={<LazyFallback />}><PmScheduleListPage /></Suspense></RequireRole>} />
             <Route path="/pm-schedules/:entityId" element={<RequireRole permissions={[PERMISSIONS.PM_READ, PERMISSIONS.PM_CREATE, PERMISSIONS.PM_UPDATE, PERMISSIONS.PM_DELETE, PERMISSIONS.PM_EXECUTE, PERMISSIONS.PM_APPROVE]}><Suspense fallback={<LazyFallback />}><PmScheduleDetailPage /></Suspense></RequireRole>} />
             {/* FILTER_OPERATE (2026-12-01, FCR D4): FCR cleaning tasks reach every role that cleans filters. */}

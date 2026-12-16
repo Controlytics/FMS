@@ -117,6 +117,9 @@ export const FEATURE_PRIVILEGES_SNAPSHOT: FeaturePrivilegeSnapshot[] = [
   { id: 'pm.upload', label: 'Upload PM Schedules', category: 'PM Schedules', icon: 'upload' },
   { id: 'pm.edit_entry', label: 'Edit PM Entries', category: 'PM Schedules', icon: 'edit' },
   { id: 'pm.resubmit', label: 'Resubmit Rejected Entries', category: 'PM Schedules', icon: 'refresh' },
+  // WAPT-02 (2026-12-16, DECISIONS #84): the AHU Filter Set page's own toggles; no role holds them by default.
+  { id: 'ahu_filter_set.view', label: 'View AHU Filter Set Configuration', category: 'PM Schedules', icon: 'eye' },
+  { id: 'ahu_filter_set.edit', label: 'Change AHU Filter Set Mode', category: 'PM Schedules', icon: 'edit' },
   { id: 'equipment_groups.view', label: 'View Equipment Groups', category: 'Equipment Group Controls', icon: 'eye' },
   { id: 'equipment_groups.create', label: 'Create Equipment Groups', category: 'Equipment Group Controls', icon: 'plus' },
   { id: 'equipment_groups.edit', label: 'Edit Equipment Groups', category: 'Equipment Group Controls', icon: 'edit' },
@@ -221,6 +224,8 @@ export const FEATURE_TO_PERMISSION_MAP_SNAPSHOT: Record<string, string[]> = {
   'pm.upload': ['PM_UPLOAD', 'PM_READ'], // 2026-10-21 P4-04
   'pm.edit_entry': ['PM_EDIT_ENTRY', 'PM_READ'], // 2026-10-21 P4-04
   'pm.resubmit': ['PM_RESUBMIT', 'PM_READ'], // 2026-10-21 P4-04
+  'ahu_filter_set.view': ['AHU_FILTER_SET_VIEW'], // WAPT-02 2026-12-16
+  'ahu_filter_set.edit': ['AHU_FILTER_SET_UPDATE', 'AHU_FILTER_SET_VIEW'], // WAPT-02 2026-12-16
   'equipment_groups.view': ['EG_VIEW', 'ASSET_READ'],
   'equipment_groups.create': ['EG_CREATE', 'ASSET_READ'],
   'equipment_groups.edit': ['EG_EDIT', 'ASSET_READ'],
@@ -377,6 +382,14 @@ export const SIDEBAR_PRIVILEGE_MAP_SNAPSHOT: SidebarSectionSnapshot[] = [
     icon: "\u{1F4C5}",
     description: "Preventive maintenance scheduling",
     privilegeIds: ["pm.view", "pm.create", "pm.edit", "pm.delete", "pm.approve"],
+  },
+  {
+    // WAPT-02 (2026-12-16, DECISIONS #84): the AHU Filter Set page, VIEW first.
+    sidebarId: "ahu-filter-set",
+    label: "AHU Filter Set",
+    icon: "\u{1F9EE}",
+    description: "Which filter set of each AHU counts toward PM completion",
+    privilegeIds: ["ahu_filter_set.view", "ahu_filter_set.edit"],
   },
   {
     sidebarId: "my-tasks",

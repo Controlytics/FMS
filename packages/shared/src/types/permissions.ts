@@ -208,6 +208,13 @@ export const PERMISSIONS = {
   FCR_VIEW: 'FCR_VIEW',       // the FCR page: requests, progress, history
   FCR_REQUEST: 'FCR_REQUEST', // request cleaning of filters / AHUs
   FCR_APPROVE: 'FCR_APPROVE', // receive / reject a cleaning request (open at once since 2026-12-05; acknowledged 12-03..12-04, approved before)
+
+  // AHU Filter Set Configuration (operator 2026-12-16, WAPT-02, DECISIONS #84): which filter set of an AHU counts
+  // toward PM completion, or DISABLED (no PM duty). Its own permissions, held by NO role in the shipped set-up
+  // (Super Admin only, by its bypass); a Super Admin may grant them to a role on Roles & Access. Until 2026-12-16
+  // the save took PM_UPDATE, so every PM editor (Shift Officer) could switch an AHU's PM duty off.
+  AHU_FILTER_SET_VIEW: 'AHU_FILTER_SET_VIEW',     // the AHU Filter Set page: each AHU's mode and per-set counts
+  AHU_FILTER_SET_UPDATE: 'AHU_FILTER_SET_UPDATE', // change an AHU's mode (password every time, UPDATE_AHU_FILTER_SET)
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

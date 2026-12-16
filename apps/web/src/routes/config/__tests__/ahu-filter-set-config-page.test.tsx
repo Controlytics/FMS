@@ -152,18 +152,25 @@ describe('AHU Filter Set Configuration', () => {
     expect(await screen.findByText('Saved', undefined, WAIT)).toBeInTheDocument();
   });
 
-  it('an up-front signature that is cancelled sends nothing, unlocks the row and reports no failure (item 9)', async () => {
-    const consoleError = spyConsoleError();
-    const api = setup({ reauth: ['UPDATE_CONFIG_PAGE'] });
+  // WAPT-02 (2026-12-16): the change is UPDATE_AHU_FILTER_SET, always-on. It no longer follows the shared
+  // UPDATE_CONFIG_PAGE policy row (which the shipped policy asked of ADMIN and SUPERVISOR only): that row asks
+  // nothing up front here, the server demands the password from every caller.
+  it('the shared UPDATE_CONFIG_PAGE policy row no longer prompts up front: the change goes out and the server demands the password', async () => {
+    const api = setup({
+      reauth: ['UPDATE_CONFIG_PAGE'],
+      extra: [reauthRequired('PUT', `${LIST}/a1`), { method: 'PUT', path: `${LIST}/a1`, body: { ok: true } }],
+    });
     await loaded();
     await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0), WAIT);
     fireEvent.change(selectOf('AHU-0A'), { target: { value: 'SET_A' } });
     await screen.findByPlaceholderText('Enter your password', undefined, WAIT);
-    expect(selectOf('AHU-0A')).toBeDisabled();
-    await cancelReauth();
-    await waitFor(() => expect(selectOf('AHU-0A')).not.toBeDisabled(), WAIT);
-    expectSilentCancel(consoleError);
-    expect(api.calls('PUT', `${LIST}/a1`)).toHaveLength(0);
+    // The unsigned attempt went out first: the prompt answers the server's 401, not the policy row.
+    const first = api.calls('PUT', `${LIST}/a1`);
+    expect(first).toHaveLength(1);
+    expect(first[0].headers['x-reauth-password']).toBeUndefined();
+    await signReauth('pw-ahu');
+    await waitFor(() => expect(api.calls('PUT', `${LIST}/a1`)).toHaveLength(2), WAIT);
+    expect(api.calls('PUT', `${LIST}/a1`)[1].headers['x-reauth-password']).toBe('pw-ahu');
   });
 
   it('cancelling a server-demanded signature unlocks the row and reports no failure (item 9)', async () => {
@@ -178,18 +185,25 @@ describe('AHU Filter Set Configuration', () => {
     expect(api.calls('PUT', `${LIST}/a1`)).toHaveLength(1);
   });
 
-  it('PM_READ alone: every mode dropdown is disabled with the reason', async () => {
-    setup({ user: { role: 'SUPERVISOR', permissions: ['PM_READ'] } });
+  it('View alone: every mode dropdown is disabled with the reason', async () => {
+    setup({ user: { role: 'SUPERVISOR', permissions: ['AHU_FILTER_SET_VIEW'] } });
     await loaded();
     await waitFor(() => expect(selectOf('AHU-0A')).toBeDisabled(), WAIT);
     for (const n of ['AHU-0A', 'AHU-0B', 'AHU-1C', 'AHU-2D']) {
       expect(selectOf(n)).toBeDisabled();
-      expect(selectOf(n)).toHaveAttribute('title', 'PM_UPDATE permission required');
+      expect(selectOf(n)).toHaveAttribute('title', 'Change AHU Filter Set Mode permission required');
     }
   });
 
-  it.each([['PM_UPDATE'], ['CONFIG_UPDATE']])('%s unlocks the mode dropdowns', async (perm) => {
-    setup({ user: { role: 'MANAGER', permissions: ['PM_READ', perm] } });
+  // WAPT-02 (2026-12-16): PM_UPDATE (the Shift Officer's PM edit) and CONFIG_UPDATE unlocked the dropdowns.
+  it.each([['PM_UPDATE'], ['CONFIG_UPDATE']])('%s no longer unlocks the mode dropdowns', async (perm) => {
+    setup({ user: { role: 'SHIFTOFFICER', permissions: ['AHU_FILTER_SET_VIEW', 'PM_READ', perm] } });
+    await loaded();
+    await waitFor(() => expect(selectOf('AHU-0A')).toBeDisabled(), WAIT);
+  });
+
+  it('the Change AHU Filter Set Mode permission unlocks the mode dropdowns (a role a Super Admin granted it)', async () => {
+    setup({ user: { role: 'MANAGER', permissions: ['AHU_FILTER_SET_VIEW', 'AHU_FILTER_SET_UPDATE'] } });
     await loaded();
     await waitFor(() => expect(selectOf('AHU-0A')).not.toBeDisabled(), WAIT);
     expect(selectOf('AHU-0A')).not.toHaveAttribute('title');
@@ -203,7 +217,7 @@ describe('AHU Filter Set Configuration', () => {
   });
 
   it('Back without CONFIG_READ goes back in history when there is history', async () => {
-    setup({ user: { role: 'SUPERVISOR', permissions: ['PM_READ'] }, route: '/start' });
+    setup({ user: { role: 'SUPERVISOR', permissions: ['AHU_FILTER_SET_VIEW'] }, route: '/start' });
     fireEvent.click(await screen.findByRole('button', { name: 'open page' }, WAIT));
     await loaded();
     window.history.replaceState({ idx: 1 }, '');
@@ -212,7 +226,7 @@ describe('AHU Filter Set Configuration', () => {
   });
 
   it('Back without CONFIG_READ and no history falls back to the dashboard', async () => {
-    setup({ user: { role: 'SUPERVISOR', permissions: ['PM_READ'] } });
+    setup({ user: { role: 'SUPERVISOR', permissions: ['AHU_FILTER_SET_VIEW'] } });
     await loaded();
     // Wait for the real user so the back hook sees the role.
     await waitFor(() => expect(selectOf('AHU-0A')).toBeDisabled(), WAIT);

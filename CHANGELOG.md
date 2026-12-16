@@ -6,6 +6,28 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - AHU Filter Set: Super Admin only, password every time (WAPT-02)
+
+Decision record: `apps/api/DECISIONS.md` #84 (operator: "give that only for super admin ... if in future if i want then
+i can able to give to other role users also").
+
+- Fixed (security, WAPT-02): any role with PM edit rights (the Shift Officer in the shipped set-up) could open
+  `/config/ahu-filter-set-config` by its address and switch an AHU to "Disabled (skip PM)" with no password, which
+  removed that AHU's overdue PM from My Tasks. The page and its change now need their own permissions,
+  `AHU_FILTER_SET_VIEW` / `AHU_FILTER_SET_UPDATE`, held by no role (Super Admin only), and every change asks the
+  password of everyone, Super Admin included (`UPDATE_AHU_FILTER_SET`, always-on).
+- Added: "AHU Filter Set" menu item (after PM Schedules) and two Roles & Access toggles, "View AHU Filter Set
+  Configuration" and "Change AHU Filter Set Mode", so a Super Admin can give the page to a role later (Permissions tab:
+  the toggles; Sidebar tab: the menu item). No role gets them by default; no migration.
+- Fixed: the save accepted any asset id (block, area, filter) and wrote the mode on it; now only an active AHU (404).
+- Fixed: the page's dropdowns also unlocked for CONFIG_UPDATE, which the server refused.
+- Fixed: on Equipment Groups (and the new AHU Filter Set page) the left menu highlighted Configuration as well,
+  because both addresses start with `/config`. Only the item with the longest matching address is highlighted now.
+- Counts: permissions 112 -> 114, feature privileges 93 -> 95, re-auth actions 141 -> 142 (always-on 39 -> 40),
+  sidebar items 29 -> 30.
+- Still open: a mode change applies at once to PM visits already open (WAPT-02 part 3). Granules gets the fix only
+  with a new Setup.
+
 ### 2026-12-15 - Text is saved exactly as typed
 
 Decision record: `apps/api/DECISIONS.md` #83 (operator: "Save exactly as typed").

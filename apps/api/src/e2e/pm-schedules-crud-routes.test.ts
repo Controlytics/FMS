@@ -77,6 +77,9 @@ beforeAll(async () => {
     del: await fx.role('DEL', ['PM_READ', 'PM_DELETE']),
     upd: await fx.role('UPD', ['PM_READ', 'PM_UPDATE']),
     cre: await fx.role('CRE', ['PM_READ', 'PM_CREATE']),
+    // WAPT-02 (2026-12-16): the AHU Filter Set page's own permissions (no shipped role holds them).
+    fsv: await fx.role('FSV', ['AHU_FILTER_SET_VIEW']),
+    fsu: await fx.role('FSU', ['AHU_FILTER_SET_VIEW', 'AHU_FILTER_SET_UPDATE']),
   };
   for (const [k, role] of Object.entries(roles)) {
     const u = await fx.user(k, role);
@@ -653,10 +656,12 @@ describe('DELETE /:id', () => {
 
 describe('AHU filter-set config', () => {
   const row = async (id: string) => {
-    const res = await inject('GET', '/api/pm-schedules/ahu-configs', 'read');
+    const res = await inject('GET', '/api/pm-schedules/ahu-configs', 'fsv');
     expect(res.statusCode).toBe(200);
     return res.json().ahus.find((a: any) => a.ahuId === id);
   };
+  const put = (id: string, k: string, mode: string, pw?: string) =>
+    inject('PUT', `/api/pm-schedules/ahu-configs/${id}`, k, { mode }, pw);
 
   it('lists each active AHU with its mode, per-set counts (retired excluded) and schedule flag', async () => {
     expect(await row(ahuId)).toEqual({
@@ -666,24 +671,56 @@ describe('AHU filter-set config', () => {
     expect(await row(ahuFreshId)).toMatchObject({ mode: 'BOTH', totalFilters: 0, hasActiveSchedule: false });
   });
 
-  it('refuses PUT to a role without PM_UPDATE, and an unknown mode at the schema', async () => {
-    const forbidden = await inject('PUT', `/api/pm-schedules/ahu-configs/${ahuId}`, 'read', { mode: 'SET_A' });
-    expect(forbidden.statusCode).toBe(403);
-    expect(forbidden.json().requiredPermission).toBe('PM_UPDATE');
-    const bad = await inject('PUT', `/api/pm-schedules/ahu-configs/${ahuId}`, 'sa', { mode: 'SET_C' });
-    expect(bad.statusCode).toBe(400);
+  // WAPT-02 (operator 2026-12-16, DECISIONS #84): the page and its change follow their OWN permissions. PM_READ /
+  // PM_UPDATE (every PM role; the Shift Officer switched an AHU's PM duty off with them) no longer open it.
+  it('the list needs AHU_FILTER_SET_VIEW or _UPDATE: PM_READ / PM_UPDATE alone are refused', async () => {
+    for (const k of ['read', 'upd']) {
+      const res = await inject('GET', '/api/pm-schedules/ahu-configs', k);
+      expect(res.statusCode, k).toBe(403);
+    }
+    expect((await inject('GET', '/api/pm-schedules/ahu-configs', 'fsu')).statusCode).toBe(200);
   });
 
-  it('404s for an unknown AHU', async () => {
-    const res = await inject('PUT', '/api/pm-schedules/ahu-configs/00000000-0000-4000-8000-000000000000', 'sa', { mode: 'SET_A' });
-    expect(res.statusCode).toBe(404);
-    expect(res.json().error).toBe('NOT_FOUND');
+  it('refuses PUT without AHU_FILTER_SET_UPDATE (PM_UPDATE and View included), and an unknown mode at the schema', async () => {
+    for (const k of ['read', 'upd', 'fsv']) {
+      const forbidden = await put(ahuId, k, 'SET_A', fx.password);
+      expect(forbidden.statusCode, k).toBe(403);
+      expect(forbidden.json().requiredPermission, k).toBe('AHU_FILTER_SET_UPDATE');
+    }
+    expect((await put(ahuId, 'sa', 'SET_C')).statusCode).toBe(400);
+    expect((await row(ahuId)).mode).toBe('BOTH');
   });
 
-  it('sets the mode, preserves the other customAttributes keys and audits the before/after', async () => {
-    cfg.set('action-reauth', { UPDATE_CONFIG_PAGE: [fx.roleName('UPD')] });
-    expect((await inject('PUT', `/api/pm-schedules/ahu-configs/${ahuId}`, 'upd', { mode: 'SET_B' })).statusCode).toBe(401);
-    const res = await inject('PUT', `/api/pm-schedules/ahu-configs/${ahuId}`, 'upd', { mode: 'SET_B' }, fx.password);
+  it('404s for an unknown AHU, and for an asset that is not an active AHU, before the signature', async () => {
+    const since = new Date();
+    const unknown = await put('00000000-0000-4000-8000-000000000000', 'sa', 'SET_A');
+    expect(unknown.statusCode).toBe(404);
+    expect(unknown.json().error).toBe('NOT_FOUND');
+    // A block or area id took a pmFilterSetMode (and an audit row naming it an AHU) until 2026-12-16.
+    for (const id of [blockId, areaId]) {
+      const res = await put(id, 'fsu', 'DISABLED', fx.password);
+      expect(res.statusCode, id).toBe(404);
+      const attrs = (await prisma.assetInstance.findUnique({ where: { id } }))?.customAttributes as any;
+      expect(attrs?.pmFilterSetMode).toBeUndefined();
+    }
+    expect(await reauthRows(users.fsu.username, since)).toBe(0);
+  });
+
+  it('the password is asked EVERY time (always-on UPDATE_AHU_FILTER_SET), Super Admin included, whatever the policy says', async () => {
+    cfg.set('action-reauth', {});
+    for (const k of ['fsu', 'sa']) {
+      const res = await put(ahuId, k, 'SET_A');
+      expect(res.statusCode, k).toBe(401);
+      expect(res.json().error, k).toBe('REAUTH_REQUIRED');
+    }
+    // The shared config-page row no longer reaches this change.
+    cfg.set('action-reauth', { UPDATE_CONFIG_PAGE: [] });
+    expect((await put(ahuId, 'fsu', 'SET_A')).statusCode).toBe(401);
+    expect((await row(ahuId)).mode).toBe('BOTH');
+  });
+
+  it('sets the mode, preserves the other customAttributes keys and audits the before/after, signed', async () => {
+    const res = await put(ahuId, 'fsu', 'SET_B', fx.password);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ ahuId, ahuName: `${fx.tag}-AHU-1`, mode: 'SET_B' });
     const attrs = (await prisma.assetInstance.findUnique({ where: { id: ahuId } }))?.customAttributes as any;
@@ -691,12 +728,14 @@ describe('AHU filter-set config', () => {
     const audit = await latestAudit('AHU_PM_FILTER_SET_MODE_UPDATED', ahuId);
     expect(audit?.beforeValue).toEqual({ pmFilterSetMode: 'BOTH' });
     expect(audit?.afterValue).toEqual({ pmFilterSetMode: 'SET_B', ahuName: `${fx.tag}-AHU-1` });
+    expect(audit).toMatchObject({ userId: users.fsu.username, userRole: fx.roleName('FSU') });
+    expect(audit?.signatureAuditId).toBeTruthy();
     expect((await row(ahuId)).mode).toBe('SET_B');
 
     // Back to DISABLED and then BOTH: the before value tracks the stored mode.
-    await inject('PUT', `/api/pm-schedules/ahu-configs/${ahuId}`, 'sa', { mode: 'DISABLED' });
+    expect((await put(ahuId, 'sa', 'DISABLED', fx.password)).statusCode).toBe(200);
     expect((await row(ahuId)).mode).toBe('DISABLED');
-    await inject('PUT', `/api/pm-schedules/ahu-configs/${ahuId}`, 'sa', { mode: 'BOTH' });
+    expect((await put(ahuId, 'sa', 'BOTH', fx.password)).statusCode).toBe(200);
     expect((await latestAudit('AHU_PM_FILTER_SET_MODE_UPDATED', ahuId))?.beforeValue).toEqual({ pmFilterSetMode: 'DISABLED' });
   });
 

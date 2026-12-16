@@ -41,6 +41,9 @@ const HIDDEN_MODULE_KEYS = new Set([
   // SUPER_ADMIN-only - the API has always refused these (def requiredRole
   // SUPER_ADMIN) and now the route does too - so a grant here can do nothing.
   'ahu-completion-process', 'backup-format', 'export-limit',
+  // 2026-12-16 (WAPT-02, DECISIONS #84): the AHU Filter Set page is opened by its own permissions (Roles & Access),
+  // and its card here is SUPER_ADMIN-only (def requiredRole), so a grant on this page would do nothing.
+  'ahu-filter-set-config',
 ]);
 
 // Modules that have a hardcoded page (no config def → not in the manifest) but

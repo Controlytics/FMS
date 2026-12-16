@@ -226,6 +226,15 @@ const allNavItems: NavItem[] = [
     href: "/pm-schedules",
     icon: (<svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>),
   },
+  // WAPT-02 (operator 2026-12-16, DECISIONS #84): the AHU Filter Set page (which filter set of each AHU counts
+  // toward PM completion). Visible by the ahu_filter_set.* toggles, which no role holds by default: Super Admin only
+  // until a Super Admin gives a role the permission (Roles & Access -> Permissions) and the menu item (-> Sidebar).
+  {
+    id: "ahu-filter-set",
+    label: "AHU Filter Set",
+    href: "/config/ahu-filter-set-config",
+    icon: (<svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" /></svg>),
+  },
   {
     id: "my-tasks",
     label: "My Tasks",
@@ -336,7 +345,18 @@ export function Sidebar({ userRole, open, onClose }: SidebarProps) {
     .map((id) => filteredItems.find((i) => i.id === id))
     .filter((i): i is NavItem => Boolean(i))
     .sort((a, b) => orderOf(a.id) - orderOf(b.id));
-  const anyReportActive = reportsChildren.some((c) => location.pathname.startsWith(c.href));
+  // ONE current entry (2026-12-16): the visible item whose address is the LONGEST match for this page. A plain
+  // prefix match lit Configuration (/config) together with Equipment Groups (/config/equipment-groups) and AHU Filter
+  // Set (/config/ahu-filter-set-config). "/" and "/assets" match only exactly, as before.
+  const hrefMatches = (href: string) =>
+    href === '/' ? location.pathname === '/'
+      : href === '/assets' ? location.pathname === '/assets'
+        : location.pathname.startsWith(href);
+  const activeHref = filteredItems.reduce<string | null>(
+    (best, i) => (hrefMatches(i.href) && (best === null || i.href.length > best.length) ? i.href : best),
+    null,
+  );
+  const anyReportActive = reportsChildren.some((c) => c.href === activeHref);
   const [reportsOpen, setReportsOpen] = useState(false);
   // Auto-expand the group whenever one of its routes becomes active.
   useEffect(() => {
@@ -403,11 +423,7 @@ export function Sidebar({ userRole, open, onClose }: SidebarProps) {
       <nav className="flex-1 space-y-0.5 p-3 overflow-y-auto" aria-label="Main">
         {(() => {
           const renderFlatLink = (item: NavItem) => {
-            const active = item.href === '/'
-              ? location.pathname === '/'
-              : item.href === '/assets'
-                ? location.pathname === '/assets'
-                : location.pathname.startsWith(item.href);
+            const active = item.href === activeHref;
 
             return (
               <Link
@@ -464,7 +480,7 @@ export function Sidebar({ userRole, open, onClose }: SidebarProps) {
                     {reportsOpen && (
                       <div className="mt-0.5 ml-5 pl-2 border-l border-white/10 space-y-0.5">
                         {reportsChildren.map((child) => {
-                          const active = location.pathname.startsWith(child.href);
+                          const active = child.href === activeHref;
                           return (
                             <Link
                               key={child.href}

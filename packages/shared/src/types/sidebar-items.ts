@@ -47,6 +47,9 @@ export const SIDEBAR_ITEMS: SidebarItem[] = [
   { id: 'cleaning-profiles', label: 'Cleaning Profiles', icon: '\u{1F9F9}', description: 'Cleaning pipeline profiles' },
   { id: 'equipment-groups', label: 'Equipment Groups', icon: '\u2699\uFE0F', description: 'Equipment group configuration' },
   { id: 'pm-schedules', label: 'PM Schedules', icon: '\u{1F4C5}', description: 'Preventive maintenance scheduling' },
+  // WAPT-02 (operator 2026-12-16, DECISIONS #84): the AHU Filter Set page. Shown by its own two toggles, which no
+  // role holds by default (Super Admin only); offered here so a Super Admin can give the menu item to a role.
+  { id: 'ahu-filter-set', label: 'AHU Filter Set', icon: '\u{1F9EE}', description: 'Which filter set of each AHU counts toward PM completion' },
   { id: 'my-tasks', label: 'My Tasks', icon: '\u{1F3AF}', description: 'Filters due for cleaning based on PM schedules' },
   { id: 'deviations', label: 'Deviations', icon: '⚠', description: 'Overdue PM cleaning deviations + audit trail', group: 'Reports' },
   { id: 'quality-notifications', label: 'Quality Notifications', icon: '\u{1F4C4}', description: 'QNN report (visibility also gated by the qnn-notifications config)', group: 'Reports' },

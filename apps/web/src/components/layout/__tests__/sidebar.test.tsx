@@ -17,8 +17,9 @@ import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
 const ALL_TOP_LEVEL = ['Home', 'Dashboard', 'Users', 'Admin Requests', 'Configuration', 'Notifications', 'Audit Trail',
   'Report Reviews', 'Stage Approvals', 'System Health', 'Services', 'Debug Traces', 'Filters', 'Retirement List', 'Replacement List',
   // 'AHU' + 'FCR' (2026-12-01, tasks/AHU-ONOFF-AND-FCR-PLAN.md) follow Filter Operations.
-  'Reports', 'Filter Operations', 'AHU', 'FCR', 'Checklists', 'Cleaning Profiles', 'Equipment Groups', 'PM Schedules', 'My Tasks',
-  'Approvals', 'Version History'];
+  // 'AHU Filter Set' (2026-12-16, WAPT-02) follows PM Schedules: Super Admin only by default.
+  'Reports', 'Filter Operations', 'AHU', 'FCR', 'Checklists', 'Cleaning Profiles', 'Equipment Groups', 'PM Schedules', 'AHU Filter Set',
+  'My Tasks', 'Approvals', 'Version History'];
 const REPORT_CHILDREN = ['RFID Track Record', 'Filter Cleaning Record', 'Filter Lifecycle Report', 'Deviations', 'Quality Notifications'];
 
 interface Opts { route?: string; user: TestUser; config?: unknown; qnnVisible?: boolean; open?: boolean; branding?: Record<string, unknown> }
@@ -195,6 +196,23 @@ describe('Sidebar — active page and drawer', () => {
     await settled(deep.api);
     await waitFor(() => expect(within(nav()).getByRole('link', { name: 'Audit Trail' })).toHaveAttribute('aria-current', 'page'));
     expect(within(nav()).getByRole('link', { name: 'Dashboard' })).not.toHaveAttribute('aria-current');
+  });
+
+  // 2026-12-16: ONE entry is current, the one whose address is the longest match. A plain prefix match lit
+  // Configuration (/config) together with Equipment Groups (/config/equipment-groups) and AHU Filter Set
+  // (/config/ahu-filter-set-config).
+  it.each([
+    ['/config/equipment-groups', 'Equipment Groups'],
+    ['/config/equipment-groups/abc-123', 'Equipment Groups'],
+    ['/config/ahu-filter-set-config', 'AHU Filter Set'],
+    ['/config/branding', 'Configuration'],
+    ['/config', 'Configuration'],
+  ])('on %s only "%s" is current', async (route, label) => {
+    const { api } = renderSidebar({ route, user: { role: 'SUPER_ADMIN' } });
+    await settled(api);
+    await waitFor(() => expect(within(nav()).getByRole('link', { name: label })).toHaveAttribute('aria-current', 'page'));
+    const current = within(nav()).getAllByRole('link').filter((l) => l.getAttribute('aria-current') === 'page');
+    expect(current.map((l) => l.textContent)).toEqual([label]);
   });
 
   it('links point at their routes', async () => {

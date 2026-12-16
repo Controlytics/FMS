@@ -782,6 +782,26 @@ export const PERMISSION_TREE: SidebarGroup[] = [
     ],
   },
 
+  // ---- AHU Filter Set Configuration (operator 2026-12-16, WAPT-02, DECISIONS #84) ----
+  // Which filter set of each AHU counts toward PM completion, or DISABLED (no PM duty). Its own permissions, held
+  // by no role in the shipped set-up: Super Admin only until a Super Admin grants them. The VIEW node is FIRST (a
+  // Sidebar tick re-grants the first privilege's permissions, so the menu alone must never hand out the change)
+  // and grants VIEW only: visibility ORs over the grant set, so PM_READ here would show the menu to every PM role.
+  {
+    sidebarId: 'ahu-filter-set', label: 'AHU Filter Set', icon: '🧮',
+    description: 'Which filter set of each AHU counts toward PM completion',
+    visibilityPrivilegeIds: ['ahu_filter_set.view', 'ahu_filter_set.edit'],
+    nodes: [
+      { id: 'ahu_filter_set.view', label: 'View AHU Filter Set Configuration', sidebarId: 'ahu-filter-set', page: 'AHU Filter Set', action: 'View',
+        icon: 'eye', category: 'PM Schedules', permissions: ['AHU_FILTER_SET_VIEW'], enforce: 'a',
+        gate: ['AHU_FILTER_SET_VIEW'], configurable: true },
+      { id: 'ahu_filter_set.edit', label: 'Change AHU Filter Set Mode', sidebarId: 'ahu-filter-set', page: 'AHU Filter Set', action: 'Edit',
+        icon: 'edit', category: 'PM Schedules', permissions: ['AHU_FILTER_SET_UPDATE', 'AHU_FILTER_SET_VIEW'],
+        reauthAction: 'UPDATE_AHU_FILTER_SET', enforce: 'a',
+        gate: ['AHU_FILTER_SET_UPDATE'], configurable: true },
+    ],
+  },
+
   // ---- My Tasks ----
   {
     sidebarId: 'my-tasks', label: 'My Tasks', icon: '🎯',
@@ -967,6 +987,7 @@ const CONFIGURABLE_PRIVILEGE_ORDER: readonly string[] = [
   'filter_profiles.view', 'filter_profiles.create', 'filter_profiles.edit', 'filter_profiles.delete', 'filter_profiles.assign',
   'cycles.view',
   'pm.view', 'pm.create', 'pm.edit', 'pm.delete', 'pm.execute', 'pm.approve', 'pm.review', 'pm.download_template', 'pm.upload', 'pm.edit_entry', 'pm.resubmit',
+  'ahu_filter_set.view', 'ahu_filter_set.edit', // WAPT-02 (2026-12-16, DECISIONS #84): no role holds them by default
   'equipment_groups.view', 'equipment_groups.create', 'equipment_groups.edit', 'equipment_groups.delete',
   'admin_requests.approve', 'admin_requests.reject',
   'debug.view', 'debug.manage',

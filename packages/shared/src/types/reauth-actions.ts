@@ -137,7 +137,8 @@ export const REAUTH_ACTIONS = {
   // matrix per page; this single umbrella reauth action covers the
   // remaining smaller-blast config writes (dashboard-cards visibility,
   // cleaning-profile-assignment rules, filter-cleaning-reasons
-  // dropdown, ahu-filter-set-config mode toggle). The audit row's
+  // dropdown; the ahu-filter-set-config mode toggle until 2026-12-16, now
+  // UPDATE_AHU_FILTER_SET, always-on). The audit row's
   // targetType + targetId distinguishes the surface; the action is
   // shared so operators can opt in / out via one reauth-policy entry.
   UPDATE_CONFIG_PAGE: { label: 'Update Configuration Page', category: 'Configuration' },
@@ -201,6 +202,10 @@ export const REAUTH_ACTIONS = {
   START_PM_TASK: { label: 'Start PM Task', category: 'PM Schedules' },
   RESUBMIT_PM_ENTRY: { label: 'Resubmit PM Entry', category: 'PM Schedules' },
   ACKNOWLEDGE_PM_OVERDUE: { label: 'Acknowledge Overdue PM Task', category: 'PM Schedules' },
+  // WAPT-02 (operator 2026-12-16, DECISIONS #84): an AHU's PM filter-set mode decides which filters count toward PM
+  // completion, or switches the AHU's PM duty off. A rule-changing action (OD-01), so always-on. It was the shared,
+  // policy-driven UPDATE_CONFIG_PAGE, which the shipped policy asked of ADMIN and SUPERVISOR only.
+  UPDATE_AHU_FILTER_SET: { label: 'Change AHU Filter Set Mode', category: 'PM Schedules' },
   CREATE_EQUIPMENT_GROUP: { label: 'Create Equipment Group', category: 'Equipment Groups' },
   UPDATE_EQUIPMENT_GROUP: { label: 'Update Equipment Group', category: 'Equipment Groups' },
   DELETE_EQUIPMENT_GROUP: { label: 'Delete Equipment Group', category: 'Equipment Groups' },
@@ -357,6 +362,7 @@ export const ALWAYS_REAUTH_ACTIONS: ReadonlySet<ReauthAction> = new Set<ReauthAc
   'UPDATE_USER', // an edit can change the user's role
   'UPDATE_LDAP_CONFIG', // the LDAP group -> role mapping
   'UPDATE_REAUTH_CONFIG',
+  'UPDATE_AHU_FILTER_SET', // WAPT-02 (2026-12-16, #84): which filters count toward PM completion, or PM duty off
   // Services page (2026-12-04): changes what runs on the server.
   'RESTART_SERVICE',
   'STOP_SCHEDULED_JOB',

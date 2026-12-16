@@ -62,3 +62,11 @@ Not asked, kept: filters.events (technical read), block change (setting NONE), d
     Password on the edit: YES (EDIT_PM_SCHEDULE etc. for Su, SO).
     -> pm.edit_entry ON for Su + SO; pm.edit stays as today (SO only, not asked).
 48. Feature plan approved (tasks/EDIT-APPROVED-RECORDS-PLAN.md): filters out of service while pending = yes; block edits when work done = yes; workflow off = follow new-record steps; build it.
+49. 2026-12-16 (WAPT-02, DECISIONS #84): "give that only for super admin, and also add that option in sidebar option for
+    only superadmin now, if in future if i want then i can able to give to other role users also".
+    -> AHU Filter Set (which filter set of each AHU counts toward PM completion) is NO LONGER part of pm.edit (it took
+       PM_UPDATE, so the Shift Officer could switch an AHU's PM duty off with no password). Its own toggles
+       ahu_filter_set.view / ahu_filter_set.edit (AHU_FILTER_SET_VIEW / AHU_FILTER_SET_UPDATE) and its own menu item
+       "AHU Filter Set": held by NO role (Super Admin only). Password: ALWAYS, everyone incl. Super Admin
+       (UPDATE_AHU_FILTER_SET, always-on). No migration: nothing to take away from a role, the code change does it.
+       A role is given it later on Roles & Access (Permissions: both toggles; Sidebar: the menu item).

@@ -100,6 +100,24 @@ describe('AHU / FCR visibility', () => {
   }
 });
 
+// AHU Filter Set page (WAPT-02, 2026-12-16): its own two permissions, no role holds them by default (Super Admin
+// only). The roles that could change it before (PM_UPDATE: the Shift Officer) must not see the menu item.
+describe('AHU Filter Set visibility', () => {
+  it('shown with each of its own permissions', () => {
+    expect(isSidebarItemVisible('ahu-filter-set', ['AHU_FILTER_SET_VIEW'])).toBe(true);
+    expect(isSidebarItemVisible('ahu-filter-set', ['AHU_FILTER_SET_UPDATE'])).toBe(true);
+  });
+  it('hidden for every PM / config permission it used to take (the Shift Officer keeps PM, not this page)', () => {
+    expect(isSidebarItemVisible('ahu-filter-set', ['PM_READ', 'PM_UPDATE', 'PM_EDIT_ENTRY', 'ASSET_VIEW', 'CONFIG_READ', 'CONFIG_UPDATE'])).toBe(false);
+  });
+  it('is a role-configurable menu item, so a Super Admin can give it to a role later', async () => {
+    const { SIDEBAR_ITEMS } = await import('@digilog/shared');
+    const { SUPER_ADMIN_ONLY_SIDEBAR_ITEMS } = await import('./sidebar-visibility');
+    expect(SIDEBAR_ITEMS.some((s) => s.id === 'ahu-filter-set')).toBe(true);
+    expect(SUPER_ADMIN_ONLY_SIDEBAR_ITEMS.has('ahu-filter-set')).toBe(false);
+  });
+});
+
 // Services page (2026-12-04): SUPER_ADMIN only. The callers (sidebar, Home) let
 // SUPER_ADMIN through first, so this helper must say "no" for every other role,
 // whatever it holds — and the item must stay out of the role-configurable list.

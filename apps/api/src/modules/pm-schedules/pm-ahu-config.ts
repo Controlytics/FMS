@@ -88,8 +88,10 @@ export async function listAhuFilterSetConfigs(_ctx: RequestContext) {
 export async function assertCanUpdateAhuFilterSetMode(ahuId: string) {
   await checkPmEnabled();
 
+  // Only an ACTIVE AHU, the rows the page lists (2026-12-16, with WAPT-02): the lookup took any asset id, so a
+  // filter, block or area id got a pmFilterSetMode written onto it and an audit row naming it an AHU.
   const ahu = await prisma.assetInstance.findFirst({
-    where: { id: ahuId },
+    where: { id: ahuId, isActive: true, template: { templateKind: 'AHU' } },
     select: { id: true, name: true, customAttributes: true },
   });
   if (!ahu) throw new AppError(404, 'NOT_FOUND', 'AHU not found');

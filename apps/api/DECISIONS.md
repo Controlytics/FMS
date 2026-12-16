@@ -513,6 +513,52 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 84. WAPT-02: the AHU Filter Set mode is Super Admin only, with a password every time (2026-12-16)
+
+**Operator 2026-12-16: "give that only for super admin, and also add that option in sidebar option for only superadmin
+now, if in future if i want then i can able to give to other role users also".** Found in the WAPT review of
+2026-12-15 (`docs/production-readiness/2026-12-15-wapt-review/`, local, not in git) and shown live on a throwaway copy:
+a Shift Officer, with no Configuration menu, typed `/config/ahu-filter-set-config`, set an AHU to "Disabled (skip PM)"
+and saved with NO password. That AHU's overdue PM disappeared from My Tasks. The page took PM_READ / ASSET_VIEW to open,
+`PUT /api/pm-schedules/ahu-configs/:ahuId` took PM_UPDATE (held by the Shift Officer through `pm.edit`), and its
+signature was the policy-driven `UPDATE_CONFIG_PAGE`, which the shipped policy asks of ADMIN and SUPERVISOR only. The
+mode decides which filters a PM visit counts, so it changes whether PM work is owed: a rule, not a page setting.
+
+- **Own permissions**, held by no role in the shipped set-up (no migration: nobody has anything taken away by data,
+  the code no longer accepts PM_* for it; Super Admin bypasses as always): `AHU_FILTER_SET_VIEW` (the page, the list
+  `GET /api/pm-schedules/ahu-configs`, which accepts either permission) and `AHU_FILTER_SET_UPDATE` (the change).
+  Permission constants 112 -> 114.
+- **Own toggles and menu item**, so a Super Admin can give it to a role later on Roles & Access: tree group
+  `ahu-filter-set` with `ahu_filter_set.view` (grants VIEW only; first, so ticking the menu item re-grants just the view)
+  and `ahu_filter_set.edit` (grants UPDATE + VIEW, gate UPDATE, re-auth `UPDATE_AHU_FILTER_SET`). Feature privileges
+  93 -> 95, sidebar items 29 -> 30 ("AHU Filter Set", after PM Schedules). No role's `sidebarItems` is backfilled (as
+  AHU / FCR): a role sees the item only with the permission AND the item ticked. `pm.edit` no longer reaches it
+  (`ahu-filter-set-catalog.test.ts`: only `ahu_filter_set.edit` grants the UPDATE permission).
+  Checked 2026-12-16 (read-only): every shipped role (install baseline), and every role on digilog_db, stores an
+  explicit menu list, none holding the item or the permissions, so no routine save adds them. One edge: a NEW custom
+  role has no stored list, so its first Sidebar save starts with every item ticked (existing design) and would give it
+  View of this page with every other page's; untick it there. Change is never granted that way.
+- **Password every time, everyone, Super Admin included**: new re-auth action `UPDATE_AHU_FILTER_SET`
+  (`enforceReauthAlways`, OD-01: it changes a rule), in `ALWAYS_REAUTH_ACTIONS`. Re-auth actions 141 -> 142, always-on
+  39 -> 40. The page goes through `useReauth` unchanged: the change goes out unsigned, the server answers 401, the
+  prompt asks once and the call runs again. `UPDATE_CONFIG_PAGE` no longer covers it.
+- **The web**: the route is gated on the two new permissions (a typed URL is Access Denied for every shipped role but
+  Super Admin), the dropdowns on `useCan('ahu_filter_set.edit')` (they also lit for CONFIG_UPDATE, which the server
+  never accepted), the Configuration card stays Super Admin only (`requiredRole`), and the page is hidden from the
+  Configuration Access matrix (a grant there would do nothing; the stored SUPERVISOR entry stays, inert).
+- **Found while there, fixed**: the save took ANY asset id; a block, area or filter id got a `pmFilterSetMode` and an
+  audit row naming it an AHU. It now finds only an ACTIVE AHU (`assertCanUpdateAhuFilterSetMode`, before the signature),
+  else 404.
+- **Menu highlight (web, found in the browser check)**: an item lit when the page address STARTED with its own, so
+  Configuration (`/config`) lit together with Equipment Groups (`/config/equipment-groups`, already so) and the new
+  item. Now only the visible item with the longest matching address is current (`sidebar.tsx` `activeHref`).
+- **Not changed (still open, WAPT-02 part 3)**: a mode change still applies at once to visits already open, so it can
+  settle an open deviation. Freezing the counted set per visit is a separate decision.
+- OQ: no approved step uses this page, lists a role's whole menu, or names its permissions (checked read-only, TS-01..11
+  + Protocol), so #72 holds. The fix reaches Granules only with a new Setup.
+- Record: `tasks/role-privileges-baseline/2026-12-07/answers.md` item 49; `maps.json` regenerated (it also lacked
+  `DELETE_PM_SCHEDULE` in the always-on list since 2026-12-14).
+
 ## 83. Text is stored exactly as typed; S16 closed without widening the HTML cleaner (2026-12-15)
 
 **Operator 2026-12-15: "Save exactly as typed".** Found while checking S16 (the audit's "sanitisation is opt-in"

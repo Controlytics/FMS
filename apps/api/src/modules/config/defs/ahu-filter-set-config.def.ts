@@ -20,11 +20,15 @@ export const ahuFilterSetConfigDef: ModuleConfigDefinition = {
   icon: 'layers',
   category: 'filter-management',
   sortOrder: 80,
-  permissions: { read: 'PM_READ', write: 'PM_UPDATE' },
+  // WAPT-02 (operator 2026-12-16, DECISIONS #84): the page's own permissions (were PM_READ / PM_UPDATE, so every PM
+  // editor could save it). No role holds them by default. `requiredRole` below keeps only this CONFIGURATION CARD
+  // Super Admin's; the page itself is the "AHU Filter Set" menu item, opened by AHU_FILTER_SET_VIEW, and the API
+  // routes (pm-schedules/routes.ts /ahu-configs) check the permissions, which a Super Admin may grant to a role.
+  permissions: { read: 'AHU_FILTER_SET_VIEW', write: 'AHU_FILTER_SET_UPDATE' },
   requiredRole: 'SUPER_ADMIN',
   requiresReauth: true,
-  // 2026-09-24 coverage sweep: every config page is a gate-able action.
-  reauthAction: 'UPDATE_CONFIG_PAGE',
+  // Always-on since 2026-12-16 (enforceReauthAlways, OD-01: it changes a rule); was UPDATE_CONFIG_PAGE.
+  reauthAction: 'UPDATE_AHU_FILTER_SET',
   hasCustomPage: true,
   customPagePath: '/config/ahu-filter-set-config',
   settings: [],

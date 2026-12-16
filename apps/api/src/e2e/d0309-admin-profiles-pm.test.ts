@@ -78,6 +78,8 @@ beforeAll(async () => {
     'FP_CREATE', 'FP_UPDATE', 'FP_DELETE', 'FP_ASSIGN', 'FP_READ',
     'EG_CREATE', 'EG_EDIT', 'EG_DELETE', 'EG_VIEW',
     'PM_READ', 'PM_CREATE', 'PM_UPDATE', 'PM_UPLOAD', 'PM_RESUBMIT', 'PM_EDIT_ENTRY', 'PM_EXECUTE',
+    // The AHU Filter Set change has its own permission since 2026-12-16 (WAPT-02); PM_UPDATE no longer reaches it.
+    'AHU_FILTER_SET_UPDATE',
   ]);
   await prisma.role.update({ where: { name: MGR_ROLE }, data: { hierarchyLevel: 5 } });
   userIds.push(await createUser(MGR, MGR_ROLE, MGR_PW));
@@ -88,7 +90,7 @@ beforeAll(async () => {
     'CREATE_CHECKLIST_PROFILE', 'UPDATE_CHECKLIST_PROFILE', 'DELETE_CHECKLIST_PROFILE',
     'CREATE_FILTER_PROFILE', 'UPDATE_FILTER_PROFILE', 'DELETE_FILTER_PROFILE', 'ASSIGN_FILTER_PROFILE',
     'CREATE_EQUIPMENT_GROUP', 'UPDATE_EQUIPMENT_GROUP', 'DELETE_EQUIPMENT_GROUP',
-    'CREATE_PM_SCHEDULE', 'UPDATE_PM_SCHEDULE', 'RESUBMIT_PM_ENTRY', 'EDIT_PM_SCHEDULE', 'UPDATE_CONFIG_PAGE',
+    'CREATE_PM_SCHEDULE', 'UPDATE_PM_SCHEDULE', 'RESUBMIT_PM_ENTRY', 'EDIT_PM_SCHEDULE',
     'UPLOAD_PM_SCHEDULES', 'START_PM_TASK',
   ].map((a) => [a, MGR_ROLE] as [string, string]));
   saToken = await login(app, SA, SA_PW);

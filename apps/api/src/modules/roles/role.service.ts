@@ -201,6 +201,9 @@ const PERMISSION_META: Record<string, { label: string; category: string }> = {
   [PERMISSIONS.PM_UPLOAD]: { label: 'Upload PM Schedules', category: 'PM Page Controls' },
   [PERMISSIONS.PM_EDIT_ENTRY]: { label: 'Edit PM Entries', category: 'PM Page Controls' },
   [PERMISSIONS.PM_RESUBMIT]: { label: 'Resubmit Rejected Entries', category: 'PM Page Controls' },
+  // WAPT-02 (2026-12-16, DECISIONS #84): the AHU Filter Set page's own permissions; no role holds them by default.
+  [PERMISSIONS.AHU_FILTER_SET_VIEW]: { label: 'View AHU Filter Set Configuration', category: 'PM Scheduling' },
+  [PERMISSIONS.AHU_FILTER_SET_UPDATE]: { label: 'Change AHU Filter Set Mode', category: 'PM Scheduling' },
   // Cleaning Cycles (Phase 2)
   [PERMISSIONS.CYCLE_READ]: { label: 'View Cleaning Cycles', category: 'Filter Management' },
   // Block Change Approval (Phase 3)

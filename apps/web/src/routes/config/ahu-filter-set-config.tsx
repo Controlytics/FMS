@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { apiClient, api } from '../../lib/api-client';
-import { useAuth } from '@/hooks/use-auth';
+import { useCan } from '@/hooks/use-can';
 import { useConfigBack } from '@/hooks/use-config-back';
 import { useReauth } from '@/hooks/use-reauth';
 import { ReauthDialog } from '@/components/reauth-dialog';
@@ -31,16 +30,13 @@ const MODE_META: Record<AhuMode, { label: string; bg: string; text: string; bord
 };
 
 export function AhuFilterSetConfigPage() {
-  // 2026-05-26 audit fix (PA-FE-1): gate the mode-toggle dropdown on
-  // PM_UPDATE (since this controls which set counts toward PM
-  // completion). Pre-fix any PM_READ + ASSET_VIEW user could mutate
-  // here.
-  const { user } = useAuth();
-  const perms = (user?.permissions as string[] | undefined) ?? [];
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
-  const canWrite = isSuperAdmin || perms.includes('PM_UPDATE') || perms.includes('CONFIG_UPDATE');
-  const navigate = useNavigate();
-  // Page admits PM_READ / ASSET_VIEW holders, who cannot open /config.
+  // WAPT-02 (operator 2026-12-16, DECISIONS #84): the mode dropdowns follow the page's own "Change AHU Filter Set
+  // Mode" toggle (gate AHU_FILTER_SET_UPDATE), held by no role by default: Super Admin only. It was PM_UPDATE or
+  // CONFIG_UPDATE here, and PM_UPDATE on the server, so every PM editor could switch an AHU's PM duty off (and
+  // CONFIG_UPDATE lit dropdowns the server then refused).
+  const can = useCan();
+  const canWrite = can('ahu_filter_set.edit');
+  // A role given the page through Roles & Access may not open /config.
   const goBack = useConfigBack();
   const { data, mutate: mutateList, isLoading } =
     useSWR<{ ahus: AhuConfigRow[] }>('/api/pm-schedules/ahu-configs');
@@ -53,18 +49,16 @@ export function AhuFilterSetConfigPage() {
   useEffect(() => { if (!success) return; const t = setTimeout(() => setSuccess(''), 2000); return () => clearTimeout(t); }, [success]);
   const reauth = useReauth();
 
-  // Audit 2026-05-04 fix #5 (web-routes review H — lower-blast config
-  // surfaces). UPDATE_CONFIG_PAGE umbrella; backend mirror in
-  // pm-schedules/routes.ts. Note: reauth fires per-row mode change so
-  // the password challenge surfaces once per AHU edit (cheap dropdown
-  // toggle, not a batched save).
+  // UPDATE_AHU_FILTER_SET is ALWAYS-ON (WAPT-02, 2026-12-16; was the policy-driven UPDATE_CONFIG_PAGE): never in
+  // /my-actions, so the change goes out unsigned, the server answers 401 REAUTH_REQUIRED, useReauth asks the
+  // password and runs the callback again. One password per AHU changed (a dropdown, not a batched save).
   const handleModeChange = (ahuId: string, newMode: AhuMode) => {
     setSavingAhuId(ahuId);
     setError('');
     setSuccess('');
     const body = { mode: newMode };
     reauth.execute(
-      'UPDATE_CONFIG_PAGE',
+      'UPDATE_AHU_FILTER_SET',
       async (password?: string) => {
         if (password) await api.putWithReauth(`/api/pm-schedules/ahu-configs/${ahuId}`, body, password);
         else await apiClient.put(`/api/pm-schedules/ahu-configs/${ahuId}`, body);
@@ -249,7 +243,7 @@ export function AhuFilterSetConfigPage() {
                           <select
                             value={a.mode}
                             disabled={isSaving || !canWrite}
-                            title={!canWrite ? 'PM_UPDATE permission required' : undefined}
+                            title={!canWrite ? 'Change AHU Filter Set Mode permission required' : undefined}
                             onChange={e => handleModeChange(a.ahuId, e.target.value as AhuMode)}
                             className={`flex-1 px-3 py-2 border rounded-xl text-sm font-semibold outline-none transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${MODE_META[a.mode].bg} ${MODE_META[a.mode].text} ${MODE_META[a.mode].border} focus:ring-3 focus:ring-brand-600/15`}
                           >

@@ -331,8 +331,13 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
   // Per-AHU setting controlling which filters count toward PM completion.
   // Stored in AssetInstance.customAttributes.pmFilterSetMode.
   // Listed before the parametric /:entityId route.
+  //
+  // WAPT-02 (operator 2026-12-16, DECISIONS #84): the page's OWN permissions, held by no role in the shipped set-up
+  // (Super Admin only, by its bypass; a Super Admin may grant them on Roles & Access). The save took PM_UPDATE, so
+  // every PM editor (the Shift Officer) could switch an AHU's PM duty off, and the policy-driven UPDATE_CONFIG_PAGE
+  // signature asked them no password. Only the AHU Filter Set page reads this list.
   app.get('/ahu-configs', {
-    preHandler: [app.requirePermission('PM_READ')],
+    preHandler: [app.requireAnyPermission('AHU_FILTER_SET_VIEW', 'AHU_FILTER_SET_UPDATE')],
     schema: {
       tags: ['PM Schedules'],
       summary: 'List AHUs with their current PM filter-set mode and filter counts',
@@ -344,7 +349,7 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
   });
 
   app.put('/ahu-configs/:ahuId', {
-    preHandler: [app.requirePermission('PM_UPDATE')],
+    preHandler: [app.requirePermission('AHU_FILTER_SET_UPDATE')],
     schema: {
       tags: ['PM Schedules'],
       summary: "Update an AHU's PM filter-set mode",
@@ -359,14 +364,14 @@ export default async function pmScheduleRoutes(app: FastifyInstance) {
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req, reply) => {
-    // Audit 2026-05-04 fix #5 (web-routes review H — lower-blast config
-    // surfaces). Routed through the umbrella UPDATE_CONFIG_PAGE action.
+    // Always-on signature (WAPT-02, 2026-12-16): it changes a rule (which filters count toward PM completion, or
+    // no PM duty at all), OD-01. It was the policy-driven UPDATE_CONFIG_PAGE umbrella (2026-05-04 fix #5).
     const ctx = buildContext(req);
     const { ahuId } = req.params as { ahuId: string };
     const { mode } = req.body as { mode: 'BOTH' | 'SET_A' | 'SET_B' | 'DISABLED' };
     // D03-09 / F-42: refusals BEFORE the signature (no password spent).
     await service.assertCanUpdateAhuFilterSetMode(ahuId);
-    const { ok } = await enforceReauth('UPDATE_CONFIG_PAGE', req, reply);
+    const { ok } = await enforceReauthAlways('UPDATE_AHU_FILTER_SET', req, reply);
     if (!ok) return;
     return service.updateAhuFilterSetMode(ctx, ahuId, mode);
   });

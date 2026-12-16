@@ -1,3 +1,29 @@
+# WAPT-02 fix 2026-12-16 (operator: "give that only for super admin ... sidebar option ... in future ... give to other role users")
+
+- [x] Shared: AHU_FILTER_SET_VIEW / _UPDATE, toggles ahu_filter_set.view / .edit, menu item ahu-filter-set,
+  always-on UPDATE_AHU_FILTER_SET; snapshot + counts; ahu-filter-set-catalog.test.ts (shared 465/465, tsc clean).
+- [x] API: /ahu-configs GET (view or update) + PUT (update) on the new permissions, enforceReauthAlways; save only an
+  ACTIVE AHU (side bug: any asset id took a mode); def permissions + reauthAction; PERMISSION_META labels. tsc clean.
+- [x] Web: route gate, sidebar item after PM Schedules, page useCan('ahu_filter_set.edit') + always-on action, hidden
+  from the Configuration Access matrix. tsc -b clean.
+- [x] Tests: pm-schedules-crud-routes (AHU block rewritten), d0309 (role gets the permission), page test, sidebar
+  tests. API touch-point files 13/13 (386 passed); web touch-point files green.
+- [x] Docs: DECISIONS #84, CHANGELOG, CLAUDE.md + shared CLAUDE.md counts, answers.md item 49, maps.json regenerated
+  (also gains DELETE_PM_SCHEDULE, missing since 12-14), WAPT report status line.
+- [x] Full web suite 4 shards: 411 files, 5,990/5,990; RERUN after the menu fix 5,995/5,995. API retest on the copy,
+  all 7 roles: 16/16 PASS. API: 13 touch-point files only (386 passed); the FULL API suite is due before any Setup.
+- [x] Browser (copy, dev tree on :3911): Shift Officer no menu item + typed URL Access Denied; SA menu item + page +
+  password prompt; Cancel writes nothing; Roles & Access shows the 2 toggles + menu card, off for Supervisor.
+  Evidence: docs/production-readiness/2026-12-15-wapt-review/evidence/wapt-02-fix/ (README + 5 screenshots).
+- [x] Found in the browser, fixed: menu highlighted Configuration together with Equipment Groups / AHU Filter Set
+  (prefix match); now the longest address wins (`sidebar.tsx` activeHref; 5 new cases, 3 failed on the old code).
+- [ ] NOT done live (operator chose to remove the copy): a SIGNED change in the browser + its audit check, and giving
+  the page to the Supervisor on Roles & Access (both need a password typed into the browser). Covered by tests only.
+- [x] Copy removed 2026-12-16 (operator: "remove the copy and commit it"): API stopped, DROP DATABASE fms_wapt_1215,
+  copy env / data / prisma-copy / web build deleted, browser-tool files deleted. digilog_db untouched.
+- [ ] Open: WAPT-02 part 3 (freeze an open visit's counted set) not done; new Setup only when asked.
+- [x] WAPT-01, WAPT-03, WAPT-04 accepted by the operator 2026-12-16 (no code change); commit + push asked 12-16.
+
 # Security audit 2026-12-10: the LOW decisions (operator answers, 2026-12-11, "yes go one by one")
 
 To fix (each with a test that fails on the old code, every touch point tested):
@@ -37,6 +63,12 @@ Accepted risk / later (operator):
 - G-09 dev keys in OneDrive: leave as is.
 - LOG-05 unknown User IDs: 7-day security log only (no audit row) - as now.
 - FE-06 owner-less queued work: keep syncing it under the signed-in user (2026-09-02 decision kept).
+
+Granules upgrade 2026-12-15 (operator: "update exe with latest changes ... without disturb previous installation and that data"; Granules = Setup 5a4fdd07 of 2026-12-08 = f164fa7; "Rehearse first"; tablet app "Commit and push it"):
+- [x] Release APK from f039b7d (scripts/build-apk.ps1), apk-checks OK, commit b24ee96 (sha256 57aad669), pushed RFID + main.
+- [x] Setup.exe 1.1.0 from b24ee96 (build-installer.ps1, 732 s): dist\FMS-Setup-1.1.0.exe 170,031,213 bytes, sha256 c1940efe4ce9328c42c4bc7416b6fd02be56f60dfc41d8ee1cd573953554ce9b (+ .sha256); 12-12 build 55ccfa82 moved to dist\superseded. Stage checked: tablet\FMS.apk = 57aad669, 31 scripts = HEAD (5 differ only in CRLF), 41 migrations, no source map, no sanitize-html.
+- [x] UPGRADE rehearsal (no admin here): f164fa7 built in a worktree + scratch cluster :5441 provisioned by its own provision-db.ps1 + install baseline; 12-08-shaped digilog.env (company-style cert, BACKUP_DIR D:\FMS-backups, no CONFIG_SECRET_KEY); data made through the OLD API (superadmin first login + change, operator "Ann & Co <QA>" dept "R&D", pending request "Bob & Sons"/"QA & QC", e-mail password). Then the staged upgrade.ps1 steps in order (4a-upgrade.ps1: data folders, both key checks + CONFIG_SECRET_KEY added, case-clash 0, pre-upgrade pg_dump 252 KB, staged apply-schema 7 s, apply-addresses -DryRun, pool params, chain key kept, set-pg-memory + restart + ANALYZE). NEW API healthy in 6.9 s (second start 6.1 s), error log empty; every table unchanged except audit_chain_head +1, audit 13 -> 19 (TYPED_TEXT_RESTORED x1, CONFIG_SECRETS_SCRAMBLED x1, own logins); password hashes unchanged, old passwords sign in; text restored; e-mail password enc:v1 and opens to the typed value with the new key; verify-chain valid; marker consumed; second start writes nothing. digilog.env: only DATABASE_URL (+pool params), BACKUP_DIR (D: -> data root) and CONFIG_SECRET_KEY (added) changed, 17 of 19 keys byte-identical incl. TLS paths + AUDIT_CHAIN_KEY. Staged health-probe.ps1 200 both ways (curl + .NET) on the company-style cert. Rollback core: pre-upgrade dump loaded (app role) into an empty DB = before-snapshot IDENTICAL; 12-08 API on it healthy 4.7 s, logins + verify-chain valid. FINDINGS: (1) the 12-08 cleaner LOWER-CASED tag-like text at save ("<QA>" -> "&lt;qa&gt;"); the restore gives "<qa>", the original case is lost (not an upgrade fault). (2) Setup overlays {app}\runtime (no InstallDelete): 12-08 leftovers stay (old *.map source maps, lib\sanitize.js, sanitize-html + deps); package changes since 12-08 are removals only; the API refuses *.map (planted map -> 404); nothing loads code by folder scan. NOT rehearsed (admin / real install): install record + ACL locks (secure-paths.ps1, 271 lines changed), services stop/start, scheduled tasks, firewall, shortcuts, the Setup wizard itself, restore-database.ps1 rollback. Scripts + results: scratchpad upgrade-rehearsal\. Worktree, cluster, data and passwords deleted.
+- [ ] Granules runbook: given in chat 12-15 (copy config + certs + custom-cert + digilog.env off the server before AND after, manual backup, why DigiLogAPI was stopped 12-14, ports 443/5433 vs FMSAPI/FMSDB, run Setup as admin, expected changes, rollback). Installation guide still names Setup 55ccfa82 + D:\FMS-backups (7 days): regenerate? (asked)
 
 Release 2026-12-12 (operator "yes push it", then "rebuild the Setup.exe"):
 - [x] Pushed: origin RFID = main = d701a2c (a727ca1 launcher, 7fa9e0e audit #60-#65, d701a2c release APK 6f07f3f5).
