@@ -513,6 +513,41 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 85. WAPT-06: notification rules, user groups, delivery logs and the template list are Super Admin only on the API too (2026-12-16)
+
+**Operator 2026-12-16: "super admin only".** Found in the WAPT review of 2026-12-15 (local, not in git): the Notification
+Rules and Notification Logs pages are Super Admin only in the web (`main.tsx` `RequireRole roles={['SUPER_ADMIN']}`,
+Configuration card in `superAdminCards`), but their API took `CONFIG_READ` / `CONFIG_UPDATE`, which the ADMIN role holds.
+So an ADMIN could, through the API alone, change or switch off every notification rule (who is told about a locked
+account, an overdue PM, a failed backup), add or remove members of the user groups those rules send to, read every
+delivery log (recipients' e-mail addresses and phone numbers, message text) and delete log rows. The rule against this
+was already written down ("a page that is SUPER_ADMIN-only in the UI is SUPER_ADMIN-only on the API", 2026-10-22 and
+AZ-08) and these modules had been missed.
+
+- **19 routes now `requireSuperAdmin()`**: all 8 of `/api/notification-rules`, all 7 of `/api/user-groups`, and on
+  `/api/notification-settings` the delivery logs (`GET /logs`, `GET /logs/stats`, `DELETE /logs/:id`) and the template
+  list (`GET /templates`). Every route of those three modules is now Super Admin only, except the e-mail OAuth2
+  callback (`GET /email/oauth2/code`), which has no signed-in user and checks its own state. The refusal comes BEFORE
+  any password check: a refused role writes no `REAUTH_*` row (tested with the role named on the policy row).
+- **The rule's Test button is signed**: `POST /api/notification-rules/:id/test` sends real messages to the rule's
+  real recipients and asked for nothing. It now takes the rule's own Action Re-auth row, `MANAGE_NOTIFICATION_RULES`
+  (policy-driven, like saving a rule), after the 404 (D03-09). The page goes through `reauth.executeWithResult`
+  (a bare post would have turned a ticked row into a 401 toast). Out of the box that row names no role, so nothing
+  changes until a Super Admin ticks it.
+- **Configuration Access grid**: `notification-rules`, `notification-logs`, `notification-email`, `notification-sms`
+  hidden (`HIDDEN_MODULE_KEYS`, `access-matrix.tsx`). Their cards are Super Admin only and their APIs now too, so a
+  grant there opened nothing (the shipped install baseline grants ADMIN all four; digilog_db rules + logs). The stored
+  grants stay, inert, as with `datetime`.
+- **Unchanged**: the hiding of SUPER_ADMIN members in the group member list (now unreachable for anyone else),
+  every count (no permission, re-auth action, sidebar item or config def added or removed), no migration. The
+  Notifications bell (`/api/notifications`, every user's own) is a different module and untouched.
+- **Noted, not fixed (no risk today)**: (a) several of these handlers look the record up AFTER the password check
+  (rule PUT / DELETE / toggle, group PUT / DELETE / add / remove member, log DELETE), against D03-09; with the shipped
+  policy nobody is asked a password there, and only a Super Admin reaches them now. (b) The rule test send writes no
+  audit row, unlike the e-mail / SMS tests (SEC-03).
+- OQ: no approved step (TS-01..11 + Protocol) uses Notification Rules, user groups or the delivery logs; the Admin's
+  steps use the Notifications bell. #72 holds. Granules gets this only with a new Setup.
+
 ## 84. WAPT-02: the AHU Filter Set mode is Super Admin only, with a password every time (2026-12-16)
 
 **Operator 2026-12-16: "give that only for super admin, and also add that option in sidebar option for only superadmin

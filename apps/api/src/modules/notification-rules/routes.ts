@@ -50,12 +50,15 @@ function assertEventTypesSent(body: { eventType?: string; eventTypes?: string[] 
   );
 }
 
+// WAPT-06 (2026-12-16, operator: "super admin only", DECISIONS #85): SUPER_ADMIN only, like its page
+// (main.tsx RequireRole roles={['SUPER_ADMIN']}). It was CONFIG_READ / CONFIG_UPDATE, which ADMIN holds, so an ADMIN
+// could change or switch off these rules / groups and read every delivery log through the API.
 export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // GET /api/notification-rules/event-types — the event types a rule can use
   // (only those the application sends; see SENT_EVENT_TYPES)
   app.get('/event-types', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Notification Rules'], summary: 'List available event types' },
   }, async () => {
     return SENT_EVENT_TYPES.map((key) => ({
@@ -66,7 +69,7 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // GET /api/notification-rules — list all rules
   app.get('/', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Notification Rules'], summary: 'List notification rules' },
   }, async () => {
     const rules = await prisma.notificationRule.findMany({
@@ -109,7 +112,7 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // GET /api/notification-rules/:id — single rule
   app.get('/:id', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Rules'],
       summary: 'Get notification rule',
@@ -126,7 +129,7 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // POST /api/notification-rules — create rule
   app.post('/', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Rules'],
       summary: 'Create notification rule',
@@ -214,7 +217,7 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // PUT /api/notification-rules/:id — update rule
   app.put('/:id', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Rules'],
       summary: 'Update notification rule',
@@ -323,7 +326,7 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // DELETE /api/notification-rules/:id
   app.delete('/:id', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Rules'],
       summary: 'Delete notification rule',
@@ -351,7 +354,7 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // PUT /api/notification-rules/:id/toggle — enable/disable
   app.put('/:id/toggle', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Rules'],
       summary: 'Toggle notification rule active status',
@@ -395,16 +398,20 @@ export default async function notificationRulesRoutes(app: FastifyInstance) {
 
   // POST /api/notification-rules/:id/test — test fire a rule
   app.post('/:id/test', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Rules'],
       summary: 'Test-fire a notification rule',
       params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } }, required: ['id'] },
     },
-  }, async (req) => {
+  }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const rule = await prisma.notificationRule.findUnique({ where: { id }, include: { recipients: true } });
     if (!rule) throw new NotFoundError('Notification rule not found');
+    // WAPT-06 (2026-12-16): a test send reaches the rule's real recipients, so it is signed like the rule's own
+    // writes (the same Action Re-auth row), after the 404 (D03-09). It asked for nothing before.
+    const { ok: reauthOk } = await enforceReauth('MANAGE_NOTIFICATION_RULES', req, reply);
+    if (!reauthOk) return;
 
     const meta = EVENT_TYPE_META[rule.eventType];
     const testVars: Record<string, string> = {};

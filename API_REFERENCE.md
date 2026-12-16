@@ -699,7 +699,7 @@ DELETE /api/notifications/:id
 ## Notification Settings
 
 ```
-(FE-02, 2026-12-10: the e-mail / SMS routes are SUPER_ADMIN only, like their pages; logs and templates keep CONFIG_*)
+(FE-02, 2026-12-10: the e-mail / SMS routes are SUPER_ADMIN only, like their pages; WAPT-06, 2026-12-16: the logs and the template list too)
 GET    /api/notification-settings/email                     SUPER_ADMIN (secrets masked)
 PUT    /api/notification-settings/email                     SUPER_ADMIN · Reauth: UPDATE_EMAIL_CONFIG
 POST   /api/notification-settings/email/test                SUPER_ADMIN · Body: { recipient? }
@@ -710,13 +710,34 @@ GET    /api/notification-settings/email/oauth2/status       SUPER_ADMIN
 GET    /api/notification-settings/sms                       SUPER_ADMIN (secrets masked)
 PUT    /api/notification-settings/sms                       SUPER_ADMIN · Reauth: UPDATE_SMS_CONFIG
 POST   /api/notification-settings/sms/test                  SUPER_ADMIN · Body: { recipient }
-GET    /api/notification-settings/logs                      CONFIG_READ
-GET    /api/notification-settings/logs/stats                CONFIG_READ
-DELETE /api/notification-settings/logs/:id                  CONFIG_UPDATE · Reauth: DELETE_NOTIFICATION_LOG
-GET    /api/notification-settings/templates                 CONFIG_READ
+GET    /api/notification-settings/logs                      SUPER_ADMIN (was CONFIG_READ until 2026-12-16, WAPT-06)
+GET    /api/notification-settings/logs/stats                SUPER_ADMIN
+DELETE /api/notification-settings/logs/:id                  SUPER_ADMIN · Reauth: DELETE_NOTIFICATION_LOG (policy-driven)
+GET    /api/notification-settings/templates                 SUPER_ADMIN
 POST   /api/notification-settings/templates                 SUPER_ADMIN only, Reauth MANAGE_NOTIFICATION_RULES (2026-12-14, AZ-10; was CONFIG_UPDATE, no signature); a taken name 409 before the signature
 PUT    /api/notification-settings/templates/:id             SUPER_ADMIN only, Reauth MANAGE_NOTIFICATION_RULES; unknown id 404 / taken name 409 before the signature
 DELETE /api/notification-settings/templates/:id             SUPER_ADMIN only, Reauth MANAGE_NOTIFICATION_RULES; unknown id 404 before the signature
+```
+
+Notification rules and user groups (every route SUPER_ADMIN only since 2026-12-16, WAPT-06 / DECISIONS #85; was
+CONFIG_READ / CONFIG_UPDATE). Re-auth rows are policy-driven (Action Re-auth); refused roles get 403 before any password.
+
+```
+GET    /api/notification-rules/event-types                  SUPER_ADMIN
+GET    /api/notification-rules                              SUPER_ADMIN
+GET    /api/notification-rules/:id                          SUPER_ADMIN
+POST   /api/notification-rules                              SUPER_ADMIN · Reauth: MANAGE_NOTIFICATION_RULES
+PUT    /api/notification-rules/:id                          SUPER_ADMIN · Reauth: MANAGE_NOTIFICATION_RULES
+DELETE /api/notification-rules/:id                          SUPER_ADMIN · Reauth: MANAGE_NOTIFICATION_RULES
+PUT    /api/notification-rules/:id/toggle                   SUPER_ADMIN · Reauth: MANAGE_NOTIFICATION_RULES
+POST   /api/notification-rules/:id/test                     SUPER_ADMIN · Reauth: MANAGE_NOTIFICATION_RULES (since 2026-12-16), unknown id 404 first; sends to the rule's real recipients
+GET    /api/user-groups                                     SUPER_ADMIN
+POST   /api/user-groups                                     SUPER_ADMIN · Reauth: MANAGE_USER_GROUPS
+PUT    /api/user-groups/:id                                 SUPER_ADMIN · Reauth: MANAGE_USER_GROUPS
+DELETE /api/user-groups/:id                                 SUPER_ADMIN · Reauth: MANAGE_USER_GROUPS
+GET    /api/user-groups/:id/members                         SUPER_ADMIN
+POST   /api/user-groups/:id/members                         SUPER_ADMIN · Reauth: MANAGE_USER_GROUPS
+DELETE /api/user-groups/:id/members/:userId                 SUPER_ADMIN · Reauth: MANAGE_USER_GROUPS
 ```
 - **Test-sends are audited (SEC-03, 2026-10-22).** Every `/email/test` and `/sms/test` call writes one
   `NOTIFICATION_TEST_SENT` row: who, `targetId` `notification-email` / `notification-sms`, and

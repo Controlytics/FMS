@@ -522,10 +522,22 @@ describe('FE-02 (security audit 2026-12-10): the e-mail / SMS settings are SUPER
     expect(await prisma.auditTrail.count({ where: { userId: CFG } })).toBe(auditBefore);
   });
 
-  it('the same role keeps the delivery logs and templates (the Notification Rules page uses them)', async () => {
-    expect((await get('/api/notification-settings/logs', cfg)).statusCode).toBe(200);
-    expect((await get('/api/notification-settings/logs/stats', cfg)).statusCode).toBe(200);
-    expect((await get('/api/notification-settings/templates', cfg)).statusCode).toBe(200);
+  // WAPT-06 (2026-12-16, operator: "super admin only", DECISIONS #85): until then the same role kept the delivery
+  // logs, their stats, the log delete and the template list, which only the Super Admin pages use.
+  it('WAPT-06: the same role is refused the delivery logs, their stats, the log delete and the template list', async () => {
+    const row = await prisma.notificationLog.create({
+      data: { channel: 'EMAIL', status: 'SENT', recipient: `wapt06-${TAG}@cov.test`, message: 'm' },
+    });
+    const auditBefore = await prisma.auditTrail.count({ where: { userId: CFG } });
+    for (const t of [cfg, ro]) {
+      expect((await get('/api/notification-settings/logs', t)).statusCode).toBe(403);
+      expect((await get('/api/notification-settings/logs/stats', t)).statusCode).toBe(403);
+      expect((await get('/api/notification-settings/templates', t)).statusCode).toBe(403);
+      const del = await app.inject({ method: 'DELETE', url: `/api/notification-settings/logs/${row.id}`, headers: H(t, PW) });
+      expect(del.statusCode).toBe(403);
+    }
+    expect(await prisma.notificationLog.findUnique({ where: { id: row.id } })).not.toBeNull();
+    expect(await prisma.auditTrail.count({ where: { userId: CFG } })).toBe(auditBefore);
   });
 });
 
@@ -767,7 +779,7 @@ describe('delivery logs', () => {
     await mk('s3', 'SMS', 'FAILED', '2026-02-01T10:00:00Z');
   });
 
-  const list = async (qs: string) => (await get(`/api/notification-settings/logs?search=${LG}&${qs}`, ro)).json();
+  const list = async (qs: string) => (await get(`/api/notification-settings/logs?search=${LG}&${qs}`, sa)).json();
 
   it('searches recipient and subject, newest first, with pagination', async () => {
     const all = await list('');
@@ -777,7 +789,7 @@ describe('delivery logs', () => {
     expect(p2).toMatchObject({ total: 5, page: 2, limit: 2, totalPages: 3 });
     expect(p2.data.map((r: any) => r.recipient.split('-')[1])).toEqual(['s1', 'e2']);
     // subject match (case-insensitive) finds the row by its subject alone
-    const bySubject = (await get(`/api/notification-settings/logs?search=${encodeURIComponent(`subj-${LG}`.toUpperCase())}`, ro)).json();
+    const bySubject = (await get(`/api/notification-settings/logs?search=${encodeURIComponent(`subj-${LG}`.toUpperCase())}`, sa)).json();
     expect(bySubject.data.map((r: any) => r.id)).toEqual([ids.e1]);
   });
 
@@ -790,12 +802,12 @@ describe('delivery logs', () => {
   });
 
   it('rejects an unknown status and a zero page', async () => {
-    expect((await get('/api/notification-settings/logs?status=LOST', ro)).statusCode).toBe(400);
-    expect((await get('/api/notification-settings/logs?page=0', ro)).statusCode).toBe(400);
+    expect((await get('/api/notification-settings/logs?status=LOST', sa)).statusCode).toBe(400);
+    expect((await get('/api/notification-settings/logs?page=0', sa)).statusCode).toBe(400);
   });
 
   it('stats count SENT/FAILED per channel (at least this file\'s rows)', async () => {
-    const res = await get('/api/notification-settings/logs/stats', ro);
+    const res = await get('/api/notification-settings/logs/stats', sa);
     expect(res.statusCode).toBe(200);
     const s = res.json();
     expect(s.email.sent).toBeGreaterThanOrEqual(1);
@@ -806,9 +818,11 @@ describe('delivery logs', () => {
     expect(s.total).toBeGreaterThanOrEqual(s.email.sent + s.email.failed + s.sms.sent + s.sms.failed);
   });
 
-  it('logs and stats are refused without CONFIG_READ', async () => {
-    expect((await get('/api/notification-settings/logs', none)).statusCode).toBe(403);
-    expect((await get('/api/notification-settings/logs/stats', none)).statusCode).toBe(403);
+  it('logs and stats are refused to every role but the Super Admin, CONFIG_READ / CONFIG_UPDATE included (WAPT-06)', async () => {
+    for (const t of [none, ro, cfg]) {
+      expect((await get('/api/notification-settings/logs', t)).statusCode).toBe(403);
+      expect((await get('/api/notification-settings/logs/stats', t)).statusCode).toBe(403);
+    }
   });
 
   it('DELETE audits the dispatch evidence BEFORE removing the row', async () => {
@@ -820,16 +834,24 @@ describe('delivery logs', () => {
     expect(audit!.signatureMeaning).toBe(`EMAIL delivery log to "log-e1-${LG}" permanently deleted`);
   });
 
-  it('DELETE: 404 for an unknown id, re-auth for the configured role, 403 for read-only', async () => {
+  it('DELETE: 404 for an unknown id, re-auth for the Super Admin when its row names it, 403 for every other role (WAPT-06)', async () => {
+    // Log deletes stay policy-driven (operator); here the DELETE_NOTIFICATION_LOG row names SUPER_ADMIN.
+    // The whole policy row is restored from its snapshot after the file.
+    await addReauthRole(['DELETE_NOTIFICATION_LOG'], 'SUPER_ADMIN');
+    invalidateReauthCache();
     const missing = await app.inject({ method: 'DELETE', url: '/api/notification-settings/logs/00000000-0000-4000-8000-000000000404', headers: H(sa, PW) });
     expect(missing.statusCode).toBe(404);
-    const r401 = await app.inject({ method: 'DELETE', url: `/api/notification-settings/logs/${ids.e2}`, headers: H(cfg) });
+    const r401 = await app.inject({ method: 'DELETE', url: `/api/notification-settings/logs/${ids.e2}`, headers: H(sa) });
     expect(r401.statusCode).toBe(401);
-    const r403 = await app.inject({ method: 'DELETE', url: `/api/notification-settings/logs/${ids.e2}`, headers: H(ro, PW) });
-    expect(r403.statusCode).toBe(403);
+    expect(r401.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'DELETE_NOTIFICATION_LOG' });
+    for (const t of [cfg, ro]) {
+      const r403 = await app.inject({ method: 'DELETE', url: `/api/notification-settings/logs/${ids.e2}`, headers: H(t, PW) });
+      expect(r403.statusCode).toBe(403);
+    }
     expect(await prisma.notificationLog.findUnique({ where: { id: ids.e2 } })).not.toBeNull();
-    const ok = await app.inject({ method: 'DELETE', url: `/api/notification-settings/logs/${ids.e2}`, headers: H(cfg, PW) });
+    const ok = await app.inject({ method: 'DELETE', url: `/api/notification-settings/logs/${ids.e2}`, headers: H(sa, PW) });
     expect(ok.statusCode).toBe(200);
+    expect(await prisma.notificationLog.findUnique({ where: { id: ids.e2 } })).toBeNull();
   });
 });
 
@@ -869,8 +891,8 @@ describe('notification templates', () => {
     expect(audit!.signatureAuditId).toBeTruthy();
   });
 
-  it('GET lists it (still CONFIG_READ)', async () => {
-    const res = await get('/api/notification-settings/templates', ro);
+  it('GET lists it (Super Admin only since WAPT-06, 2026-12-16)', async () => {
+    const res = await get('/api/notification-settings/templates', sa);
     expect(res.json().some((t: any) => t.id === id)).toBe(true);
   });
 

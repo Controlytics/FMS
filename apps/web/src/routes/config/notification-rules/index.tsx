@@ -271,13 +271,20 @@ function RulesTab() {
   };
 
   const testRule = async (id: string) => {
+    type TestResult = { success: boolean; message?: string; error?: string };
+    const url = `/api/notification-rules/${id}/test`;
     try {
-      const result = await apiClient.post<{ success: boolean; message?: string; error?: string }>(`/api/notification-rules/${id}/test`, {});
+      // WAPT-06 (2026-12-16): a test send is signed like the rule's own writes (MANAGE_NOTIFICATION_RULES). A bare
+      // post here would turn a ticked policy row into a 401 with no password prompt.
+      const result = await reauth.executeWithResult<TestResult>('MANAGE_NOTIFICATION_RULES', (pw) => pw
+        ? apiClient.postWithReauth<TestResult>(url, {}, pw)
+        : apiClient.post<TestResult>(url, {}));
       // The app's own toasts, never the browser's blocking alert() (it froze
       // the page, and browser automation cannot dismiss it).
       if (result.success) toast.success('Test sent', result.message || 'The test notification was sent.');
       else toast.error('Test failed', result.error || 'The test notification could not be sent.');
     } catch (err: any) {
+      if (isReauthCancelled(err)) return;
       toast.error('Test failed', err?.message || 'The test notification could not be sent.');
     }
   };

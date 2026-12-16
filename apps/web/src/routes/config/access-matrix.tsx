@@ -44,6 +44,10 @@ const HIDDEN_MODULE_KEYS = new Set([
   // 2026-12-16 (WAPT-02, DECISIONS #84): the AHU Filter Set page is opened by its own permissions (Roles & Access),
   // and its card here is SUPER_ADMIN-only (def requiredRole), so a grant on this page would do nothing.
   'ahu-filter-set-config',
+  // 2026-12-16 (WAPT-06, DECISIONS #85): Notification Rules (with user groups) and Notification Logs are
+  // SUPER_ADMIN-only pages and, since then, SUPER_ADMIN-only on the API too; E-mail and SMS settings have been both
+  // since 2026-12-10 (FE-02). The shipped matrix lists ADMIN on all four, a grant that never opened anything.
+  'notification-rules', 'notification-logs', 'notification-email', 'notification-sms',
 ]);
 
 // Modules that have a hardcoded page (no config def → not in the manifest) but

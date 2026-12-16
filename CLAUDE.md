@@ -276,7 +276,9 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   schedule filters, pagination, export limit, backup format. Exception: the Roles & Access reads (`roles`,
   `roles/:role`, `users/:userId`, `action-reauth`) stay on `ROLE_MANAGE`, the page's own permission;
   `users/:userId` answers 404 for a hidden account and 403 for a higher rank (read and save, the save before the
-  signature). The Configuration index reads `my-modules`.
+  signature). The Configuration index reads `my-modules`. **2026-12-16 (WAPT-06, #85)** also every route of
+  `/api/notification-rules` and `/api/user-groups`, and the delivery logs + template list of `/api/notification-settings`
+  (were CONFIG_READ / CONFIG_UPDATE, which ADMIN holds); a rule's Test send is signed with `MANAGE_NOTIFICATION_RULES`.
 - **Big totals are capped (operator 2026-10-22).** `GET /api/audit` and `/api/filters/events` count to
   10,000 and return `totalCapped: true` beyond it ("10,000+" in the UI); an export asks for
   `exactTotal=true`. `ALL_ROWS` (`lib/page-size.ts`) is only for tables that stay small; page or

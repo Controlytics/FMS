@@ -5,6 +5,10 @@
  * each mutation writes (with their hash-chain link).
  *
  * Owns its users, roles, groups and re-auth grants (prefix `cva`).
+ *
+ * WAPT-06 (2026-12-16, operator: "super admin only", DECISIONS #85): every route
+ * is SUPER_ADMIN only, like the Notification Rules page that holds the groups.
+ * WRITER holds CONFIG_READ + CONFIG_UPDATE, what ADMIN holds, and is refused.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -88,7 +92,7 @@ describe('user-groups routes', () => {
     groupIds.push(group.id);
     expect(group).toMatchObject({ name, description: 'coverage group', isActive: true, createdBy: SA });
 
-    const list = await authGet(app, '/api/user-groups', readerTok);
+    const list = await authGet(app, '/api/user-groups', saTok);
     expect(list.statusCode).toBe(200);
     const mine = list.json().find((g: any) => g.id === group.id);
     expect(mine.memberCount).toBe(0);
@@ -114,37 +118,65 @@ describe('user-groups routes', () => {
     expect(internalErrors).toHaveLength(0);
   });
 
-  it('demands re-authentication for a role configured for MANAGE_USER_GROUPS on every write route', async () => {
+  it('WAPT-06: refuses every route to a CONFIG_READ + CONFIG_UPDATE role (what ADMIN holds), password or not, before the signature', async () => {
     const gid = groupIds[0];
+    const reauthRows = () => prisma.auditTrail.count({ where: { userId: WRITER, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
+    const before = await reauthRows();
     const calls = [
-      () => authPost(app, '/api/user-groups', writerTok, { name: `cva-grp-x-${S}` }),
-      () => authPut(app, `/api/user-groups/${gid}`, writerTok, { description: 'x' }),
-      () => authPost(app, `/api/user-groups/${gid}/members`, writerTok, { userIds: [plainMemberId] }),
-      () => authDelete(app, `/api/user-groups/${gid}/members/${plainMemberId}`, writerTok),
-      () => authDelete(app, `/api/user-groups/${gid}`, writerTok),
+      () => authGet(app, '/api/user-groups', writerTok),
+      () => authGet(app, `/api/user-groups/${gid}/members`, writerTok),
+      () => authPost(app, '/api/user-groups', writerTok, { name: `cva-grp-x-${S}` }, PW),
+      () => authPut(app, `/api/user-groups/${gid}`, writerTok, { description: 'x' }, PW),
+      () => authPost(app, `/api/user-groups/${gid}/members`, writerTok, { userIds: [plainMemberId] }, PW),
+      () => authDelete(app, `/api/user-groups/${gid}/members/${plainMemberId}`, writerTok, PW),
+      () => authDelete(app, `/api/user-groups/${gid}`, writerTok, PW),
     ];
     for (const call of calls) {
       const res = await call();
-      expect(res.statusCode).toBe(401);
-      expect(res.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'MANAGE_USER_GROUPS' });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error).toBe('FORBIDDEN');
     }
-    // Nothing changed: the group is still there, unchanged, with no members.
+    // Nothing changed and no signature was asked: the group is still there, unchanged, with no members.
     const g = await prisma.userGroup.findUnique({ where: { id: gid }, include: { members: true } });
     expect(g?.description).toBe('coverage group');
     expect(g?.members).toHaveLength(0);
+    expect(await prisma.userGroup.findUnique({ where: { name: `cva-grp-x-${S}` } })).toBeNull();
+    expect(await reauthRows()).toBe(before);
   });
 
-  it('accepts the write once the writer signs with their password', async () => {
-    const name = `cva-grp-w-${S}`;
-    const res = await authPost(app, '/api/user-groups', writerTok, { name }, PW);
-    expect(res.statusCode).toBe(200);
-    groupIds.push(res.json().id);
-    const row = await auditFor('USER_GROUP_CREATED', res.json().id);
-    expect(row?.userId).toBe(WRITER);
-    // The signed write points at its REAUTH_SUCCESS row.
-    expect(row?.signatureAuditId).toBeTruthy();
-    const sig = await prisma.auditTrail.findUnique({ where: { id: row!.signatureAuditId! } });
-    expect(sig).toMatchObject({ action: 'REAUTH_SUCCESS', userId: WRITER });
+  it('demands re-authentication from the Super Admin on every write route when MANAGE_USER_GROUPS names it', async () => {
+    const gid = groupIds[0];
+    const added = await addReauth([['MANAGE_USER_GROUPS', 'SUPER_ADMIN']]);
+    try {
+      const calls = [
+        () => authPost(app, '/api/user-groups', saTok, { name: `cva-grp-x-${S}` }),
+        () => authPut(app, `/api/user-groups/${gid}`, saTok, { description: 'x' }),
+        () => authPost(app, `/api/user-groups/${gid}/members`, saTok, { userIds: [plainMemberId] }),
+        () => authDelete(app, `/api/user-groups/${gid}/members/${plainMemberId}`, saTok),
+        () => authDelete(app, `/api/user-groups/${gid}`, saTok),
+      ];
+      for (const call of calls) {
+        const res = await call();
+        expect(res.statusCode).toBe(401);
+        expect(res.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'MANAGE_USER_GROUPS' });
+      }
+      const g = await prisma.userGroup.findUnique({ where: { id: gid }, include: { members: true } });
+      expect(g?.description).toBe('coverage group');
+      expect(g?.members).toHaveLength(0);
+
+      // Signed with the password, the write goes through and points at its REAUTH_SUCCESS row.
+      const name = `cva-grp-w-${S}`;
+      const res = await authPost(app, '/api/user-groups', saTok, { name }, PW);
+      expect(res.statusCode).toBe(200);
+      groupIds.push(res.json().id);
+      const row = await auditFor('USER_GROUP_CREATED', res.json().id);
+      expect(row?.userId).toBe(SA);
+      expect(row?.signatureAuditId).toBeTruthy();
+      const sig = await prisma.auditTrail.findUnique({ where: { id: row!.signatureAuditId! } });
+      expect(sig).toMatchObject({ action: 'REAUTH_SUCCESS', userId: SA });
+    } finally {
+      await removeReauth(added);
+    }
   });
 
   it('updates a group, strips undeclared keys, and records before/after', async () => {
@@ -187,7 +219,7 @@ describe('user-groups routes', () => {
     expect(await prisma.userGroupMember.count({ where: { groupId: gid } })).toBe(2);
   });
 
-  it('lists members with user details, hiding SUPER_ADMIN members from a non-SA caller', async () => {
+  it('lists members with user details to the Super Admin; every other role is refused (WAPT-06)', async () => {
     const gid = groupIds[0];
     const asSa = await authGet(app, `/api/user-groups/${gid}/members`, saTok);
     expect(asSa.statusCode).toBe(200);
@@ -195,9 +227,10 @@ describe('user-groups routes', () => {
     expect(saView.map((m: any) => m.userId).sort()).toEqual([plainMemberId, saMemberId].sort());
     expect(saView.find((m: any) => m.userId === plainMemberId).user).toMatchObject({ username: PLAIN_MEMBER, role: ROLE_READ });
 
+    // Until WAPT-06 a non-SA caller got the list without its SUPER_ADMIN members. The route is SUPER_ADMIN only
+    // now; the hiding code stays in place, unreachable.
     const asReader = await authGet(app, `/api/user-groups/${gid}/members`, readerTok);
-    expect(asReader.statusCode).toBe(200);
-    expect(asReader.json().map((m: any) => m.userId)).toEqual([plainMemberId]);
+    expect(asReader.statusCode).toBe(403);
 
     // The list count includes every member, whoever views it.
     const list = await authGet(app, '/api/user-groups', saTok);

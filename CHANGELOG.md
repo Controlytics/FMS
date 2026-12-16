@@ -6,6 +6,20 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - Notification rules, user groups, delivery logs: Super Admin only on the API (WAPT-06)
+
+Decision record: `apps/api/DECISIONS.md` #85 (operator: "super admin only").
+
+- Fixed (security, WAPT-06): the Notification Rules and Notification Logs pages were Super Admin only, but their API
+  took CONFIG_READ / CONFIG_UPDATE, which ADMIN holds: an ADMIN could change or switch off notification rules, change
+  the user groups they send to, read every delivery log (recipients, message text) and delete log rows. All 8
+  `/api/notification-rules` routes, all 7 `/api/user-groups` routes and `/api/notification-settings` logs, log stats,
+  log delete and template list are now Super Admin only, refused before any password check.
+- Fixed: a rule's Test button sent real messages with no signature. It now takes the rule's own Action Re-auth row
+  ("Create / Edit / Delete Notification Rule or Template"), after the unknown-rule check; the page prompts for it.
+- Fixed: Configuration Access offered Notification Rules / Logs / Email / SMS rows whose grant opened nothing; hidden.
+- No count, migration or OQ step changes. Granules gets it only with a new Setup.
+
 ### 2026-12-16 - AHU Filter Set: Super Admin only, password every time (WAPT-02)
 
 Decision record: `apps/api/DECISIONS.md` #84 (operator: "give that only for super admin ... if in future if i want then

@@ -648,8 +648,9 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
   // ====== Notification Logs ======
 
+  // WAPT-06 (2026-12-16, DECISIONS #85): SUPER_ADMIN only, like the Notification Rules / Logs pages (was CONFIG_READ).
   app.get('/logs', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Get notification delivery logs',
@@ -698,8 +699,9 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
   });
 
+  // WAPT-06 (2026-12-16, DECISIONS #85): SUPER_ADMIN only, like the Notification Rules / Logs pages (was CONFIG_READ).
   app.get('/logs/stats', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Get notification delivery statistics',
@@ -716,8 +718,9 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
     return { email: { sent: emailSent, failed: emailFailed }, sms: { sent: smsSent, failed: smsFailed }, total };
   });
 
+  // WAPT-06 (2026-12-16, DECISIONS #85): SUPER_ADMIN only, like the Notification Rules / Logs pages (was CONFIG_UPDATE).
   app.delete('/logs/:id', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Notification Settings'],
       summary: 'Delete a notification log entry',
@@ -758,8 +761,9 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
 
   // ====== Notification Templates ======
 
+  // WAPT-06 (2026-12-16, DECISIONS #85): SUPER_ADMIN only, like the Notification Rules / Logs pages (was CONFIG_READ).
   app.get('/templates', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['Notification Settings'], summary: 'List notification templates', response: { 200: { type: 'array', items: { type: 'object', additionalProperties: true } } } },
   }, async () => prisma.notificationTemplate.findMany({ orderBy: { name: 'asc' } }));
 

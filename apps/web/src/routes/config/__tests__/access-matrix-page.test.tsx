@@ -25,9 +25,14 @@ const MANIFEST = [
   { moduleKey: 'access-matrix', moduleName: 'Access Matrix', description: '', category: 'Security' },
   { moduleKey: 'pm-schedule-approval', moduleName: 'PM Approval', description: '', category: 'Workflow' },
   { moduleKey: 'datetime', moduleName: 'Date/Time', description: '', category: 'Display' },
+  // WAPT-06 (2026-12-16): the notification pages and their APIs are Super Admin only, so a grant can open nothing.
+  { moduleKey: 'notification-rules', moduleName: 'Notification Rules', description: '', category: 'Notifications' },
+  { moduleKey: 'notification-logs', moduleName: 'Notification Logs', description: '', category: 'Notifications' },
+  { moduleKey: 'notification-email', moduleName: 'Email Settings', description: '', category: 'Notifications' },
+  { moduleKey: 'notification-sms', moduleName: 'SMS Settings', description: '', category: 'Notifications' },
 ];
-// `datetime` still holds a legacy grant: hidden, but a save must keep it.
-const MATRIX = { 'user-id': ['ADMIN'], datetime: ['ADMIN'] };
+// `datetime` and `notification-rules` still hold legacy grants: hidden, but a save must keep them.
+const MATRIX = { 'user-id': ['ADMIN'], datetime: ['ADMIN'], 'notification-rules': ['ADMIN'] };
 
 function setup(opts: { extra?: MockRoute[]; reauth?: string[]; roles?: unknown; matrix?: unknown } = {}) {
   const api = mockApi([
@@ -59,6 +64,10 @@ describe('Configuration Access matrix', () => {
     expect(screen.queryByText('Access Matrix')).toBeNull();
     expect(screen.queryByText('PM Approval')).toBeNull();
     expect(screen.queryByText('Date/Time')).toBeNull();
+    for (const name of ['Notification Rules', 'Notification Logs', 'Email Settings', 'SMS Settings']) {
+      expect(screen.queryByText(name)).toBeNull();
+    }
+    expect(screen.queryByText('Notifications')).toBeNull();
     // Category headers; a blank category falls back to "other".
     expect(screen.getByText('Security')).toBeInTheDocument();
     expect(screen.getByText('other')).toBeInTheDocument();
@@ -103,13 +112,13 @@ describe('Configuration Access matrix', () => {
     expect(['Backup', 'User ID Format', 'Pagination'].some((m) => cell(m, 1).checked)).toBe(false);
   });
 
-  it('Save PUTs the whole draft - including the hidden legacy datetime grant - and confirms', async () => {
+  it('Save PUTs the whole draft - including the hidden legacy datetime and notification-rules grants - and confirms', async () => {
     const api = setup({ extra: [{ method: 'PUT', path: PATH, body: { ok: true } }] });
     await waitFor(() => expect(cell('User ID Format', 0).checked).toBe(true));
     fireEvent.click(cell('Pagination', 1));
     await act(async () => { fireEvent.click(saveBtn()); });
     await waitFor(() => expect(api.calls('PUT', PATH)).toHaveLength(1));
-    expect(api.calls('PUT', PATH)[0].json).toEqual({ 'user-id': ['ADMIN'], datetime: ['ADMIN'], pagination: ['QA'] });
+    expect(api.calls('PUT', PATH)[0].json).toEqual({ 'user-id': ['ADMIN'], datetime: ['ADMIN'], 'notification-rules': ['ADMIN'], pagination: ['QA'] });
     expect(await ackMessage('Saved')).toContain('Configuration access matrix updated.');
     // The cache now holds the saved draft -> nothing dirty.
     await waitFor(() => expect(saveBtn()).toBeDisabled());

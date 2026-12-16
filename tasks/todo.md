@@ -24,6 +24,15 @@
 - [ ] Open: WAPT-02 part 3 (freeze an open visit's counted set) not done; new Setup only when asked.
 - [x] WAPT-01, WAPT-03, WAPT-04 accepted by the operator 2026-12-16 (no code change); commit + push asked 12-16.
 
+# WAPT MEDIUM findings, one by one (operator 2026-12-16: "explain medium points one by one")
+- [x] WAPT-05 accepted (no code change, "ignore this one").
+- [x] WAPT-06 fixed in the working tree (operator: "super admin only"; DECISIONS #85): 19 routes Super Admin only,
+  rule test send signed (MANAGE_NOTIFICATION_RULES), 4 notification rows hidden from Configuration Access.
+  Tests: API 8 files 235/235 (notification rules / settings / user groups + the other files that call them), web 13
+  files 163/163; the 2 new Test-button tests fail on the old page code. API + web tsc clean.
+- [x] WAPT-06 committed 2026-12-16 (operator: "commit it"), not pushed; not in a Setup. Full API suite still due before any Setup.
+- [ ] Next: WAPT-07 (an ADMIN can take over a peer ADMIN account), then 10-17, 20-23, 27-28.
+
 # Security audit 2026-12-10: the LOW decisions (operator answers, 2026-12-11, "yes go one by one")
 
 To fix (each with a test that fails on the old code, every touch point tested):

@@ -12,11 +12,14 @@ import { enforceReauth } from '../../lib/reauth-check.js';
 // Every id here is a uuid column. The params / members schemas say so (D-AUTH-4,
 // 2026-10-22): without `format: 'uuid'` a malformed id reached Prisma and came
 // back as 400 DATA_CONSTRAINT plus an ERROR-level "Unmapped Prisma error" line.
+// WAPT-06 (2026-12-16, operator: "super admin only", DECISIONS #85): SUPER_ADMIN only, like its page
+// (main.tsx RequireRole roles={['SUPER_ADMIN']}). It was CONFIG_READ / CONFIG_UPDATE, which ADMIN holds, so an ADMIN
+// could change or switch off these rules / groups and read every delivery log through the API.
 export default async function userGroupRoutes(app: FastifyInstance) {
 
   // GET /api/user-groups — list all groups with member count
   app.get('/', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: { tags: ['User Groups'], summary: 'List user groups' },
   }, async (req) => {
     const groups = await prisma.userGroup.findMany({
@@ -32,7 +35,7 @@ export default async function userGroupRoutes(app: FastifyInstance) {
 
   // POST /api/user-groups — create group
   app.post('/', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['User Groups'],
       summary: 'Create user group',
@@ -63,7 +66,7 @@ export default async function userGroupRoutes(app: FastifyInstance) {
 
   // PUT /api/user-groups/:id — update group
   app.put('/:id', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['User Groups'],
       summary: 'Update user group',
@@ -109,7 +112,7 @@ export default async function userGroupRoutes(app: FastifyInstance) {
 
   // DELETE /api/user-groups/:id
   app.delete('/:id', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['User Groups'],
       summary: 'Delete user group',
@@ -150,7 +153,7 @@ export default async function userGroupRoutes(app: FastifyInstance) {
 
   // GET /api/user-groups/:id/members — list group members
   app.get('/:id/members', {
-    preHandler: [app.requirePermission('CONFIG_READ')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['User Groups'],
       summary: 'List group members',
@@ -183,7 +186,7 @@ export default async function userGroupRoutes(app: FastifyInstance) {
 
   // POST /api/user-groups/:id/members — add users to group
   app.post('/:id/members', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['User Groups'],
       summary: 'Add users to group',
@@ -235,7 +238,7 @@ export default async function userGroupRoutes(app: FastifyInstance) {
 
   // DELETE /api/user-groups/:id/members/:userId — remove user from group
   app.delete('/:id/members/:userId', {
-    preHandler: [app.requirePermission('CONFIG_UPDATE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['User Groups'],
       summary: 'Remove user from group',

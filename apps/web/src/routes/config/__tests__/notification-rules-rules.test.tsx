@@ -452,4 +452,36 @@ describe('Notification Rules — Rules tab', () => {
     expect(api.calls('POST', P)).toHaveLength(3);
     expect(api.calls('POST', P)[0].json).toEqual({});
   });
+
+  // WAPT-06 (2026-12-16): the test send is signed like the rule's own writes (MANAGE_NOTIFICATION_RULES). A bare post
+  // turned a ticked policy row into a 401 toast with no password prompt.
+  it('Test the server wants signed: prompt, then the retry carries the password and the result is shown', async () => {
+    const P = '/api/notification-rules/r1/test';
+    const api = setup([reauthRequired('POST', P), { method: 'POST', path: P, body: { success: true, message: 'Sent to 3 recipients' } }]);
+    await screen.findByText('Cycle alert');
+    await act(async () => { fireEvent.click(within(card('Cycle alert')).getByTitle('Test')); });
+    await signReauth('pw-test');
+    await waitFor(() => expect(api.calls('POST', P)).toHaveLength(2));
+    expect(api.calls('POST', P)[1].headers['x-reauth-password']).toBe('pw-test');
+    expect(api.calls('POST', P)[1].json).toEqual({ _currentPassword: 'pw-test' });
+    expect(await screen.findByText('Sent to 3 recipients')).toBeInTheDocument();
+    expect(screen.queryByText('Test failed')).not.toBeInTheDocument();
+  });
+
+  it('Test gated up front by MANAGE_NOTIFICATION_RULES: cancel sends nothing and shows no error; sign sends the password', async () => {
+    const P = '/api/notification-rules/r1/test';
+    const api = setup([{ method: 'POST', path: P, body: { success: true, message: 'Sent to 3 recipients' } }], { reauth: ['MANAGE_NOTIFICATION_RULES'] });
+    await screen.findByText('Cycle alert');
+    await waitFor(() => expect(api.calls('GET', '/api/config/action-reauth/my-actions').length).toBeGreaterThan(0));
+    await act(async () => { fireEvent.click(within(card('Cycle alert')).getByTitle('Test')); });
+    expect(await screen.findByText(/Create \/ Edit \/ Delete Notification Rule/)).toBeInTheDocument();
+    await cancelReauth();
+    expect(api.calls('POST', P)).toHaveLength(0);
+    expect(screen.queryByText('Test failed')).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(within(card('Cycle alert')).getByTitle('Test')); });
+    await signReauth('pw-test2');
+    await waitFor(() => expect(api.calls('POST', P)).toHaveLength(1));
+    expect(api.calls('POST', P)[0].headers['x-reauth-password']).toBe('pw-test2');
+    expect(await screen.findByText('Sent to 3 recipients')).toBeInTheDocument();
+  });
 });

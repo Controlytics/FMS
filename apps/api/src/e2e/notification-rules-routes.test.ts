@@ -10,7 +10,13 @@
  *     used DEVICE_* types for this until 2026-10-24, when the API began refusing
  *     the six types nothing sends (EVENT_TYPE_NOT_SENT);
  *   - recipients are only this file's users / a throwaway role / own group;
- *   - action-reauth gets MANAGE_NOTIFICATION_RULES for the throwaway role only.
+ *   - action-reauth: MANAGE_NOTIFICATION_RULES names SUPER_ADMIN and the throwaway
+ *     config role for this file; the whole policy row is restored from its
+ *     snapshot in afterAll.
+ *
+ * WAPT-06 (2026-12-16, operator: "super admin only", DECISIONS #85): every route
+ * is SUPER_ADMIN only, like the page. ROLE_CFG holds CONFIG_READ + CONFIG_UPDATE,
+ * what ADMIN holds, and is now refused with 403 before any password is checked.
  *
  * The test-fire endpoint dispatches for real; nodemailer is the only mock (the
  * SMTP boundary), and every rule here has email disabled anyway.
@@ -20,8 +26,10 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from './test-helper.js';
 import notificationRulesRoutes from '../modules/notification-rules/routes.js';
 import { prisma } from '../lib/prisma.js';
+import { invalidateReauthCache } from '../lib/reauth-check.js';
 import {
-  uniq, ensureRole, ensureUser, deleteUsersAndRoles, login, addReauthRole, removeReauthRole,
+  uniq, ensureRole, ensureUser, deleteUsersAndRoles, login, addReauthRole,
+  snapshotConfig, restoreConfig, type ConfigSnapshot,
 } from '../modules/notification-delivery/__tests__/cov-fixtures.js';
 
 vi.mock('nodemailer', () => ({
@@ -64,6 +72,7 @@ let roToken = '';
 let groupId = '';
 const ids: Record<string, string> = {};
 const createdRuleIds: string[] = [];
+let reauthSnap: ConfigSnapshot;
 
 const H = (token: string, pw?: string) => ({
   authorization: `Bearer ${token}`,
@@ -78,6 +87,9 @@ async function createRule(payload: Record<string, unknown>, token = saToken) {
 
 const latestAudit = (action: string, targetId: string) =>
   prisma.auditTrail.findFirst({ where: { action, targetId }, orderBy: { chainPosition: 'desc' } });
+
+const reauthRows = (username: string) =>
+  prisma.auditTrail.count({ where: { userId: username, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
 
 beforeAll(async () => {
   app = await buildApp([{ plugin: notificationRulesRoutes, prefix: '/api/notification-rules' }]);
@@ -95,11 +107,15 @@ beforeAll(async () => {
   saToken = await login(app, SA, PW);
   cfgToken = await login(app, CFG, PW);
   roToken = await login(app, RO, PW);
+  reauthSnap = await snapshotConfig('action-reauth');
   await addReauthRole(['MANAGE_NOTIFICATION_RULES'], ROLE_CFG);
+  await addReauthRole(['MANAGE_NOTIFICATION_RULES'], 'SUPER_ADMIN');
+  invalidateReauthCache();
 }, 60_000);
 
 afterAll(async () => {
-  await removeReauthRole(['MANAGE_NOTIFICATION_RULES'], ROLE_CFG);
+  await restoreConfig(reauthSnap);
+  invalidateReauthCache();
   if (createdRuleIds.length) await prisma.notificationRule.deleteMany({ where: { id: { in: createdRuleIds } } });
   await prisma.notification.deleteMany({ where: { forUserId: { in: [RCPT1, RCPT2, RCPT_OFF] } } });
   await prisma.userGroup.deleteMany({ where: { id: groupId } });
@@ -109,7 +125,7 @@ afterAll(async () => {
 
 describe('GET /api/notification-rules/event-types', () => {
   it('lists only the event types the application sends, with label, module and the variables a template may use (2026-10-24)', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/notification-rules/event-types', headers: H(roToken) });
+    const res = await app.inject({ method: 'GET', url: '/api/notification-rules/event-types', headers: H(saToken) });
     expect(res.statusCode).toBe(200);
     const body = res.json() as Array<{ value: string; label: string; module: string; variables: string[] }>;
     // DEVICE_* (data-ingestion, removed 2026-06) and CHECKLIST_* are never dispatched.
@@ -209,15 +225,15 @@ describe('POST /api/notification-rules', () => {
     ['a checklist type next to a sent one', ['USER_LOGIN', 'CHECKLIST_SUBMITTED'], '"Checklist Submitted" is never sent by this application'],
   ])('refuses %s (EVENT_TYPE_NOT_SENT) before the password is asked, and stores nothing (2026-10-24)', async (_l, eventTypes, msg) => {
     const before = await prisma.notificationRule.count();
-    const reauthRowsBefore = await prisma.auditTrail.count({ where: { userId: CFG, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } });
-    // cfgToken's role is under MANAGE_NOTIFICATION_RULES re-auth: no password is sent, yet the answer is 400, not 401
-    const res = await app.inject({ method: 'POST', url: '/api/notification-rules', headers: H(cfgToken), payload: { name: `cov unsent ${TAG}`, eventTypes, isActive: false } });
+    const reauthRowsBefore = await reauthRows(SA);
+    // The Super Admin is under MANAGE_NOTIFICATION_RULES re-auth here: no password is sent, yet the answer is 400, not 401
+    const res = await app.inject({ method: 'POST', url: '/api/notification-rules', headers: H(saToken), payload: { name: `cov unsent ${TAG}`, eventTypes, isActive: false } });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('EVENT_TYPE_NOT_SENT');
     expect(res.json().message).toContain(msg);
     expect(res.json().message).toContain('Choose from: User Login, User Created, User Locked, System Error.');
     expect(await prisma.notificationRule.count()).toBe(before);
-    expect(await prisma.auditTrail.count({ where: { userId: CFG, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } } })).toBe(reauthRowsBefore);
+    expect(await reauthRows(SA)).toBe(reauthRowsBefore);
   });
 
   it('403s a role holding only CONFIG_READ', async () => {
@@ -229,23 +245,35 @@ describe('POST /api/notification-rules', () => {
     expect(res.json().error).toBe('FORBIDDEN');
   });
 
-  it('enforces MANAGE_NOTIFICATION_RULES re-auth for a role it is configured for', async () => {
+  it('enforces MANAGE_NOTIFICATION_RULES re-auth on the Super Admin when the row names it', async () => {
     const payload = { name: `cov reauth ${TAG}`, eventTypes: ['SYSTEM_ERROR'], isActive: false };
-    const none = await app.inject({ method: 'POST', url: '/api/notification-rules', headers: H(cfgToken), payload });
+    const none = await app.inject({ method: 'POST', url: '/api/notification-rules', headers: H(saToken), payload });
     expect(none.statusCode).toBe(401);
     expect(none.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'MANAGE_NOTIFICATION_RULES' });
 
-    const wrong = await app.inject({ method: 'POST', url: '/api/notification-rules', headers: H(cfgToken, 'Wrong@Pass1'), payload });
+    const wrong = await app.inject({ method: 'POST', url: '/api/notification-rules', headers: H(saToken, 'Wrong@Pass1'), payload });
     expect(wrong.statusCode).toBe(401);
     expect(wrong.json().error).toBe('REAUTH_FAILED');
-    const failedRow = await prisma.auditTrail.findFirst({ where: { action: 'REAUTH_FAILED', userId: CFG }, orderBy: { chainPosition: 'desc' } });
+    const failedRow = await prisma.auditTrail.findFirst({ where: { action: 'REAUTH_FAILED', userId: SA }, orderBy: { chainPosition: 'desc' } });
     expect((failedRow!.afterValue as any).reauthAction).toBe('MANAGE_NOTIFICATION_RULES');
 
-    const ok = await createRule(payload, cfgToken);
+    const ok = await createRule(payload);
     expect(ok.statusCode).toBe(200);
     expect(await prisma.notificationRule.count({ where: { name: payload.name } })).toBe(1);
     // reset the failed-attempt streak the wrong password added
-    await prisma.user.update({ where: { username: CFG }, data: { failedLoginAttempts: 0 } });
+    await prisma.user.update({ where: { username: SA }, data: { failedLoginAttempts: 0 } });
+  });
+
+  it('WAPT-06: refuses a role holding CONFIG_READ + CONFIG_UPDATE (what ADMIN holds) with 403 before the password, even when its row asks one', async () => {
+    const payload = { name: `cov admin-like ${TAG}`, eventTypes: ['SYSTEM_ERROR'], isActive: false };
+    const before = await reauthRows(CFG);
+    for (const pw of [undefined, PW]) {
+      const res = await app.inject({ method: 'POST', url: '/api/notification-rules', headers: H(cfgToken, pw), payload });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error).toBe('FORBIDDEN');
+    }
+    expect(await prisma.notificationRule.count({ where: { name: payload.name } })).toBe(0);
+    expect(await reauthRows(CFG)).toBe(before);
   });
 });
 
@@ -274,7 +302,7 @@ describe('GET /api/notification-rules (list) and /:id', () => {
   });
 
   it('enriches recipients with a display name per type and exposes eventTypesMeta', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/notification-rules', headers: H(roToken) });
+    const res = await app.inject({ method: 'GET', url: '/api/notification-rules', headers: H(saToken) });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.total).toBe(body.data.length);
@@ -289,7 +317,7 @@ describe('GET /api/notification-rules (list) and /:id', () => {
   });
 
   it('presents a legacy single-eventType rule as a one-element eventTypes list', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/notification-rules', headers: H(roToken) });
+    const res = await app.inject({ method: 'GET', url: '/api/notification-rules', headers: H(saToken) });
     const legacy = res.json().data.find((r: any) => r.id === legacyId);
     expect(legacy.eventTypes).toEqual(['DEVICE_INACTIVITY']);
     expect(legacy.eventTypesMeta[0].value).toBe('DEVICE_INACTIVITY');
@@ -298,31 +326,35 @@ describe('GET /api/notification-rules (list) and /:id', () => {
   });
 
   it('GET /:id returns the rule with recipients', async () => {
-    const res = await app.inject({ method: 'GET', url: `/api/notification-rules/${ruleId}`, headers: H(roToken) });
+    const res = await app.inject({ method: 'GET', url: `/api/notification-rules/${ruleId}`, headers: H(saToken) });
     expect(res.statusCode).toBe(200);
     expect(res.json().recipients).toHaveLength(4);
   });
 
   it('GET /:id answers 404 for an unknown id', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/notification-rules/00000000-0000-4000-8000-000000000404', headers: H(roToken) });
+    const res = await app.inject({ method: 'GET', url: '/api/notification-rules/00000000-0000-4000-8000-000000000404', headers: H(saToken) });
     expect(res.statusCode).toBe(404);
     expect(res.json().error).toBe('NOT_FOUND');
   });
 
   it('GET /:id answers 400, not 500, for an id that is not a uuid', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/notification-rules/not-a-uuid', headers: H(roToken) });
+    const res = await app.inject({ method: 'GET', url: '/api/notification-rules/not-a-uuid', headers: H(saToken) });
     expect(res.statusCode).toBe(400);
   });
 
-  it('list and detail are refused without CONFIG_READ', async () => {
+  it('WAPT-06: list, detail and event types are refused to every role but the Super Admin, CONFIG_READ + CONFIG_UPDATE included', async () => {
     const noRole = `CNR_N_${TAG}`.slice(0, 20);
     const noUser = `covnr_no_${TAG}`.slice(0, 40);
     await ensureRole(noRole, ['DASHBOARD_VIEW']);
     await ensureUser({ username: noUser, password: PW, role: noRole });
     try {
-      const t = await login(app, noUser, PW);
-      expect((await app.inject({ method: 'GET', url: '/api/notification-rules', headers: H(t) })).statusCode).toBe(403);
-      expect((await app.inject({ method: 'GET', url: `/api/notification-rules/${ruleId}`, headers: H(t) })).statusCode).toBe(403);
+      const none = await login(app, noUser, PW);
+      for (const t of [none, roToken, cfgToken]) {
+        for (const url of ['/api/notification-rules', `/api/notification-rules/${ruleId}`, '/api/notification-rules/event-types']) {
+          const res = await app.inject({ method: 'GET', url, headers: H(t) });
+          expect(res.statusCode, url).toBe(403);
+        }
+      }
     } finally {
       await deleteUsersAndRoles([noUser], [noRole]);
     }
@@ -434,12 +466,14 @@ describe('PUT /api/notification-rules/:id', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it('requires re-auth for the configured role and 403s a read-only role', async () => {
-    const r1 = await app.inject({ method: 'PUT', url: `/api/notification-rules/${ruleId}`, headers: H(cfgToken), payload: { name: 'nope' } });
+  it('requires re-auth for the Super Admin when the row names it, and 403s every other role (WAPT-06)', async () => {
+    const r1 = await app.inject({ method: 'PUT', url: `/api/notification-rules/${ruleId}`, headers: H(saToken), payload: { name: 'nope' } });
     expect(r1.statusCode).toBe(401);
     expect(r1.json().error).toBe('REAUTH_REQUIRED');
-    const r2 = await app.inject({ method: 'PUT', url: `/api/notification-rules/${ruleId}`, headers: H(roToken, PW), payload: { name: 'nope' } });
-    expect(r2.statusCode).toBe(403);
+    for (const t of [cfgToken, roToken]) {
+      const r2 = await app.inject({ method: 'PUT', url: `/api/notification-rules/${ruleId}`, headers: H(t, PW), payload: { name: 'nope' } });
+      expect(r2.statusCode).toBe(403);
+    }
     expect((await prisma.notificationRule.findUnique({ where: { id: ruleId } }))!.name).not.toBe('nope');
   });
 });
@@ -467,10 +501,12 @@ describe('PUT /api/notification-rules/:id/toggle', () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it('requires re-auth for the configured role', async () => {
+  it('requires re-auth for the Super Admin when the row names it, and 403s CONFIG_UPDATE (WAPT-06)', async () => {
     const rule = (await createRule({ name: `cov toggle reauth ${TAG}`, eventTypes: ['SYSTEM_ERROR'], isActive: false })).json();
-    const res = await app.inject({ method: 'PUT', url: `/api/notification-rules/${rule.id}/toggle`, headers: H(cfgToken), payload: {} });
+    const res = await app.inject({ method: 'PUT', url: `/api/notification-rules/${rule.id}/toggle`, headers: H(saToken), payload: {} });
     expect(res.statusCode).toBe(401);
+    const admin = await app.inject({ method: 'PUT', url: `/api/notification-rules/${rule.id}/toggle`, headers: H(cfgToken, PW), payload: {} });
+    expect(admin.statusCode).toBe(403);
     expect((await prisma.notificationRule.findUnique({ where: { id: rule.id } }))!.isActive).toBe(false);
   });
 });
@@ -495,10 +531,12 @@ describe('DELETE /api/notification-rules/:id', () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it('requires re-auth for the configured role', async () => {
+  it('requires re-auth for the Super Admin when the row names it, and 403s CONFIG_UPDATE (WAPT-06)', async () => {
     const rule = (await createRule({ name: `cov delete reauth ${TAG}`, eventTypes: ['USER_CREATED'], isActive: false })).json();
-    const res = await app.inject({ method: 'DELETE', url: `/api/notification-rules/${rule.id}`, headers: H(cfgToken) });
+    const res = await app.inject({ method: 'DELETE', url: `/api/notification-rules/${rule.id}`, headers: H(saToken) });
     expect(res.statusCode).toBe(401);
+    const admin = await app.inject({ method: 'DELETE', url: `/api/notification-rules/${rule.id}`, headers: H(cfgToken, PW) });
+    expect(admin.statusCode).toBe(403);
     expect(await prisma.notificationRule.findUnique({ where: { id: rule.id } })).not.toBeNull();
   });
 });
@@ -517,7 +555,7 @@ describe('POST /api/notification-rules/:id/test', () => {
       ],
     })).json();
 
-    const res = await app.inject({ method: 'POST', url: `/api/notification-rules/${rule.id}/test`, headers: H(saToken), payload: {} });
+    const res = await app.inject({ method: 'POST', url: `/api/notification-rules/${rule.id}/test`, headers: H(saToken, PW), payload: {} });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ success: true, message: `Test notification dispatched for rule "cov testfire ${TAG}"` });
 
@@ -534,19 +572,41 @@ describe('POST /api/notification-rules/:id/test', () => {
   it('a dispatch failure (database outage mid-dispatch) is reported in the body, not thrown as a 500', async () => {
     const rule = (await createRule({ name: `cov testfire fail ${TAG}`, eventTypes: ['SYSTEM_ERROR'], isActive: false })).json();
     dispatchFault.next = new Error('Invalid `prisma.notificationRule.findMany()` invocation in C:/app/src/x.ts:87 connection terminated');
-    const res = await app.inject({ method: 'POST', url: `/api/notification-rules/${rule.id}/test`, headers: H(saToken), payload: {} });
+    const res = await app.inject({ method: 'POST', url: `/api/notification-rules/${rule.id}/test`, headers: H(saToken, PW), payload: {} });
     expect(res.statusCode).toBe(200);
     // CLAUDE.md strict audit: an internal (Prisma) message never reaches the client.
     expect(res.json()).toEqual({ success: false, error: 'The test dispatch failed because of an internal error. The details are in the server log.' });
   });
 
-  it('answers 404 for an unknown rule', async () => {
+  it('answers 404 for an unknown rule before the password is asked (D03-09)', async () => {
+    const before = await reauthRows(SA);
     const res = await app.inject({ method: 'POST', url: '/api/notification-rules/00000000-0000-4000-8000-00000000beef/test', headers: H(saToken), payload: {} });
     expect(res.statusCode).toBe(404);
+    expect(await reauthRows(SA)).toBe(before);
   });
 
-  it('403s a read-only role', async () => {
-    const res = await app.inject({ method: 'POST', url: `/api/notification-rules/${createdRuleIds[0]}/test`, headers: H(roToken), payload: {} });
-    expect(res.statusCode).toBe(403);
+  it('WAPT-06: asks the Super Admin for the password when the rule row names it, and sends nothing without it', async () => {
+    const rule = (await createRule({
+      name: `cov testfire signed ${TAG}`, eventTypes: ['USER_LOCKED'], isActive: false,
+      inAppEnabled: true, emailEnabled: false, smsEnabled: false,
+      recipients: [{ recipientType: 'USER', userId: ids.r1 }],
+    })).json();
+    const res = await app.inject({ method: 'POST', url: `/api/notification-rules/${rule.id}/test`, headers: H(saToken), payload: {} });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'MANAGE_NOTIFICATION_RULES' });
+    expect(await prisma.notification.count({ where: { title: `cov testfire signed ${TAG}` } })).toBe(0);
+  });
+
+  it('WAPT-06: 403s CONFIG_UPDATE (what ADMIN holds) and a read-only role, password or not, and sends nothing', async () => {
+    const rule = (await createRule({
+      name: `cov testfire refused ${TAG}`, eventTypes: ['USER_LOCKED'], isActive: false,
+      inAppEnabled: true, emailEnabled: false, smsEnabled: false,
+      recipients: [{ recipientType: 'USER', userId: ids.r1 }],
+    })).json();
+    for (const t of [cfgToken, roToken]) {
+      const res = await app.inject({ method: 'POST', url: `/api/notification-rules/${rule.id}/test`, headers: H(t, PW), payload: {} });
+      expect(res.statusCode).toBe(403);
+    }
+    expect(await prisma.notification.count({ where: { title: `cov testfire refused ${TAG}` } })).toBe(0);
   });
 });
