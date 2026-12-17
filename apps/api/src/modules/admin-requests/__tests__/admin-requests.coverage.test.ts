@@ -201,6 +201,22 @@ describe('admin-requests', () => {
       expect(internalErrors).toHaveLength(0);
     });
 
+    it('CREATE_USER may not ask for the Super Admin role, in any spelling; nothing is written (WAPT-33)', async () => {
+      const before = await prisma.adminRequest.count();
+      const audits = await prisma.auditTrail.count({ where: { action: 'ADMIN_REQUEST_SUBMITTED' } });
+      for (const requestedRole of ['SUPER_ADMIN', ' super_admin ']) {
+        const res = await submit({
+          requestType: 'CREATE_USER', requesterName: 'Cov', requesterEmployeeId: `CVA_NOBODY_${S}`,
+          requestData: { username: `cvasa${S}`.toLowerCase(), fullName: 'Would Be SA', department: 'QA', requestedRole }, remarks: 'please',
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json()).toMatchObject({ error: 'VALIDATION_ERROR', message: 'This role cannot be requested here' });
+      }
+      expect(await prisma.adminRequest.count()).toBe(before);
+      expect(await prisma.auditTrail.count({ where: { action: 'ADMIN_REQUEST_SUBMITTED' } })).toBe(audits);
+      expect(internalErrors).toHaveLength(0);
+    });
+
     it('refuses a missing field and an oversized body before anything is written', async () => {
       const missing = await submit({ requestType: 'UNLOCK', requesterName: 'Cov', requestData: {} });
       expect(missing.statusCode).toBe(400);

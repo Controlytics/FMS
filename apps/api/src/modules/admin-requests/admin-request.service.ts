@@ -219,6 +219,13 @@ export const adminRequestService = {
       data = { ...data, requestData: await validateRoleChangeRequest(data.requestData ?? {}) };
     }
     if (data.requestType === 'CREATE_USER') {
+      // WAPT-33 (operator 2026-12-17): nobody may ask for a SUPER_ADMIN account from the sign-in page, like a role
+      // CHANGE to it (validateRoleChangeRequest). The form never offers it; a hand-made request is refused here,
+      // before anything is written. A request stored before this rule is still refused at approval to anyone below
+      // SUPER_ADMIN (userService.assertCanCreate, AZ-07).
+      if (String((data.requestData ?? {}).requestedRole ?? '').trim().toUpperCase() === 'SUPER_ADMIN') {
+        throw new ValidationError('This role cannot be requested here');
+      }
       // 2026-12-01: a new account needs a department; stored as typed, trimmed.
       const department = requireRequestDepartment((data.requestData ?? {}).department);
       data = { ...data, requestData: { ...(data.requestData ?? {}), department: requireRequestDepartment(typedText(department)) } };

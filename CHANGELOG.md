@@ -6,6 +6,14 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-17 - A request from the sign-in page may not ask for a Super Admin account (WAPT-33)
+
+- Fixed: `POST /api/admin-requests` (public, "Contact Admin") refuses a new-account request for the Super Admin role
+  (400 "This role cannot be requested here", nothing stored), like a role change to it. The form never offered it;
+  a hand-made request was stored and only a Super Admin's approval stood in the way. DECISIONS #94.
+- Docs: WAPT-27 accepted by procedure (a FIRST install with no other Windows user signed in; runbook step 7);
+  WAPT-30 and WAPT-31 accepted, no change.
+
 ### 2026-12-17 - Verify Chain works at one-year scale again (fix to WAPT-10)
 
 - Fixed (e07177a): the newest change-record position (WAPT-10, #87) was asked with `max(...) WHERE action IN (...)`,
@@ -25,8 +33,9 @@ Decision records: `apps/api/DECISIONS.md` #91 (large restore), #92 (WAPT-23), #9
   server tool through the new on-demand task "DigiLog Restore Database" (`restore-database.ps1 -FromApp`).
 - New: every backup file the FMS makes is signed (one trailer line: sha256 + HMAC with the audit-chain key): the DUMP
   download, the nightly backup, the restore tool's safety backup. An Admin may restore a signed DUMP of any size; any
-  other file stays Super Admin only. A backup of another FMS server restores when both share the audit-chain key, with
-  "Restore anyway".
+  other file stays Super Admin only. A backup of another FMS server restores cleanly only when both servers share the
+  audit-chain key (its audit records are checked with it; an Admin also needs it for the signature). Without it only
+  the Super Admin can force the restore ("Restore anyway", recorded), and those audit records do not verify here.
 - Fixed (server tool, also when run by hand): it brought back the backup's copy of an audit record redacted, or edited
   by the Super Admin, after the backup (#88 did not cover it) and did not count records coming back changed (#69).
 - Fixed (security, WAPT-28): the server tool now locks psql with its own key before the backup streams in, so no psql

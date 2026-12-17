@@ -513,6 +513,22 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 94. WAPT-33: a request from the sign-in page may not ask for a Super Admin account (2026-12-17)
+
+**Operator 2026-12-17: "A".** Found in the WAPT review of 2026-12-15 (WAPT-33, A-11; 2026-12-10 G-04 rest). The
+sign-in page's "Contact Admin" form never offers the Super Admin role (`contact-admin.tsx` filters it out), but
+`POST /api/admin-requests` (public) stored a hand-made CREATE_USER request with `requestedRole: SUPER_ADMIN`. Only a
+Super Admin could approve it (anyone else is refused at approval, `userService.assertCanCreate`, AZ-07), so the risk
+was an approval by mistake.
+
+- `adminRequestService.create`: a CREATE_USER request whose `requestedRole` is `SUPER_ADMIN` (any case, trimmed) is
+  400 `VALIDATION_ERROR` "This role cannot be requested here", before anything is written (no request, no
+  `ADMIN_REQUEST_SUBMITTED` row). Same rule as a role CHANGE to Super Admin (`validateRoleChangeRequest`).
+- Not changed: an ADMIN account may still be requested (the report also suggested refusing it; operator chose the
+  Super Admin only). A request stored before this rule is still refused at approval to anyone below SUPER_ADMIN.
+- OQ: no step requests a Super Admin account. No message an OQ step quotes changed.
+- Guard: `admin-requests.coverage.test.ts` "CREATE_USER may not ask for the Super Admin role" (fails on the old code: 201).
+
 ## 93. WAPT-77: an installed server finds the PostgreSQL tools in its own folder (2026-12-17)
 
 **Operator 2026-12-17: "Yes, add FMS's folder".** Found in the WAPT review of 2026-12-15 (WAPT-77, with WAPT-50).

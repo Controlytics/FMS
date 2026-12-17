@@ -213,6 +213,9 @@ PUT /api/config/action-reauth          SUPER_ADMIN only (2026-12-16, WAPT-20; wa
                                        and /action-reauth/check stay open to every signed-in user
 GET /api/ldap/config, GET /api/ldap/status, POST /api/ldap/test-connection   SUPER_ADMIN only (2026-10-22, D03-15)
 PUT /api/ldap/config                   SUPER_ADMIN only (2026-10-22, D03-15), Reauth always: UPDATE_LDAP_CONFIG (the group -> role mapping)
+POST /api/admin-requests               Public ("Contact Admin"). A CREATE_USER request for the SUPER_ADMIN role is 400
+                                       "This role cannot be requested here" (2026-12-17, WAPT-33, DECISIONS #94), like a
+                                       MODIFY_USER role change to it
 POST /api/admin-requests/:id/process   Permission: ADMIN_REQUEST_APPROVE / ADMIN_REQUEST_REJECT (by action), Reauth: APPROVE_ADMIN_REQUEST;
                                        Reauth always [APPROVE_ADMIN_REQUEST, UPDATE_USER] when APPROVING a stored MODIFY_USER request whose modifyField is role
 GET /api/config/my-config              Public
