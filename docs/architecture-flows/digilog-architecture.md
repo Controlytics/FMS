@@ -676,7 +676,7 @@ flowchart TB
   `modules/backup/live-audit-copies.ts`).** The server's copy of an audit row is kept when it is the same chained row
   (id + position + checksum), verifies with its records, and one of those records is not in the backup; JSON/BAK parks it
   before the TRUNCATE, .dump copies it back after the load, and the .dump check does not count it as changed. A row
-  deleted after the backup comes back.
+  deleted after the backup comes back. A .dump restore also renews the API's database connections after every load.
 
 > **Historical defect (fixed).** Restore was 100% broken **2026-07-04 → 2026-07-15**: a credential-preservation query
 > selected a non-existent column `users.password_history_hashes`, raising PG error 42703, which aborts the whole

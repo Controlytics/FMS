@@ -6,6 +6,28 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - After an in-app .dump restore, notifications by rule are sent again without restarting the API
+
+Found while checking WAPT-14 on a copy of digilog_db; not caused by it (the .dump restore has rebuilt the schema this
+way since it was written).
+
+- Fixed: after an in-app .dump restore (and after a refused one, which rolls back the same way) every notification sent
+  by a notification rule (sign-in, user created, account locked, system error and the other events) was skipped, logged
+  as "Login notification dispatch failed", until those database connections closed (in practice, an API restart). The
+  restore empties the public schema and loads the archive, so every enum type comes back under a new internal number;
+  a statement the API's open connections had prepared before then with a LIST of enum values (the dispatcher's
+  `eventTypes: { has }`) failed with Postgres XX000 "cache lookup failed for type N". Single values and `in` lists
+  were not affected, nor was saving a rule (checked on the copy).
+- The fix: both loads (the archive, and the rollback from the safety dump) go through one helper,
+  `replacePublicSchema` (`modules/backup/backup.service.ts`), which closes the API's database connections afterwards,
+  loaded or not (`renewDatabaseConnections`, `lib/prisma.ts`); the next query opens new ones, with the same time limits.
+  A request of another user running at that moment may fail once (the restore ends every session anyway). A failure to
+  close them is logged as an error naming the restart.
+- Proven on the copy: before the fix every sign-in after a .dump restore logged the failure; after it, none (a refused
+  and a successful .dump restore, a sign-in after each). Guards: `backup-restore-unit.test.ts` (connections renewed after
+  every load, failed loads and failed rollbacks included; not when the schema was never touched) and
+  `prisma-client-logging.coverage.test.ts`. The JSON / BAK restore empties tables, not types, and is not affected.
+
 ### 2026-12-16 - A restore never undoes a redaction or a Super Admin's recorded edit (WAPT-14)
 
 Decision record: `apps/api/DECISIONS.md` #88 (operator: "b").

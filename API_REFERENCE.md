@@ -603,7 +603,7 @@ Body: multipart/form-data (backup file)
   An audit record redacted, or edited by the Super Admin, after the backup was taken keeps the SERVER's copy
   (WAPT-14, DECISIONS #88; JSON / BAK and .dump, with or without force); BACKUP_RESTORED records
   auditRowsKeptFromServer + auditRecordsKeptFromServer (first 100 ids). The .dump audit-history check does not count
-  those as changed records.
+  those as changed records. A .dump restore closes the API's database connections after each load (2026-12-16).
 
 POST /api/backup/validate
 Permission: BACKUP_EXPORT | BACKUP_RESTORE

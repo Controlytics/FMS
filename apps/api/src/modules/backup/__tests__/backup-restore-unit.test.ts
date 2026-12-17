@@ -29,8 +29,10 @@ const m = vi.hoisted(() => ({
   liveFromBackup: vi.fn(),
   liveFromPark: vi.fn(),
   putBack: vi.fn(),
+  renewConnections: vi.fn(async () => true),
 }));
-vi.mock('../../../lib/prisma.js', () => ({ prisma: m.prisma }));
+// 2026-12-16: after a .dump load (or its rollback) the app's connections are renewed (lib/prisma.ts renewDatabaseConnections).
+vi.mock('../../../lib/prisma.js', () => ({ prisma: m.prisma, renewDatabaseConnections: m.renewConnections }));
 // P-1 (2026-12-03): a restore must drop the in-process copies of the reference lists.
 vi.mock('../../../lib/reference-list-cache.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -535,6 +537,8 @@ describe('restoreDump (pg_dump archive restore)', () => {
   const READ_GUARDS = 'READ PROTECTIONS';
   /** How the archive's audit-history check (INJ-06, rest) shows in the recorded order. */
   const CHECK_HISTORY = 'CHECK AUDIT HISTORY';
+  /** How renewing the app's database connections (2026-12-16) shows in the recorded order. */
+  const RENEW = 'RENEW CONNECTIONS';
   const CLEAN_HISTORY = { totalRows: 12, preChainRows: 0, chainedRows: 12, checksumFailures: 0, linkFailures: 0, changedRecords: 0, samples: [] };
   const CLEAN: SchemaGuardState = { problems: [], bodies: { block_audit_trail_delete: 'b1' } };
   const sa = { userId: 'cov-sa', userSub: 's', userRole: 'SUPER_ADMIN', ipAddress: '127.0.0.1', userAgent: 'vitest', sessionId: 'sess' } as any;
@@ -567,6 +571,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     // INJ-06: each reading of the protections (before, after) answers the next state given (clean by default).
     const readings = [...(opts.guardReadings ?? [])];
     m.readSchemaGuards.mockImplementation(async () => { order.push(READ_GUARDS); return readings.shift() ?? CLEAN; });
+    m.renewConnections.mockImplementation(async () => { order.push(RENEW); return true; });
     schemas = new Set(opts.liveParks ?? []);
     let restoreCalls = 0;
     m.prisma.$queryRawUnsafe.mockImplementation(async (sql: string) => {
@@ -624,6 +629,8 @@ describe('restoreDump (pg_dump archive restore)', () => {
       'DROP SCHEMA public CASCADE',
       'CREATE SCHEMA public',
       'pg_restore upload',
+      // 2026-12-16: the schema's types were made again under new numbers: the app's connections are renewed first thing.
+      RENEW,
       // INJ-06, rest (2026-12-14): the archive's audit history, against this run's park, before any live row comes back.
       `${CHECK_HISTORY} park`,
       'preserve audit rows',
@@ -670,9 +677,9 @@ describe('restoreDump (pg_dump archive restore)', () => {
         + 'Review before proceeding; restoring anyway is permitted and is recorded in the audit trail. The database was rolled back to its pre-restore state.',
       );
       const at = order.indexOf(`${CHECK_HISTORY} park`);
-      expect(order.slice(at - 1)).toEqual([
-        'pg_restore upload', `${CHECK_HISTORY} park`,
-        LIFT, 'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety',
+      expect(order.slice(at - 2)).toEqual([
+        'pg_restore upload', RENEW, `${CHECK_HISTORY} park`,
+        LIFT, 'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety', RENEW,
         `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
       ]);
       expect(order).not.toContain('preserve audit rows');
@@ -716,8 +723,11 @@ describe('restoreDump (pg_dump archive restore)', () => {
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
     expect(err.message).toBe('pg_restore: error: could not execute query The database was rolled back to its pre-restore state.');
     expect(m.refreshPlannerStatistics).not.toHaveBeenCalled();
-    // ...then the parked audit trail is dropped (D-DB-10).
-    expect(order.slice(-4, -1)).toEqual(['DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety']);
+    // ...then the parked audit trail is dropped (D-DB-10). The connections are renewed after the failed load too
+    // (the schema was emptied) and after the rollback's load (2026-12-16).
+    expect(order.slice(-5, -1)).toEqual(['DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety', RENEW]);
+    expect(order.slice(order.indexOf('pg_restore upload'), order.indexOf('pg_restore upload') + 2)).toEqual(['pg_restore upload', RENEW]);
+    expect(m.renewConnections).toHaveBeenCalledTimes(2);
     expect(m.auditLog).not.toHaveBeenCalled();
     // Rolled back from the safety dump, with triggers off too: the in-process copies are dropped anyway,
     // and the counters are NOT moved (only a successful load moves them).
@@ -732,7 +742,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
     expect(err.message).toBe('An internal error stopped the restore (details are in the server log). The database was rolled back to its pre-restore state.');
     expect(err.message).not.toMatch(/Invalid `|backup\.repository\.ts/);
-    expect(order.slice(-2)).toEqual(['pg_restore safety', `DROP SCHEMA IF EXISTS "${park}" CASCADE`]);
+    expect(order.slice(-3)).toEqual(['pg_restore safety', RENEW, `DROP SCHEMA IF EXISTS "${park}" CASCADE`]);
   });
 
   // BR-100 hole (2026-10-22): the park was always `digilog_keep`, and pg_restore
@@ -941,8 +951,8 @@ describe('restoreDump (pg_dump archive restore)', () => {
     wireDump({ restoreFails: 1 });
     const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
-    expect(order.slice(-4)).toEqual([
-      'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety',
+    expect(order.slice(-5)).toEqual([
+      'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety', RENEW,
       `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
     ]);
   });
@@ -965,13 +975,15 @@ describe('restoreDump (pg_dump archive restore)', () => {
       `DROP SCHEMA IF EXISTS "${park}" CASCADE`,
     ]);
     expect(m.runPgRestore).not.toHaveBeenCalled();
+    expect(m.renewConnections).not.toHaveBeenCalled(); // the schema was never touched
   });
 
   it('when the rollback fails too, the parked audit trail is KEPT with the safety dump (it may be the only other copy)', async () => {
     wireDump({ restoreFails: 1, rollbackFails: true });
     const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
     expect(err.code).toBe('RESTORE_FAILED_NO_ROLLBACK');
-    expect(order.at(-1)).toBe('pg_restore safety');
+    // the connections are renewed even when the rollback's load fails (the schema was emptied again)
+    expect(order.slice(-2)).toEqual(['pg_restore safety', RENEW]);
     expect(err.message.endsWith(`The audit trail as it was before the restore is also kept in schema ${park}.`)).toBe(true);
     await rm(err.keepDir, { recursive: true, force: true });
   });
@@ -987,7 +999,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
     expect(order[0]).toBe(READ_GUARDS);
     const second = order.lastIndexOf(READ_GUARDS);
     expect(second).toBeGreaterThan(order.indexOf('preserve audit rows'));
-    expect(order.slice(second + 1, second + 5)).toEqual([LIFT, 'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety']);
+    expect(order.slice(second + 1, second + 6)).toEqual([LIFT, 'DROP SCHEMA public CASCADE', 'CREATE SCHEMA public', 'pg_restore safety', RENEW]);
     expect(order.at(-1)).toBe(`DROP SCHEMA IF EXISTS "${park}" CASCADE`);
     expect(m.auditLog).not.toHaveBeenCalled();
     expect(order).not.toContain(BUMP);

@@ -21,7 +21,7 @@ import { runPgDump, runPgRestore, listPgArchive, PgToolError } from './pg-tools.
 const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
 
 import { auditLog } from '../../lib/audit.js';
-import { prisma } from '../../lib/prisma.js';
+import { prisma, renewDatabaseConnections } from '../../lib/prisma.js';
 import { liftQueryTimeouts, withoutQueryTimeouts } from '../../lib/query-timeouts.js';
 import { restoreNeutralizedFormula } from '../../lib/spreadsheet-safe.js';
 import type { RequestContext } from '../../types/context.js';
@@ -804,6 +804,22 @@ function restoreFailureReason(err: unknown): string {
 }
 
 /**
+ * Empty the public schema and load `archive` into it (the restore's load, and its rollback from the safety dump).
+ * The app's database connections are renewed afterwards, loaded or not: the schema's types were dropped, and a
+ * statement an open connection prepared before then fails with "cache lookup failed for type" (2026-12-16,
+ * `renewDatabaseConnections`). A request of another user running at that moment may fail once; the restore ends
+ * every session anyway.
+ */
+async function replacePublicSchema(archive: string): Promise<void> {
+  try {
+    await resetPublicSchema();
+    await runPgRestore(archive);
+  } finally {
+    await renewDatabaseConnections('the database was replaced by a .dump restore');
+  }
+}
+
+/**
  * Restore a pg_dump custom archive over this database.
  *
  * Sequence matters:
@@ -908,8 +924,7 @@ export async function restoreDump(
 
     // 2 + 3. Empty, then load.
     try {
-      await resetPublicSchema();
-      await runPgRestore(archivePath);
+      await replacePublicSchema(archivePath);
       // INJ-06, rest (2026-12-14, DECISIONS #69): the archive's audit history must verify and must not change
       // a record this server already has. Checked now, on the archive's rows alone (before any live row is
       // carried back from the park), so a refusal rolls back to the safety dump below. "Restore anyway"
@@ -1002,8 +1017,7 @@ export async function restoreDump(
       // 4. Put the database back the way we found it.
       let rollbackNote = '';
       try {
-        await resetPublicSchema();
-        await runPgRestore(safetyPath);
+        await replacePublicSchema(safetyPath);
         rollbackNote = ' The database was rolled back to its pre-restore state.';
       } catch (rollbackErr: unknown) {
         backupLog.error({ err: rollbackErr, safetyPath }, 'Rollback from the safety dump ALSO failed');

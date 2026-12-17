@@ -127,6 +127,30 @@ export async function logDatabaseConnection(): Promise<boolean> {
   }
 }
 
+/**
+ * Close every connection of the app's client; the next query opens new ones (Prisma connects again by itself), with
+ * the same time limits (they are on the URL). Call it after anything that DROPS and recreates the database's types
+ * under the running API: a .dump restore empties the public schema and loads the archive, so every enum type comes
+ * back under a new internal number, and a statement an open connection prepared before then, with a LIST of an enum as
+ * a value, fails with XX000 "cache lookup failed for type N" until that connection closes (2026-12-16: the login
+ * notification lookup, `eventTypes: { has }`, failed at every sign-in after an in-app .dump restore, or a refused one,
+ * which rolls back the same way, until those connections closed, in practice an API restart).
+ *
+ * Never throws (it runs in a `finally`, after the restore already happened or failed): a failure is logged at error
+ * level, with what to do.
+ */
+export async function renewDatabaseConnections(why: string): Promise<boolean> {
+  try {
+    await prisma.$disconnect();
+    dbLog.info({ why }, 'Database connections closed; the next query opens new ones');
+    return true;
+  } catch (err) {
+    dbLog.error({ err, why },
+      'Could not close the database connections: restart the API service (DigiLogAPI), or searches on a list of values may fail with "cache lookup failed for type"');
+    return false;
+  }
+}
+
 /** Logged on graceful shutdown so an unexpected disconnect is distinguishable. */
 export async function disconnectDatabase(): Promise<void> {
   try {

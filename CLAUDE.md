@@ -400,7 +400,11 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   stays last), pg_dump right after `pg_restore`, `scripts/restore-database.ps1` in its postlude; the auth cache is
   cleared (`clearAuthCaches`). One statement: `modules/backup/end-sessions.ts`. Every in-app restore that happened
   ends with a database-wide ANALYZE (P-6, DECISIONS #80, `backup/refresh-statistics.ts`; a failure never fails it). The tablet's idle logout
-  (Password Policy Auto Logout) runs ONLINE only; offline it never signs out (D2).
+  (Password Policy Auto Logout) runs ONLINE only; offline it never signs out (D2). **A .dump restore renews the API's
+  database connections after every load (2026-12-16, `replacePublicSchema` → `renewDatabaseConnections`):** it rebuilds
+  the schema, every enum gets a new internal number, and a statement prepared before then with a LIST of enum values
+  failed (XX000 "cache lookup failed for type") until those connections closed (an API restart): rule notifications stopped. Anything new that
+  drops and recreates types under the running API must renew them too.
 - 🔴 **Every report download keeps a server copy (2026-12-08, DECISIONS #59).** A report is saved ONLY through
   `downloadReportFile` (`apps/web/src/lib/report-copy.ts`): it saves the Blob, then sends the same Blob to
   `POST /api/audit/report-copy` (bound to the signed export's `REPORT_GENERATED` row, `exportId`) or, for a review,

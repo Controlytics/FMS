@@ -120,6 +120,27 @@ describe('client stand-in (failure paths and the production log definition)', ()
     expect(printed()).toContain('Error while disconnecting from database');
   });
 
+  // 2026-12-16: called after a .dump restore replaced the schema (backup.service.ts replacePublicSchema). It runs in a
+  // `finally`, so it never throws; a failure says what to do. The real effect (statements prepared before the
+  // restore fail with "cache lookup failed for type" until the connection closes) was proven on a copy of the
+  // database through the running API, see CHANGELOG 2026-12-16.
+  it('renewDatabaseConnections: closes the connections and says so', async () => {
+    const calls: string[] = [];
+    fakeClient({ disconnect: async () => { calls.push('disconnect'); } });
+    const m = await fresh({ NODE_ENV: 'development' });
+    expect(await m.renewDatabaseConnections('unit test')).toBe(true);
+    expect(calls).toEqual(['disconnect']);
+    expect(printed()).toContain('Database connections closed; the next query opens new ones');
+    expect(printed()).toContain('why="unit test"');
+  });
+
+  it('renewDatabaseConnections: a failure is logged as an error naming the restart, never thrown', async () => {
+    fakeClient({ disconnect: async () => { throw new Error('engine already stopped'); } });
+    const m = await fresh({ NODE_ENV: 'development' });
+    await expect(m.renewDatabaseConnections('unit test')).resolves.toBe(false);
+    expect(printed()).toMatch(/ERROR {2}\[prisma\] {2}Could not close the database connections: restart the API service \(DigiLogAPI\)/);
+  });
+
   it("routes Prisma's own warn / error events to the database channel", async () => {
     const { handlers } = fakeClient();
     await fresh({ NODE_ENV: 'development' });
