@@ -100,11 +100,14 @@ export async function fieldIdsRoutes(app: FastifyInstance) {
     // newly registered, so it is absent from system_config['action-reauth'] and
     // the config-driven check would gate nobody — the "toggle that does
     // nothing" shape. This renames the field labels operators read on every record.
+    const { fieldId } = req.params as { fieldId: string };
+    const { displayName } = req.body as { displayName: string };
+    // WAPT-36 (DECISIONS #96): the save's own check runs BEFORE the signature (D03-09): a refused save costs no password
+    // and writes no REAUTH row. The save runs the same check again.
+    await configService.validateFieldIdUpdate(fieldId, displayName);
     const { ok } = await enforceReauthAlways('UPDATE_FIELD_ID', req, reply);
     if (!ok) return;
 
-    const { fieldId } = req.params as { fieldId: string };
-    const { displayName } = req.body as { displayName: string };
     const ctx = buildContext(req);
     await configService.updateFieldId(fieldId, displayName, ctx);
     return { success: true };

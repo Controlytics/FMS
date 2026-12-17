@@ -671,20 +671,23 @@ describe('Config endpoints', () => {
       }
     });
 
-    it('returns 404 for non-existent field id', async () => {
-      // Signed, so the reauth gate passes and the real 404 surfaces — this also
-      // proves the gate does not mask genuine handler errors.
-      const res = await authPut(app, '/api/config/field-ids/NONEXISTENT_FIELD_XYZ', adminToken, {
-        displayName: 'Ghost',
-      }, ADMIN_PASSWORD);
-      expect(res.statusCode).toBe(404);
+    it('returns 404 for non-existent field id, with or without the password', async () => {
+      // WAPT-36 (DECISIONS #96): the lookup runs BEFORE the signature (D03-09), so an unknown field is a 404 whether or
+      // not the password came, and costs no signature.
+      for (const pw of [ADMIN_PASSWORD, undefined]) {
+        const res = await authPut(app, '/api/config/field-ids/NONEXISTENT_FIELD_XYZ', adminToken, {
+          displayName: 'Ghost',
+        }, pw);
+        expect(res.statusCode).toBe(404);
+      }
     });
 
-    it('401s without a password — the endpoint is signed', async () => {
-      const res = await authPut(app, '/api/config/field-ids/NONEXISTENT_FIELD_XYZ', adminToken, {
-        displayName: 'Ghost',
+    it('401s without a password on a valid save — the endpoint is signed', async () => {
+      const fields = JSON.parse((await authGet(app, '/api/config/field-ids', adminToken)).body);
+      expect(Array.isArray(fields) && fields.length > 0).toBe(true);
+      const res = await authPut(app, `/api/config/field-ids/${fields[0].fieldId}`, adminToken, {
+        displayName: 'Unsigned label',
       });
-      // 401 BEFORE the 404: the signature is checked before the lookup.
       expect(res.statusCode).toBe(401);
       expect(JSON.parse(res.body).error).toBe('REAUTH_REQUIRED');
     });

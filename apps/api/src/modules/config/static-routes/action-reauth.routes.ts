@@ -57,6 +57,9 @@ export async function actionReauthRoutes(app: FastifyInstance) {
     // itself password-challenged.
     // OD-01 (2026-10-22): ALWAYS, not policy-driven. Gated by its own row, the
     // policy could switch off the signature on the very edit that changes it.
+    // WAPT-36 (DECISIONS #96): the save's own check runs BEFORE the signature (D03-09): a refused save costs no password
+    // and writes no REAUTH row. The save runs the same check again.
+    await configService.validateActionReauth(req.body, actionReauthConfigSchema);
     const { ok } = await enforceReauthAlways('UPDATE_REAUTH_CONFIG', req, reply);
     if (!ok) return;
     const ctx = buildContext(req);

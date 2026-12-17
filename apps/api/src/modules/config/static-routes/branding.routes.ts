@@ -46,6 +46,9 @@ export async function brandingRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    // WAPT-36 (DECISIONS #96): the save's own check runs BEFORE the signature (D03-09): a refused save costs no password
+    // and writes no REAUTH row. The save runs the same check again.
+    await configService.validateConfigUpdate('branding', req.body, brandingConfigSchema);
     const { ok } = await enforceReauth('UPDATE_BRANDING', req, reply);
     if (!ok) return;
 

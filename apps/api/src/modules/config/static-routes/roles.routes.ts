@@ -99,9 +99,6 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
     // 2026-12-01 (tasks/REMARKS-MANDATORY-PLAN.md): EVERY save needs one — a
     // home-widget-only save included, not only permission / sidebar saves.
     const reason = requireChangeReason(req.body);
-    const { ok } = await enforceReauthAlways('UPDATE_ROLE_CONFIG', req, reply);
-    if (!ok) return;
-
     const { role } = req.params as { role: string };
     const { sidebarItems, homeWidgets, permissions } = req.body as {
       sidebarItems?: string[];
@@ -109,6 +106,12 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
       permissions?: Record<string, boolean>;
     };
     const ctx = buildContext(req);
+    // WAPT-36 (DECISIONS #96): the save's own check runs BEFORE the signature (D03-09): a refused save costs no password
+    // and writes no REAUTH row. The save runs the same check again.
+    await configService.prepareRoleConfig(role, { sidebarItems, homeWidgets, permissions }, ctx);
+    const { ok } = await enforceReauthAlways('UPDATE_ROLE_CONFIG', req, reply);
+    if (!ok) return;
+
     const config = await configService.updateRoleConfig(role, { sidebarItems, homeWidgets, permissions }, ctx, reason);
     return { success: true, data: config };
   });

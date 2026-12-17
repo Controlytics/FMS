@@ -6,6 +6,16 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-17 - Configuration saves check the request before the password (WAPT-36)
+
+- Fixed (D03-09): a Configuration save that will be refused no longer asks for the password first. It answers its
+  refusal (404, 403 or 400) before the signature, so no REAUTH row is written. This covers:
+  - Roles & Access (unknown role, a role the caller may not change, a privilege the caller does not hold);
+  - the settings saves (password policy, session, date & time, pagination, export limit, backup format, branding,
+    offline cache, User ID);
+  - the e-signature policy, the audit templates and the field labels.
+- Each save runs the same check again when it writes. Messages are unchanged. DECISIONS #96.
+
 ### 2026-12-17 - Privileges are set per role only (WAPT-35)
 
 - Fixed: `PUT /api/config/users/:userId` refuses a per-user privilege override (400

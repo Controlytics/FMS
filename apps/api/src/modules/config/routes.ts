@@ -121,6 +121,10 @@ export default async function configRoutes(app: FastifyInstance) {
     }, async (req, reply) => {
       const body = req.body as Record<string, unknown>;
 
+      // WAPT-36 (DECISIONS #96): the save's own check (schema, over the stored value) runs BEFORE both signature gates
+      // (D03-09): a refused save costs no password and writes no REAUTH row. updateConfig runs the same check again.
+      await configService.validateConfigUpdate(key, body, schema);
+
       // Dynamic re-auth from action-reauth config.
       // R-02 (QA 2026-10-19): fall back to the def's own declared re-auth row.
       // pagination / export-limit / backup-format declare `requiresReauth: true,

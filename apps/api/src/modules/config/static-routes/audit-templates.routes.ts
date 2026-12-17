@@ -45,6 +45,9 @@ export async function auditTemplatesRoutes(app: FastifyInstance) {
     // newly registered, so it is absent from system_config['action-reauth'] and
     // the config-driven check would gate nobody — the "toggle that does
     // nothing" shape. This decides how every 21 CFR §11 audit row is rendered to an inspector.
+    // WAPT-36 (DECISIONS #96): the save's own check runs BEFORE the signature (D03-09): a refused save costs no password
+    // and writes no REAUTH row. The save runs the same check again.
+    configService.validateAuditTemplates(req.body, auditTemplatesSchema);
     const { ok } = await enforceReauthAlways('UPDATE_AUDIT_TEMPLATES', req, reply);
     if (!ok) return;
 

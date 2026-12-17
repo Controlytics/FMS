@@ -64,6 +64,17 @@ function primaryPermsForSidebarItem(sidebarId: string): string[] {
   return FEATURE_TO_PERMISSION_MAP[section.privilegeIds[0]] ?? [];
 }
 
+/**
+ * A copy of a save's body without `_currentPassword`, the signature's transport field. A check that runs BEFORE the
+ * re-auth gate (WAPT-36) still sees it in the body; the gate deletes it from the body itself. Only that one key: any
+ * other key is judged by the schema exactly as before.
+ */
+function withoutReauthPassword(data: unknown): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !('_currentPassword' in (data as object))) return data;
+  const { _currentPassword: _ignored, ...rest } = data as Record<string, unknown>;
+  return rest;
+}
+
 export const configService = {
   async getConfig(key: string, schema: any, def?: { defaults?: any }) {
     const config = await configRepository.getSystemConfig(key);
@@ -83,7 +94,11 @@ export const configService = {
     return parsed.data;
   },
 
-  async updateConfig(key: string, data: any, schema: any, configType: string, requiresReauth: boolean, ctx: RequestContext) {
+  /**
+   * WAPT-36 (DECISIONS #96): the ONE check of a generic config save. The route calls it BEFORE the signature (D03-09)
+   * and `updateConfig` runs it again. Reads `data` without changing it (the gate still takes `_currentPassword`).
+   */
+  async validateConfigUpdate(key: string, data: any, schema: any) {
     // Security fix 2026-05-25: strip the reauth password and any other
     // underscore-prefixed transport fields before validating + persisting.
     // api-client.withReauth() injects `_currentPassword` into the body so
@@ -114,6 +129,12 @@ export const configService = {
       : sanitized;
     const parsed = schema.safeParse(toValidate);
     if (!parsed.success) throw new ValidationError('VALIDATION_ERROR', parsed.error.flatten());
+    return { value: parsed.data, beforeValue };
+  },
+
+  async updateConfig(key: string, data: any, schema: any, configType: string, requiresReauth: boolean, ctx: RequestContext) {
+    const { value, beforeValue } = await configService.validateConfigUpdate(key, data, schema);
+    const parsed = { data: value };
 
     const secretKeys = new Set(
       (configRegistry.get(key)?.settings ?? [])
@@ -177,10 +198,12 @@ export const configService = {
     return config ?? { role, sidebarItems: [], homeWidgets: [], permissions: {} };
   },
 
-  async updateRoleConfig(role: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext, reasonIn: string) {
-    // 2026-12-01: every save carries a reason (route checks it before the
-    // signature; checked again here for any other caller).
-    const reason = requireChangeReason({ reason: reasonIn });
+  /**
+   * WAPT-36 (DECISIONS #96): every check of a role config save (the role exists, the caller may change it, the caller
+   * holds every permission the save would grant) and the permission set it would write. The route calls it BEFORE the
+   * signature (D03-09); `updateRoleConfig` runs it again, so the role cannot change in between unnoticed.
+   */
+  async prepareRoleConfig(role: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext) {
     // Audit 2026-09-24 (F3): this path rewrites `roles.permissions` from the
     // feature toggles and had NONE of the guards `roleService.update` has —
     // no existence check, no own-role check, no hierarchy check, no
@@ -197,7 +220,6 @@ export const configService = {
     });
 
     const existing = await configRepository.findRoleConfig(role);
-    const beforeValue = existing ? { sidebarItems: existing.sidebarItems, homeWidgets: existing.homeWidgets, permissions: existing.permissions } : null;
 
     // D-CFG-1 (2026-10-22): the expanded permission set is computed and checked
     // BEFORE anything is written. The role_configs upsert used to run first, so a
@@ -257,6 +279,15 @@ export const configService = {
         permissions: (targetRole.permissions as string[]) ?? [],
       });
     }
+    return { existing, permissionsArray };
+  },
+
+  async updateRoleConfig(role: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext, reasonIn: string) {
+    // 2026-12-01: every save carries a reason (route checks it before the
+    // signature; checked again here for any other caller).
+    const reason = requireChangeReason({ reason: reasonIn });
+    const { existing, permissionsArray } = await configService.prepareRoleConfig(role, data, ctx);
+    const beforeValue = existing ? { sidebarItems: existing.sidebarItems, homeWidgets: existing.homeWidgets, permissions: existing.permissions } : null;
 
     // 2026-12-03: every write below (role_configs, roles.permissions, the QNN
     // visible-roles row) and the audit row commit together or not at all.
@@ -396,11 +427,17 @@ export const configService = {
     return configRepository.findAllFieldIds();
   },
 
-  async updateFieldId(fieldId: string, displayName: string, ctx: RequestContext) {
+  /** WAPT-36 (DECISIONS #96): the one check of a field label save, run before the signature and again in the save. */
+  async validateFieldIdUpdate(fieldId: string, displayName: string) {
     if (!displayName || displayName.trim().length === 0) throw new ValidationError('displayName is required');
 
     const field = await configRepository.findFieldId(fieldId);
     if (!field) throw new NotFoundError('Field ID not found');
+    return field;
+  },
+
+  async updateFieldId(fieldId: string, displayName: string, ctx: RequestContext) {
+    const field = await configService.validateFieldIdUpdate(fieldId, displayName);
 
     const beforeValue = { displayName: field.displayName };
     // The change and its audit row commit together or not at all (2026-12-03).
@@ -421,8 +458,12 @@ export const configService = {
     return getEditableActionReauthConfig(KNOWN_REAUTH_ACTIONS);
   },
 
-  async updateActionReauth(data: any, schema: any, ctx: RequestContext) {
-    const parsed = schema.safeParse(data);
+  /**
+   * WAPT-36 (DECISIONS #96): the one check of an e-signature policy save, run before the signature (D03-09) and again
+   * in the save. `_currentPassword` (the signature's transport field, taken by the gate) is not part of the policy.
+   */
+  async validateActionReauth(data: any, schema: any) {
+    const parsed = schema.safeParse(withoutReauthPassword(data));
     if (!parsed.success) throw new ValidationError('VALIDATION_ERROR', parsed.error.flatten());
 
     // A-02 (2026-10-21): the policy decides which actions need an electronic
@@ -440,6 +481,11 @@ export const configService = {
         { unknownActions, unknownRoles },
       );
     }
+    return parsed.data as Record<string, string[]>;
+  },
+
+  async updateActionReauth(data: any, schema: any, ctx: RequestContext) {
+    const parsed = { data: await configService.validateActionReauth(data, schema) };
 
     const existing = await configRepository.getSystemConfig('action-reauth');
     const beforeValue = existing?.configValue;
@@ -488,9 +534,15 @@ export const configService = {
     return { ...defaults, ...saved };
   },
 
-  async updateAuditTemplates(data: any, schema: any, ctx: RequestContext) {
-    const parsed = schema.safeParse(data);
+  /** WAPT-36 (DECISIONS #96): the one check of an audit template save, run before the signature and again in the save. */
+  validateAuditTemplates(data: any, schema: any) {
+    const parsed = schema.safeParse(withoutReauthPassword(data));
     if (!parsed.success) throw new ValidationError('VALIDATION_ERROR', parsed.error.flatten());
+    return parsed.data as Record<string, string>;
+  },
+
+  async updateAuditTemplates(data: any, schema: any, ctx: RequestContext) {
+    const parsed = { data: configService.validateAuditTemplates(data, schema) };
 
     const existing = await configRepository.getSystemConfig('audit-templates');
     const beforeValue = existing?.configValue;

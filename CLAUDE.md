@@ -291,7 +291,8 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   existence, format, remarks, state) BEFORE `enforceReauth` / `enforceReauthAlways`, calling the SAME
   validator the write re-runs (no copy). An invalid request must cost no password and write no
   `REAUTH_*` row. By design still after the gate: a backup's content checks (inside restore) and PM
-  upload row-level skips. Guards: `e2e/d0309-*.test.ts`.
+  upload row-level skips. Guards: `e2e/d0309-*.test.ts`; Configuration saves (roles, settings, e-signature policy,
+  audit templates, field labels) since 2026-12-17, `e2e/wapt36-config-validate-before-sign.test.ts` (DECISIONS #96).
 - **A page that is SUPER_ADMIN-only in the UI is SUPER_ADMIN-only on the API** (2026-10-22: tablet
   access, LDAP, `/config/dynamic/*`, cleaning-profile assignment, role assignments, branding, dashboard
   cards, report identity / labels / signatories, export options, schedule filters, audit templates,

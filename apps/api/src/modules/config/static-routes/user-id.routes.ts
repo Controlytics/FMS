@@ -59,6 +59,9 @@ export async function userIdRoutes(app: FastifyInstance) {
           `The custom pattern takes too long to check on a ${USERNAME_MAX_LENGTH}-character User ID (for example a repeated group such as (a+)+). Simplify it.`);
       }
     }
+    // WAPT-36 (DECISIONS #96): the save's own check runs BEFORE the signature (D03-09): a refused save costs no password
+    // and writes no REAUTH row. The save runs the same check again.
+    await configService.validateConfigUpdate('user-id', req.body, userIdConfigSchema);
     const { ok } = await enforceReauth('UPDATE_USERID_CONFIG', req, reply);
     if (!ok) return;
 

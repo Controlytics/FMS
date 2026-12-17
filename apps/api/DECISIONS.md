@@ -513,6 +513,29 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 96. WAPT-36: every Configuration save checks the request before the password (2026-12-17)
+
+**Operator 2026-12-17: "A".** Found in the WAPT review of 2026-12-15 (WAPT-36, B-07): three Configuration saves took
+the electronic signature BEFORE their own checks, against D03-09, so a request that was going to be refused still
+cost a password and wrote a `REAUTH_*` row. The code check found the same order in six more saves; all are fixed.
+
+- **Roles & Access save** (`PUT /api/config/roles/:role`): the role exists, the caller may change it, and the caller
+  holds every permission the save would grant. All of this now runs in `configService.prepareRoleConfig`, which the
+  route calls BEFORE `UPDATE_ROLE_CONFIG`. `updateRoleConfig` runs it again.
+- **Generic settings saves**: password policy (BEFORE both of its gates), session, date & time, pagination, export
+  limit, backup format, branding, offline cache and User ID. They use `configService.validateConfigUpdate`, the same
+  strip / merge-over-stored / schema check `updateConfig` runs.
+- **E-signature policy** (`validateActionReauth`: schema plus known actions and roles), **audit templates**
+  (`validateAuditTemplates`) and **field labels** (`validateFieldIdUpdate`: label given, field exists).
+- **The check reads the body without changing it.** The re-auth gate still takes `_currentPassword`. The policy and
+  template checks ignore that one key, so the body password the web sends is never read as a policy row.
+- **Not changed:** the saves that had no check after the signature (access matrix, export options, the schedule
+  filters, report page titles, report signatories, cleaning-profile assignment). No message text changed.
+- **OQ:** TS-01 step 10.15 expects the page's own message with no identity prompt; the server now agrees.
+- **Guards:**
+  - `e2e/wapt36-config-validate-before-sign.test.ts` (16 tests; 13 fail on the old code);
+  - `config.test.ts` field-label case, which had pinned the old order ("401 before the 404").
+
 ## 95. WAPT-35: privileges are set per role only; a per-user privilege override is refused (2026-12-17)
 
 **Operator 2026-12-17: "A".** Found in the WAPT review of 2026-12-15 (WAPT-35, B-06). `PUT /api/config/users/:userId`
