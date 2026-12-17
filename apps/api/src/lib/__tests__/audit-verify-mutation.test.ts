@@ -35,7 +35,8 @@ beforeEach(() => {
       const m = ps.length ? BigInt(Math.max(...ps)) : null;
       return [{ m, h: m }];
     }
-    if (sql.includes('action IN') && sql.includes('max(chain_position)')) {
+    // The newest change record's position: one index probe per action (2026-12-17; was max(...) WHERE action IN).
+    if (sql.includes('UNION ALL') && sql.includes('WHERE action = ')) {
       const ps = (db.meta as any[]).map(pos).filter((p): p is number => p != null);
       return [{ m: ps.length ? BigInt(Math.max(...ps)) : null }];
     }
@@ -232,7 +233,7 @@ describe('verifyAuditChain: redaction anomalies', () => {
   // WAPT-10 (2026-12-16): the redaction records are read with the other change
   // records (edits, deletions): one index, one read, the five AUDIT_META_ACTIONS.
   it('the change records are read only when the walked range holds a redacted row, from the whole table, by action', async () => {
-    const metaCalls = () => db.queryRaw.mock.calls.filter((c) => sqlOf(c).includes('action IN'));
+    const metaCalls = () => db.queryRaw.mock.calls.filter((c) => sqlOf(c).includes('action IN') || sqlOf(c).includes('WHERE action = '));
     db.walk = chainOf([1, 2]);
     await verifyAuditChain();
     expect(metaCalls()).toHaveLength(0);
@@ -243,7 +244,10 @@ describe('verifyAuditChain: redaction anomalies', () => {
     db.meta = [metaFor(redact(b), 9)];
     await verifyAuditChain({ fromPosition: 1, toPosition: 2, windowSize: 1 });
     expect(metaCalls()).toHaveLength(2); // the newest record's position, then the records: once per walk, however many windows
-    expect(sqlOf(metaCalls()[0])).toMatch(/SELECT max\(chain_position\) AS m FROM audit_trail\s+WHERE action IN \(\?, \?, \?, \?, \?\)/);
+    // One index probe per action (2026-12-17): `max(...) WHERE action IN (...)` walked the whole trail at one year.
+    expect(sqlOf(metaCalls()[0])).toMatch(/SELECT max\(m\) AS m FROM \(/);
+    expect(sqlOf(metaCalls()[0]).match(/SELECT max\(chain_position\) FROM audit_trail WHERE action = \?/g)).toHaveLength(5);
+    expect(metaCalls()[0].slice(1)).toEqual([...AUDIT_META_ACTIONS]);
     const metaCall = metaCalls()[1];
     expect(sqlOf(metaCall)).toMatch(/FROM audit_trail\s+WHERE action IN \(\?, \?, \?, \?, \?\)/);
     expect(sqlOf(metaCall)).not.toMatch(/chain_position >=/);
@@ -282,9 +286,10 @@ describe('verifyAuditChain: redaction anomalies', () => {
     db.meta = [metaFor(ra, 50)]; // rb and rc were never recorded
     const res = await verifyAuditChain({ windowSize: 1 });
     expect(res.anomalies.map((x) => [x.id, x.kind])).toEqual([['r2', 'REDACTION_UNRECORDED'], ['r3', 'REDACTION_UNRECORDED']]);
-    const reads = db.queryRaw.mock.calls.map(sqlOf).filter((q) => q.includes('action IN'));
-    expect(reads.filter((q) => !q.includes('max('))).toHaveLength(1); // the records: once
-    expect(reads.filter((q) => q.includes('max('))).toHaveLength(3); // the newest position: at load, then per window with an unrecorded row
+    const all = db.queryRaw.mock.calls.map(sqlOf);
+    expect(all.filter((q) => q.includes('action IN'))).toHaveLength(1); // the records: once
+    // the newest position (one probe per action, 2026-12-17): at load, then per window with an unrecorded row
+    expect(all.filter((q) => q.includes('UNION ALL') && q.includes('WHERE action = '))).toHaveLength(3);
   });
 
   it('caps redaction anomalies at maxAnomalies exactly', async () => {

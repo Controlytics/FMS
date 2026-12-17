@@ -163,11 +163,22 @@ export async function loadAuditChangeIndex(): Promise<AuditChangeIndex> {
   return buildAuditChangeIndex(rows);
 }
 
-/** The position of the newest change record (index-backed), to tell whether an index is still complete. */
+/**
+ * The position of the newest change record, to tell whether an index is still complete. ONE index probe per action
+ * (`audit_trail_action_chain_position_idx`): `max(chain_position) ... WHERE action IN (...)` made PostgreSQL walk the
+ * chain_position index backwards and test every row's action, the whole trail when there are few change records:
+ * over 30 s at 7.4 M rows, past the API's statement limit, so Verify Chain / the backup check failed on a one-year
+ * site (found 2026-12-17; this form: 16 ms there).
+ */
 export async function newestChangeRecordPosition(): Promise<bigint | null> {
   const [{ m }] = await prisma.$queryRaw<Array<{ m: bigint | null }>>`
-    SELECT max(chain_position) AS m FROM audit_trail
-    WHERE action IN (${A1}, ${A2}, ${A3}, ${A4}, ${A5})
+    SELECT max(m) AS m FROM (
+      SELECT (SELECT max(chain_position) FROM audit_trail WHERE action = ${A1}) AS m
+      UNION ALL SELECT (SELECT max(chain_position) FROM audit_trail WHERE action = ${A2})
+      UNION ALL SELECT (SELECT max(chain_position) FROM audit_trail WHERE action = ${A3})
+      UNION ALL SELECT (SELECT max(chain_position) FROM audit_trail WHERE action = ${A4})
+      UNION ALL SELECT (SELECT max(chain_position) FROM audit_trail WHERE action = ${A5})
+    ) q
   `;
   return m == null ? null : BigInt(m);
 }
