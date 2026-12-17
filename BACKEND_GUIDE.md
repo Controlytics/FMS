@@ -23,7 +23,7 @@ The main application file registers everything in this order:
 1. **Fastify instance** — body limit 10MB, logger (pino)
 2. **Helmet** — security headers (HSTS, no CSP)
 3. **CORS** — configured origins from .env
-4. **Rate limiter** — `global: false`: only `POST /api/auth/login` (100/min), `/verify` and `/change-password` (50/min) are limited (operator decision 2026-10-10; `lib/__tests__/rate-limit-policy.test.ts`)
+4. **Rate limiter** — `global: false`: only `POST /api/auth/login` (100/min), `/verify` and `/change-password` (50/min) (operator decision 2026-10-10), the public user lookup `GET /api/admin-requests/user-lookup` (10/min per address, G-03, 2026-12-10) and `POST /api/uploads/photo` (30/hour per signed-in account, WAPT-21, 2026-12-16) are limited (`lib/__tests__/rate-limit-policy.test.ts`)
 5. **Swagger** — OpenAPI docs at `/docs`
 6. **Auth plugin** — JWT verification, user lookup, session validation
 7. **RBAC plugin** — `requirePermission()` decorator

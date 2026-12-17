@@ -75,3 +75,17 @@ export function rateLimitBucket(ip: string | undefined | null): string {
 export function rateLimitKeyGenerator(req: { ip?: string }): string {
   return rateLimitBucket(req.ip);
 }
+
+/**
+ * WAPT-21 (2026-12-16, operator "b"): a limit on a SIGNED-IN route counts per
+ * ACCOUNT, not per address. At a plant several people share one PC (and sit
+ * behind one address), so an address budget would make them block each other,
+ * while one account could still spend the whole budget from any address.
+ * The route-level hook of @fastify/rate-limit runs after the global sign-in
+ * hook, so `req.user` is set here; with no user (never on a signed-in route,
+ * which answers 401 first) it falls back to the address bucket above.
+ */
+export function signedInUserRateLimitKey(req: { ip?: string; user?: { sub?: string } | null }): string {
+  const sub = req.user?.sub;
+  return sub ? `user:${sub}` : rateLimitBucket(req.ip);
+}

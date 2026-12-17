@@ -5,6 +5,25 @@ import { randomUUID } from 'node:crypto';
 import { UPLOADS_ROOT } from '../../lib/uploads-dir.js';
 import { MAX_UPLOAD_FILE_SIZE, uploadFormLimitError } from '../../lib/upload-limits.js';
 import { getLogger } from '../../lib/logger.js';
+import { signedInUserRateLimitKey } from '../../lib/rate-limit-key.js';
+
+/**
+ * WAPT-21 (2026-12-16, operator "b"): at most 30 profile-photo uploads an hour
+ * per signed-in ACCOUNT (not per address: people share PCs at a plant). Each
+ * upload can cost MAX_FILE_SIZE of disk until the nightly sweep removes unused
+ * photos older than 24 h, so with no limit one account could fill the drive the
+ * database and backups live on. The fifth route rate limit (the operator's
+ * 2026-10-10 decision kept only the three password endpoints; G-03 added the
+ * user lookup). Setting a photo takes one or two uploads, so 30 an hour never
+ * stops a person. It slows a flood; it does not cap disk use.
+ * Locked by lib/__tests__/rate-limit-policy.test.ts.
+ */
+export const PHOTO_UPLOAD_RATE_LIMIT = { max: 30, timeWindow: '1 hour' } as const;
+
+/** The refusal the Profile page shows (it prints `message`). */
+export function photoUploadLimitError(_req: unknown, ctx: { statusCode: number; after: string }): Error {
+  return Object.assign(new Error(`Too many photo uploads. Try again in ${ctx.after}.`), { statusCode: ctx.statusCode });
+}
 
 // Uploads directory. UPLOADS_ROOT honors UPLOAD_DIR (customer install) — must
 // match the static serve root in app.ts, otherwise written photos 404.
@@ -59,13 +78,20 @@ export default async function uploadRoutes(app: FastifyInstance) {
   // ("Edit Users"), an admin capability that 6 of 8 seeded roles don't hold, so
   // every non-admin got a 403 setting their own photo from the Profile page.
   // Auth comes from the global onRequest hook (/api/* is not in the public
-  // allowlist; only GET /uploads/photos/ is, so images render in <img>).
+  // allowlist; since 2026-12-14 (S9) neither is GET /uploads/photos/: the web
+  // shows a photo through hooks/use-photo-src.ts, with the token).
   app.post('/photo', {
-    // Nothing here ever unlinks a file and there is no quota, so each call
-    // permanently costs up to MAX_FILE_SIZE of disk. The 30/hour route limit
-    // that bounded this was removed 2026-10-10 (operator decision: no rate
-    // limits except the three password endpoints) — any signed-in user can
-    // now upload without limit. The orphan-file GC remains an open finding.
+    // Each call costs up to MAX_FILE_SIZE of disk until the nightly sweep
+    // (lib/photo-orphan-sweep.ts) removes unused photos older than 24 h. The
+    // 30/hour limit removed 2026-10-10 is back since 2026-12-16 (WAPT-21,
+    // operator "b"), now per account: PHOTO_UPLOAD_RATE_LIMIT above.
+    config: {
+      rateLimit: {
+        ...PHOTO_UPLOAD_RATE_LIMIT,
+        keyGenerator: signedInUserRateLimitKey,
+        errorResponseBuilder: photoUploadLimitError,
+      },
+    },
     schema: {
       tags: ['Uploads'],
       summary: 'Upload a profile photo',

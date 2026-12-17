@@ -513,6 +513,42 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 90. WAPT-21: profile-photo uploads, at most 30 an hour per signed-in account (2026-12-16)
+
+**Operator 2026-12-16: "b"** (of: A keep only the newest unused photo per user, B an upload limit, C no change). Found
+in the WAPT review of 2026-12-15 (local, not in git), WAPT-21: `POST /api/uploads/photo` needs no permission (by
+design: anyone sets their own photo on My Profile) and had no limit. Each upload writes up to 5 MB
+(`MAX_UPLOAD_FILE_SIZE`), and nothing removes it until the nightly sweep (00:10, `lib/photo-orphan-sweep.ts`) deletes
+unused photos older than 24 h. One signed-in account with a script could fill the data drive the database and backups
+share. A 30/hour limit existed until 2026-10-10, when the operator kept only the password limits.
+
+- **The limit:** 30 uploads an hour (`PHOTO_UPLOAD_RATE_LIMIT`, `modules/uploads/routes.ts`), counted per signed-in
+  ACCOUNT (`signedInUserRateLimitKey`, `lib/rate-limit-key.ts`: `user:<id>`; the address bucket only when there is no
+  user, which a signed-in route never reaches). Not per address: at a plant several people share one PC, and one
+  account must not get a new budget from another address. The 31st upload in the hour answers 429
+  `TOO_MANY_REQUESTS` "Too many photo uploads. Try again in <time>.", shown by My Profile where upload errors already
+  appear. It is refused before the body is read: no file written. An unsigned request is 401 first and never counted.
+  Every attempt counts, a refused file type too.
+- **Order:** the route-level hook of `@fastify/rate-limit` runs after the global sign-in hook (`plugins/auth.ts`,
+  `fastify-plugin`), so the account is known when the key is taken. Proven with the plugin registered BEFORE the
+  sign-in plugin, as in `app.ts`.
+- **Policy:** this is the FIFTH route rate limit (login 100/min, `/verify` 50/min, `/change-password` 50/min, the
+  public user lookup 10/min, G-03, and this). Still no app-wide limit (`global: false`).
+- **What it does not do:** it slows a flood, it does not cap disk use. A file stays until the sweep after it is 24 h
+  old, so up to about 48 h: at worst one account can hold about 30 x 48 x 5 MB, roughly 7 GB, and several accounts
+  multiply that. Keeping only the newest unused photo per user at upload (option A) is what would cap it; not done
+  (operator chose B).
+- **Unchanged:** no count (no permission, re-auth action, menu item, setting or audit action), no migration; the
+  shared test harness (`e2e/test-helper.ts`) registers no rate limiter, so other tests that upload photos are unaffected.
+- **OQ:** no approved step uploads a profile photo (the 91 local copies, decoded, case ignored: 0 hits for "photo",
+  "profile picture" or "avatar"). #72 holds. Granules gets this only with a new Setup.
+- Also fixed: the route's comment still said `/uploads/photos/` was public (it needs a sign-in since S9, #75).
+- Guards: `e2e/wapt21-photo-upload-rate-limit.test.ts` (30 x 200, the 31st 429 with its message and no file, the same
+  account from another address 429, another account on the same address 200, unsigned 401 every time; keying by
+  address fails two of them), `lib/__tests__/rate-limit-policy.test.ts` (exactly five route limits, the photo one per
+  account), `uploads/__tests__/photo-route-gate.test.ts`; web `profile-page.test.tsx` (the 429 message shows, Upload
+  stays usable, nothing saved).
+
 ## 89. WAPT-20: the e-signature (Action Re-auth) policy is read and saved by the Super Admin only (2026-12-16)
 
 **Operator 2026-12-16: "make it super admin only"** (after asking "only super admin configure that setting right"; the

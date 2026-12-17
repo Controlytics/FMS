@@ -430,11 +430,12 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   installed: `C:\ProgramData\DigiLog\config\` → Start menu "Apply server addresses"). It drives the
   certificate, `PORT`, `ALLOWED_ORIGINS`, firewall, Vite + start-digilog ports. Never hand-edit those
   keys; never move DB-stored URLs (instruments, SMTP, LDAP) into it — those changes must stay audited.
-- 🔴 **Only FOUR rate limits exist (2026-10-10, operator decision; the fourth 2026-12-10, G-03; AUTH-04 2026-12-11 added
-  a per-session COUNTER, not a fifth limit):** `POST /api/auth/login`
-  (100/min), `/verify` (50/min), `/change-password` (50/min), and the public user lookup on the sign-in
-  page (10/min per address, `USER_LOOKUP_RATE_LIMIT`). No app-wide limit
-  (`global: false` in `app.ts`); every other route/public endpoint is unlimited. They are the
+- 🔴 **Only FIVE rate limits exist (2026-10-10, operator decision; the fourth 2026-12-10, G-03; the fifth 2026-12-16,
+  WAPT-21, #90; AUTH-04 2026-12-11 added a per-session COUNTER, not a limit):** `POST /api/auth/login`
+  (100/min), `/verify` (50/min), `/change-password` (50/min), the public user lookup on the sign-in
+  page (10/min per address, `USER_LOOKUP_RATE_LIMIT`), and the profile-photo upload (30/hour per signed-in ACCOUNT,
+  `PHOTO_UPLOAD_RATE_LIMIT` + `signedInUserRateLimitKey`; it slows a flood, it does not cap disk use). No app-wide limit
+  (`global: false` in `app.ts`); every other route/public endpoint is unlimited. The three password limits are the
   only brake on guessing the SUPER_ADMIN password (SA is exempt from lockout) — don't remove
   them without asking. Locked by `lib/__tests__/rate-limit-policy.test.ts`.
 - 🔴 **Security audit group 2 (2026-12-10, DECISIONS #62; INF-01(c) + FE-01 second half #63):**

@@ -384,6 +384,19 @@ describe('Profile — photo', () => {
     expect(screen.getByRole('button', { name: 'Upload Photo' })).toBeEnabled();
   });
 
+  it('the hourly upload limit (WAPT-21, 429) shows its message, keeps the photo and leaves Upload usable', async () => {
+    const api = page({
+      routes: [
+        { method: 'POST', path: '/api/uploads/photo', status: 429, body: { error: 'TOO_MANY_REQUESTS', message: 'Too many photo uploads. Try again in 42 minutes.' } },
+      ],
+    });
+    await screen.findByRole('heading', { name: 'Jane Doe' });
+    pick(png());
+    expect(await screen.findByText('Too many photo uploads. Try again in 42 minutes.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload Photo' })).toBeEnabled();
+    expect(api.calls('PUT', '/api/auth/profile')).toHaveLength(0);
+  });
+
   it('a network error with no message falls back to "Failed to upload photo"', async () => {
     page();
     await screen.findByRole('heading', { name: 'Jane Doe' });

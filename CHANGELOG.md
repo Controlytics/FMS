@@ -6,6 +6,19 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - Profile-photo uploads: at most 30 an hour per account (WAPT-21)
+
+Decision record: `apps/api/DECISIONS.md` #90 (operator: "b", an upload limit).
+
+- Fixed (security, WAPT-21): `POST /api/uploads/photo` had no limit, and each upload (up to 5 MB) stays on disk until
+  the nightly sweep removes unused photos older than 24 h, so one signed-in account could fill the drive the database
+  and backups share. Now at most 30 uploads an hour per signed-in ACCOUNT (not per address: people share PCs); the 31st
+  answers 429 "Too many photo uploads. Try again in <time>.", shown on My Profile, and nothing is written. The fifth
+  rate limit (CLAUDE.md). It slows a flood; it does not cap disk use (worst case about 7 GB per account before the
+  sweep), which keeping only the newest unused photo would.
+- Also: the route's comment still called `/uploads/photos/` public (it needs a sign-in since S9).
+- No count, migration or OQ step changes. Granules gets it only with a new Setup.
+
 ### 2026-12-16 - The e-signature (Action Re-auth) policy: Super Admin only (WAPT-20)
 
 Decision record: `apps/api/DECISIONS.md` #89 (operator: "make it super admin only").

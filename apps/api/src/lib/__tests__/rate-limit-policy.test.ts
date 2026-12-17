@@ -10,6 +10,8 @@ import rateLimit from '@fastify/rate-limit';
  * verify, change-password. SUPER_ADMIN is exempt from account lockout, so those
  * three are the only brake on guessing its password. 2026-12-10 (operator,
  * G-03): plus the public employee lookup, against harvesting names and roles.
+ * 2026-12-16 (operator "b", WAPT-21): plus the profile-photo upload, 30 an hour
+ * per signed-in account, against filling the disk.
  */
 const SRC = join(__dirname, '..', '..');
 
@@ -22,7 +24,7 @@ function routeFiles(dir: string): string[] {
 }
 
 describe('rate-limit policy', () => {
-  it('only the three password endpoints and the public employee lookup declare a route rate limit', () => {
+  it('only the three password endpoints, the public employee lookup and the photo upload declare a route rate limit', () => {
     const hits: string[] = [];
     for (const f of routeFiles(join(SRC, 'modules'))) {
       const lines = readFileSync(f, 'utf8').split(/\r?\n/);
@@ -32,7 +34,8 @@ describe('rate-limit policy', () => {
     }
     expect(hits.filter((h) => h.startsWith('modules/auth/routes.ts:'))).toHaveLength(3);
     expect(hits.filter((h) => h.startsWith('modules/admin-requests/routes.ts:'))).toHaveLength(1);
-    expect(hits).toHaveLength(4);
+    expect(hits.filter((h) => h.startsWith('modules/uploads/routes.ts:'))).toHaveLength(1);
+    expect(hits).toHaveLength(5);
 
     const auth = readFileSync(join(SRC, 'modules', 'auth', 'routes.ts'), 'utf8');
     for (const url of ['/login', '/verify', '/change-password']) {
@@ -44,6 +47,15 @@ describe('rate-limit policy', () => {
     const lookup = requests.indexOf(`app.get('/user-lookup'`);
     expect(lookup).toBeGreaterThan(-1);
     expect(requests.slice(lookup, lookup + 400)).toMatch(/rateLimit:\s*\{ \.\.\.USER_LOOKUP_RATE_LIMIT, keyGenerator: rateLimitKeyGenerator \}/);
+
+    // WAPT-21: the photo upload counts per signed-in ACCOUNT, not per address.
+    const uploads = readFileSync(join(SRC, 'modules', 'uploads', 'routes.ts'), 'utf8');
+    const photo = uploads.indexOf(`app.post('/photo'`);
+    expect(photo).toBeGreaterThan(-1);
+    expect(uploads.slice(photo, photo + 800)).toMatch(
+      /rateLimit:\s*\{\s*\.\.\.PHOTO_UPLOAD_RATE_LIMIT,\s*keyGenerator: signedInUserRateLimitKey,/,
+    );
+    expect(uploads).toMatch(/PHOTO_UPLOAD_RATE_LIMIT = \{ max: 30, timeWindow: '1 hour' \}/);
   });
 
   it('app.ts registers the plugin with global: false (no app-wide limit)', () => {

@@ -310,6 +310,9 @@ app.addHook('onSend', async (_req, reply, payload) => {
 // lockout — so do not remove them without that decision being made again.
 // 2026-12-10 (operator, G-03): a fourth, the public employee lookup
 // (GET /api/admin-requests/user-lookup, 10/min), against harvesting names.
+// 2026-12-16 (operator "b", WAPT-21): a fifth, the profile-photo upload
+// (POST /api/uploads/photo, 30/hour per signed-in ACCOUNT), against filling the
+// disk.
 await app.register(rateLimit, {
   global: false,
   keyGenerator: rateLimitKeyGenerator,

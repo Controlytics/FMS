@@ -31,7 +31,72 @@
   Tests: API 8 files 235/235 (notification rules / settings / user groups + the other files that call them), web 13
   files 163/163; the 2 new Test-button tests fail on the old page code. API + web tsc clean.
 - [x] WAPT-06 committed 2026-12-16 (operator: "commit it"), not pushed; not in a Setup. Full API suite still due before any Setup.
-- [ ] Next: WAPT-07 (an ADMIN can take over a peer ADMIN account), then 10-17, 20-23, 27-28.
+- [x] WAPT-07 fixed in the working tree (operator: "only super admin can manage an admin"; DECISIONS #86): one rule
+  `canManageAccount` (shared), a strictly LOWER rank only; web View / notes; e2e wapt07 test fails 5/8 on the old code.
+  Uncommitted. Open questions to the operator: OQ TS-01 (17.4 unlock, 7.2 role choice), role assignment still `>`.
+- [x] WAPT-08 accepted again 12-16 ("ignore this one"; OQ TS-01 section 10 + "4 to 24 characters" in TS-02..09).
+- [x] WAPT-10 (operator 2026-12-16: "dont consider superadmin to part 11"; answers: edits "Intact, with a note",
+  "Yes, deletes too", "Yes, include it"). A Super Admin edit / delete of an audit record no longer breaks the chain:
+  checked against its own chained record. Unchained rows and unchained change records count as broken.
+  - [x] `lib/audit-recorded-changes.ts`: one index of the chained change records (edits, deletions incl. copies of
+        deleted change records, redactions); undo recorded edits newest first (only the fields each edit changed, after
+        checking the row still holds what it wrote); fill a deleted gap from whole-row copies that fit the chain.
+  - [x] `evidenceFor`: a change record with no chain position vouches for nothing (WAPT-10 b).
+  - [x] Verify Chain (`audit-verify.ts`): use it; EDITED_WITH_RECORD / DELETED_WITH_RECORD notes; UNCHAINED_ROW counted.
+  - [x] Backup check (`verifyBackupAuditChain`), restore gate, dump check (`dump-audit-check.ts`), audit list/detail
+        `integrityValid`: the same helper; `unchainedRows` counted; notes shown under CHAIN INTACT.
+  - [x] Edit routes (audit PUT, replacement, retirement, RFID): row re-read under the lock (409 CONCURRENT_CHANGE),
+        the 3 Filter Data Management edits refuse a REDACTED row (as the audit PUT does), texts no longer say "broken".
+  - [x] Guest purge record keeps whole rows (`deletedRowCopy`).
+  - [x] Web: backup page notes + unchained count; delete dialog / Filter Data Management texts.
+  - [x] Tests (both orders redact/edit, forged twins, backup validate, unchained), docs (#87 + CHANGELOG + CLAUDE.md + API_REFERENCE +
+        AUDIT_TRAIL_SQL_REFERENCE + architecture doc). Full API suite 2026-12-16 (WAPT-07 + WAPT-10 tree, single fork, 20
+        chunks): 500 files, 6,306 passed, 0 failed, 15 skipped. Browser check of the backup page on a throwaway copy
+        (own chain key): CHAIN INTACT + note, ANOMALIES FOUND + unchained line, Restore dialog; no console errors.
+  - [x] Found + fixed: verify-chain's response schema dropped `recordedChanges` / `unchainedRows` (Fastify strips
+        undeclared fields); declared, checked through the real route in `e2e/wapt10-recorded-changes.test.ts`.
+- [x] WAPT-11 (tail delete + head counter reset) = ACCEPTED 2026-12-16 (operator: "A"), no code change.
+- [x] WAPT-13 (no tamper check on cleaning / PM / filter rows) = ACCEPTED 2026-12-16 ("Accept, note it"), no code change.
+- [x] WAPT-14 (restore undid redactions / audit edits) = FIXED 2026-12-16, UNCOMMITTED (operator "b", DECISIONS #88):
+      a restore keeps the server's copy of an audit record redacted, or edited by the Super Admin, after the backup
+      (`modules/backup/live-audit-copies.ts`); the .dump check (#69) no longer counts those; its reason text changed.
+  - [x] Found + fixed: the .dump check's new read had Prisma's 5 s transaction limit (7.1 s at 7.4 M rows on
+        digilog_perf) -> 300 s.
+  - [x] Tests: live-audit-copies (9, real DB), backup-restore-unit (48), dump-audit-check (10), backup group 29 files
+        463/0/3; web backup-page 40/40; tsc both clean. End to end on throwaway fms_wapt14_check: JSON + .dump restores
+        kept the redactions / edits, a database change came back, Verify Chain intact; page shows the new reason.
+  - [ ] ASK: should a record the Super Admin DELETED after the backup also stay deleted on restore? (not covered;
+        measured on the copy, JSON + .dump: the row comes back, verifies, Verify Chain intact)
+  - [x] OQ: no local OQ copy (91) quotes the changed refusal text; TS-01 12.6 quotes only "CHAIN INTACT".
+  - [ ] Check Granules for audit rows with no chain position (WAPT-10 makes them ANOMALIES FOUND, which would break
+        TS-01 12.6 "CHAIN INTACT"); digilog_db has 0 of 1,451.
+- [x] Found while checking WAPT-14 (separate change, UNCOMMITTED): after an in-app .dump restore every rule notification
+      failed (XX000 "cache lookup failed for type") until those connections closed (an API restart). `replacePublicSchema` +
+      `renewDatabaseConnections` (lib/prisma.ts). Proven on the copy: 0 failures after the fix.
+- [ ] ASK: P2021 / P2022 (table / column missing, e.g. a request during a .dump restore) answer 400 DATA_CONSTRAINT
+      (the tablet treats it as final); 503 or 500? Not changed.
+- [ ] Note: `e2e/backup-routes.test.ts` "every other format holds no stored password hash" failed once in a group run
+      (cause not captured; 71 s alone of its 120 s limit); passed alone, in its file and in the group rerun.
+- [x] WAPT-15 (a bypass can jump over a QA-held stage) = ACCEPTED 2026-12-16 (operator: "if he want a bypass he will
+      do it"), no code change. digilog_db: 3 active profiles all STRICT.
+- [x] WAPT-16 (a filter waiting for review / approval can be edited through the API) = ACCEPTED 2026-12-16 (operator:
+      "no change"); the Filters page never offers Edit on a waiting filter.
+- [x] WAPT-17 (report reviews + server copies are built by the browser) = ACCEPTED 2026-12-16 (operator: "there is no
+      report review and approve concept so ignore that"), no code change.
+- [x] WAPT-20 (the e-signature policy save had no rank check) = FIXED 2026-12-16, UNCOMMITTED (operator: "make it super
+      admin only", DECISIONS #89): `GET` / `PUT /api/config/action-reauth` Super Admin only (before the signature), the
+      Roles & Access Re-auth tab Super Admin only. Also fixed (found in the page check, older): the Sidebar tab read
+      `/api/users` without "View Users" (403 + an empty user picker). API 6 files + web 90 files green, both tsc clean,
+      page check on a throwaway copy (dropped). Nobody loses anything today (only SA holds ROLE_MANAGE).
+- [x] WAPT-21 (unlimited profile-photo uploads) = FIXED (limit half) 2026-12-16, UNCOMMITTED (operator: "b", DECISIONS
+      #90): `POST /api/uploads/photo` 30/hour per signed-in account (`signedInUserRateLimitKey`), 429 "Too many photo
+      uploads. Try again in …", the fifth rate limit. No quota / keep-newest (not chosen): worst case ~7 GB per account
+      before the sweep. API: new e2e + policy + route tests and the upload / rate-limit files 102/102, tsc clean; web
+      profile + header 46/46, tsc clean. WAPT-20 follow-up: #89 OQ line restated (decoded search, 0 hits); the config
+      index card needed no change (Super Admin section only).
+- [x] WAPT-22 (a crafted .dump restore can plant database logic) = ACCEPTED 2026-12-16 (operator: "leave the dump
+      restore as is"), no code change. Procedure: restore only .dump files this FMS made.
+- [ ] Then 23, 27-28.
 
 # Security audit 2026-12-10: the LOW decisions (operator answers, 2026-12-11, "yes go one by one")
 

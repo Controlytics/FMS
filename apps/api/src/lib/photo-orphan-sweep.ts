@@ -4,8 +4,10 @@
  * POST /api/uploads/photo writes `<userId>-<uuid>.<ext>` and the profile save
  * then points users.photo_url at it. Nothing ever deleted a file: every replaced
  * photo, and every upload whose profile save was cancelled, stayed on disk
- * forever. (The route's rate limit was removed by operator decision 2026-10-10 —
- * this sweep does NOT bring one back; it only removes orphans.)
+ * forever. (The route's rate limit, removed by operator decision 2026-10-10, is
+ * back since 2026-12-16 as 30 an hour per account, WAPT-21; this sweep only
+ * removes orphans, so together they bound how fast and how long unused photos
+ * pile up, not how many.)
  *
  * Safety rules, all required before a file is removed:
  *  1. it sits directly in <UPLOADS_ROOT>/photos;

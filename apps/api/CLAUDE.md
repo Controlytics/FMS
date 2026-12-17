@@ -164,7 +164,14 @@ has a **pre-existing intermittent flake** (unrelated to this change — passes
 in isolation and in most full runs; absent `[Config] Validation failed`
 warning rules out data corruption); single-fork masks it in practice.
 
-**Latest full run** (WAPT-07 #86 + WAPT-10 #87, uncommitted, branch `RFID`): API 2026-12-16, single-fork, 20 chunks of
+**Latest full run** (WAPT-07 #86, WAPT-10 #87, WAPT-14 #88, the .dump connection fix, WAPT-20 #89, WAPT-21 #90, just
+before their six commits, branch `RFID`): API 2026-12-17, single-fork, 21 chunks of 25 files: **6331 passed, 1 failed,
+15 skipped (502 files)**. The 1 was a test added DURING the run for the next work (WAPT-77, `pg-tools-spawn.test.ts`,
+not in these commits): its chunk read a stale copy of `pg-tools.ts`; alone it passed 20/20. The tree also held the
+first, uncommitted pieces of #91 (scripts, `pg-tools.ts`, one public path); the commits were not run one by one (each
+was type-checked). Web **6011/6011 (411 files)**, 4 shards x 2 workers; shared **470/470 (30 files)**.
+
+Previous full run (WAPT-07 #86 + WAPT-10 #87, uncommitted, branch `RFID`): API 2026-12-16, single-fork, 20 chunks of
 25 files: **6306 passed, 0 failed, 15 skipped (500 files)**.
 
 Previous full run (security audit #66–#83 incl. the one-time typed-text restore, uncommitted, branch `RFID`): API 2026-12-15,
