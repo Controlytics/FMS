@@ -513,6 +513,62 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 88. WAPT-14: a restore never undoes a redaction or a Super Admin's recorded edit of an audit record (2026-12-16)
+
+**Operator 2026-12-16: "b"**, the choice offered as "A restore never undoes a redaction or a Super Admin's recorded edit.
+For those records, the current (redacted or edited) copy is kept; everything else restores as today." Found in the WAPT
+review of 2026-12-15 (local, not in git), WAPT-14: an audit row held by both the backup and the server was taken from
+the BACKUP, so restoring an older backup brought a redacted payload back and reversed an audit edit. With #87 it also
+broke the chain: the old row came back while the edit's record, which the backup lacks, was carried over, and the row no
+longer held what its record says was written. Making the restore Super Admin only (the review's other remedy) was not
+possible: the approved OQ TS-01 12.2 to 12.9 has the Admin restore a JSON / BAK backup (#72).
+
+- **The rule (`modules/backup/live-audit-copies.ts`):** the server's copy of an audit row is kept, and the backup's
+  is not loaded, when all of these hold:
+  - it is the same chained row on both sides: same id, same chain position, same stored checksum;
+  - the server's copy verifies with its records under #87's rules (`verifyRowWithRecords`), so only a record in the
+    chain, unredacted, EXPANDED and written by `SUPER_ADMIN` or `SYSTEM` vouches for an edit; a redaction record
+    vouches as in the 2026-10-22 P1 rule;
+  - at least one of those records (an edit or the redaction) is NOT in the backup, i.e. the change was made after the
+    backup was taken.
+  Everything else restores from the backup as before. A row changed in the database with no record, or "edited" under
+  a record written by another role, comes back from the backup. "Restore anyway" changes nothing here.
+- **JSON / BAK (`restoreFromBackup`):** decided after the chain lock, before the trail is emptied; the kept rows are
+  parked with the rows the backup lacks and are not inserted from the file. **.dump (`restoreDump`):** after the load,
+  in the carry-over transaction, the kept rows are copied back from the park over the archive's copy (every column but
+  id and position, matched on id + position + checksum) before anything else is carried over; a count that does not
+  match fails the restore, which rolls back to the safety dump.
+- **Recorded:** `BACKUP_RESTORED` gains `auditRowsKeptFromServer` (count) and `auditRecordsKeptFromServer` (the first
+  100 ids); for JSON / BAK `auditRowsPreserved` no longer counts them (they are not rows the backup lacked). Logged in the
+  backup module channel ("Keeping this server's copy of N audit record(s) ...").
+- **Changes #69 (INJ-06):** the .dump check no longer counts a record whose server copy the restore keeps as "changed".
+  Before, an archive taken before any legitimate redaction or Super Admin edit was refused (400
+  `BACKUP_AUDIT_CHAIN_INVALID`, changed records) and needed "Restore anyway". Any other changed record still refuses;
+  its reason now reads "changed here without a recorded redaction or Super Admin edit, or changed in the file" (was
+  "redacted or edited here after the backup was taken, ..."), on the refusal and on the Backup page.
+- **Not covered: deletions.** A row the Super Admin deleted after the backup comes back with the backup. Measured on the
+  copy, JSON and .dump: the row is back and verifies, its deletion record is carried over, Verify Chain stays intact and
+  no longer counts that deletion. Asked separately; the 2026-10-22 rule "a restore must not undo a deletion" covers only
+  rows an earlier failed restore parked.
+- **Not covered yet: the server tool** (`scripts/restore-database.ps1`, Start menu "Restore database from backup"). Its
+  carry-over keeps only the rows the backup lacks (`preserveUnbackedAuditRows`), so a restore run from the server still
+  brings back the backup's copy of a record redacted or edited after it, and it has no #69 changed-record check either.
+  Found 2026-12-17; closed with the in-app restore of large backups, which runs through that tool.
+- **Time:** on the one-year copy (`digilog_perf`, 7,407,660 audit rows) the two reads take about 4.4 s on the live
+  trail (JSON / BAK, inside its 300 s transaction) and about 7.1 s on a park (no index, read whole). The .dump check's
+  own read transaction was given the restore's limits (`timeout: 300_000, maxWait: 30_000`): Prisma's 5 s default
+  would have failed every .dump restore of a site that size.
+- **OQ:** TS-01 12.2 to 12.9 stay true (the Admin's JSON / BAK restore, CHAIN INTACT on validate, "Restore Successful").
+  No OQ step quotes the changed refusal reason: none of the 91 local copies of the OQ documents holds it (the approved
+  files themselves are OneDrive online-only and were not opened); TS-01 12.6 quotes only "CHAIN INTACT".
+- Guards: `modules/backup/__tests__/live-audit-copies.test.ts` (real redactions, a bulk redaction and a Super Admin edit
+  through the routes; a database change and an ADMIN record that must not be kept; both directions; the put-back and
+  the chain after it), the WAPT-14 tests of `backup-restore-unit.test.ts` (order and recording, JSON and .dump, a
+  put-back mismatch rolls back) and `dump-audit-check.test.ts` (kept records are not counted, others still refuse).
+  Proven end to end on a copy of digilog_db through the API: a JSON restore and a .dump restore of older backups kept
+  the redactions and edits, brought back a row changed in the database, and Verify Chain said intact after each. No
+  migration; no permission, re-auth action, route or config def added. Granules gets it only with a new Setup.
+
 ## 87. WAPT-10: a Super Admin's recorded edit or delete of an audit record verifies against its record; a row with no chain position counts (2026-12-16)
 
 **Operator 2026-12-16: "dont consider superadmin to part 11"**, then three choices: **"Intact, with a note"**, **"Yes,

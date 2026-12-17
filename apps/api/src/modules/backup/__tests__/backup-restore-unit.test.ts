@@ -26,6 +26,9 @@ const m = vi.hoisted(() => ({
   realReadSchemaGuards: undefined as unknown as (tx?: unknown) => Promise<unknown>,
   checkDumpAuditHistory: vi.fn(),
   refreshPlannerStatistics: vi.fn(async () => true),
+  liveFromBackup: vi.fn(),
+  liveFromPark: vi.fn(),
+  putBack: vi.fn(),
 }));
 vi.mock('../../../lib/prisma.js', () => ({ prisma: m.prisma }));
 // P-1 (2026-12-03): a restore must drop the in-process copies of the reference lists.
@@ -58,6 +61,13 @@ vi.mock('../required-schema.js', async (importOriginal) => {
 vi.mock('../dump-audit-check.js', () => ({ checkDumpAuditHistory: m.checkDumpAuditHistory }));
 // P-6 (2026-12-15): the ANALYZE after a restore runs on the real database (refresh-statistics.test.ts); here a recording fake.
 vi.mock('../refresh-statistics.js', () => ({ refreshPlannerStatistics: m.refreshPlannerStatistics }));
+// WAPT-14 (2026-12-16): which server copies a restore keeps is decided on the real database (its rule and SQL are
+// tested in live-audit-copies.test.ts); here recording fakes, none kept by default.
+vi.mock('../live-audit-copies.js', () => ({
+  liveAuditCopiesToKeepFromBackup: m.liveFromBackup,
+  liveAuditCopiesToKeepFromPark: m.liveFromPark,
+  putBackLiveAuditCopies: m.putBack,
+}));
 
 import { restoreFromBackup, preserveUnbackedAuditRows } from '../backup.repository.js';
 import { REQUIRED_SCHEMA_QUERY, type SchemaGuardState } from '../required-schema.js';
@@ -185,6 +195,9 @@ beforeEach(() => {
   m.prisma.$executeRawUnsafe.mockImplementation(async () => 0);
   m.auditLog.mockImplementation(async () => 'audit-row-id');
   m.readSchemaGuards.mockImplementation((tx?: unknown) => m.realReadSchemaGuards(tx));
+  m.liveFromBackup.mockImplementation(async () => []);
+  m.liveFromPark.mockImplementation(async () => []);
+  m.putBack.mockImplementation(async () => 0);
 });
 
 describe('restoreFromBackup — inside the transaction', () => {
@@ -300,6 +313,45 @@ describe('restoreFromBackup — inside the transaction', () => {
     expect(w.log[w.idx(s => s.includes('CREATE TEMP TABLE audit_trail_keep'))].args).toEqual([[uuid(7)]]);
   });
 
+  // WAPT-14 (operator 2026-12-16, DECISIONS #88): a record redacted, or edited by the Super Admin, after the backup
+  // was taken keeps the server's copy. Decided before the trail is emptied, whatever `force` says; that copy is parked
+  // like a row the backup lacks, and the backup's copy is never loaded.
+  it('WAPT-14: a record whose server copy is kept is parked from the server and not loaded from the backup', async () => {
+    const w = wire({ keepCount: 3 });
+    const order: string[] = [];
+    m.liveFromBackup.mockImplementation(async (client: unknown, rows: unknown) => {
+      order.push('decide');
+      expect(client).toBe(w.tx);
+      expect(rows).toEqual([{ id: uuid(7), action: 'REDACTED_HERE' }, { id: uuid(8), action: 'A' }]);
+      w.log.push({ kind: 'q', sql: 'DECIDE KEPT COPIES', args: [] });
+      return [{ id: uuid(7), position: '7', recordIds: ['r-1'] }];
+    });
+    const auditEntry = vi.fn(restoredEntry);
+    await restoreFromBackup(fullBackup({ audit_trail: [{ id: uuid(7), action: 'REDACTED_HERE' }, { id: uuid(8), action: 'A' }] }), { force: true, auditEntry });
+    expect(order).toEqual(['decide']);
+    // decided after the chain lock, before the trail is parked and emptied
+    const decided = w.idx(s => s === 'DECIDE KEPT COPIES');
+    expect(decided).toBeGreaterThan(w.idx(s => s === CHAIN_LOCK));
+    expect(decided).toBeLessThan(w.idx(s => s.includes('CREATE TEMP TABLE audit_trail_keep')));
+    expect(decided).toBeLessThan(w.idx(s => s.startsWith('TRUNCATE')));
+    // the kept record is NOT in the "backup has it" list, so the server's copy is parked ...
+    expect(w.log[w.idx(s => s.includes('CREATE TEMP TABLE audit_trail_keep'))].args).toEqual([[uuid(8)]]);
+    // ... and the backup's copy of it is not inserted
+    const inserted = w.all(s => s.startsWith('INSERT INTO "audit_trail" SELECT * FROM jsonb')).flatMap(e => JSON.parse(e.args[0] as string));
+    expect(inserted).toEqual([{ id: uuid(8), action: 'A' }]);
+    // the record names it on its own: 3 rows came back from the park, 1 of them the kept copy
+    expect(auditEntry).toHaveBeenCalledWith(2, { schemaProblemsRemaining: [], auditRowsKeptFromServer: 1, auditRecordsKeptFromServer: [uuid(7)] });
+  });
+
+  it('WAPT-14: nothing kept leaves the backup\'s rows and the park filter as before', async () => {
+    const w = wire();
+    await restoreFromBackup(fullBackup({ audit_trail: [{ id: uuid(7), action: 'A' }] }), { force: true, ...withAudit });
+    expect(m.liveFromBackup).toHaveBeenCalledTimes(1);
+    expect(w.log[w.idx(s => s.includes('CREATE TEMP TABLE audit_trail_keep'))].args).toEqual([[uuid(7)]]);
+    const inserted = w.all(s => s.startsWith('INSERT INTO "audit_trail" SELECT * FROM jsonb')).flatMap(e => JSON.parse(e.args[0] as string));
+    expect(inserted).toEqual([{ id: uuid(7), action: 'A' }]);
+  });
+
   it('resyncs audit_trail even when the backup carried no audit table', async () => {
     const w = wire();
     const b = fullBackup();
@@ -324,7 +376,7 @@ describe('restoreFromBackup — inside the transaction', () => {
     // pg_catalog first for each reading, and the search path put back after it
     const paths = w.all(s => s.includes("set_config('search_path'")).map(e => e.args[0]);
     expect(paths).toEqual(['pg_catalog, public', '"public"', 'pg_catalog, public', '"public"']);
-    expect(auditEntry).toHaveBeenCalledWith(2, { schemaProblemsRemaining: [] });
+    expect(auditEntry).toHaveBeenCalledWith(2, { schemaProblemsRemaining: [], auditRowsKeptFromServer: 0, auditRecordsKeptFromServer: [] });
   });
 
   it('INJ-06: a protection lost by the end (a trigger left disabled) refuses the restore before its audit row; nothing after it runs', async () => {
@@ -342,7 +394,7 @@ describe('restoreFromBackup — inside the transaction', () => {
     wire({ guardRows: [pre, pre] });
     const auditEntry = vi.fn(restoredEntry);
     await restoreFromBackup(fullBackup(), { force: true, auditEntry });
-    expect(auditEntry).toHaveBeenCalledWith(2, { schemaProblemsRemaining: pre });
+    expect(auditEntry).toHaveBeenCalledWith(2, { schemaProblemsRemaining: pre, auditRowsKeptFromServer: 0, auditRecordsKeptFromServer: [] });
   });
 });
 
@@ -613,7 +665,7 @@ describe('restoreDump (pg_dump archive restore)', () => {
       expect(err.code).toBeUndefined();
       expect(err.message).toBe(
         'BACKUP_AUDIT_CHAIN_INVALID: 1 of 40 audit rows do not match their stored checksum; 2 chain link(s) are broken (rows inserted or deleted); '
-        + '3 audit record(s) differ from the same record on this server (redacted or edited here after the backup was taken, or changed in the file). '
+        + '3 audit record(s) differ from the same record on this server (changed here without a recorded redaction or Super Admin edit, or changed in the file). '
         + 'This means the audit history in this file cannot be proven intact — either it was altered, or those rows already failed verification in the source database when the backup was taken. '
         + 'Review before proceeding; restoring anyway is permitted and is recorded in the audit trail. The database was rolled back to its pre-restore state.',
       );
@@ -772,6 +824,51 @@ describe('restoreDump (pg_dump archive restore)', () => {
       action: 'BACKUP_RESTORED',
       afterValue: expect.objectContaining({ auditRowsPreserved: 6, auditRowsFromEarlierFailedRestore: 4, auditRowsSkippedAsDeleted: 2 }),
     }));
+  });
+
+  // WAPT-14 (operator 2026-12-16, DECISIONS #88): a record redacted, or edited by the Super Admin, after the archive was
+  // taken gets the server's copy back from the park, inside the carry-over transaction and BEFORE the carry-over empties
+  // the park of every row the restored trail holds. "Restore anyway" or not.
+  it('WAPT-14: the server copies kept are put back from this run\'s park before the carry-over, and named on the record', async () => {
+    wireDump();
+    const steps: string[] = [];
+    const keepQueries: unknown[][] = [];
+    const tx = tracingTx(keepQueries);
+    tx.$queryRawUnsafe.mockImplementation(async (q: string, ...args: unknown[]) => {
+      if (q.includes('table_schema = $1')) { steps.push('carry over'); keepQueries.push(args); return [{ column_name: 'id' }, { column_name: 'chain_position' }]; }
+      if (q.includes("table_name = 'audit_trail'")) return [{ column_name: 'id' }, { column_name: 'chain_position' }];
+      if (q.includes('COUNT(*)')) return [{ n: 2 }];
+      if (q.includes('GROUP BY lower(username)')) return [];
+      throw new Error(`unexpected tx query: ${q}`);
+    });
+    m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tx); }));
+    m.liveFromPark.mockImplementation(async (client: unknown, schema: string) => {
+      expect(client).toBe(tx);
+      steps.push(`decide ${schema === park ? 'park' : schema}`);
+      return [{ id: uuid(9), position: '9', recordIds: ['r-1'] }];
+    });
+    m.putBack.mockImplementation(async (client: unknown, schema: string, ids: string[]) => {
+      expect(client).toBe(tx);
+      steps.push(`put back ${schema === park ? 'park' : schema} ${ids.join(',')}`);
+      return ids.length;
+    });
+    await restoreDump(archive, sa, { reason: 'Unit test restore reason', force: true });
+    expect(steps).toEqual(['decide park', `put back park ${uuid(9)}`, 'carry over']);
+    expect(m.auditLog).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'BACKUP_RESTORED',
+      afterValue: expect.objectContaining({ forced: true, auditRowsKeptFromServer: 1, auditRecordsKeptFromServer: [uuid(9)] }),
+    }));
+  });
+
+  it('WAPT-14: a copy that cannot be put back fails the restore, which is rolled back', async () => {
+    wireDump();
+    m.prisma.$transaction.mockImplementation(batchOr(async (fn: (t: unknown) => unknown) => { order.push('preserve audit rows'); return fn(tracingTx([])); }));
+    m.liveFromPark.mockImplementation(async () => [{ id: uuid(9), position: '9', recordIds: ['r-1'] }]);
+    m.putBack.mockImplementation(async () => 0);
+    const err = await restoreDump(archive, sa, { reason: 'Unit test restore reason' }).catch(e => e);
+    expect(err).toMatchObject({ code: 'RESTORE_FAILED' });
+    expect(err.message).toContain('The database was rolled back to its pre-restore state.');
+    expect(m.auditLog).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'BACKUP_RESTORED' }));
   });
 
   it('when that carry-over fails, the earlier park is kept and the error names it; the archive\'s park and this run\'s are dropped', async () => {

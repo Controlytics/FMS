@@ -298,7 +298,7 @@ Every reader below queries `audit_trail` directly. A change to a column changes 
 | Report downloads (`POST /api/audit/report-export-log`) | Writes a `REPORT_GENERATED` row per export | `after_value.reportType` and the export parameters |
 | Electronic signatures | `REAUTH_SUCCESS` rows | `signature_audit_id` on the signed row points at the signature row's `id`; both are hashed |
 | `GET /api/audit/verify-chain` | All, in `chain_position` order | `checksum`, `previous_checksum`, `chain_position`, `checksum_version`, `redacted_at`, plus every sealed column |
-| Backup and restore | All | Backed up in JSON/BAK and pg_dump; the backup's own chain is verified; restore never deletes live rows the backup lacks |
+| Backup and restore | All | Backed up in JSON/BAK and pg_dump; the backup's own chain is verified; restore never deletes live rows the backup lacks, and since 2026-12-16 (WAPT-14, DECISIONS #88) never undoes a redaction or a Super Admin's recorded edit made after the backup (the server's copy is kept); a row deleted after the backup comes back |
 
 ### Who sees what
 

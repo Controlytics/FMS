@@ -6,6 +6,8 @@
  *   reads public; the scratch schema is dropped after.
  * - The Verify Chain walk is the existing one (lib/audit-verify.ts, its own tests); here it is a fake, so the
  *   test checks what it is asked (the archive's last position) and how its answer is judged.
+ * - WAPT-14 (DECISIONS #88): which server copies the restore keeps is the real rule (live-audit-copies.ts, its own
+ *   test on real redactions and edits) behind a pass-through spy, so a test can name the rows it keeps.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -16,6 +18,13 @@ vi.mock('../../../lib/audit-verify.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   verifyAuditChain: verify.fn,
 }));
+
+const live = vi.hoisted(() => ({ fn: vi.fn() }));
+vi.mock('../live-audit-copies.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../live-audit-copies.js')>();
+  live.fn.mockImplementation(real.liveAuditCopiesToKeepFromPark);
+  return { ...real, liveAuditCopiesToKeepFromPark: live.fn };
+});
 
 import { prisma } from '../../../lib/prisma.js';
 import { findChangedAuditRecords, dumpAuditReport, dumpAuditHistoryOk, checkDumpAuditHistory } from '../dump-audit-check.js';
@@ -118,6 +127,13 @@ describe('findChangedAuditRecords (real SQL on the test database)', () => {
     expect(withNull.count).toBe(originalAgent == null ? 2 : 3);
   });
 
+  it('WAPT-14: a record whose server copy the restore keeps is not counted', async () => {
+    await prisma.$executeRawUnsafe(`UPDATE ${keep}.audit_trail SET reason = coalesce(reason, '') || ' (edited)' WHERE id = $1::uuid`, ids[0].id);
+    await prisma.$executeRawUnsafe(`UPDATE ${keep}.audit_trail SET reason = coalesce(reason, '') || ' (edited)' WHERE id = $1::uuid`, ids[1].id);
+    expect((await findChangedAuditRecords(keep)).count).toBe(2);
+    expect(await findChangedAuditRecords(keep, [ids[0].id])).toEqual({ count: 1, samples: [{ id: ids[1].id, position: String(ids[1].chain_position) }] });
+  });
+
   it('a different chain position alone is not a change (an earlier restore may have renumbered a carried row)', async () => {
     await prisma.$executeRawUnsafe(`UPDATE ${keep}.audit_trail SET chain_position = chain_position + 1000000 WHERE id = $1::uuid`, ids[0].id);
     expect((await findChangedAuditRecords(keep)).count).toBe(0);
@@ -145,6 +161,21 @@ describe('findChangedAuditRecords (real SQL on the test database)', () => {
       await prisma.$executeRawUnsafe(`UPDATE ${keep}.audit_trail SET action = 'FORGED' WHERE id = $1::uuid`, ids[2].id);
       verify.fn.mockResolvedValueOnce(walk());
       expect(await checkDumpAuditHistory(keep)).toMatchObject({ ok: false, report: { changedRecords: 1, checksumFailures: 0, linkFailures: 0 } });
+      // the real rule ran on this park: nothing here is a recorded change, so nothing was kept
+      expect(live.fn).toHaveBeenLastCalledWith(expect.anything(), keep);
+      await expect(live.fn.mock.results.at(-1)!.value).resolves.toEqual([]);
+    });
+
+    it('WAPT-14: a record the restore keeps from this server (redacted / edited after the archive) does not refuse it', async () => {
+      await prisma.$executeRawUnsafe(`UPDATE ${keep}.audit_trail SET redacted_at = now(), redacted_by = 'x', redaction_reason = 'test', after_value = NULL WHERE id = $1::uuid`, ids[2].id);
+      live.fn.mockResolvedValueOnce([{ id: ids[2].id, position: String(ids[2].chain_position), recordIds: ['r-1'] }]);
+      verify.fn.mockResolvedValueOnce(walk());
+      expect(await checkDumpAuditHistory(keep)).toMatchObject({ ok: true, report: { changedRecords: 0 } });
+      // any other changed record still refuses
+      await prisma.$executeRawUnsafe(`UPDATE ${keep}.audit_trail SET action = 'FORGED' WHERE id = $1::uuid`, ids[1].id);
+      live.fn.mockResolvedValueOnce([{ id: ids[2].id, position: String(ids[2].chain_position), recordIds: ['r-1'] }]);
+      verify.fn.mockResolvedValueOnce(walk());
+      expect(await checkDumpAuditHistory(keep)).toMatchObject({ ok: false, report: { changedRecords: 1, samples: [{ id: ids[1].id, kind: 'changed' }] } });
     });
   });
 });

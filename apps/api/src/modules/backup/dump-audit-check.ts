@@ -11,13 +11,16 @@
  *     archive holds. Anything Verify Chain counts against `intact` refuses (informational kinds do not).
  *  2. No audit record this server already has comes back changed: same id, any other column different. The
  *     position is left out: an earlier restore may have renumbered a carried-over row without changing it.
- *     This catches what a recomputed unkeyed chain hides from check 1.
+ *     This catches what a recomputed unkeyed chain hides from check 1. A record redacted, or edited by the Super
+ *     Admin, after the archive was taken is not counted (WAPT-14, DECISIONS #88): the restore keeps the server's
+ *     copy of it (`live-audit-copies.ts`), so nothing changes it.
  *
  * Either refuses with 400 BACKUP_AUDIT_CHAIN_INVALID and the report the Backup page already shows; "Restore
  * anyway" (`force`) skips both and is recorded on the BACKUP_RESTORED row, as for JSON/BAK.
  */
 import { prisma } from '../../lib/prisma.js';
-import { readWithoutQueryTimeouts } from '../../lib/query-timeouts.js';
+import { liftQueryTimeouts, readWithoutQueryTimeouts } from '../../lib/query-timeouts.js';
+import { liveAuditCopiesToKeepFromPark } from './live-audit-copies.js';
 import { verifyAuditChain, type VerifyChainResult, type ChainAnomaly } from '../../lib/audit-verify.js';
 import { assertSafeIdentifier, type BackupChainReport } from './backup.repository.js';
 
@@ -36,9 +39,9 @@ export interface ChangedAuditRecords {
  * Audit records in `<keepSchema>.audit_trail` (the live trail parked before the load) that the restored
  * `public.audit_trail` holds under the same id with different content. Every column both tables have is
  * compared except `id` (the join) and `chain_position`. Read with the database time limits lifted: it joins
- * the whole trail.
+ * the whole trail. `keptFromServer`: ids whose server copy the restore keeps (WAPT-14), not counted.
  */
-export async function findChangedAuditRecords(keepSchema: string): Promise<ChangedAuditRecords> {
+export async function findChangedAuditRecords(keepSchema: string, keptFromServer: string[] = []): Promise<ChangedAuditRecords> {
   assertSafeIdentifier(keepSchema);
   const columnsOf = async (schema: string) => (await prisma.$queryRawUnsafe<Array<{ column_name: string }>>(
     `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'audit_trail'`, schema,
@@ -53,8 +56,10 @@ export async function findChangedAuditRecords(keepSchema: string): Promise<Chang
        FROM "${keepSchema}"."audit_trail" k
        JOIN public.audit_trail a ON a.id = k.id
       WHERE ${tuple('k')} IS DISTINCT FROM ${tuple('a')}
+        AND NOT (a.id = ANY($1::uuid[]))
       ORDER BY a.chain_position ASC NULLS FIRST, a.id ASC
       LIMIT ${MAX_SAMPLES}`,
+    keptFromServer,
   ));
   return {
     count: rows.length === 0 ? 0 : Number(rows[0].n),
@@ -99,7 +104,14 @@ export function dumpAuditHistoryOk(walk: VerifyChainResult, changed: ChangedAudi
  * and counts the archive's rows with no chain position (WAPT-10; an archive of only such rows walks nothing).
  */
 export async function checkDumpAuditHistory(keepSchema: string): Promise<{ ok: boolean; report: BackupChainReport }> {
-  const changed = await findChangedAuditRecords(keepSchema);
+  // WAPT-14: the records whose server copy the restore keeps are not "changed" by it. Read with the database limits
+  // lifted and Prisma's own transaction limit raised as for the restore's transaction (its default is 5 s, and the
+  // park has no index: it is read whole).
+  const kept = await prisma.$transaction(async (tx) => {
+    await liftQueryTimeouts(tx);
+    return liveAuditCopiesToKeepFromPark(tx, keepSchema);
+  }, { timeout: 300_000, maxWait: 30_000 });
+  const changed = await findChangedAuditRecords(keepSchema, kept.map((k) => k.id));
   const [{ m }] = await prisma.$queryRawUnsafe<Array<{ m: bigint | number | null }>>(
     'SELECT max(chain_position) AS m FROM public.audit_trail',
   );

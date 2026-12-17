@@ -672,6 +672,11 @@ flowchart TB
   `audit_trail`) is refused unless `force`. All user triggers (not just the audit trigger) are disabled during
   restore, else the asset/filter mirror triggers fire and cause duplicate-key rollback (`SET session_replication_role`
   isn't usable — the app DB role isn't superuser).
+- **A restore never undoes a redaction or a Super Admin's recorded audit edit (WAPT-14, DECISIONS #88,
+  `modules/backup/live-audit-copies.ts`).** The server's copy of an audit row is kept when it is the same chained row
+  (id + position + checksum), verifies with its records, and one of those records is not in the backup; JSON/BAK parks it
+  before the TRUNCATE, .dump copies it back after the load, and the .dump check does not count it as changed. A row
+  deleted after the backup comes back.
 
 > **Historical defect (fixed).** Restore was 100% broken **2026-07-04 → 2026-07-15**: a credential-preservation query
 > selected a non-existent column `users.password_history_hashes`, raising PG error 42703, which aborts the whole

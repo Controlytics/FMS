@@ -600,6 +600,10 @@ Response: File download
 POST /api/backup/restore
 Permission: BACKUP_RESTORE, Reauth always: RESTORE_BACKUP (checked before the upload is read)
 Body: multipart/form-data (backup file)
+  An audit record redacted, or edited by the Super Admin, after the backup was taken keeps the SERVER's copy
+  (WAPT-14, DECISIONS #88; JSON / BAK and .dump, with or without force); BACKUP_RESTORED records
+  auditRowsKeptFromServer + auditRecordsKeptFromServer (first 100 ids). The .dump audit-history check does not count
+  those as changed records.
 
 POST /api/backup/validate
 Permission: BACKUP_EXPORT | BACKUP_RESTORE

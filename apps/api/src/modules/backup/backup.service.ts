@@ -44,6 +44,7 @@ import {
   type BackupChainReport,
 } from './backup.repository.js';
 import { checkDumpAuditHistory } from './dump-audit-check.js';
+import { liveAuditCopiesToKeepFromPark, putBackLiveAuditCopies } from './live-audit-copies.js';
 import {
   computeBackupChecksum,
   signBackup,
@@ -814,10 +815,11 @@ function restoreFailureReason(err: unknown): string {
  *      whole thing rather than leaving a half-restored database reporting success.
  *   4. On failure, roll back to the safety dump.
  *
- * NOTE: this replaces `audit_trail` wholesale, exactly as the JSON/BAK restore
- * does. It is gated on BACKUP_RESTORE + re-auth and is itself audited — but the
- * audit row is written to the RESTORED trail, so the pre-restore trail survives
- * only inside the safety dump.
+ * NOTE: this loads the archive's `audit_trail`, then puts back the server's copy
+ * of every record redacted or edited by the Super Admin after the archive was
+ * taken (WAPT-14, DECISIONS #88) and carries back the live rows the archive lacks,
+ * as the JSON/BAK restore does. It is gated on BACKUP_RESTORE + re-auth and is
+ * itself audited (the BACKUP_RESTORED row is written to the restored trail).
  */
 export async function restoreDump(
   fileBuffer: Buffer,
@@ -873,6 +875,8 @@ export async function restoreDump(
   let schemaProblemsRemaining: string[] = [];
   let auditRowsFromEarlierFailedRestore = 0;
   let auditRowsSkippedAsDeleted = 0;
+  // WAPT-14 (DECISIONS #88): audit records redacted or edited after the archive was taken, the server's copy kept.
+  let auditRecordsKeptFromServer: string[] = [];
   // INJ-06, rest (2026-12-14, DECISIONS #69): the archive's audit history, as checked after the load.
   let auditHistory: BackupChainReport | null = null;
   const forced = opts.force === true;
@@ -928,6 +932,20 @@ export async function restoreDump(
           // brought back a schema without audit_chain_head, the TRUNCATE guard and
           // the case-insensitive User ID indexes - put them back first.
           ({ userIndexClashes } = await reapplySchemaGuards(tx));
+          // WAPT-14 (operator 2026-12-16, DECISIONS #88): a record redacted, or edited by the Super Admin,
+          // after the archive was taken keeps the server's copy, "Restore anyway" or not. Put back from the
+          // park BEFORE the carry-over below empties it of every row the restored trail holds.
+          const keptLive = await liveAuditCopiesToKeepFromPark(tx, park);
+          const putBack = await putBackLiveAuditCopies(tx, park, keptLive.map((k) => k.id));
+          if (putBack !== keptLive.length) {
+            // Same id, position and checksum on both sides was just read in this transaction: not expected.
+            throw new Error(`Kept the server copy of ${putBack} of ${keptLive.length} audit records redacted or edited after the archive was taken`);
+          }
+          auditRecordsKeptFromServer = keptLive.map((k) => k.id);
+          if (keptLive.length > 0) {
+            backupLog.info({ kept: keptLive.slice(0, 100) },
+              `Keeping this server's copy of ${keptLive.length} audit record(s) redacted or edited after the archive was taken`);
+          }
           let kept = await preserveUnbackedAuditRows(tx, `${park}.audit_trail`);
           // Then each earlier park, with the same dedupe: only rows the restored
           // trail (and this run's park) do not already hold come back — and never
@@ -1037,6 +1055,9 @@ export async function restoreDump(
       targetId: 'database_restore',
       afterValue: {
         format: 'dump', timestamp, bytes: fileBuffer.length, auditRowsPreserved, allSessionsEnded,
+        // WAPT-14 (2026-12-16): records redacted / edited after the archive was taken; the server's copy was kept.
+        auditRowsKeptFromServer: auditRecordsKeptFromServer.length,
+        auditRecordsKeptFromServer: auditRecordsKeptFromServer.slice(0, 100),
         // INJ-06, rest (2026-12-14): the archive's audit history was checked (rows walked), or skipped by "Restore anyway".
         forced,
         ...(auditHistory ? { auditHistoryChecked: { rowsVerified: auditHistory.totalRows } } : {}),
@@ -1403,7 +1424,7 @@ export async function restore(
   // after the commit.
   await restoreFromBackup(backup, {
     force: opts.force,
-    auditEntry: (auditRowsPreserved, schema) => ({
+    auditEntry: (auditRowsPreserved, details) => ({
       userId: ctx.userId,
       userRole: ctx.userRole,
       action: 'BACKUP_RESTORED',
@@ -1417,11 +1438,14 @@ export async function restore(
         forced: opts.force === true,
         // F5 (2026-09-25): live audit rows the backup lacked, kept through the restore.
         auditRowsPreserved,
+        // WAPT-14 (2026-12-16): records redacted / edited after the backup was taken; the server's copy was kept.
+        auditRowsKeptFromServer: details.auditRowsKeptFromServer,
+        auditRecordsKeptFromServer: details.auditRecordsKeptFromServer,
         // A12 (2026-12-03): every session ends in the restore's transaction.
         allSessionsEnded: true,
         // INJ-06 (2026-12-10): the protections were read before and after; what is still missing.
         schemaProtectionsChecked: true,
-        schemaProblemsRemaining: schema.schemaProblemsRemaining,
+        schemaProblemsRemaining: details.schemaProblemsRemaining,
       },
       reason,
       signatureMeaning: opts.force

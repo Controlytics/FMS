@@ -6,6 +6,25 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - A restore never undoes a redaction or a Super Admin's recorded edit (WAPT-14)
+
+Decision record: `apps/api/DECISIONS.md` #88 (operator: "b").
+
+- Fixed (security, WAPT-14): restoring an older JSON / BAK backup or .dump archive brought back the text of an audit
+  record redacted after the backup was taken, and reversed a Super Admin's audit edit made since; after WAPT-10 that
+  edit also read as a broken chain. Now the server's copy of such a record is kept and everything else restores from
+  the backup. A record changed in the database with no record of the change, or under a record of another role, still
+  comes back from the backup. With or without "Restore anyway".
+- Changed: the .dump restore's audit-history check (INJ-06, #69) no longer counts those kept records as changed, so an
+  archive taken before a legitimate redaction or edit is no longer refused for it. Its reason for the records it still
+  counts reads "changed here without a recorded redaction or Super Admin edit, or changed in the file".
+- Recorded: `BACKUP_RESTORED` gains `auditRowsKeptFromServer` and `auditRecordsKeptFromServer` (first 100 ids).
+- Fixed: the .dump check's new read had Prisma's 5 s transaction limit; on a one-year database (7.4 M audit rows) the
+  read takes about 7 s, so every .dump restore there would have failed and rolled back. It has the restore's 300 s.
+- Not covered: a record the Super Admin DELETED after the backup comes back with the restore (asked separately).
+- Proven on a copy of digilog_db through the API (a JSON and a .dump restore of older backups; Verify Chain intact after
+  each). No migration; no permission, re-auth action, route or config def added. Granules gets it only with a new Setup.
+
 ### 2026-12-16 - A Super Admin's recorded audit-record edit or delete keeps the chain intact (WAPT-10)
 
 Decision record: `apps/api/DECISIONS.md` #87 (operator: "dont consider superadmin to part 11"; "Intact, with a note";

@@ -253,6 +253,15 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   - A row with NO chain position counts against `intact` (was informational; whole-trail check, backup check, .dump
     check). A database holding such rows (old pre-chain restores) now shows ANOMALIES FOUND. `chain_position` stays
     nullable (code only, operator).
+  - 🔴 **A restore never undoes a redaction or a Super Admin's recorded edit (WAPT-14, operator "b", DECISIONS #88;
+    `modules/backup/live-audit-copies.ts`).** The server's copy of an audit row is kept (the backup's is not loaded)
+    when it is the same chained row (id + position + checksum), verifies with its records under the rule above, and
+    one of those records is not in the backup. JSON / BAK parks it before the TRUNCATE; .dump copies it back from the
+    park before the carry-over, and its INJ-06 check does not count it as changed. Everything else restores from the
+    backup, a database change with no record included. NOT deletions: a row deleted after the backup comes back
+    (asked separately). NOT YET the server tool `restore-database.ps1` (its carry-over keeps no server copy, found
+    2026-12-17; closed with the in-app restore of large backups). A long read of the trail inside a NEW `prisma.$transaction` needs `{ timeout: 300_000 }`:
+    Prisma's 5 s default fails a one-year site (the park read takes ~7 s at 7.4 M rows).
 - Only one database now: `digilog_db` (Prisma). TimescaleDB (`digilog_tsdb`) was dropped 2026-06-11 with the data-ingestion tear-out.
 - 🔴 **Text is stored EXACTLY as typed, only trimmed (operator 2026-12-15, DECISIONS #83).** `lib/typed-text.ts`
   (`typedText` / `trimStrings`) replaced `lib/sanitize.ts` (`stripHtml` / `sanitizeStrings`, sanitize-html

@@ -539,7 +539,7 @@ describe('Backup - restore', () => {
     fireEvent.click(screen.getByRole('button', { name: /Restore Database from This Backup/ }));
     const note = screen.getByText(/in this backup differ from the same record/);
     expect(note.textContent).not.toMatch(/do not verify/);
-    expect(note.textContent).toMatch(/2 audit record\(s\) in this backup differ from the same record\s+on this server \(redacted or edited here after the backup was taken, or changed in the file\)\./);
+    expect(note.textContent).toMatch(/2 audit record\(s\) in this backup differ from the same record\s+on this server \(changed here without a recorded redaction or Super Admin edit, or changed in the\s+file\)\./);
     expect(screen.getByRole('button', { name: 'Restore Anyway (Override)' })).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore Anyway (Override)' })); });

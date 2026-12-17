@@ -26,7 +26,8 @@ interface ChainReport {
   linkFailures: number;
   /**
    * A .dump restore only (INJ-06, 2026-12-14): audit records in the file that differ from the same record on
-   * this server. Absent from a JSON/BAK report.
+   * this server. Absent from a JSON/BAK report. A record redacted, or edited by the Super Admin, after the backup
+   * keeps the server's copy and is not counted (WAPT-14, 2026-12-16).
    */
   changedRecords?: number;
   /** WAPT-10 (2026-12-16): audit rows with no chain position - outside the chain, nothing vouches for them. They count. */
@@ -825,7 +826,8 @@ export function BackupRestorePage() {
                 {(chainReport?.changedRecords ?? 0) > 0 && (
                   <>
                     {chainReport!.changedRecords!.toLocaleString()} audit record(s) in this backup differ from the same record
-                    on this server (redacted or edited here after the backup was taken, or changed in the file).{' '}
+                    on this server (changed here without a recorded redaction or Super Admin edit, or changed in the
+                    file).{' '}
                   </>
                 )}
                 {(chainReport?.unchainedRows ?? 0) > 0 && (

@@ -8,6 +8,7 @@ import { getModuleLogger } from '../../lib/logger.js';
 import { bumpAllCacheVersions } from '../../lib/reference-list-cache.js';
 import { auditLog, lockAuditChain, type AuditEntry } from '../../lib/audit.js';
 import { endAllSessionsAfterRestore } from './end-sessions.js';
+import { liveAuditCopiesToKeepFromBackup } from './live-audit-copies.js';
 
 const restoreLog = getModuleLogger('backup');
 
@@ -661,7 +662,7 @@ export function describeChainReport(r: BackupChainReport): string {
     parts.push(`${r.linkFailures} chain link(s) are broken (rows inserted or deleted)`);
   }
   if ((r.changedRecords ?? 0) > 0) {
-    parts.push(`${r.changedRecords} audit record(s) differ from the same record on this server (redacted or edited here after the backup was taken, or changed in the file)`);
+    parts.push(`${r.changedRecords} audit record(s) differ from the same record on this server (changed here without a recorded redaction or Super Admin edit, or changed in the file)`);
   }
   if ((r.unchainedRows ?? 0) > 0) {
     parts.push(`${r.unchainedRows} audit record(s) have no place in the hash chain, so nothing verifies them`);
@@ -687,7 +688,10 @@ export async function restoreFromBackup(
   backup: BackupData,
   opts: {
     force?: boolean;
-    auditEntry: (auditRowsPreserved: number, schema: { schemaProblemsRemaining: string[] }) => AuditEntry;
+    auditEntry: (
+      auditRowsPreserved: number,
+      details: { schemaProblemsRemaining: string[]; auditRowsKeptFromServer: number; auditRecordsKeptFromServer: string[] },
+    ) => AuditEntry;
   },
 ): Promise<number> {
   if (typeof opts?.auditEntry !== 'function') {
@@ -842,8 +846,21 @@ export async function restoreFromBackup(
     // permanently, so the live rows the backup does NOT contain are parked in
     // a temp table here and re-inserted after the load (see below). An id
     // present in the backup is the backup's copy — restore is still a restore.
+    //
+    // WAPT-14 (operator 2026-12-16, DECISIONS #88): except a record redacted, or
+    // edited by the Super Admin, after the backup was taken (live-audit-copies.ts):
+    // the server's copy is parked like a row the backup lacks and the backup's copy
+    // is not loaded, so the restore never brings the redacted text back or undoes
+    // the edit. Decided now, before the trail is emptied, whatever `force` says.
+    const keptLive = await liveAuditCopiesToKeepFromBackup(tx, data.audit_trail);
+    const keptLiveIds = new Set(keptLive.map((k) => k.id));
+    if (keptLive.length > 0) {
+      restoreLog.info({ kept: keptLive.slice(0, 100) },
+        `Keeping this server's copy of ${keptLive.length} audit record(s) redacted or edited after the backup was taken`);
+    }
     const backupAuditIds: string[] = Array.isArray(data.audit_trail)
-      ? data.audit_trail.map((r: Record<string, any>) => String(r.id)).filter((id: string) => /^[0-9a-f-]{36}$/i.test(id))
+      ? data.audit_trail.map((r: Record<string, any>) => String(r.id))
+          .filter((id: string) => /^[0-9a-f-]{36}$/i.test(id) && !keptLiveIds.has(id))
       : [];
     await tx.$executeRawUnsafe(
       `CREATE TEMP TABLE audit_trail_keep ON COMMIT DROP AS
@@ -883,6 +900,9 @@ export async function restoreFromBackup(
           }
           return r;
         });
+      } else if (table === 'audit_trail' && keptLiveIds.size > 0) {
+        // WAPT-14: the server's copy of these comes back from audit_trail_keep instead.
+        rows = rows.filter((r: Record<string, any>) => !keptLiveIds.has(String(r.id)));
       }
       const selfRefCols = selfRefs[table] ?? [];
       await insertRows(tx, table, rows, selfRefCols);
@@ -938,7 +958,13 @@ export async function restoreFromBackup(
     // restored + preserved rows and the sequence resync, so it chains onto the
     // RESTORED trail (auditLog reads the last row through this tx) and takes the
     // next free chain_position. Triggers are already re-enabled.
-    await auditLog(opts.auditEntry(preserved, { schemaProblemsRemaining }), tx);
+    // `preserved` counts the server copies kept for WAPT-14 too (they came back from the
+    // keep table): the record names them on their own.
+    await auditLog(opts.auditEntry(preserved - keptLive.length, {
+      schemaProblemsRemaining,
+      auditRowsKeptFromServer: keptLive.length,
+      auditRecordsKeptFromServer: keptLive.slice(0, 100).map((k) => k.id),
+    }), tx);
     // P-1 (2026-12-03): the triggers that move the reference-list cache counters were disabled above, so
     // the restored data moved nothing. Move them here, in the restore's own transaction (atomic with it,
     // and last, so the counter rows are locked only for the commit). The caller clears the in-process copy.
