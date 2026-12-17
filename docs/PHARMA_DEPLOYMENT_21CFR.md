@@ -177,7 +177,11 @@ The application already provides the Part 11 *technical* controls; production de
 
 **On the customer site (IT, with QA oversight):**
 6. Obtain the server cert from the internal CA for `digilog.pharma.local` (add DNS A-record).
-7. Run `DigiLog-Setup.exe` → Setup wizard (install path, DB password, hostname, cert).
+7. Run `DigiLog-Setup.exe` → Setup wizard (install path, DB password, hostname, cert). **On a FIRST install, no other
+   Windows user may be signed in to the server until Setup has finished** (Task Manager → Users shows only the
+   installing administrator). For a few seconds Setup's new database and certificate folders are not yet locked, and
+   a first install would use files another user placed there (WAPT-27, accepted by the operator 2026-12-17: handled
+   by this procedure, no code change). Upgrades are not affected.
 8. Installer initialises Postgres, runs `migrate deploy`, writes `.env` with strong secrets, registers services, configures backups.
 9. Verify HTTPS loads on domain machines with **no cert warning** (enterprise root CA trusted).
 10. Execute IQ/OQ/PQ protocols; capture evidence; sign off.
