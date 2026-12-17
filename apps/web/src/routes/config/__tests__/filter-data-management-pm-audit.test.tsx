@@ -316,7 +316,7 @@ describe('Audit Trail tab', () => {
     await screen.findByText('USER_CREATED');
     await click(within(row('USER_CREATED')).getByRole('button', { name: 'Edit' }));
     const dlg = modal('Edit audit record');
-    expect(dlg).toHaveTextContent('breaks the tamper-evident hash chain');
+    expect(dlg).toHaveTextContent('rewrites it in place');
     expect(dlg).toHaveTextContent('The checksum, previous checksum and chain position are not editable');
     expect(field(dlg, 'Timestamp').dataset.value).toBe('2026-07-05T06:00');
     expect(field(dlg, 'User Name').value).toBe('Admin User');
@@ -404,7 +404,7 @@ describe('Audit Trail tab', () => {
     await screen.findByText('CONFIG_UPDATED');
     await click(within(row('CONFIG_UPDATED')).getByRole('button', { name: 'Delete' }));
     let dlg = modal('Delete audit record');
-    expect(dlg).toHaveTextContent('Verify Chain will report every later record as unverifiable');
+    expect(dlg).toHaveTextContent('A full copy is kept in a new audit record, and Verify Chain checks the gap against it');
     typeReason(dlg, 'Test data');
     await click(within(dlg).getByRole('button', { name: 'Delete permanently' }));
     await signReauth('pw-x');

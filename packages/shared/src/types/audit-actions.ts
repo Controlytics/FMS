@@ -128,7 +128,8 @@ export const AUDIT_ACTIONS = {
   // In-place edit of an audit row (Config -> Filter Data Management, and the
   // Replacements tab, whose records ARE audit rows). Written BEFORE the edit so
   // the original field values survive in beforeValue. Editing a chained row
-  // invalidates its checksum -- verify-chain reports the break, deliberately.
+  // invalidates its checksum; since WAPT-10 (2026-12-16) verify-chain checks the
+  // row against this record when a Super Admin wrote it (a note, not a break).
   AUDIT_RECORD_UPDATED: 'AUDIT_RECORD_UPDATED',
 
   // Manual record management (Config -> Filter Data Management)

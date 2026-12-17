@@ -94,7 +94,7 @@ export function RfidTrackRecordPage() {
   const resetPageAnd = (fn: (v: string) => void) => (v: string) => { fn(v); setPage(1); };
 
   // ── SUPER_ADMIN edit (2026-09-05). A row IS an audit_trail row, so the edit
-  // breaks the hash chain from it onward (accepted by the operator); when the
+  // rewrites it (Verify Chain checks it against the record of the edit, WAPT-10); when the
   // row is the tag's latest event the live tag is corrected too. Reference
   // lists load only for a SUPER_ADMIN, and only once the page is open.
   const isSuperAdmin = useIsSuperAdmin();

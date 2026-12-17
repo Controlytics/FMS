@@ -64,10 +64,14 @@ export async function findChangedAuditRecords(keepSchema: string): Promise<Chang
 
 /** The Backup page's report (the JSON/BAK shape) from a Verify Chain walk and the changed records. Pure. */
 export function dumpAuditReport(walk: VerifyChainResult, changed: ChangedAuditRecords): BackupChainReport {
-  const counted = walk.anomalies.filter((a) => !a.informational);
+  // Rows with no chain position are counted on their own (`unchainedRows`, WAPT-10), not as checksum failures.
+  const counted = walk.anomalies.filter((a) => !a.informational && a.kind !== 'UNCHAINED_ROW');
   const linkFailures = counted.filter((a) => LINK_KINDS.has(a.kind)).length;
   const samples: BackupChainReport['samples'] = [
-    ...counted.map((a) => ({ index: a.position, id: a.id, position: String(a.position), kind: LINK_KINDS.has(a.kind) ? 'link' as const : 'checksum' as const })),
+    ...walk.anomalies.filter((a) => !a.informational).map((a) => ({
+      index: a.position, id: a.id, position: a.position < 0 ? null : String(a.position),
+      kind: a.kind === 'UNCHAINED_ROW' ? 'unchained' as const : LINK_KINDS.has(a.kind) ? 'link' as const : 'checksum' as const,
+    })),
     ...changed.samples.map((s) => ({ index: s.position == null ? -1 : Number(s.position), id: s.id, position: s.position, kind: 'changed' as const })),
   ].slice(0, MAX_SAMPLES);
   return {
@@ -77,6 +81,9 @@ export function dumpAuditReport(walk: VerifyChainResult, changed: ChangedAuditRe
     checksumFailures: counted.length - linkFailures,
     linkFailures,
     changedRecords: changed.count,
+    unchainedRows: walk.unchainedRows,
+    editedWithRecord: walk.recordedChanges.edited,
+    deletedWithRecord: walk.recordedChanges.deleted,
     samples,
   };
 }
@@ -86,20 +93,16 @@ export function dumpAuditHistoryOk(walk: VerifyChainResult, changed: ChangedAudi
   return walk.intact && changed.count === 0;
 }
 
-const EMPTY_WALK: VerifyChainResult = {
-  totalRowsChecked: 0, preChainRows: 0, chainedRows: 0, highestPosition: null, anomalies: [],
-  legacyKeyOrderRows: { proven: 0, unverifiable: 0 }, intact: true,
-};
-
 /**
  * Both checks, on the database as the archive left it (call right after pg_restore, before anything is carried
- * back). The walk stops at the archive's last position: it judges the archive's rows only, as JSON/BAK does.
+ * back). The walk stops at the archive's last position: it judges the archive's rows only, as JSON/BAK does,
+ * and counts the archive's rows with no chain position (WAPT-10; an archive of only such rows walks nothing).
  */
 export async function checkDumpAuditHistory(keepSchema: string): Promise<{ ok: boolean; report: BackupChainReport }> {
   const changed = await findChangedAuditRecords(keepSchema);
   const [{ m }] = await prisma.$queryRawUnsafe<Array<{ m: bigint | number | null }>>(
     'SELECT max(chain_position) AS m FROM public.audit_trail',
   );
-  const walk = m == null ? EMPTY_WALK : await verifyAuditChain({ toPosition: Number(m) });
+  const walk = await verifyAuditChain({ toPosition: m == null ? 0 : Number(m), includeUnchained: true });
   return { ok: dumpAuditHistoryOk(walk, changed), report: dumpAuditReport(walk, changed) };
 }

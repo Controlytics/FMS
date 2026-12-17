@@ -6,6 +6,30 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - A Super Admin's recorded audit-record edit or delete keeps the chain intact (WAPT-10)
+
+Decision record: `apps/api/DECISIONS.md` #87 (operator: "dont consider superadmin to part 11"; "Intact, with a note";
+"Yes, deletes too"; "Yes, include it").
+
+- Changed: a Super Admin's edit of an audit record (Audit Trail Edit, Filter Data Management replacement / retirement
+  edits, RFID Track Record edit) and permanent delete (single or bulk) no longer read as a broken audit chain. Verify
+  Chain and the backup check verify each against the chained record of that change (the edit's old values, the
+  deletion's whole copy of the row) and report CHAIN INTACT with a note. A change made in the database with no record,
+  or a deletion by another role holding the delete permission, still reads as broken.
+- Fixed (security, WAPT-10): an audit row with no chain position was only an informational note and Verify Chain still
+  said intact; it now counts (whole-trail check, backup check, .dump restore check). A redaction record with no chain
+  position was accepted as evidence; it no longer is.
+- Fixed: an edit could rewrite a row another edit changed after it was read; each edit now locks its row and refuses
+  409 `CONCURRENT_CHANGE`. The Filter Data Management and RFID Track Record edits refuse a redacted record (409
+  `REDACTED`, before the password), as the Audit Trail Edit did.
+- Fixed: the one-time purge of the removed guest request's audit records (#48) kept only six fields of each row and
+  took no chain lock; it keeps each row whole and locks the chain.
+- Web: the backup page names the recorded edits / deletions under CHAIN INTACT and counts rows with no chain position;
+  the warnings of the Audit Trail delete dialog, the Filter Data Management page and the record edit dialog the
+  Replacement / Retirement List and RFID Track Record pages open say what happens now.
+- Watch: a database holding rows with no chain position (old pre-chain restores) now shows ANOMALIES FOUND. No
+  migration; no permission, re-auth action, route or config def added. Granules gets it only with a new Setup.
+
 ### 2026-12-16 - Only a higher rank manages an account; an Admin account only the Super Admin (WAPT-07)
 
 Decision record: `apps/api/DECISIONS.md` #86 (operator: "only super admin can manage an admin").

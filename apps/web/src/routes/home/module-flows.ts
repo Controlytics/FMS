@@ -237,9 +237,9 @@ export const MODULE_FLOWS: ModuleFlow[] = [
       { label: 'Redact record (single or bulk)', kind: 'decision', gate: [], gateRoles: ['SUPER_ADMIN'],
         description: 'SUPER_ADMIN-only (requireSuperAdmin() — no discrete permission constant gates it). Reauth always enforced (REDACT_AUDIT_RECORD / BULK_REDACT_AUDIT_RECORDS). NULLs the before/after payload but preserves the checksum and chain link — the 21 CFR §11.10(e)-compliant path.' },
       { label: 'Permanently delete record (single or bulk)', kind: 'decision', gate: ['AUDIT_DELETE'],
-        description: 'Reauth always enforced (DELETE_AUDIT_RECORD / BULK_DELETE_AUDIT_RECORDS); a meta-audit row records who deleted what and why before the target row is destroyed. WARNING: physically breaks the tamper-evident hash chain — verify-chain will report the downstream chain invalid, permanently. Redact is the recommended alternative.' },
+        description: 'Reauth always enforced (DELETE_AUDIT_RECORD / BULK_DELETE_AUDIT_RECORDS); a meta-audit row records who deleted what and why, with a full copy of each row, before the target row is destroyed. Verify Chain accepts a Super Admin\'s deletion against that copy (a note); anyone else\'s is reported as a broken chain. Redact is the recommended alternative.' },
       { label: 'Verify hash chain integrity', kind: 'system', gate: [], gateRoles: ['SUPER_ADMIN'],
-        description: 'SUPER_ADMIN-only (requireSuperAdmin()). Walks the chain in chain_position order and reports any checksum mismatch, chain-link mismatch, or position gap.' },
+        description: 'SUPER_ADMIN-only (requireSuperAdmin()). Walks the chain in chain_position order and reports any checksum mismatch, chain-link mismatch, position gap or row with no chain position; a Super Admin\'s recorded edit or deletion is checked against its record and reported as a note.' },
     ],
   },
   {

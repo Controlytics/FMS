@@ -99,13 +99,13 @@ describe('SuperAdminRecordEditDialog — rendering', () => {
     expect([...list.querySelectorAll('option')].map((o) => o.value)).toEqual(['F-1', 'F-2']);
     // The text input with no suggestions has no list attribute.
     expect(screen.getByLabelText('Locked field')).not.toHaveAttribute('list');
-    expect(screen.queryByText(/permanently breaks the audit hash chain/)).toBeNull();
+    expect(screen.queryByText(/rewrites that row in place/)).toBeNull();
   });
 
   it('shows the hash-chain warning and a custom subtitle when asked', async () => {
     const { api } = open({ chainWarning: true, subtitle: 'Edit the audit row' });
     await settle(api);
-    expect(screen.getByText(/permanently breaks the audit hash chain/)).toBeInTheDocument();
+    expect(screen.getByText(/rewrites that row in place/)).toBeInTheDocument();
     expect(screen.getByText('Edit the audit row')).toBeInTheDocument();
   });
 

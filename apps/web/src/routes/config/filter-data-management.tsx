@@ -916,14 +916,14 @@ export function FilterDataManagementPage() {
   };
 
   // A replacement record IS an audit_trail row, so editing or deleting one
-  // breaks the tamper-evident hash chain from that row onward — permanently and
-  // by design. The warning below is not boilerplate; the operator is choosing
-  // to invalidate verify-chain.
+  // rewrites or removes an audit row. Since WAPT-10 (2026-12-16, DECISIONS #87)
+  // the new audit record keeps the original, and Verify Chain checks the row (or
+  // the gap) against it instead of reporting a broken chain.
   const CHAIN_WARNING = (
-    <span className="block mt-2 text-[12px] text-red-700">
-      A replacement record is stored as an audit-trail row. This change breaks the
-      audit hash chain from this record onward — <strong>permanently</strong>. The
-      original values are preserved in a new audit record.
+    <span className="block mt-2 text-[12px] text-amber-800">
+      A replacement record is stored as an audit-trail row. This change rewrites or
+      removes that row <strong>permanently</strong>. The original is kept in a new
+      audit record, and Verify Chain checks against it.
     </span>
   );
 
@@ -1256,13 +1256,14 @@ export function FilterDataManagementPage() {
 
   // ── Audit-trail row actions ────────────────────────────────────────────
   // These go to /api/audit/:id, not the super-admin data endpoints: those
-  // carry the trigger-disable dance, the meta-audit write and the chain-break
-  // semantics. Redact is offered alongside delete because it is the one option
-  // that answers "this row is wrong" WITHOUT invalidating the chain.
+  // carry the trigger-disable dance and the meta-audit write. Redact is offered
+  // alongside delete because it is the one option that answers "this row is
+  // wrong" while the row stays in place (a Super Admin's delete is checked against
+  // the whole copy its record keeps, WAPT-10).
   const AUDIT_CHAIN_WARNING = (
-    <span className="block mt-2 text-[12px] text-red-700">
-      This breaks the audit hash chain from this record onward — <strong>permanently</strong>.
-      Verify Chain will report every later record as unverifiable. Redact instead if the
+    <span className="block mt-2 text-[12px] text-amber-800">
+      The record is removed <strong>permanently</strong>. A full copy is kept in a new
+      audit record, and Verify Chain checks the gap against it. Redact instead if the
       record only needs to be masked.
     </span>
   );
@@ -2133,7 +2134,7 @@ export function FilterDataManagementPage() {
                             <button onClick={() => handleRedactAuditRow(a)} title="Mask the payload but keep the record and its chain link (recommended)."
                               className="px-2 py-1 text-amber-600 text-[11px] font-medium rounded-lg hover:bg-amber-50">Redact</button>
                           )}
-                          <button onClick={() => handleDeleteAuditRow(a)} title="Destroy this record. Permanently breaks the hash chain."
+                          <button onClick={() => handleDeleteAuditRow(a)} title="Destroy this record. A full copy is kept in the record of the deletion."
                             className="px-2 py-1 text-red-500 text-[11px] font-medium rounded-lg hover:bg-red-50">Delete</button>
                         </div>
                       </td>
@@ -2832,10 +2833,9 @@ export function FilterDataManagementPage() {
             </div>
             <div className="px-6 pb-4 overflow-y-auto space-y-3">
               <div className="text-[12px] bg-red-50 border border-red-100 rounded-xl p-3 text-red-800">
-                Editing an audit record breaks the tamper-evident hash chain from this
-                record onward — <strong>permanently</strong>. Verify Chain will report every
-                later record as unverifiable. Use <strong>Redact</strong> instead if the record
-                only needs to be masked; the original values are preserved either way.
+                Editing an audit record <strong>rewrites it in place</strong>. The original values
+                are kept in a new audit record, and Verify Chain checks the record against it.
+                Use <strong>Redact</strong> instead if the record only needs to be masked.
               </div>
               <Field label="Timestamp" type="datetime-local" value={auditEditFields.timestamp} onChange={v => setAuditEditFields(p => ({ ...p, timestamp: v }))} />
               <Field label="User Name" value={auditEditFields.userName} onChange={v => setAuditEditFields(p => ({ ...p, userName: v }))} />

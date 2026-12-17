@@ -33,6 +33,19 @@ export async function requireDataEditReauth(req: FastifyRequest, reply: FastifyR
  * live field on one of the edited tables; sharing the key would silently
  * overwrite it with the operator's justification.
  */
+/**
+ * WAPT-10 (2026-12-16): an edit never rewrites a REDACTED audit record - it would put back data the redaction removed
+ * (the replacement edit wrote `remarks` onto a payload-less row) - exactly as PUT /api/audit/:id refuses (409
+ * REDACTED). A preHandler, so the refusal comes before the signature. `find` returns the audit row the edit would
+ * rewrite, or null when this request rewrites none.
+ */
+export function refuseRedactedAuditRow(find: (req: FastifyRequest) => Promise<{ redactedAt: Date | null } | null>) {
+  return async (req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> => {
+    const row = await find(req);
+    if (row?.redactedAt) return reply.code(409).send({ error: 'REDACTED', message: 'A redacted record cannot be edited.' });
+  };
+}
+
 export const MIN_REASON_LEN = 5;
 export const MAX_REASON_LEN = 500;
 /** Spread into any mutation body schema so the field is documented + bounded. */

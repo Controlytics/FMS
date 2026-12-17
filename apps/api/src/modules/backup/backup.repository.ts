@@ -488,7 +488,16 @@ export interface BackupChainReport {
   /** Rows whose previous_checksum does not point at the preceding row's checksum. */
   linkFailures: number;
   /** First few offenders, for the operator-facing summary. */
-  samples: Array<{ index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' }>;
+  samples: Array<{ index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' | 'unchained' }>;
+  /**
+   * Rows with no chain position: outside the chain, verified by nothing. Counted as a problem since WAPT-10
+   * (operator 2026-12-16, DECISIONS #87). Absent from reports made before it.
+   */
+  unchainedRows?: number;
+  /** Rows a Super Admin edited in place, verified against the record of the edit (WAPT-10). Not a problem. */
+  editedWithRecord?: number;
+  /** Rows a Super Admin deleted, whose deletion record keeps them whole and fits the gap (WAPT-10). Not a problem. */
+  deletedWithRecord?: number;
   /**
    * pg_dump restore only (INJ-06, 2026-12-14): audit records the archive holds with the id of a record this
    * server already has, but with different content (`dump-audit-check.ts`). A JSON/BAK report leaves it out.
@@ -524,9 +533,12 @@ export async function verifyBackupAuditChain(
 ): Promise<BackupChainReport> {
   const { verifyAuditChecksum } = await import('../../lib/hash-chain.js');
   // A redacted row is verified against its redaction record (security
-  // assessment P1, 2026-10-22) - here, the record inside the same backup.
-  const { buildRedactionIndex, evidenceFor } = await import('../../lib/audit-redaction.js');
-  const redactionIndex = rows.some((r) => r.redacted_at != null) ? buildRedactionIndex(rows) : null;
+  // assessment P1, 2026-10-22), and since WAPT-10 (2026-12-16) a row a Super
+  // Admin edited or deleted against the record of that change - here, the
+  // records inside the same backup. One index, the one Verify Chain uses.
+  const { evidenceFor, rawRowToChecksumRecord, toChainPosition } = await import('../../lib/audit-redaction.js');
+  const { buildAuditChangeIndex, verifyRowWithRecords, fillDeletedGap } = await import('../../lib/audit-recorded-changes.js');
+  const changeIndex = buildAuditChangeIndex(rows);
   const report: BackupChainReport = {
     totalRows: rows.length,
     preChainRows: 0,
@@ -534,6 +546,9 @@ export async function verifyBackupAuditChain(
     checksumFailures: 0,
     linkFailures: 0,
     samples: [],
+    unchainedRows: 0,
+    editedWithRecord: 0,
+    deletedWithRecord: 0,
   };
   // Sort by chain_position (NULLs first — pre-chain era) for deterministic walk.
   const sorted = [...rows].sort((a, b) => {
@@ -541,7 +556,7 @@ export async function verifyBackupAuditChain(
     const bp = b.chain_position == null ? -1 : Number(b.chain_position);
     return ap - bp;
   });
-  const addSample = (index: number, row: Record<string, any>, kind: 'checksum' | 'link') => {
+  const addSample = (index: number, row: Record<string, any>, kind: 'checksum' | 'link' | 'unchained') => {
     if (report.samples.length >= 5) return;
     report.samples.push({
       index,
@@ -552,9 +567,15 @@ export async function verifyBackupAuditChain(
   };
 
   let priorChecksum: string | null = null;
+  let priorPosition: bigint | null = null;
   for (let i = 0; i < sorted.length; i++) {
     const row = sorted[i];
-    const perRowOk = verifyAuditChecksum({
+    const position = toChainPosition(row.chain_position);
+    if (position == null) {
+      report.unchainedRows!++;
+      addSample(i, row, 'unchained');
+    }
+    let perRowOk = verifyAuditChecksum({
       timestamp: row.timestamp,
       userId: row.user_id ?? null,
       userName: row.user_name ?? null,
@@ -582,7 +603,15 @@ export async function verifyBackupAuditChain(
       // Route keyed-era rows (v3) to the HMAC path; old backups lack the column
       // (undefined → legacy V1/V2 verify, unchanged).
       checksumVersion: (row as { checksum_version?: number | null }).checksum_version ?? null,
-    }, redactionIndex && row.redacted_at != null ? evidenceFor(redactionIndex, String(row.id), row.chain_position) : null);
+    }, row.redacted_at != null ? evidenceFor(changeIndex.redactions, String(row.id), row.chain_position) : null);
+    if (!perRowOk) {
+      // A Super Admin's recorded edit (WAPT-10): the original verifies once the edits are undone.
+      const withRecords = verifyRowWithRecords(rawRowToChecksumRecord(row), String(row.id), row.chain_position, changeIndex);
+      if (withRecords.editsUndone > 0 && withRecords.valid) {
+        perRowOk = true;
+        report.editedWithRecord!++;
+      }
+    }
     if (!perRowOk) {
       report.checksumFailures++;
       addSample(i, row, 'checksum');
@@ -590,15 +619,29 @@ export async function verifyBackupAuditChain(
     if (row.previous_checksum != null) {
       report.chainedRows++;
       if (priorChecksum != null && row.previous_checksum !== priorChecksum) {
-        report.linkFailures++;
-        addSample(i, row, 'link');
+        // A Super Admin's recorded deletion (WAPT-10): the deletion record's whole copies verify and fit the gap.
+        const filled = priorPosition != null && position != null && position - priorPosition > 1n
+          ? fillDeletedGap(changeIndex, { first: priorPosition + 1n, last: position - 1n, previousChecksum: priorChecksum, nextPreviousChecksum: row.previous_checksum })
+          : null;
+        if (filled) {
+          report.deletedWithRecord! += filled.length;
+        } else {
+          report.linkFailures++;
+          addSample(i, row, 'link');
+        }
       }
     } else {
       report.preChainRows++;
     }
     priorChecksum = row.checksum;
+    priorPosition = position;
   }
   return report;
+}
+
+/** Problems that stop a restore (without "Restore anyway") and make the Backup page say ANOMALIES FOUND. */
+export function chainReportProblemCount(r: BackupChainReport): number {
+  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0) + (r.unchainedRows ?? 0);
 }
 
 /**
@@ -619,6 +662,9 @@ export function describeChainReport(r: BackupChainReport): string {
   }
   if ((r.changedRecords ?? 0) > 0) {
     parts.push(`${r.changedRecords} audit record(s) differ from the same record on this server (redacted or edited here after the backup was taken, or changed in the file)`);
+  }
+  if ((r.unchainedRows ?? 0) > 0) {
+    parts.push(`${r.unchainedRows} audit record(s) have no place in the hash chain, so nothing verifies them`);
   }
   return (
     `BACKUP_AUDIT_CHAIN_INVALID: ${parts.join('; ')}. `
@@ -660,7 +706,7 @@ export async function restoreFromBackup(
   // (see below), there's no DB-level safeguard.
   if (Array.isArray(data.audit_trail) && data.audit_trail.length > 0 && !opts.force) {
     const report = await verifyBackupAuditChain(data.audit_trail);
-    if (report.checksumFailures > 0 || report.linkFailures > 0) {
+    if (chainReportProblemCount(report) > 0) {
       throw {
         statusCode: 400,
         message: describeChainReport(report),

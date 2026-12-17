@@ -293,6 +293,32 @@ describe('Backup - validate a file', () => {
     expect(screen.queryByText(/These rows cannot be proven intact/)).toBeNull();
   });
 
+  // WAPT-10 (operator 2026-12-16, DECISIONS #87): a Super Admin's recorded edits and deletions keep CHAIN INTACT
+  // (TS-01 12.6 still holds) and are named in a note; a row with no chain position counts as a problem.
+  it('changes the Super Admin made with a record keep CHAIN INTACT and are named in a note', async () => {
+    const chain = { totalRows: 5000, preChainRows: 0, chainedRows: 5000, checksumFailures: 0, linkFailures: 0, unchainedRows: 0, editedWithRecord: 2, deletedWithRecord: 3 };
+    const { container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: { ...VALID, auditChain: chain } }] });
+    await pickFile(container);
+    expect(await screen.findByText('CHAIN INTACT')).toBeInTheDocument();
+    expect(screen.getByTestId('chain-recorded-changes')).toHaveTextContent(
+      '2 audit record(s) were edited and 3 were permanently deleted by the Super Admin. Each verifies against the record of that change.');
+    expect(screen.queryByText(/These rows cannot be proven intact/)).toBeNull();
+    expect(screen.queryByTestId('chain-unchained-rows')).toBeNull();
+  });
+
+  it('rows with no chain position are a problem that needs the acknowledgement', async () => {
+    const chain = { totalRows: 900, preChainRows: 0, chainedRows: 896, checksumFailures: 0, linkFailures: 0, unchainedRows: 4 };
+    const { container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: { ...VALID, auditChain: chain } }] });
+    await pickFile(container);
+    expect(await screen.findByText('ANOMALIES FOUND')).toBeInTheDocument();
+    expect(screen.getByTestId('chain-unchained-rows')).toHaveTextContent('4 audit record(s) in this file have no chain position, so they cannot be verified.');
+    expect(screen.queryByTestId('chain-recorded-changes')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Restore Database from This Backup/ }));
+    expect(screen.getByText('Audit trail integrity could not be verified')).toBeInTheDocument();
+    expect(screen.getByText(/4 audit record\(s\) in this backup have no chain position and\s+cannot be verified\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Restore Anyway (Override)' })).toBeDisabled();
+  });
+
   it('a refused validation shows the server message, or a generic one', async () => {
     const { container } = setup({
       extra: [

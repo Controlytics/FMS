@@ -29,12 +29,32 @@ interface ChainReport {
    * this server. Absent from a JSON/BAK report.
    */
   changedRecords?: number;
-  samples?: { index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' }[];
+  /** WAPT-10 (2026-12-16): audit rows with no chain position - outside the chain, nothing vouches for them. They count. */
+  unchainedRows?: number;
+  /**
+   * WAPT-10: rows a Super Admin edited, and positions a Super Admin deleted, that verify against the record of the
+   * change (operator: "dont consider superadmin to part 11"). A note, not a problem: they never block a restore.
+   */
+  editedWithRecord?: number;
+  deletedWithRecord?: number;
+  samples?: { index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' | 'unchained' }[];
 }
 
 /** Every problem a chain report holds; any one of them needs the "Restore anyway" acknowledgment. */
 function chainProblemCount(r: ChainReport): number {
-  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0);
+  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0) + (r.unchainedRows ?? 0);
+}
+
+/** The note for changes a Super Admin made with a record (WAPT-10), or null when there are none. */
+function recordedChangesNote(r: ChainReport): string | null {
+  const edited = r.editedWithRecord ?? 0;
+  const deleted = r.deletedWithRecord ?? 0;
+  if (edited + deleted === 0) return null;
+  const parts = [
+    edited > 0 ? `${edited.toLocaleString()} audit record(s) were edited` : null,
+    deleted > 0 ? `${deleted.toLocaleString()} were permanently deleted` : null,
+  ].filter(Boolean).join(' and ');
+  return `${parts} by the Super Admin. Each verifies against the record of that change.`;
 }
 
 interface ValidationResult {
@@ -658,12 +678,23 @@ export function BackupRestorePage() {
                           record on this server.
                         </p>
                       )}
+                      {(chain.unchainedRows ?? 0) > 0 && (
+                        <p className="text-sm text-amber-700" data-testid="chain-unchained-rows">
+                          {chain.unchainedRows!.toLocaleString()} audit record(s) in this file have no chain position, so
+                          they cannot be verified.
+                        </p>
+                      )}
+                      {recordedChangesNote(chain) && (
+                        <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2" data-testid="chain-recorded-changes">
+                          {recordedChangesNote(chain)}
+                        </p>
+                      )}
                       {anomalies > 0 && (
                         <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                           These rows cannot be proven intact. That may mean the file was altered — or that
                           the rows already failed verification in the source database when the backup was
-                          taken (permanently deleted audit records break every following link). Restoring is
-                          still permitted, and the override is recorded in the audit trail.
+                          taken (an audit record changed or deleted without a record of it breaks the chain).
+                          Restoring is still permitted, and the override is recorded in the audit trail.
                         </p>
                       )}
                     </div>
@@ -795,6 +826,12 @@ export function BackupRestorePage() {
                   <>
                     {chainReport!.changedRecords!.toLocaleString()} audit record(s) in this backup differ from the same record
                     on this server (redacted or edited here after the backup was taken, or changed in the file).{' '}
+                  </>
+                )}
+                {(chainReport?.unchainedRows ?? 0) > 0 && (
+                  <>
+                    {chainReport!.unchainedRows!.toLocaleString()} audit record(s) in this backup have no chain position and
+                    cannot be verified.{' '}
                   </>
                 )}
                 Proceeding restores that history as-is and is recorded as an override in the audit trail.

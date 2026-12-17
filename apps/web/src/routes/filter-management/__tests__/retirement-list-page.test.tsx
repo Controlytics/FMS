@@ -248,7 +248,7 @@ describe('Retirement List page', () => {
     await screen.findByText('FLT-001');
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit record (Super Admin)' })[0]);
     const dialog = await screen.findByRole('dialog', { name: 'Edit retirement - FLT-001' });
-    expect(within(dialog).getByText(/permanently breaks the audit hash chain/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/rewrites that row in place/)).toBeInTheDocument();
     await waitFor(() => expect(within(dialog).getByRole('option', { name: 'Operator One (opr1)' })).toBeInTheDocument());
     fireEvent.change(within(dialog).getByLabelText(/Remarks/), { target: { value: 'Torn media, frame bent' } });
     fireEvent.change(within(dialog).getByLabelText(/Reason for this change/), { target: { value: 'Typo in remarks' } });

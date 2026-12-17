@@ -101,7 +101,8 @@ export const REAUTH_ACTIONS = {
   // operator's intent. Delta-audit 2026-05-20 §C1 / May 16 §1.2 fix.
   REDACT_AUDIT_RECORD: { label: 'Redact Audit Record', category: 'Configuration' },
   BULK_REDACT_AUDIT_RECORDS: { label: 'Bulk Redact Audit Records', category: 'Configuration' },
-  // 2026-07-01: physical hard-delete of audit rows (breaks the hash chain — see
+  // 2026-07-01: physical hard-delete of audit rows (a Super Admin's is checked
+  // against its record's copy, anyone else's breaks the chain — see
   // modules/audit/routes.ts). Distinct keys from redact so the reauth policy can
   // differ, and the surviving meta-audit row records single vs bulk intent.
   DELETE_AUDIT_RECORD: { label: 'Delete Audit Record', category: 'Configuration' },

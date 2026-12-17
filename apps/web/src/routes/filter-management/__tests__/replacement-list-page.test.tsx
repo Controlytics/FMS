@@ -193,7 +193,7 @@ describe('Replacement List page', () => {
   });
 
   it('SUPER_ADMIN edit: filter pickers list active + retired filters; names are sent beside changed ids', async () => {
-    const api = setup([{ method: 'PUT', path: '/api/super-admin/filter-data/replacements/rp1', body: { chainBroken: true } }]);
+    const api = setup([{ method: 'PUT', path: '/api/super-admin/filter-data/replacements/rp1', body: { chainBroken: false } }]);
     open(SA, api);
     await screen.findByText('FLT-001');
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit record (Super Admin)' })[0]);

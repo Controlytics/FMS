@@ -12,7 +12,7 @@ vi.setConfig({ testTimeout: 20_000 });
 
 /**
  * Audit Trail — the destructive and corrective actions: redact (chain-
- * preserving, SUPER_ADMIN only), hard delete (breaks the chain, AUDIT_DELETE)
+ * preserving, SUPER_ADMIN only), hard delete (AUDIT_DELETE; a Super Admin's is checked against its record, WAPT-10)
  * and the SUPER_ADMIN row edit. Real SWR / apiClient / useAuth / useCan /
  * useReauth; only fetch is stubbed. The reason is typed in the confirm dialog
  * (2026-10-24 — it was window.prompt, which dropped a short reason silently);
@@ -312,7 +312,7 @@ describe('Cancelling the password prompt is silent (D2, D-OPS-8 pattern)', () =>
   });
 });
 
-describe('Hard delete (breaks the chain)', () => {
+describe('Hard delete (permanent; the record keeps a full copy)', () => {
   it('AUDIT_DELETE without SUPER_ADMIN: selection + Delete Permanently, but no redact and no edit', async () => {
     const api = mockApi(routes());
     renderPage(<AuditTrailPage />, { user: DELETER, api });
@@ -336,7 +336,7 @@ describe('Hard delete (breaks the chain)', () => {
     await ready(api);
     fireEvent.click(within(rowOf(A2)).getByTitle(/^Delete permanently/));
     expect(screen.getByText('Delete Audit Record')).toBeInTheDocument();
-    expect(screen.getByText(/BREAKS the 21 CFR Part 11 tamper-evident hash chain/)).toBeInTheDocument();
+    expect(screen.getByText(/A deletion by anyone else is reported by Verify Chain as a broken audit chain/)).toBeInTheDocument();
     const confirm = () => screen.getByRole('button', { name: 'Delete 1 Record' });
 
     giveReason('tiny');
@@ -379,7 +379,7 @@ describe('Hard delete (breaks the chain)', () => {
     fireEvent.click(box(2));
     fireEvent.click(screen.getByRole('button', { name: /Delete Permanently/ }));
     expect(screen.getByText('Delete Audit Record')).toBeInTheDocument();
-    expect(screen.getByText(/BREAKS the 21 CFR Part 11 tamper-evident hash chain/)).toBeInTheDocument();
+    expect(screen.getByText(/A deletion by anyone else is reported by Verify Chain as a broken audit chain/)).toBeInTheDocument();
 
     expect(screen.getByRole('button', { name: 'Delete 1 Record' })).toBeDisabled();
     expect(api.calls('POST', '/api/audit/bulk-delete')).toHaveLength(0);
@@ -432,7 +432,7 @@ describe('SUPER_ADMIN row edit (UPDATE_AUDIT_RECORD)', () => {
     fireEvent.click(within(rowOf(A1)).getByTitle(/^Edit record/));
 
     const dlg = await screen.findByRole('dialog', { name: 'Edit audit record - USER UPDATED' });
-    expect(within(dlg).getByText(/permanently breaks the audit hash chain/)).toBeInTheDocument();
+    expect(within(dlg).getByText(/rewrites that row in place/)).toBeInTheDocument();
     expect(within(dlg).getByRole('option', { name: 'Asha Rao (101010)' })).toBeInTheDocument();
     expect(within(dlg).getByRole('option', { name: 'Administrator' })).toBeInTheDocument();
     expect(within(dlg).getByRole('option', { name: 'USER UPDATED' })).toBeInTheDocument();

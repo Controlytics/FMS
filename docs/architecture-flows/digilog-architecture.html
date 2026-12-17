@@ -639,15 +639,15 @@
           <div class="arrow"></div>
           <div class="node n-db"><span class="t">NULL before/after &#183; keep checksum</span><span class="d">chain STAYS valid &#183; stamped</span></div>
         </div></div>
-        <div class="lane"><div class="lane-label">Hard delete &#8212; loud &amp; breaks chain</div><div class="rail">
+        <div class="lane"><div class="lane-label">Hard delete &#8212; a Super Admin's verifies against its record; anyone else's breaks the chain</div><div class="rail">
           <div class="node n-sec"><span class="k">DELETE</span><span class="t">/:id &#183; AUDIT_DELETE</span></div>
           <div class="arrow" data-l="meta-row first"></div>
           <div class="node n-db"><span class="t">disable no_delete trigger &#183; delete</span></div>
           <div class="arrow"></div>
-          <div class="node n-sec"><span class="t">verify-chain now INVALID</span></div>
+          <div class="node n-sec"><span class="t">verify-chain: Super Admin = note (intact) &#183; other role = INVALID</span></div>
         </div></div>
       </div></div>
-      <p class="cap">Figure 2b &#8212; Redaction withholds payload but keeps links; hard delete deliberately breaks verification.</p>
+      <p class="cap">Figure 2b &#8212; Redaction withholds payload but keeps links; a hard delete keeps the whole row in its record: a Super Admin's verifies against it (WAPT-10, 2026-12-16), anyone else's breaks verification.</p>
 
       <div class="tbl-scroll"><table>
         <thead><tr><th>Method &#183; Path</th><th>Gate</th><th>Reauth</th><th>Purpose</th></tr></thead>

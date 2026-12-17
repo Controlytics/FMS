@@ -22,25 +22,36 @@ import { findChangedAuditRecords, dumpAuditReport, dumpAuditHistoryOk, checkDump
 
 const walk = (over: Partial<VerifyChainResult> = {}): VerifyChainResult => ({
   totalRowsChecked: 100, preChainRows: 0, chainedRows: 100, highestPosition: 100, anomalies: [],
-  legacyKeyOrderRows: { proven: 0, unverifiable: 0 }, intact: true, ...over,
+  legacyKeyOrderRows: { proven: 0, unverifiable: 0 }, recordedChanges: { edited: 0, deleted: 0 }, unchainedRows: 0, intact: true, ...over,
 });
 const anomaly = (kind: ChainAnomaly['kind'], position: number, informational = false): ChainAnomaly =>
   ({ kind, position, id: `row-${position}`, message: kind, ...(informational ? { informational: true } : {}) });
 
 describe('the decision and the report (pure)', () => {
-  it('counted anomalies split into broken links and rows that do not verify; informational ones are left out', () => {
+  it('counted anomalies split into broken links, rows that do not verify and rows outside the chain; informational ones are left out', () => {
     const w = walk({
       intact: false,
+      unchainedRows: 1,
+      recordedChanges: { edited: 2, deleted: 3 },
       anomalies: [
         anomaly('PER_ROW_CHECKSUM_MISMATCH', 4), anomaly('KEYED_ERA_DOWNGRADE', 5), anomaly('REDACTED_ROW_MISMATCH', 6),
         anomaly('CHAIN_LINK_MISMATCH', 7), anomaly('CHAIN_POSITION_GAP', 8), anomaly('CHAIN_START_MISSING', 1),
-        anomaly('LEGACY_V1_KEY_ORDER', 2, true), anomaly('UNCHAINED_ROW', 3, true), anomaly('REDACTION_PARTIALLY_VERIFIED', 9, true),
+        anomaly('LEGACY_V1_KEY_ORDER', 2, true), anomaly('REDACTION_PARTIALLY_VERIFIED', 9, true),
+        anomaly('EDITED_WITH_RECORD', 10, true), anomaly('DELETED_WITH_RECORD', 11, true),
+        // WAPT-10 (DECISIONS #87): a row with no chain position counts, on its own line, not as a checksum failure.
+        anomaly('UNCHAINED_ROW', -1),
       ],
     });
     const r = dumpAuditReport(w, { count: 2, samples: [{ id: 'c1', position: '40' }, { id: 'c2', position: null }] });
-    expect(r).toMatchObject({ totalRows: 100, preChainRows: 0, chainedRows: 100, checksumFailures: 3, linkFailures: 3, changedRecords: 2 });
+    expect(r).toMatchObject({
+      totalRows: 100, preChainRows: 0, chainedRows: 100, checksumFailures: 3, linkFailures: 3, changedRecords: 2,
+      unchainedRows: 1, editedWithRecord: 2, deletedWithRecord: 3,
+    });
     expect(r.samples).toHaveLength(5);
     expect(r.samples.map((s) => s.kind)).toEqual(['checksum', 'checksum', 'checksum', 'link', 'link']);
+    const onlyUnchained = dumpAuditReport(walk({ intact: false, unchainedRows: 1, anomalies: [anomaly('UNCHAINED_ROW', -1)] }), { count: 0, samples: [] });
+    expect(onlyUnchained).toMatchObject({ checksumFailures: 0, linkFailures: 0, unchainedRows: 1 });
+    expect(onlyUnchained.samples).toEqual([{ index: -1, id: 'row--1', position: null, kind: 'unchained' }]);
     const onlyChanged = dumpAuditReport(walk(), { count: 2, samples: [{ id: 'c1', position: '40' }, { id: 'c2', position: null }] });
     expect(onlyChanged.samples).toEqual([
       { index: 40, id: 'c1', position: '40', kind: 'changed' },
@@ -126,7 +137,7 @@ describe('findChangedAuditRecords (real SQL on the test database)', () => {
       const [{ m }] = await prisma.$queryRawUnsafe<Array<{ m: bigint }>>('SELECT max(chain_position) AS m FROM public.audit_trail');
       verify.fn.mockResolvedValueOnce(walk());
       expect(await checkDumpAuditHistory(keep)).toMatchObject({ ok: true, report: { changedRecords: 0, checksumFailures: 0, linkFailures: 0 } });
-      expect(verify.fn).toHaveBeenLastCalledWith({ toPosition: Number(m) });
+      expect(verify.fn).toHaveBeenLastCalledWith({ toPosition: Number(m), includeUnchained: true });
 
       verify.fn.mockResolvedValueOnce(walk({ intact: false, anomalies: [anomaly('CHAIN_POSITION_GAP', 12)] }));
       expect(await checkDumpAuditHistory(keep)).toMatchObject({ ok: false, report: { linkFailures: 1, changedRecords: 0 } });

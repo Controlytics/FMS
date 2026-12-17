@@ -21,6 +21,10 @@ const EXPECTED: Record<string, { count: number; why: string }> = {
   'modules/super-admin/routes.ts': { count: 3, why: 'retirement record edit (after the asset writes), replacement edit + delete: audit_trail rows only' },
   'modules/super-admin/record-edit-routes.ts': { count: 1, why: 'RFID track record edit (after the tag writes): audit_trail row only' },
   'modules/backup/backup.repository.ts': { count: 1, why: 'restore: the chain lock before its TRUNCATE, on purpose' },
+  // WAPT-10 (2026-12-16): before the FOR UPDATE read of the rows it copies whole into its record (as bulk delete).
+  // After the lock: audit_trail rows, then its own marker row in system_config, which it already deleted after
+  // the chain lock (auditLog's) before; nothing else writes that key. Runs once, at start-up (DECISIONS #48).
+  'modules/audit/purge-removed-guest-records.ts': { count: 1, why: 'one-time guest-record purge: its audit_trail rows, then its own marker row' },
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {

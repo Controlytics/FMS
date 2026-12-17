@@ -513,6 +513,63 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 87. WAPT-10: a Super Admin's recorded edit or delete of an audit record verifies against its record; a row with no chain position counts (2026-12-16)
+
+**Operator 2026-12-16: "dont consider superadmin to part 11"**, then three choices: **"Intact, with a note"**, **"Yes,
+deletes too"**, **"Yes, include it"**. Found in the WAPT review of 2026-12-15 (local, not in git), WAPT-10: (a) a row with
+no `chain_position` was reported `UNCHAINED_ROW` as INFORMATIONAL, so Verify Chain still said intact; (b) a redaction
+record with no chain position was accepted as evidence, and tried first. The operator also asked that the Super Admin's
+own record changes stop reading as a broken chain in Verify Chain and in the backup check: "if i redact and edit that
+record then im doing backup it will broke right, but it should not broke". Those changes are the audit Edit
+(`PUT /api/audit/:id`), the Filter Data Management replacement and retirement edits, the RFID Track Record edit (each
+rewrites an audit row in place and keeps its old checksum) and the permanent delete, single and bulk (a hole in the chain).
+
+- **(b) closed:** `evidenceFor` (`lib/audit-redaction.ts`) drops a redaction record with no chain position.
+- **(a) closed in code only (operator: no database change):** a row with no chain position counts against `intact`
+  (`unchainedRows` in the Verify Chain answer, the backup report and the .dump restore check; `chainReportProblemCount`
+  drives the restore gate). A whole-trail check reads them, a check narrowed by `fromPosition` / `toPosition` does not
+  (`includeUnchained`); the .dump check always does. `chain_position` stays nullable: the NOT NULL migration the review
+  recommends was not taken.
+- **A recorded change is evidence (`lib/audit-recorded-changes.ts`).** An edit's chained `AUDIT_RECORD_UPDATED` holds
+  the fields it wrote (`afterValue`) and their old values (`beforeValue`). The edits of a row are undone newest first,
+  each only for the fields it wrote and only after checking the row still holds what it wrote; the original must then
+  verify against the row's own stored checksum. A redacted row is checked against its redaction record after the edits
+  made since the redaction are undone. A deleted position is filled from the whole copy its deletion record keeps
+  (DB-04, `deletedRowCopy`, `copyVersion: 2`); the copies must verify and link into the chain exactly where the rows
+  were, the row after the gap and the start of the chain included. Verify Chain reports them as informational
+  `EDITED_WITH_RECORD` / `DELETED_WITH_RECORD` and counts them (`recordedChanges: { edited, deleted }`); the backup
+  check counts `editedWithRecord` / `deletedWithRecord`, and the backup page says CHAIN INTACT with a note naming them.
+  The audit list / detail `integrityValid` use the same rule.
+- **Who may vouch:** a change record in the chain, unredacted, whose own checksum covers every column (EXPANDED; keyed
+  v3 on an install), written by `SUPER_ADMIN` or `SYSTEM` (`RECORDED_CHANGE_ROLES`; SYSTEM is the one-time guest purge,
+  #48). `AUDIT_DELETE` can be granted to another role: that role's deletions still read as a broken chain (the
+  operator's exemption is the Super Admin's). A deletion record also vouches for the change records it deleted,
+  through their copies.
+- **Still tampering:** a change made in the database with no record, a field changed again after its recorded edit, a
+  deletion with no record (trigger disabled), and any change whose record may not vouch. An older record that does not
+  hold what this needs (a deletion before DB-04 kept six fields) is no evidence: that change still reads as broken.
+- **The writers, tightened:** every edit locks its row after the chain lock and refuses 409 `CONCURRENT_CHANGE` when
+  the row changed since it was read (`assertAuditRowUnchanged`), so the record holds exactly what was replaced. The
+  Filter Data Management replacement edit, the retirement edit of its date / performer / remarks and the RFID Track
+  Record edit refuse a REDACTED row with 409 `REDACTED` before the signature (`refuseRedactedAuditRow`; the audit Edit
+  already did; a retired filter's own fields still save). The one-time guest purge (#48) now takes the chain lock and
+  keeps each deleted row whole (it kept six fields). Edits answer `chainBroken: false`; signature meanings, dialog
+  warnings and descriptions say what happens now.
+- **Limit, unchanged:** on an UNKEYED chain anyone with database access can recompute every checksum, these records
+  included. Every install is keyed (#64).
+- **Risk:** a database holding rows with no chain position (old restores of pre-chain JSON backups) now shows
+  ANOMALIES FOUND, and its backups need the restore acknowledgement. digilog_db and digilog_test_db have none; the
+  Granules server (installed fresh after 2026-12-03) was not checked.
+- **OQ:** TS-01 12.6 "Audit Trail Integrity CHAIN INTACT" stays true; no other step of the 20 approved documents quotes
+  a changed text.
+- Guards: `lib/__tests__/audit-recorded-changes.test.ts` (trust rules, newest-first undo, forged twins, gaps, the backup
+  check, `assertAuditRowUnchanged`), `e2e/wapt10-recorded-changes.test.ts` (through the routes: edit, single and bulk
+  delete, another role's delete, database changes), the WAPT-10 blocks of `super-admin-filter-data-records` and
+  `super-admin-record-edit`, `audit-routes.coverage` (`integrityValid`), `dump-audit-check.test.ts`,
+  `audit-verify-mutation.test.ts`, and the web `backup-page` tests. The old code has neither recorded-change kind, so
+  they fail on it. No migration; no permission, re-auth action, route or config def added. Granules gets it only with a
+  new Setup.
+
 ## 86. WAPT-07: an account is managed only by a HIGHER rank; an Admin account by the Super Admin (2026-12-16)
 
 **Operator 2026-12-16: "only super admin can manage an admin".** Found in the WAPT review of 2026-12-15 (local, not in

@@ -148,13 +148,15 @@ export function rawRowToChecksumRecord(row: RawAuditRow): AuditChecksumRecord {
   };
 }
 
-interface IndexedEvidence extends RedactionEvidence { metaPosition: bigint | null }
+export interface IndexedEvidence extends RedactionEvidence { metaPosition: bigint | null }
 export type RedactionIndex = Map<string, IndexedEvidence[]>;
 
-const toPos = (v: unknown): bigint | null => {
+/** A chain position as a bigint, or null when the row has none (or it is unreadable). */
+export const toChainPosition = (v: unknown): bigint | null => {
   if (v === null || v === undefined || v === '') return null;
   try { return BigInt(v as string | number | bigint); } catch { return null; }
 };
+const toPos = toChainPosition;
 
 /**
  * Index every redaction meta row by the id(s) it redacted. Rows whose action is
@@ -189,12 +191,16 @@ export function buildRedactionIndex(rows: Iterable<RawAuditRow>): RedactionIndex
  * The evidence for one redacted row: the LATEST redaction record that comes
  * after the row in the chain (a record cannot predate what it redacts).
  * Deterministic when a pre-fix race left several records for one row.
+ *
+ * WAPT-10 (operator 2026-12-16, DECISIONS #87): a redaction record with NO chain
+ * position is outside the chain - nothing verifies where it sits or that it was
+ * not inserted afterwards - so it vouches for nothing. It used to be accepted.
  */
-export function evidenceFor(index: RedactionIndex, rowId: string, rowPosition: unknown): RedactionEvidence | null {
+export function evidenceFor(index: RedactionIndex, rowId: string, rowPosition: unknown): IndexedEvidence | null {
   const pos = toPos(rowPosition);
-  const candidates = (index.get(rowId) ?? []).filter((e) => pos == null || e.metaPosition == null || e.metaPosition > pos);
+  const candidates = (index.get(rowId) ?? []).filter((e) => e.metaPosition != null && (pos == null || e.metaPosition > pos));
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => (a.metaPosition == null ? -1 : b.metaPosition == null ? 1 : a.metaPosition < b.metaPosition ? 1 : -1));
+  candidates.sort((a, b) => (a.metaPosition! < b.metaPosition! ? 1 : -1));
   return candidates[0];
 }
 

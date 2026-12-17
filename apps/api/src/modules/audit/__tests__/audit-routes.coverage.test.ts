@@ -448,7 +448,9 @@ describe('redaction', () => {
 
 // ─── PUT /api/audit/:id ─────────────────────────────────────────────────
 describe('PUT /api/audit/:id (edit in place)', () => {
-  it('edits the row, writes the ORIGINAL values into a chained meta row, and the row no longer verifies', async () => {
+  // WAPT-10 (operator 2026-12-16, DECISIONS #87): the row no longer verifies AS IT IS (its checksum is never
+  // recomputed), and verifies against the record of the edit: integrityValid on the list and the detail.
+  it('edits the row, writes the ORIGINAL values into a chained meta row; the row verifies against that record', async () => {
     const original = await prisma.auditTrail.findUniqueOrThrow({ where: { id: R.edit } });
     const res = await authPut(app, `/api/audit/${R.edit}`, saTok, {
       reason: 'Correct the mis-keyed name', userName: 'Corrected Name', userRole: 'OPERATOR', targetType: '',
@@ -456,8 +458,9 @@ describe('PUT /api/audit/:id (edit in place)', () => {
       timestamp: '2026-01-02T03:04:05.000Z',
     }, PW);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ success: true, chainBroken: true });
+    expect(res.json()).toEqual({ success: true, chainBroken: false });
     const row = await prisma.auditTrail.findUniqueOrThrow({ where: { id: R.edit } });
+    expect(verifyAuditChecksum(row as any)).toBe(false); // as it is
     expect(row).toMatchObject({ userName: 'Corrected Name', targetType: null, targetId: 'T-1', signatureMeaning: 'corrected', afterValue: { n: 'fixed' }, beforeValue: { n: 'was' } });
     expect(row.timestamp.toISOString()).toBe('2026-01-02T03:04:05.000Z');
     expect(row.checksum).toBe(original.checksum); // never recomputed
@@ -465,7 +468,15 @@ describe('PUT /api/audit/:id (edit in place)', () => {
     expect(meta?.beforeValue).toMatchObject({ action: original.action, targetType: 'thing', afterValue: { n: 'edit' } });
     expect(meta?.afterValue).toMatchObject({ userName: 'Corrected Name', targetType: null });
     await expectChained(meta!.id);
+    expect((await authGet(app, `/api/audit/${R.edit}`, saTok)).json().integrityValid).toBe(true);
+    const listed = (await listMine(saTok)).data.find((r) => r.id === R.edit);
+    expect(listed?.integrityValid).toBe(true);
+    // A change made in the database, with no record, is still caught (a field the edit did not write).
+    await prisma.$executeRaw`UPDATE audit_trail SET reason = 'changed in the database' WHERE id = ${R.edit}::uuid`;
     expect((await authGet(app, `/api/audit/${R.edit}`, saTok)).json().integrityValid).toBe(false);
+    expect((await listMine(saTok)).data.find((r) => r.id === R.edit)?.integrityValid).toBe(false);
+    await prisma.$executeRaw`UPDATE audit_trail SET reason = ${row.reason} WHERE id = ${R.edit}::uuid`;
+    expect((await authGet(app, `/api/audit/${R.edit}`, saTok)).json().integrityValid).toBe(true);
   });
 
   it('refuses to edit a meta-audit row', async () => {

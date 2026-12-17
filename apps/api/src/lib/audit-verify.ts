@@ -26,7 +26,11 @@
  */
 import { prisma } from './prisma.js';
 import { verifyAuditChecksum, verifyRedactedRow, getAuditChainKeyedFrom, computeChainedChecksum, computeChecksum } from './hash-chain.js';
-import { buildRedactionIndex, evidenceFor, rawRowToChecksumRecord, REDACTION_META_ACTIONS, type RedactionIndex } from './audit-redaction.js';
+import { evidenceFor, rawRowToChecksumRecord } from './audit-redaction.js';
+import {
+  loadAuditChangeIndex, newestChangeRecordPosition, verifyRowWithRecords, fillDeletedGap, describeFilledGap,
+  type AuditChangeIndex,
+} from './audit-recorded-changes.js';
 
 /**
  * 2026-09-04 investigation of the 3,308 "PER_ROW_CHECKSUM_MISMATCH" rows dated
@@ -135,10 +139,13 @@ export interface ChainAnomaly {
       | 'REDACTION_RECORD_INVALID'        // its redaction record fails its own checksum
       | 'REDACTION_RECORD_UNTRUSTED'      // its record's checksum does not cover the snapshot (pre-2026-07-04)
       | 'REDACTION_PARTIALLY_VERIFIED'    // pre-2026-10-22 5-field record matched; other fields uncheckable (informational)
-      | 'UNCHAINED_ROW'                   // no chain_position: outside the chain, never verified (informational, 2026-12-10)
+      | 'UNCHAINED_ROW'                   // no chain_position: outside the chain, never verified (COUNTED since WAPT-10, 2026-12-16)
       | 'CHAIN_START_MISSING'             // the keyed chain does not start at AUDIT_CHAIN_KEYED_FROM: oldest rows gone (DB-02)
-      | 'CHAIN_TAIL_MISSING';             // the trail ends below audit_chain_head: newest rows gone (DB-02)
-  /** true for the LEGACY_* kinds, REDACTION_PARTIALLY_VERIFIED and UNCHAINED_ROW: reported, counted, but not counted against `intact`. */
+      | 'CHAIN_TAIL_MISSING'              // the trail ends below audit_chain_head: newest rows gone (DB-02)
+      // A Super Admin's recorded change, verified against its own record (WAPT-10, DECISIONS #87) - informational:
+      | 'EDITED_WITH_RECORD'              // edited in place; the original verifies once the recorded edits are undone
+      | 'DELETED_WITH_RECORD';            // deleted; the deletion record's whole copies verify and fit the gap
+  /** true for the LEGACY_* kinds, REDACTION_PARTIALLY_VERIFIED, EDITED_WITH_RECORD and DELETED_WITH_RECORD: reported, but not counted against `intact`. */
   informational?: boolean;
   message: string;
   expected?: string | null;
@@ -155,6 +162,11 @@ export interface VerifyChainOptions {
   maxAnomalies?: number;
   /** Chain positions read per query (DB-07). Default VERIFY_WINDOW_POSITIONS. */
   windowSize?: number;
+  /**
+   * Count the rows with no chain position (UNCHAINED_ROW). Default: only on a whole-trail check. The pg_dump
+   * restore check (`dump-audit-check.ts`) asks for it on its ranged walk: every row the archive holds is judged.
+   */
+  includeUnchained?: boolean;
 }
 
 /**
@@ -178,6 +190,10 @@ export interface VerifyChainResult {
   anomalies: ChainAnomaly[];
   /** Pre-cut-over V1 rows whose payload keys JSONB re-ordered: proven / unprovable. Not tampering. */
   legacyKeyOrderRows: { proven: number; unverifiable: number };
+  /** Super Admin changes verified against their own records (WAPT-10): rows edited in place, rows deleted. */
+  recordedChanges: { edited: number; deleted: number };
+  /** Rows with no chain position (counted against `intact` since WAPT-10); 0 when they were not counted. */
+  unchainedRows: number;
   /** No tampering-class anomaly (the LEGACY_* kinds do not count). */
   intact: boolean;
 }
@@ -250,40 +266,38 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
     ORDER BY chain_position ASC, id ASC
   `;
 
-  // Redacted rows are judged against their redaction records (P1). The records
-  // are read from the WHOLE table - a redaction made later than `toPosition`
-  // still vouches for a row inside the range - when the first redacted row is
-  // met. The action filter is repeated in code (buildRedactionIndex) so the
-  // result never depends on the SQL alone.
+  // Every change record - redactions (P1), and since WAPT-10 (2026-12-16) the
+  // records of a Super Admin's edits and deletions - is read from the WHOLE
+  // table, once, when the first row that needs one is met: a record made later
+  // than `toPosition` still vouches for a row inside the range.
   //
-  // A walk takes minutes. A row redacted WHILE it runs, in a window not read
-  // yet, arrives redacted with its record at the head, written after the index
-  // was read. So when a window holds a redacted row the index has no record
-  // for, the newest record's position is checked (index-backed) and the index
-  // is read again if a newer one exists; otherwise that redaction would be
-  // reported as unrecorded tampering (found in review of DB-07, 2026-12-10).
-  let redactionIndex: RedactionIndex | null = null;
-  let indexedUpTo: number | null = null;
-  const newestRedactionRecord = async () => toNumber((await prisma.$queryRaw<Array<{ m: bigint | null }>>`
-    SELECT max(chain_position) AS m FROM audit_trail
-    WHERE action IN (${REDACTION_META_ACTIONS[0]}, ${REDACTION_META_ACTIONS[1]})
-  `)[0]?.m);
-  const loadRedactionIndex = async () => {
+  // A walk takes minutes. A row redacted or edited WHILE it runs, in a window
+  // not read yet, arrives changed with its record at the head, written after
+  // the index was read. So when a window holds a row the index cannot explain,
+  // the newest record's position is checked (index-backed, at most once per
+  // window) and the index is read again if a newer one exists; otherwise that
+  // change would be reported as tampering (found in review of DB-07, 2026-12-10).
+  let changeIndex: AuditChangeIndex | null = null;
+  let indexedUpTo: bigint | null = null;
+  let freshnessCheckedInWindow = false;
+  const loadChangeIndex = async () => {
     // Position first: a record written between the two reads is in the index
     // too, and at worst costs one more read later.
-    indexedUpTo = await newestRedactionRecord();
-    redactionIndex = await readRedactionIndex();
+    indexedUpTo = await newestChangeRecordPosition();
+    changeIndex = await loadAuditChangeIndex();
   };
-  const readRedactionIndex = async () => buildRedactionIndex(await prisma.$queryRaw<AuditRow[]>`
-    SELECT id, chain_position, timestamp, user_id, user_name, user_role, action,
-           target_type, target_id, before_value, after_value, reason,
-           ip_address, user_agent, session_id, signature_meaning, signature_audit_id,
-           checksum, previous_checksum, redacted_at, redacted_by, redaction_reason, checksum_version
-    FROM audit_trail
-    WHERE action IN (${REDACTION_META_ACTIONS[0]}, ${REDACTION_META_ACTIONS[1]})
-  `);
+  /** Read the index if it is not read yet; otherwise read it again if a newer change record exists (once per window). Returns whether it changed. */
+  const freshChangeIndex = async (): Promise<boolean> => {
+    if (changeIndex == null) { await loadChangeIndex(); return true; }
+    if (freshnessCheckedInWindow) return false;
+    freshnessCheckedInWindow = true;
+    const newest = await newestChangeRecordPosition();
+    if (newest != null && (indexedUpTo == null || newest > indexedUpTo)) { await loadChangeIndex(); return true; }
+    return false;
+  };
 
   const anomalies: ChainAnomaly[] = [];
+  const recordedChanges = { edited: 0, deleted: 0 };
   let totalRowsChecked = 0;
   let preChainRows = 0;
   let chainedRows = 0;
@@ -307,29 +321,122 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
   // of the chain, so deleting the OLDEST rows read as intact. On every install
   // the keyed chain starts at AUDIT_CHAIN_KEYED_FROM (1): a check whose range
   // covers that position must find the trail starting there. Positions begin at
-  // 1, so a cut-over of 0 means 1.
+  // 1, so a cut-over of 0 means 1. Checked on the first window (WAPT-10): rows
+  // a deletion record keeps whole, that fit before the first row, are a recorded
+  // deletion, not a missing start.
   const chainStart = keyedFrom == null ? null : Math.max(keyedFrom, 1);
-  if (chainStart != null && start != null && start > chainStart
-      && (opts.fromPosition ?? 0) <= chainStart && anomalies.length < maxAnomalies) {
-    anomalies.push({
-      position: chainStart, id: '', kind: 'CHAIN_START_MISSING',
-      message: `The keyed audit chain starts at position ${chainStart}, but the first row is at position ${start}: the oldest ${start - chainStart} position(s) are missing.`,
-      expected: String(chainStart), actual: String(start),
+  let startMissing = chainStart != null && start != null && start > chainStart
+    && (opts.fromPosition ?? 0) <= chainStart;
+
+  /**
+   * A row's own verdict, with a Super Admin's recorded edits undone when the row
+   * does not verify as it is (WAPT-10). Returns the anomaly to report, if any.
+   */
+  const judgeRow = async (row: AuditRow, position: number): Promise<ChainAnomaly | null> => {
+    const record = rawRowToChecksumRecord(row);
+    const plain = (): ChainAnomaly | null => {
+      // A redacted row cannot be recomputed (its payload is gone); it is
+      // checked against its redaction record instead.
+      if (row.redacted_at != null) {
+        const { verdict, mismatchedFields } = verifyRedactedRow(
+          record,
+          changeIndex ? evidenceFor(changeIndex.redactions, row.id, row.chain_position) : null,
+        );
+        const a = REDACTION_ANOMALY[verdict];
+        return a ? { position, id: row.id, kind: a.kind, ...(a.informational ? { informational: true } : {}), message: a.message(row.id, mismatchedFields) } : null;
+      }
+      // #audit-3 (2026-07-04): ALL persisted columns feed the expanded checksum
+      // (rawRowToChecksumRecord); old rows ignore the extras via the reduced
+      // fallback. Keyed-era (v3) rows must verify against the HMAC; legacy rows
+      // (NULL) keep using the unkeyed V1/V2 fallback in verifyAuditChecksum.
+      return verifyAuditChecksum(record) ? null : { position, id: row.id, kind: 'PER_ROW_CHECKSUM_MISMATCH', message: '' };
+    };
+    if (row.redacted_at != null && changeIndex == null) await loadChangeIndex();
+    let verdict = plain();
+    if (verdict == null || verdict.informational) return verdict;
+
+    // It does not verify as it is: a recorded edit (or a redaction made during the walk) may explain it.
+    if (await freshChangeIndex()) {
+      verdict = plain();
+      if (verdict == null || verdict.informational) return verdict;
+    }
+    const withRecords = verifyRowWithRecords(record, row.id, row.chain_position, changeIndex);
+    if (withRecords.editsUndone > 0) {
+      if (withRecords.valid) {
+        recordedChanges.edited++;
+        const partial = withRecords.redactionVerdict === 'PARTIAL';
+        return {
+          position, id: row.id, kind: 'EDITED_WITH_RECORD', informational: true,
+          message: `Row ${row.id} was edited in place with a record (${withRecords.editRecordIds.join(', ')}): it holds exactly what `
+            + `the edit${withRecords.editsUndone > 1 ? 's' : ''} wrote, and with ${withRecords.editsUndone > 1 ? 'them' : 'it'} undone the original `
+            + `${withRecords.state.redactedAt != null ? `matches its redaction record${partial ? ' (the fields that record holds)' : ''}` : 'matches its own checksum'}.`,
+        };
+      }
+      // Undone, the original still does not verify: report it as the row it was.
+      if (withRecords.state.redactedAt != null && withRecords.redactionVerdict) {
+        const a = REDACTION_ANOMALY[withRecords.redactionVerdict];
+        if (a) return { position, id: row.id, kind: a.kind, message: a.message(row.id, withRecords.mismatchedFields) };
+      }
+      return legacyOrMismatch(row, withRecords.state, position);
+    }
+    if (row.redacted_at != null) return verdict;
+    return legacyOrMismatch(row, record, position, withRecords.mismatchedFields != null);
+  };
+
+  /** A row (or its put-back original) whose checksum fails: a proven legacy key-order row, or tampering. */
+  const legacyOrMismatch = (row: AuditRow, subject: ReturnType<typeof rawRowToChecksumRecord>, position: number, editMismatch = false): ChainAnomaly => {
+    const legacy = classifyLegacyKeyOrderRow({
+      timestamp: subject.timestamp, checksumVersion: row.checksum_version, checksum: row.checksum, previousChecksum: row.previous_checksum,
+      userId: subject.userId, action: subject.action, targetType: subject.targetType, targetId: subject.targetId, afterValue: subject.afterValue ?? undefined,
     });
-  }
+    if (legacy === 'PROVEN') {
+      legacyKeyOrderRows.proven++;
+      return { position, id: row.id, kind: 'LEGACY_V1_KEY_ORDER', informational: true,
+        message: `Row ${row.id} was written before 2026-05-30 with the V1 formula; its stored checksum is reproduced once the payload keys are put back in insertion order (JSONB re-ordered them). Not tampering.` };
+    }
+    if (legacy === 'UNVERIFIABLE') {
+      legacyKeyOrderRows.unverifiable++;
+      return { position, id: row.id, kind: 'LEGACY_V1_KEY_ORDER_UNVERIFIABLE', informational: true,
+        message: `Row ${row.id} was written before 2026-05-30 with the V1 formula and its payload keys were re-ordered by JSONB; the payload is too large to prove by permutation, so its FIELDS cannot be verified (its chain link still is).` };
+    }
+    return {
+      position, id: row.id, kind: 'PER_ROW_CHECKSUM_MISMATCH',
+      message: editMismatch
+        ? `Row ${row.id} does not hold what the record of its last edit says was written - it was changed outside the application; tampering detected.`
+        : `Row ${row.id} checksum does not match its current field values — in-place tampering detected.`,
+    };
+  };
+
+  /** The deleted rows that fill positions first..last, with one fresher read of the index if the first try fails. */
+  const fillGap = async (gap: Parameters<typeof fillDeletedGap>[1]) => {
+    if (changeIndex == null) await loadChangeIndex();
+    let filled = fillDeletedGap(changeIndex, gap);
+    if (filled == null && await freshChangeIndex()) filled = fillDeletedGap(changeIndex, gap);
+    return filled;
+  };
 
   walk: while (start != null && endPos != null) {
     const stop = Math.min(start + windowSize - 1, endPos);
     const rows = await readWindow(start, stop);
     totalRowsChecked += rows.length;
-    const redactedRows = rows.filter((r) => r.redacted_at != null);
-    if (redactedRows.length > 0) {
-      if (redactionIndex == null) {
-        await loadRedactionIndex();
-      } else if (redactedRows.some((r) => evidenceFor(redactionIndex!, r.id, r.chain_position) == null)) {
-        const newest = await newestRedactionRecord();
-        if (newest != null && (indexedUpTo == null || newest > indexedUpTo)) await loadRedactionIndex();
+    freshnessCheckedInWindow = false;
+
+    if (startMissing && rows.length > 0) {
+      startMissing = false;
+      const first = rows[0];
+      const firstPos = Number(first.chain_position);
+      const filled = await fillGap({ first: BigInt(chainStart!), last: BigInt(firstPos - 1), previousChecksum: null, nextPreviousChecksum: first.previous_checksum });
+      if (filled) {
+        recordedChanges.deleted += filled.length;
+        anomalies.push({ position: chainStart!, id: '', kind: 'DELETED_WITH_RECORD', informational: true, message: describeFilledGap(BigInt(chainStart!), BigInt(firstPos - 1), filled) });
+      } else {
+        anomalies.push({
+          position: chainStart!, id: '', kind: 'CHAIN_START_MISSING',
+          message: `The keyed audit chain starts at position ${chainStart}, but the first row is at position ${firstPos}: the oldest ${firstPos - chainStart!} position(s) are missing.`,
+          expected: String(chainStart), actual: String(firstPos),
+        });
       }
+      if (anomalies.length >= maxAnomalies) break walk;
     }
 
     for (const row of rows) {
@@ -351,81 +458,33 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
         if (anomalies.length >= maxAnomalies) break walk;
       }
 
-      // Per-row checksum verification. A redacted row cannot be recomputed (its
-      // payload is gone); it is checked against its redaction record instead.
-      if (row.redacted_at != null) {
-        const { verdict, mismatchedFields } = verifyRedactedRow(
-          rawRowToChecksumRecord(row),
-          redactionIndex ? evidenceFor(redactionIndex, row.id, row.chain_position) : null,
-        );
-        const a = REDACTION_ANOMALY[verdict];
-        if (a) {
-          anomalies.push({ position, id: row.id, kind: a.kind, ...(a.informational ? { informational: true } : {}), message: a.message(row.id, mismatchedFields) });
-          if (anomalies.length >= maxAnomalies) break walk;
-        }
-      } else {
-        const perRowOk = verifyAuditChecksum({
-          timestamp: row.timestamp,
-          userId: row.user_id,
-          // #audit-3 (2026-07-04): plumb ALL persisted columns so the expanded
-          // checksum (audit.ts) verifies for new rows. Omitting any of these would
-          // reconstruct the expanded field set with nulls → per-row mismatch on
-          // every post-expansion row. Old rows ignore the extras via the reduced
-          // fallback in verifyAuditChecksum.
-          userName: row.user_name,
-          userRole: row.user_role,
-          action: row.action,
-          targetType: row.target_type,
-          targetId: row.target_id,
-          beforeValue: row.before_value ?? undefined,
-          afterValue: row.after_value ?? undefined,
-          reason: row.reason,
-          ipAddress: row.ip_address,
-          userAgent: row.user_agent,
-          sessionId: row.session_id,
-          signatureMeaning: row.signature_meaning,
-          // 2026-09-25: e-signature link is inside the checksum envelope.
-          signatureAuditId: row.signature_audit_id ?? null,
-          checksum: row.checksum,
-          previousChecksum: row.previous_checksum,
-          // Keyed-era (v3) rows must verify against the HMAC; legacy rows (NULL)
-          // keep using the unkeyed V1/V2 fallback in verifyAuditChecksum.
-          checksumVersion: row.checksum_version,
-        });
-        if (!perRowOk) {
-          const legacy = classifyLegacyKeyOrderRow({
-            timestamp: row.timestamp, checksumVersion: row.checksum_version, checksum: row.checksum, previousChecksum: row.previous_checksum,
-            userId: row.user_id, action: row.action, targetType: row.target_type, targetId: row.target_id, afterValue: row.after_value ?? undefined,
-          });
-          if (legacy === 'PROVEN') {
-            legacyKeyOrderRows.proven++;
-            anomalies.push({ position, id: row.id, kind: 'LEGACY_V1_KEY_ORDER', informational: true,
-              message: `Row ${row.id} was written before 2026-05-30 with the V1 formula; its stored checksum is reproduced once the payload keys are put back in insertion order (JSONB re-ordered them). Not tampering.` });
-          } else if (legacy === 'UNVERIFIABLE') {
-            legacyKeyOrderRows.unverifiable++;
-            anomalies.push({ position, id: row.id, kind: 'LEGACY_V1_KEY_ORDER_UNVERIFIABLE', informational: true,
-              message: `Row ${row.id} was written before 2026-05-30 with the V1 formula and its payload keys were re-ordered by JSONB; the payload is too large to prove by permutation, so its FIELDS cannot be verified (its chain link still is).` });
-          } else {
-            anomalies.push({
-              position,
-              id: row.id,
-              kind: 'PER_ROW_CHECKSUM_MISMATCH',
-              message: `Row ${row.id} checksum does not match its current field values — in-place tampering detected.`,
-            });
-          }
-          if (anomalies.length >= maxAnomalies) break walk;
-        }
+      // Per-row verification: the checksum, or the redaction record of a
+      // redacted row, with a Super Admin's recorded edits undone (WAPT-10).
+      const rowAnomaly = await judgeRow(row, position);
+      if (rowAnomaly) {
+        anomalies.push(rowAnomaly);
+        if (anomalies.length >= maxAnomalies) break walk;
       }
 
-      if (row.previous_checksum != null) {
-        chainedRows++;
-        // Chain link verification: only meaningful when we have a prior chain row.
-        // The genesis row (first chained row written, possibly bridging the
-        // pre-chain era) carries previousChecksum == checksum-of-last-pre-chain-row;
-        // we don't have that bridge value tracked separately, so we accept any
-        // non-null value as "valid genesis" iff it's the first chained row
-        // we've encountered in this walk.
-        if (priorChecksum != null && row.previous_checksum !== priorChecksum) {
+      // Chain link + position gap. The genesis row (first chained row written,
+      // possibly bridging the pre-chain era) carries previousChecksum == checksum
+      // of the last pre-chain row; we don't have that bridge value tracked
+      // separately, so any non-null value is accepted as "valid genesis" iff it
+      // is the first chained row met in this walk.
+      const linkBroken = row.previous_checksum != null && priorChecksum != null && row.previous_checksum !== priorChecksum;
+      const gap = priorPosition != null && position - priorPosition > 1;
+      if (row.previous_checksum != null) chainedRows++; else preChainRows++;
+      // A gap whose link is broken may be a recorded deletion: the deletion
+      // record's whole copies must verify and fit exactly between the two rows.
+      const filled = linkBroken && gap
+        ? await fillGap({ first: BigInt(priorPosition! + 1), last: BigInt(position - 1), previousChecksum: priorChecksum, nextPreviousChecksum: row.previous_checksum })
+        : null;
+      if (filled) {
+        recordedChanges.deleted += filled.length;
+        anomalies.push({ position: priorPosition! + 1, id: '', kind: 'DELETED_WITH_RECORD', informational: true, message: describeFilledGap(BigInt(priorPosition! + 1), BigInt(position - 1), filled) });
+        if (anomalies.length >= maxAnomalies) break walk;
+      } else {
+        if (linkBroken) {
           anomalies.push({
             position,
             id: row.id,
@@ -436,21 +495,18 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
           });
           if (anomalies.length >= maxAnomalies) break walk;
         }
-      } else {
-        preChainRows++;
-      }
-
-      // Detect chain_position gaps (deletion of an interior row).
-      if (priorPosition != null && position - priorPosition > 1) {
-        anomalies.push({
-          position,
-          id: row.id,
-          kind: 'CHAIN_POSITION_GAP',
-          message: `Gap between chain_position ${priorPosition} and ${position} — interior row deletion detected.`,
-          expected: String(priorPosition + 1),
-          actual: String(position),
-        });
-        if (anomalies.length >= maxAnomalies) break walk;
+        // Detect chain_position gaps (deletion of an interior row).
+        if (gap) {
+          anomalies.push({
+            position,
+            id: row.id,
+            kind: 'CHAIN_POSITION_GAP',
+            message: `Gap between chain_position ${priorPosition} and ${position} — interior row deletion detected.`,
+            expected: String(priorPosition! + 1),
+            actual: String(position),
+          });
+          if (anomalies.length >= maxAnomalies) break walk;
+        }
       }
 
       priorChecksum = row.checksum;
@@ -475,34 +531,34 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
 
   // A row with no chain_position is in no window, so it was never verified -
   // and the old single read skipped it too (its WHERE on chain_position drops
-  // NULL). The column allows NULL but every write takes the sequence, so such a
+  // NULL). The column allows NULL but every write takes a position, so such a
   // row was put there outside the application - or came back from a JSON backup
   // taken before chain positions existed (2026-05-04): jsonb_populate_recordset
-  // writes NULL for a column the backup lacks. Reported on a whole-trail check
-  // so it is never silently passed, but INFORMATIONAL: it does not flip
-  // `intact`, because a restored old backup is not tampering. Whether it should
-  // count is an open operator decision (found with DB-07, 2026-12-10).
-  const wholeTrail = opts.fromPosition == null && opts.toPosition == null;
-  if (wholeTrail && anomalies.length < maxAnomalies) {
+  // writes NULL for a column the backup lacks. Reported since DB-07 (2026-12-10);
+  // COUNTED against `intact` since WAPT-10 (operator 2026-12-16, DECISIONS #87):
+  // a row outside the chain is a row nothing verifies, whatever brought it there.
+  let unchainedRows = 0;
+  const countUnchained = opts.includeUnchained ?? (opts.fromPosition == null && opts.toPosition == null);
+  if (countUnchained) {
     const [{ n }] = await prisma.$queryRaw<Array<{ n: bigint }>>`
       SELECT count(*) AS n FROM audit_trail WHERE chain_position IS NULL
     `;
-    const unchained = Number(n);
-    if (unchained > 0) {
+    unchainedRows = Number(n);
+    if (unchainedRows > 0 && anomalies.length < maxAnomalies) {
       const listed = await prisma.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM audit_trail WHERE chain_position IS NULL ORDER BY id LIMIT ${UNCHAINED_ROWS_LISTED}
       `;
       for (const r of listed) {
         anomalies.push({
-          position: -1, id: r.id, kind: 'UNCHAINED_ROW', informational: true,
+          position: -1, id: r.id, kind: 'UNCHAINED_ROW',
           message: `Row ${r.id} has no chain position: it is outside the hash chain and cannot be verified.`,
         });
         if (anomalies.length >= maxAnomalies) break;
       }
-      if (unchained > listed.length && anomalies.length < maxAnomalies) {
+      if (unchainedRows > listed.length && anomalies.length < maxAnomalies) {
         anomalies.push({
-          position: -1, id: '', kind: 'UNCHAINED_ROW', informational: true,
-          message: `${unchained - listed.length} more rows have no chain position (${unchained} in all).`,
+          position: -1, id: '', kind: 'UNCHAINED_ROW',
+          message: `${unchainedRows - listed.length} more rows have no chain position (${unchainedRows} in all).`,
         });
       }
     }
@@ -515,6 +571,8 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
     highestPosition,
     anomalies,
     legacyKeyOrderRows,
-    intact: anomalies.every(a => a.informational === true),
+    recordedChanges,
+    unchainedRows,
+    intact: unchainedRows === 0 && anomalies.every(a => a.informational === true),
   };
 }

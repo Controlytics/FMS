@@ -87,8 +87,8 @@ export function ReplacementListPage() {
   const scope = useBlockAhuScope();
 
   // SUPER_ADMIN edit (2026-09-05). A replacement record IS a FILTER_REPLACED
-  // audit row: editing it breaks the hash chain from that row onward
-  // (operator-accepted). Old/new filters are dropdowns over every filter the
+  // audit row: editing rewrites that row (Verify Chain checks it against the
+  // record of the edit, WAPT-10). Old/new filters are dropdowns over every filter the
   // system knows - active ones from the hierarchy plus the retired list, since
   // the old filter of a replacement is normally retired.
   const [editRow, setEditRow] = useState<any>(null);

@@ -164,7 +164,10 @@ has a **pre-existing intermittent flake** (unrelated to this change — passes
 in isolation and in most full runs; absent `[Config] Validation failed`
 warning rules out data corruption); single-fork masks it in practice.
 
-**Latest full run** (security audit #66–#83 incl. the one-time typed-text restore, uncommitted, branch `RFID`): API 2026-12-15,
+**Latest full run** (WAPT-07 #86 + WAPT-10 #87, uncommitted, branch `RFID`): API 2026-12-16, single-fork, 20 chunks of
+25 files: **6306 passed, 0 failed, 15 skipped (500 files)**.
+
+Previous full run (security audit #66–#83 incl. the one-time typed-text restore, uncommitted, branch `RFID`): API 2026-12-15,
 single-fork, 20 chunks of 25 files on the final tree: **6255 passed, 1 failed, 15 skipped (497 files)**. The 1 was
 `e2e/db06-pieced-pages.test.ts` over its 30 s limit (26 s alone: 21 page requests over the whole shared test DB);
 given 120 s (operator), it reran **9/9**. The two JSON export tests got 120 s the same day (operator) and passed in

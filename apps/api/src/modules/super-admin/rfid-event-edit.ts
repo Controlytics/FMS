@@ -2,9 +2,10 @@
  * Pure planning for the SUPER_ADMIN edit of one RFID Track Record row
  * (2026-09-05). The Track Record is reconstructed from `audit_trail` rows
  * (ASSET_IDENTIFIER_CREATED = Assigned, ASSET_IDENTIFIER_DELETED = Removed), so
- * an edit is an edit of an audit row - which breaks the hash chain from that
- * row onward, permanently and by operator decision - and, when the row is the
- * tag's LATEST event, a correction of the live `asset_identifiers` row too.
+ * an edit is an edit of an audit row - rewritten in place, its AUDIT_RECORD_UPDATED
+ * record holding the values written and replaced (Verify Chain checks the row
+ * against it since WAPT-10, 2026-12-16) - and, when the row is the tag's LATEST
+ * event, a correction of the live `asset_identifiers` row too.
  *
  * Kept free of Prisma so the two rules that matter can be unit-tested:
  *   1. which side of the row carries the identifier payload (afterValue for an

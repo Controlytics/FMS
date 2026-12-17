@@ -20,7 +20,8 @@ import { filterService } from '../assets/services/filter.service.js';
 import { identifierService } from '../assets/services/identifier.service.js';
 import { lockIdentifierScope } from '../assets/services/identifier-locks.js';
 import { instanceService } from '../assets/services/instance.service.js';
-import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot } from './manual-change.js';
+import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot, refuseRedactedAuditRow } from './manual-change.js';
+import { assertAuditRowUnchanged } from '../../lib/audit-recorded-changes.js';
 import { ahuGatePreHandler, ahuIdsForInstanceWrite, lockFiltersAndAssertAhusOffTx } from '../assets/ahu-gate-targets.js';
 import { reconcileFcrForAhus } from '../fcr/fcr-cycle-hooks.js';
 import { RFID_EVENT_ACTIONS, decideLiveTag, planRfidEventEdit, type RfidEventRow } from './rfid-event-edit.js';
@@ -35,10 +36,15 @@ export default async function recordEditRoutes(app: FastifyInstance) {
 
   // ── RFID Track Record row ───────────────────────────────────────────────
   app.put('/filter-data/rfid-events/:id', {
-    preHandler: guarded,
+    // Never a redacted row (WAPT-10): the edit would put back what the redaction removed.
+    preHandler: [
+      app.requireRole('SUPER_ADMIN'),
+      refuseRedactedAuditRow((req) => prisma.auditTrail.findUnique({ where: { id: (req.params as { id: string }).id }, select: { redactedAt: true } })),
+      requireDataEditReauth,
+    ],
     schema: {
       tags: ['Super Admin'],
-      summary: 'Edit one RFID Track Record row (an audit row - BREAKS the hash chain) and, when it is the tag\'s latest event, the live tag',
+      summary: 'Edit one RFID Track Record row (an audit row, rewritten in place and checked against the record of the edit) and, when it is the tag\'s latest event, the live tag',
       params: idParam,
       body: {
         type: 'object',
@@ -170,6 +176,7 @@ export default async function recordEditRoutes(app: FastifyInstance) {
       // itself, that this row was rewritten - the chain break is then
       // explained, not hidden.
       await lockAuditChain(tx);
+      await assertAuditRowUnchanged(tx, id, row);
       await tx.auditTrail.update({ where: { id }, data: plan.data as any });
       await auditLog({
         userId: u?.username, userName: u?.username, userRole: u?.role, // username, not uuid (compliance F3)
@@ -179,13 +186,14 @@ export default async function recordEditRoutes(app: FastifyInstance) {
         beforeValue: sanitizeSnapshot({ action: row.action, timestamp: row.timestamp, userId: row.userId, userName: row.userName, reason: row.reason, beforeValue: row.beforeValue, afterValue: row.afterValue }),
         afterValue: sanitizeSnapshot({ ...plan.data, _liveTag: live.kind, _liveTagNote: live.note }),
         reason,
-        signatureMeaning: `RFID track record ${id} edited in place from the RFID Track Record page; audit hash chain broken at this position`,
+        signatureMeaning: `RFID track record ${id} edited in place from the RFID Track Record page; this record holds the values written and the values replaced`,
         ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: u?.sessionId,
       }, tx);
       return live;
     });
 
-    return { success: true, chainBroken: true, liveTag: live.kind, liveTagNote: live.note };
+    // Since WAPT-10 (2026-12-16) Verify Chain checks the row against the record above: not broken.
+    return { success: true, chainBroken: false, liveTag: live.kind, liveTagNote: live.note };
   });
 
   // ── Filters page: every column ──────────────────────────────────────────

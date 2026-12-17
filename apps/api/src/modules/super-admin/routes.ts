@@ -8,7 +8,8 @@ import { enforceReauthAlways } from '../../lib/reauth-check.js';
 import { readSuperAdminApiEnabledUncached, setSuperAdminApiEnabled, invalidateSuperAdminApiCache } from '../../lib/super-admin-lock.js';
 import { auditLog, lockAuditChain, type AuditTx } from '../../lib/audit.js';
 import { deletedRowCopy, type RawAuditRow } from '../../lib/audit-redaction.js';
-import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot } from './manual-change.js';
+import { requireDataEditReauth, reasonSchemaProps, readChangeReason, auditManualChange, sanitizeSnapshot, refuseRedactedAuditRow } from './manual-change.js';
+import { assertAuditRowUnchanged } from '../../lib/audit-recorded-changes.js';
 import {
   historyGatePreHandler, assertRetiredFilterHasNoHistory, assertReplacementFilterHasNoHistory,
   assertCycleHasNoHistory, assertPmVisitHasNoHistory,
@@ -302,6 +303,15 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         where: { action: 'FILTER_RETIRED', targetId: (req.params as { id: string }).id },
         orderBy: { timestamp: 'desc' }, select: { userName: true, userId: true },
       }))),
+      // Date / performer / remarks rewrite the FILTER_RETIRED row: never a redacted one (WAPT-10).
+      refuseRedactedAuditRow(async (req) => {
+        const b = (req.body ?? {}) as Record<string, unknown>;
+        if (b.retiredAt === undefined && b.retiredBy === undefined && b.remarks === undefined) return null;
+        return prisma.auditTrail.findFirst({
+          where: { action: 'FILTER_RETIRED', targetId: (req.params as { id: string }).id },
+          orderBy: { timestamp: 'desc' }, select: { redactedAt: true },
+        });
+      }),
       requireDataEditReauth,
     ],
     schema: {
@@ -319,7 +329,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
           updatedAt: { type: 'string' },
           // 2026-09-05 (Retirement List page edit): the date, performer and
           // remarks live on the FILTER_RETIRED audit row, not on the asset -
-          // changing them rewrites that row and BREAKS the hash chain there.
+          // changing them rewrites that row; its AUDIT_RECORD_UPDATED record is
+          // what Verify Chain checks it against since WAPT-10 (2026-12-16).
           retiredAt: { type: 'string' },
           retiredBy: { type: 'string', maxLength: 100, description: 'Username of the performer' },
           remarks: { type: 'string', maxLength: 2000 },
@@ -374,7 +385,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       // changes, so it is not rewritten and no in-place edit is recorded.
       if (Object.keys(rowData).length === 0) retireRow = null;
     }
-    const chainBroken = retireRow !== null;
+    const auditRowEdited = retireRow !== null;
 
     const actor = req.user as any;
     const updated = await prisma.$transaction(async (tx) => {
@@ -396,10 +407,11 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       if (retireRow) {
         // The retirement record itself is an audit_trail row. Same contract as
         // the replacement edit below: the audit-chain lock BEFORE the row (F-24
-        // order), the edit, then the meta-audit row preserving the original
-        // values; no checksum recompute - the break stays visible in
-        // verify-chain by design.
+        // order), the row still as read (WAPT-10), the edit, then the meta-audit
+        // row holding the values written and replaced; no checksum recompute -
+        // Verify Chain checks the row against that record (WAPT-10).
         await lockAuditChain(tx);
+        await assertAuditRowUnchanged(tx, retireRow.id, retireRow);
         await tx.auditTrail.update({ where: { id: retireRow.id }, data: rowData });
         await auditLog({
           userId: actor?.username, userName: actor?.username, userRole: actor?.role, // username, not uuid (compliance F3)
@@ -407,7 +419,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
           beforeValue: { timestamp: retireRow.timestamp, userId: retireRow.userId, userName: retireRow.userName, afterValue: retireRow.afterValue, action: retireRow.action },
           afterValue: { timestamp: rowData.timestamp ?? retireRow.timestamp, userId: rowData.userId ?? retireRow.userId, userName: rowData.userName ?? retireRow.userName, afterValue: rowData.afterValue ?? retireRow.afterValue },
           reason,
-          signatureMeaning: `Retirement record ${retireRow.id} (filter "${filter.name}") edited in place; audit hash chain broken at this position`,
+          signatureMeaning: `Retirement record ${retireRow.id} (filter "${filter.name}") edited in place; this record holds the values written and the values replaced`,
           ipAddress: req.ip, userAgent: req.headers['user-agent'], sessionId: actor?.sessionId,
         }, tx);
       }
@@ -417,11 +429,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         verb: 'UPDATED', targetType: 'retired_filter', targetId: id, label: 'Retired filter', reason,
         before: { ...filter, filterSet: beforeDetails?.filterSet ?? null },
         after: { ...(u as object), filterSet: body.filterSet !== undefined ? (body.filterSet || null) : (beforeDetails?.filterSet ?? null) },
-        ...(chainBroken ? { sideEffects: { retirementAuditRowEdited: true } } : {}),
+        ...(auditRowEdited ? { sideEffects: { retirementAuditRowEdited: true } } : {}),
       }, tx);
       return u;
     });
-    return { ...(updated as object), chainBroken };
+    // Since WAPT-10 (2026-12-16) Verify Chain checks an edited row against its record: never broken.
+    return { ...(updated as object), chainBroken: false };
   });
 
   // The 2026-07-15 removal of these two DELETEs was correct for what they did:
@@ -781,11 +794,14 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       performerPreHandler('performedBy', async (req) => shownPerformer(await prisma.auditTrail.findFirst({
         where: { id: (req.params as { id: string }).id, action: 'FILTER_REPLACED' }, select: { userName: true, userId: true },
       }))),
+      refuseRedactedAuditRow((req) => prisma.auditTrail.findFirst({
+        where: { id: (req.params as { id: string }).id, action: 'FILTER_REPLACED' }, select: { redactedAt: true },
+      })),
       requireDataEditReauth,
     ],
     schema: {
       tags: ['Super Admin'],
-      summary: 'Edit replacement record (BREAKS the audit hash chain - see handler)',
+      summary: 'Edit replacement record (an audit row, rewritten in place and checked against the record of the edit)',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: {
         type: 'object',
@@ -833,21 +849,23 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     //
     // `timestamp`, `userName` and `afterValue` are all inside the hashed
     // canonical payload (hash-chain.ts), so the row's stored checksum stops
-    // matching its contents the moment this runs and every chain link after it
-    // reads as broken. That was true before the 2026-08-27 retrofit too - the
-    // difference is it used to happen SILENTLY, with no record that anyone had
-    // touched the row.
+    // matching its contents the moment this runs. Before the 2026-08-27
+    // retrofit that happened SILENTLY, with no record that anyone had touched
+    // the row.
     //
     // We do not recompute: a row's checksum cannot be repaired without
     // recomputing every downstream row, which is exactly the rewrite the
-    // tamper-evidence exists to prevent. The break stays visible in
-    // GET /api/audit/verify-chain, and the meta-audit row below - written in the
-    // same transaction - preserves the original field values.
+    // tamper-evidence exists to prevent. The meta-audit row below - written in
+    // the same transaction, chained - holds the values written and the values
+    // replaced, and since WAPT-10 (2026-12-16, DECISIONS #87) Verify Chain and
+    // the backup check undo the edit and verify the original against its own
+    // checksum: a note, not a break.
     await prisma.$transaction(async (tx) => {
       // DB-08 (security audit 2026-12-10): the edit BEFORE the meta-audit row,
       // so a failed edit uses up no chain position; the chain lock before the
-      // audit_trail row (F-24 order).
+      // audit_trail row (F-24 order), then the row still as read (WAPT-10).
       await lockAuditChain(tx);
+      await assertAuditRowUnchanged(tx, id, record);
       await tx.auditTrail.update({ where: { id }, data });
       await auditLog({
         userId: (req.user as any)?.username, // username, not uuid (compliance F3)
@@ -859,13 +877,14 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         beforeValue: { timestamp: record.timestamp, userName: record.userName, afterValue: record.afterValue, action: record.action },
         afterValue: { timestamp: data.timestamp ?? record.timestamp, userName: data.userName ?? record.userName, afterValue: afterChanged ? afterVal : record.afterValue },
         reason,
-        signatureMeaning: `Replacement record ${id} edited in place; audit hash chain broken at this position`,
+        signatureMeaning: `Replacement record ${id} edited in place; this record holds the values written and the values replaced`,
         ipAddress: req.ip,
         userAgent: req.headers['user-agent'],
         sessionId: (req.user as any)?.sessionId,
       }, tx);
     });
-    return { success: true, chainBroken: true };
+    // Since WAPT-10 (2026-12-16) Verify Chain checks the row against the record above: not broken.
+    return { success: true, chainBroken: false };
   });
 
   // --- Create a replacement record (manual / back-dated) ---
@@ -955,8 +974,9 @@ export default async function superAdminRoutes(app: FastifyInstance) {
   });
 
   // --- Delete a replacement record (= physically delete its audit row) ---
-  // PERMANENTLY breaks the hash chain downstream, exactly like
-  // DELETE /api/audit/:id, whose mechanics this mirrors: meta-audit row first,
+  // Mirrors DELETE /api/audit/:id: meta-audit row first (keeping the whole row,
+  // DB-04; since WAPT-10, 2026-12-16, Verify Chain and the backup check accept
+  // the gap against that copy instead of reporting the chain broken),
   // then the immutability trigger disabled for the scope of one transaction
   // (ALTER TABLE takes an ACCESS EXCLUSIVE lock, so no other connection can
   // slip an unguarded delete through the window).
@@ -964,7 +984,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     preHandler: [app.requireRole('SUPER_ADMIN'), requireDataEditReauth],
     schema: {
       tags: ['Super Admin'],
-      summary: 'Delete a replacement record (PERMANENTLY breaks the audit hash chain)',
+      summary: 'Delete a replacement record (permanently; its record keeps the row whole)',
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
       body: { type: 'object', required: ['_changeReason'], properties: { ...reasonSchemaProps }, additionalProperties: true },
     },
@@ -992,7 +1012,7 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         targetId: id,
         beforeValue: deletedRowCopy(locked),
         reason,
-        signatureMeaning: `Replacement record ${id} PHYSICALLY DELETED; hash chain broken at this position`,
+        signatureMeaning: `Replacement record ${id} PERMANENTLY DELETED; this record keeps it whole`,
         ipAddress: req.ip,
         userAgent: req.headers['user-agent'],
         sessionId: (req.user as any)?.sessionId,
@@ -1004,7 +1024,8 @@ export default async function superAdminRoutes(app: FastifyInstance) {
       await tx.auditTrail.delete({ where: { id } });
       for (const t of triggers) await tx.$executeRawUnsafe(`ALTER TABLE "audit_trail" ENABLE TRIGGER "${t.tgname}"`);
     });
-    return { success: true, chainBroken: true };
+    // A Super Admin's deletion with its whole-row record: accepted by Verify Chain since WAPT-10 (2026-12-16).
+    return { success: true, chainBroken: false };
   });
 
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•

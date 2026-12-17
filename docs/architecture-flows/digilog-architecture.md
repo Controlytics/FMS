@@ -448,7 +448,11 @@ flowchart LR
 - **Redact** (preferred, §11.10(e)-safe): UPDATE nulls the payload, keeps `checksum`/`previous_checksum`/
   `chain_position` → chain intact; FE stamps `[REDACTED by X: reason]`.
 - **Hard delete**: leaves a `chain_position` gap → `verify-chain` reports the downstream chain permanently invalid.
-  Verify-chain was deliberately **not** taught to tolerate gaps (breakage stays loud).
+  Verify-chain was deliberately **not** taught to tolerate gaps (breakage stays loud). **Changed 2026-12-16 for the
+  Super Admin (WAPT-10, DECISIONS #87, `lib/audit-recorded-changes.ts`):** the deletion record keeps each row whole,
+  and a SUPER_ADMIN's deletion (or an audit-record edit, checked against its `AUDIT_RECORD_UPDATED` record) is filled
+  back from that record and reported as an informational note, chain intact. Another role's deletion, or any change
+  with no record, still breaks it. A row with no `chain_position` now counts against `intact`.
 
 ### 2.3 Read-side enrichment & descriptor rendering
 

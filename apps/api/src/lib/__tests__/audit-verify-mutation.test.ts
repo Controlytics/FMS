@@ -17,7 +17,7 @@ const db = vi.hoisted(() => ({ walk: [] as unknown[], meta: [] as unknown[], que
 vi.mock('../prisma.js', () => ({ prisma: { $queryRaw: db.queryRaw, $executeRawUnsafe: db.executeRawUnsafe, $transaction: db.transaction } }));
 
 import { verifyAuditChain, classifyLegacyKeyOrderRow, V2_WRITE_CUTOVER } from '../audit-verify.js';
-import { redactionSnapshot, REDACTION_META_ACTIONS } from '../audit-redaction.js';
+import { redactionSnapshot, AUDIT_META_ACTIONS } from '../audit-redaction.js';
 import {
   computeChainedChecksum, computeChainedChecksumV2, computeChecksum,
   __setAuditChainKeyForTest, __setAuditChainKeyedFromForTest,
@@ -229,7 +229,9 @@ describe('verifyAuditChain: redaction anomalies', () => {
     expect(res.intact).toBe(true);
   });
 
-  it('the redaction records are read only when the walked range holds a redacted row, from the whole table, by action', async () => {
+  // WAPT-10 (2026-12-16): the redaction records are read with the other change
+  // records (edits, deletions): one index, one read, the five AUDIT_META_ACTIONS.
+  it('the change records are read only when the walked range holds a redacted row, from the whole table, by action', async () => {
     const metaCalls = () => db.queryRaw.mock.calls.filter((c) => sqlOf(c).includes('action IN'));
     db.walk = chainOf([1, 2]);
     await verifyAuditChain();
@@ -241,11 +243,11 @@ describe('verifyAuditChain: redaction anomalies', () => {
     db.meta = [metaFor(redact(b), 9)];
     await verifyAuditChain({ fromPosition: 1, toPosition: 2, windowSize: 1 });
     expect(metaCalls()).toHaveLength(2); // the newest record's position, then the records: once per walk, however many windows
-    expect(sqlOf(metaCalls()[0])).toMatch(/SELECT max\(chain_position\) AS m FROM audit_trail\s+WHERE action IN \(\?, \?\)/);
+    expect(sqlOf(metaCalls()[0])).toMatch(/SELECT max\(chain_position\) AS m FROM audit_trail\s+WHERE action IN \(\?, \?, \?, \?, \?\)/);
     const metaCall = metaCalls()[1];
-    expect(sqlOf(metaCall)).toMatch(/FROM audit_trail\s+WHERE action IN \(\?, \?\)/);
+    expect(sqlOf(metaCall)).toMatch(/FROM audit_trail\s+WHERE action IN \(\?, \?, \?, \?, \?\)/);
     expect(sqlOf(metaCall)).not.toMatch(/chain_position >=/);
-    expect(metaCall.slice(1)).toEqual([...REDACTION_META_ACTIONS]);
+    expect(metaCall.slice(1)).toEqual([...AUDIT_META_ACTIONS]);
   });
 
   // A walk takes minutes. A row redacted WHILE it runs, in a window not read
@@ -355,9 +357,10 @@ describe('verifyAuditChain: every other anomaly, its cap and its message', () =>
     expect((await verifyAuditChain()).highestPosition).toBe(0);
     db.walk = [{ ...mk(null, null), reason: 'edited' }];
     const res = await verifyAuditChain();
-    expect(res.anomalies.map((a) => [a.kind, a.position, a.informational])).toEqual([['UNCHAINED_ROW', -1, true]]);
+    expect(res.anomalies.map((a) => [a.kind, a.position, a.informational])).toEqual([['UNCHAINED_ROW', -1, undefined]]);
     expect(res.totalRowsChecked).toBe(0);
     expect(res.highestPosition).toBeNull();
-    expect(res.intact).toBe(true); // reported, not counted (open operator decision)
+    expect(res.unchainedRows).toBe(1);
+    expect(res.intact).toBe(false); // counted since WAPT-10 (operator 2026-12-16, DECISIONS #87)
   });
 });

@@ -82,7 +82,7 @@ export function RetirementListPage() {
 
   // SUPER_ADMIN edit (2026-09-05). Name / Set live on the filter; the date,
   // performer and remarks live on its FILTER_RETIRED audit row, so changing
-  // those breaks the hash chain from that row onward (operator-accepted).
+  // those rewrites that row (Verify Chain checks it against the record of the edit, WAPT-10).
   const isSuperAdmin = useIsSuperAdmin();
   const [editRow, setEditRow] = useState<any>(null);
   const { data: usersData } = useSWR<any>(isSuperAdmin ? `/api/users?page=1&limit=${ALL_ROWS}` : null);

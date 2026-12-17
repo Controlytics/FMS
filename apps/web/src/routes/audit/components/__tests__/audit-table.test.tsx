@@ -108,7 +108,7 @@ describe('AuditTable — reading is not gated on destroy rights', () => {
 
     expect(screen.queryByTitle('Redact record (mask contents, keep hash chain)')).not.toBeInTheDocument();
     expect(
-      screen.getByTitle('Delete permanently (physically removes the row — breaks the hash chain)'),
+      screen.getByTitle('Delete permanently (removes the row; a Super Admin\'s deletion keeps a full copy in its record)'),
     ).toBeInTheDocument();
   });
 });

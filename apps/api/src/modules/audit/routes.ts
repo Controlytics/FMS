@@ -7,7 +7,8 @@ import { auditQuerySchema, REPORT_EXPORT_ACTIONS, hasEffectivePermission } from 
 import { getRolePerms } from '../../plugins/rbac.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { verifyAuditChain } from '../../lib/audit-verify.js';
-import { loadRedactionIndex, evidenceFor, redactionSnapshot, isRedactionMetaAction, deletedRowCopy, type RawAuditRow } from '../../lib/audit-redaction.js';
+import { evidenceFor, redactionSnapshot, isRedactionMetaAction, deletedRowCopy, type RawAuditRow } from '../../lib/audit-redaction.js';
+import { loadAuditChangeIndex, verifyRowWithRecords, assertAuditRowUnchanged } from '../../lib/audit-recorded-changes.js';
 
 /**
  * Why one row may not be redacted, or null. Applied BEFORE the signature
@@ -259,12 +260,12 @@ export const REPORT_EXPORT_NAMES = [
 /**
  * Audit list rows as the page shows them: stored row + read-time enrichment
  * (names the row only refers to by id) + integrityValid. One piece of a pieced
- * page or a whole ordinary page (DB-06, 2026-12-10). `redactionIndexOnce` is
+ * page or a whole ordinary page (DB-06, 2026-12-10). `changeIndexOnce` is
  * read at most once per request.
  */
 async function toAuditListRows(
   records: any[],
-  redactionIndexOnce: () => ReturnType<typeof loadRedactionIndex>,
+  changeIndexOnce: () => ReturnType<typeof loadAuditChangeIndex>,
 ): Promise<Record<string, unknown>[]> {
   // 2026-05-20 enrichment fix: many older audit rows stored only IDs in
   // afterValue (e.g. CYCLE_STARTED had {cycleCode, cleaningReasonKey,
@@ -371,9 +372,19 @@ async function toAuditListRows(
   }
 
   // A redacted row's integrity is judged against its redaction record (P1,
-  // 2026-10-22). One read for the page, and only when the page holds one.
-  const redactionIndex = records.some((r: any) => r.redactedAt != null) ? await redactionIndexOnce() : null;
-  const data = records.map((record: any) => {
+  // 2026-10-22), and a row that does not verify as it is against the records
+  // of a Super Admin's edits (WAPT-10, 2026-12-16). Verify against the ORIGINAL
+  // stored afterValue, not the enriched copy below. The change records are read
+  // once for the request, and only when a row of the page needs them.
+  let changeIndex = records.some((r: any) => r.redactedAt != null) ? await changeIndexOnce() : null;
+  const plainValid = records.map((record: any) => verifyAuditChecksum(
+    record,
+    changeIndex && record.redactedAt != null ? evidenceFor(changeIndex.redactions, record.id, record.chainPosition) : null,
+  ));
+  if (plainValid.some((v) => !v)) changeIndex ??= await changeIndexOnce();
+  const integrityValid = plainValid.map((ok, i) =>
+    ok || verifyRowWithRecords(records[i], records[i].id, records[i].chainPosition, changeIndex).valid);
+  const data = records.map((record: any, i: number) => {
     const af = (record.afterValue ?? {}) as Record<string, unknown>;
     const bf = (record.beforeValue ?? {}) as Record<string, unknown>;
     const enriched: Record<string, unknown> = { ...af };
@@ -440,15 +451,10 @@ async function toAuditListRows(
       // checksum is computed against ORIGINAL afterValue — recompute
       // verification against THAT, not the enriched copy.
       afterValue: enriched,
-      // Verify against the ORIGINAL stored afterValue (record.afterValue), not
-      // the enriched copy AND not `af` (= `?? {}`, which would canonicalize a
-      // null afterValue to '{}' instead of 'null' → false mismatch).
-      // verifyAuditChecksum null-normalizes internally. beforeValue + the rest
-      // pass through raw via `...record` (needed for the expanded checksum).
-      integrityValid: verifyAuditChecksum(
-        { ...record, afterValue: record.afterValue },
-        redactionIndex && record.redactedAt != null ? evidenceFor(redactionIndex, record.id, record.chainPosition) : null,
-      ),
+      // Judged above on the ORIGINAL stored row (record.afterValue), not the
+      // enriched copy AND not `af` (= `?? {}`, which would canonicalize a null
+      // afterValue to '{}' instead of 'null' → false mismatch).
+      integrityValid: integrityValid[i],
     };
   });
   return data;
@@ -597,8 +603,8 @@ export default async function auditRoutes(app: FastifyInstance) {
     const offset = (query.page - 1) * effectiveLimit;
     const count = () => cachedAuditCount(where, exactTotal,
       query.search ? { ...where, OR: undefined, search: query.search } : where);
-    let redactionIndexP: ReturnType<typeof loadRedactionIndex> | null = null;
-    const redactionIndexOnce = () => (redactionIndexP ??= loadRedactionIndex());
+    let changeIndexP: ReturnType<typeof loadAuditChangeIndex> | null = null;
+    const changeIndexOnce = () => (changeIndexP ??= loadAuditChangeIndex());
     const totals = (counted: CappedTotal, rowsOnPage: number) => ({
       total: counted.total,
       totalCapped: counted.totalCapped,
@@ -624,7 +630,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         firstTake,
         limit: effectiveLimit,
         next: (last, take) => prisma.auditTrail.findMany({ where: where as any, orderBy, cursor: { id: last.id }, skip: 1, take }),
-        render: async (rows) => (await toAuditListRows(rows, redactionIndexOnce)).map((row) => serialize(row)),
+        render: async (rows) => (await toAuditListRows(rows, changeIndexOnce)).map((row) => serialize(row)),
         tail: (sent) => totals(counted, sent),
       });
     }
@@ -633,7 +639,7 @@ export default async function auditRoutes(app: FastifyInstance) {
       prisma.auditTrail.findMany({ where: where as any, orderBy, skip: offset, take: effectiveLimit }),
       count(),
     ]);
-    return { data: await toAuditListRows(records, redactionIndexOnce), ...totals(counted, records.length) };
+    return { data: await toAuditListRows(records, changeIndexOnce), ...totals(counted, records.length) };
   });
 
   // GET /api/audit/:id — detail (requires AUDIT_READ permission)
@@ -701,12 +707,16 @@ export default async function auditRoutes(app: FastifyInstance) {
     const redactor = record.redactedBy && DETAIL_UUID_RE.test(record.redactedBy)
       ? await prisma.user.findUnique({ where: { id: record.redactedBy }, select: { username: true } })
       : null;
-    // A redacted row is valid only against its redaction record (P1, 2026-10-22).
-    const redaction = record.redactedAt != null ? evidenceFor(await loadRedactionIndex(), record.id, record.chainPosition) : null;
+    // A redacted row is valid only against its redaction record (P1, 2026-10-22);
+    // a row a Super Admin edited, against the record of the edit (WAPT-10).
+    const changeIndex = record.redactedAt != null ? await loadAuditChangeIndex() : null;
+    const redaction = changeIndex ? evidenceFor(changeIndex.redactions, record.id, record.chainPosition) : null;
+    const integrityValid = verifyAuditChecksum(record, redaction)
+      || verifyRowWithRecords(record, record.id, record.chainPosition, changeIndex ?? await loadAuditChangeIndex()).valid;
     return {
       ...record,
       redactedByName: record.redactedBy ? (redactor?.username ?? record.redactedBy) : null,
-      integrityValid: verifyAuditChecksum(record, redaction),
+      integrityValid,
     };
   });
 
@@ -1060,10 +1070,15 @@ export default async function auditRoutes(app: FastifyInstance) {
   // downstream chain INVALID, permanently. REDACT (POST /:id/redact) is the
   // 21 CFR §11.10(e)-compliant alternative that preserves the chain.
   //
-  // We do NOT teach verify-chain / verifyAuditChecksum to tolerate authorized
-  // deletions — the breakage stays loud and visible on purpose. A meta-audit
-  // row (AUDIT_RECORD_DELETED) records who deleted what + why BEFORE the target
-  // row is destroyed, so the deletion itself is never silent.
+  // A meta-audit row (AUDIT_RECORD_DELETED) records who deleted what + why
+  // BEFORE the target row is destroyed, so the deletion itself is never silent;
+  // since DB-04 (2026-12-10) it keeps the whole row. Until 2026-12-16 the
+  // breakage stayed loud on purpose. WAPT-10 (operator: "dont consider
+  // superadmin to part 11", DECISIONS #87): a SUPER ADMIN's deletion is now
+  // accepted by verify-chain and the backup check when its record's copies
+  // verify and fit the gap exactly (lib/audit-recorded-changes.ts), reported as
+  // a note. Anyone else's deletion (AUDIT_DELETE can be granted) still reads as
+  // broken, and so does any gap with no such record.
   // ─────────────────────────────────────────────────────────────────────────
 
   // PUT /api/audit/:id — edit an audit record IN PLACE (2026-08-27).
@@ -1073,14 +1088,15 @@ export default async function auditRoutes(app: FastifyInstance) {
   // manually-entered record). REDACT masks a row, DELETE destroys it; neither
   // corrects one.
   //
-  // Every editable field here is inside the hashed canonical payload, so this
-  // invalidates the row's checksum and every chain link after it — the same
-  // trade-off the July AUDIT_DELETE decision accepted, and for the same reason:
-  // the capability is real, so make it loud rather than pretend it isn't there.
-  // We deliberately do NOT recompute the checksum. Repairing one row means
-  // recomputing every downstream row, which is precisely the rewrite the hash
-  // chain exists to make impossible; a verifier that can be talked into
-  // re-blessing edited history is decoration.
+  // Every editable field here is inside the hashed canonical payload, so the
+  // row's stored checksum no longer matches it. We deliberately do NOT recompute
+  // the checksum: repairing one row means recomputing every downstream row,
+  // which is precisely the rewrite the hash chain exists to make impossible.
+  // Instead the AUDIT_RECORD_UPDATED row (chained) records exactly what was
+  // written and what was there before, and since WAPT-10 (2026-12-16, DECISIONS
+  // #87) verify-chain and the backup check undo the recorded edits and verify
+  // the original against the stored checksum (lib/audit-recorded-changes.ts):
+  // reported as a note, not a break. A field changed with no record still fails.
   //
   // SUPER_ADMIN-only (no new permission constant): the one surface that reaches
   // this is already SUPER_ADMIN-gated. Reauth key is UPDATE_AUDIT_RECORD, held
@@ -1090,8 +1106,8 @@ export default async function auditRoutes(app: FastifyInstance) {
     preHandler: [app.requireRole('SUPER_ADMIN')],
     schema: {
       tags: ['Audit'],
-      summary: 'Edit an audit record in place (BREAKS the hash chain)',
-      description: 'Edit a single audit trail record. SUPER_ADMIN only, reauth + reason required. WARNING: invalidates this row\'s checksum and every chain link after it — verify-chain will report the downstream chain invalid, permanently. Prefer POST /:id/redact (chain-preserving) unless the row must be CORRECTED rather than masked.',
+      summary: 'Edit an audit record in place (checked against the record of the edit)',
+      description: 'Edit a single audit trail record. SUPER_ADMIN only, reauth + reason required. The row keeps its old checksum; the AUDIT_RECORD_UPDATED record holds the values written and the values replaced, and verify-chain + the backup check verify the row against it (WAPT-10). `chainBroken` is false since 2026-12-16. A redacted record cannot be edited (409 REDACTED); a row changed while the edit was saved answers 409 CONCURRENT_CHANGE.',
       params: {
         type: 'object',
         required: ['id'],
@@ -1175,6 +1191,9 @@ export default async function auditRoutes(app: FastifyInstance) {
       // first and the meta row LAST, so a failed edit uses up no chain
       // position; the audit-chain lock before the audit_trail row (F-24 order).
       await lockAuditChain(tx);
+      // The record below is built from the row read before the signature: it must
+      // still be that row (two edits close together; WAPT-10, 409 CONCURRENT_CHANGE).
+      await assertAuditRowUnchanged(tx, id, record);
       await tx.auditTrail.update({ where: { id }, data });
       await auditLog({
         userId: req.user.username, // username, not uuid (compliance F3)
@@ -1190,14 +1209,15 @@ export default async function auditRoutes(app: FastifyInstance) {
         },
         afterValue: data,
         reason,
-        signatureMeaning: `Audit record ${id} edited in place; hash chain broken at this position`,
+        signatureMeaning: `Audit record ${id} edited in place; this record holds the values written and the values replaced`,
         ipAddress: req.ip,
         userAgent: req.headers['user-agent'],
         sessionId: req.user.sessionId,
       }, tx);
     });
 
-    return { success: true, chainBroken: true };
+    // Since WAPT-10 (2026-12-16) Verify Chain checks the row against this record: not broken.
+    return { success: true, chainBroken: false };
   });
 
   // DELETE /api/audit/:id — physically delete a single audit record (AUDIT_DELETE).
@@ -1206,7 +1226,7 @@ export default async function auditRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Audit'],
       summary: 'Permanently delete an audit record',
-      description: 'PHYSICALLY delete a single audit trail record. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORD_DELETED record keeps a full copy of the deleted row. WARNING: breaks the tamper-evident hash chain — verify-chain will report the downstream chain invalid. Prefer POST /:id/redact, which preserves the chain.',
+      description: 'PHYSICALLY delete a single audit trail record. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORD_DELETED record keeps a full copy of the deleted row. A Super Admin\'s deletion is accepted by verify-chain and the backup check against that copy (WAPT-10); anyone else\'s reads as a broken chain. Prefer POST /:id/redact.',
       params: {
         type: 'object',
         required: ['id'],
@@ -1261,7 +1281,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         targetType: 'audit_trail', targetId: id,
         beforeValue: deletedRowCopy(locked),
         reason,
-        signatureMeaning: `Audit record ${id} PHYSICALLY DELETED; hash chain broken at this position`,
+        signatureMeaning: `Audit record ${id} PERMANENTLY DELETED; this record keeps it whole`,
         ipAddress: req.ip, sessionId: req.user.sessionId,
       }, tx);
       // The audit_trail_no_delete trigger blocks physical deletes. Disable it for
@@ -1285,7 +1305,7 @@ export default async function auditRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Audit'],
       summary: 'Permanently delete selected audit records',
-      description: 'PHYSICALLY delete multiple audit trail records by ID. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORDS_BULK_DELETED record keeps a full copy of every deleted row (beforeValue.records). WARNING: breaks the tamper-evident hash chain — verify-chain will report the downstream chain invalid. Prefer POST /bulk-redact.',
+      description: 'PHYSICALLY delete multiple audit trail records by ID. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORDS_BULK_DELETED record keeps a full copy of every deleted row (beforeValue.records). A Super Admin\'s deletion is accepted by verify-chain and the backup check against those copies (WAPT-10); anyone else\'s reads as a broken chain. Prefer POST /bulk-redact.',
       body: {
         type: 'object',
         required: ['ids', 'reason'],
@@ -1337,7 +1357,7 @@ export default async function auditRoutes(app: FastifyInstance) {
         targetType: 'audit_trail', targetId: undefined,
         beforeValue: { recordCount: locked.length, records: locked.map(deletedRowCopy) },
         reason,
-        signatureMeaning: `${locked.length} audit records PHYSICALLY DELETED; hash chain broken`,
+        signatureMeaning: `${locked.length} audit records PERMANENTLY DELETED; this record keeps each one whole`,
         ipAddress: req.ip, sessionId: req.user.sessionId,
       }, tx);
       // Disable the immutability trigger for this tx (see single-delete above).
@@ -1388,6 +1408,10 @@ export default async function auditRoutes(app: FastifyInstance) {
             highestPosition: { type: 'integer', nullable: true },
             // 2026-09-04: pre-cut-over V1 rows whose payload keys JSONB re-ordered - not tampering.
             legacyKeyOrderRows: { type: 'object', properties: { proven: { type: 'integer' }, unverifiable: { type: 'integer' } } },
+            // WAPT-10 (2026-12-16): rows a Super Admin edited / positions deleted that verify against their record
+            // (notes), and rows with no chain position (counted against `intact`). Declared, or Fastify drops them.
+            recordedChanges: { type: 'object', properties: { edited: { type: 'integer' }, deleted: { type: 'integer' } } },
+            unchainedRows: { type: 'integer' },
             anomalies: {
               type: 'array',
               items: {

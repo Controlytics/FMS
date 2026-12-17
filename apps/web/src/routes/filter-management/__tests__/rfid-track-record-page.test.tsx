@@ -228,7 +228,7 @@ describe('RFID Track Record page', () => {
     await screen.findByText('E2000017');
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit record (Super Admin)' })[0]);
     const dlg = await screen.findByRole('dialog', { name: 'Edit RFID record' });
-    expect(within(dlg).getByText(/permanently breaks the audit hash chain/)).toBeInTheDocument();
+    expect(within(dlg).getByText(/rewrites that row in place/)).toBeInTheDocument();
     await waitFor(() => expect(within(dlg).getByRole('option', { name: 'Block A / AHU-2' })).toBeInTheDocument());
     expect(within(dlg).getByRole('option', { name: 'Block A / Area 1 / AHU-1' })).toBeInTheDocument();
     const filterSel = within(dlg).getByLabelText('Filter') as HTMLSelectElement;

@@ -55,7 +55,8 @@ export function AuditTrailPage() {
   const canExport = can('audit.export');
   // Destructive affordances. Redact (audit.redact) preserves the hash chain and is
   // SUPER_ADMIN-only (gate []). Hard-delete (audit.delete) physically removes the row
-  // and BREAKS the chain — a grantable picker toggle (gate ['AUDIT_DELETE']). Either
+  // — a grantable picker toggle (gate ['AUDIT_DELETE']); only a Super Admin's deletion
+  // is accepted by Verify Chain against its record (WAPT-10). Either
   // one unlocks the SELECTION column + the destructive row buttons. Reading a record
   // (the Details column + detail dialog) is NOT gated on these — the route already
   // requires AUDIT_READ, and gating reads on destroy rights locked inspectors out.
@@ -258,8 +259,9 @@ export function AuditTrailPage() {
     );
   };
 
-  // PHYSICAL hard-delete (audit.delete). Unlike redact, this removes the row and
-  // BREAKS the hash chain — verify-chain will report the trail invalid downstream.
+  // PHYSICAL hard-delete (audit.delete). Unlike redact, this removes the row. Its
+  // record keeps a full copy: verify-chain accepts the gap against it when a Super
+  // Admin deleted it (WAPT-10) and reports a broken chain otherwise.
   // Requires a reason (>= 5 chars, typed in AuditDeleteDialog) + reauth (DELETE_AUDIT_RECORD).
   const hardDeleteSingleAudit = (id: string, reason: string) => {
     setSingleBusy(true);
@@ -677,7 +679,7 @@ export function AuditTrailPage() {
         mode="redact"
       />
 
-      {/* Bulk Hard-Delete Confirmation Dialog (physical — breaks the chain) */}
+      {/* Bulk Hard-Delete Confirmation Dialog (physical; the record keeps a full copy of each row) */}
       <AuditDeleteDialog
         open={showHardDeleteConfirm}
         selectedCount={selectedCount}

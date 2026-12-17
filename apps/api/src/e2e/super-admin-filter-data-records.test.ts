@@ -7,7 +7,9 @@
  * retrofit"): every mutation needs a `_changeReason` (>= 5 chars, trimmed),
  * writes a MANUAL_RECORD_* row with before/after, deletes audit BEFORE the row
  * dies (in the same transaction), a retirement DELETE refuses with HAS_HISTORY,
- * and editing / deleting a replacement (an audit row) answers chainBroken.
+ * and editing / deleting a replacement (an audit row) answers chainBroken: false since WAPT-10 (2026-12-16,
+ * DECISIONS #87) - the edited row verifies against the record of the edit, and a deleted row's gap against the
+ * whole copy its deletion record keeps (checked here with the real verifier).
  *
  * Real Fastify + auth + RBAC + Prisma on digilog_test_db. This file owns its
  * SUPER_ADMIN, a non-SA user + role, a BLOCK -> AHU (+ a deactivated AHU)
@@ -21,6 +23,9 @@ import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import { auditLog } from '../lib/audit.js';
 import { dateRangeGuard } from '../lib/date-range-guard.js';
+import { verifyAuditChecksum } from '../lib/hash-chain.js';
+import { verifyAuditChain } from '../lib/audit-verify.js';
+import { loadAuditChangeIndex, verifyRowWithRecords } from '../lib/audit-recorded-changes.js';
 import superAdminRoutes from '../modules/super-admin/routes.js';
 import filterOperationsRoutes from '../modules/filter-operations/routes.js';
 import {
@@ -126,6 +131,17 @@ afterAll(async () => {
   }
 }, 120_000);
 
+
+/**
+ * WAPT-10: an audit row a Super Admin edited no longer verifies as it is (it keeps its old checksum), and verifies
+ * once its recorded edits are undone - with the real index, read from the whole test table.
+ */
+async function verifiesAgainstItsRecords(id: string) {
+  const row = await prisma.auditTrail.findUnique({ where: { id } });
+  const asIs = verifyAuditChecksum(row as never);
+  const v = verifyRowWithRecords(row as never, id, row!.chainPosition, await loadAuditChangeIndex());
+  return { asIs, valid: v.valid, editsUndone: v.editsUndone };
+}
 describe('stats + Super Admin API switch', () => {
   it('GET /stats returns platform counts to a SUPER_ADMIN only', async () => {
     const res = await call('GET', '/api/super-admin/stats');
@@ -315,7 +331,7 @@ describe('PUT /filter-data/retirements/:id (edit a retirement record)', () => {
     expect(row?.afterValue).toMatchObject({ filterSet: 'SET_B' });
   });
 
-  it('editing date / performer / remarks rewrites the FILTER_RETIRED row (meta-audited) and reports chainBroken', async () => {
+  it('editing date / performer / remarks rewrites the FILTER_RETIRED row (meta-audited); it verifies against the record (chainBroken false)', async () => {
     const id = await newFilter('EDIT3');
     expect((await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: id, remarks: 'orig' })).statusCode).toBe(200);
     const original = await lastAudit(id, 'FILTER_RETIRED');
@@ -325,7 +341,8 @@ describe('PUT /filter-data/retirements/:id (edit a retirement record)', () => {
       _changeReason: REASON, retiredAt: newDate, retiredBy: LOW, remarks: '  corrected remark  ',
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json().chainBroken).toBe(true);
+    expect(res.json().chainBroken).toBe(false);
+    expect(await verifiesAgainstItsRecords(original!.id)).toEqual({ asIs: false, valid: true, editsUndone: 1 });
 
     const edited = await prisma.auditTrail.findUnique({ where: { id: original!.id } });
     expect(edited?.timestamp.toISOString()).toBe(newDate);
@@ -337,7 +354,8 @@ describe('PUT /filter-data/retirements/:id (edit a retirement record)', () => {
     expect(meta).toMatchObject({ targetType: 'audit_trail', reason: REASON, userName: SA, userId: SA });
     expect(meta?.beforeValue).toMatchObject({ userName: SA, action: 'FILTER_RETIRED', afterValue: { remarks: 'orig' } });
     expect(meta?.afterValue).toMatchObject({ userName: LOW, afterValue: { remarks: 'corrected remark' } });
-    expect(meta?.signatureMeaning).toMatch(/hash chain broken/);
+    expect(meta?.signatureMeaning).toMatch(/holds the values written and the values replaced/);
+    expect(meta?.signatureMeaning).not.toMatch(/broken/);
     const marker = await lastAudit(id, 'MANUAL_RECORD_UPDATED');
     expect((marker?.afterValue as any)._sideEffects).toEqual({ retirementAuditRowEdited: true });
 
@@ -384,7 +402,8 @@ describe('PUT /filter-data/retirements/:id (edit a retirement record)', () => {
     await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: id, remarks: 'kept' });
     const row = await lastAudit(id, 'FILTER_RETIRED');
     const res = await call('PUT', `/api/super-admin/filter-data/retirements/${id}`, { _changeReason: REASON, retiredBy: LOW });
-    expect(res.json().chainBroken).toBe(true);
+    expect(res.json().chainBroken).toBe(false);
+    expect(await verifiesAgainstItsRecords(row!.id)).toEqual({ asIs: false, valid: true, editsUndone: 1 });
     const after = await prisma.auditTrail.findUnique({ where: { id: row!.id } });
     expect(after?.timestamp.toISOString()).toBe(row!.timestamp.toISOString());
     expect(after?.afterValue).toEqual(row!.afterValue);
@@ -673,7 +692,7 @@ describe('replacement records (audit rows)', () => {
     expect((defRow?.afterValue as any).remarks).toBeNull();
   });
 
-  it('PUT edits the audit row in place (chainBroken), meta-audits the original values first; 404 for a non-replacement row', async () => {
+  it('PUT edits the audit row in place, meta-audits the original values; the row verifies against its records; 404 for a non-replacement row', async () => {
     const oldF = await newFilter('REPEDOLD');
     const newF = await newFilter('REPEDNEW');
     await call('POST', '/api/super-admin/filter-data/replacements', { _changeReason: REASON, oldFilterId: oldF, newFilterId: newF, remarks: 'first' });
@@ -687,7 +706,8 @@ describe('replacement records (audit rows)', () => {
       newFilterName: 'Renamed new', oldFilterName: 'Renamed old',
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ success: true, chainBroken: true });
+    expect(res.json()).toEqual({ success: true, chainBroken: false });
+    expect(await verifiesAgainstItsRecords(row!.id)).toEqual({ asIs: false, valid: true, editsUndone: 1 });
     const edited = await prisma.auditTrail.findUnique({ where: { id: row!.id } });
     expect(edited?.userName).toBe(LOW);
     expect(edited?.timestamp.toISOString()).toBe('2022-02-02T02:02:02.000Z');
@@ -711,6 +731,8 @@ describe('replacement records (audit rows)', () => {
     const meta2 = await lastAudit(row!.id, 'AUDIT_RECORD_UPDATED');
     expect((meta2?.afterValue as any).afterValue).toMatchObject({ remarks: 'second' });
     expect((await prisma.auditTrail.findUnique({ where: { id: row!.id } }))?.userName).toBe(SA);
+    // Two edits: undone newest first, each only for what it wrote.
+    expect(await verifiesAgainstItsRecords(row!.id)).toEqual({ asIs: false, valid: true, editsUndone: 2 });
 
     // An unparseable date fails INSIDE the transaction: the meta row written
     // first rolls back with it, and the record is untouched.
@@ -733,11 +755,17 @@ describe('replacement records (audit rows)', () => {
 
     const res = await call('DELETE', `/api/super-admin/filter-data/replacements/${row!.id}`, { _changeReason: REASON });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ success: true, chainBroken: true });
+    expect(res.json()).toEqual({ success: true, chainBroken: false });
     expect(await prisma.auditTrail.count({ where: { id: row!.id } })).toBe(0);
     const meta = await lastAudit(row!.id, 'AUDIT_RECORD_DELETED');
-    expect(meta?.beforeValue).toMatchObject({ id: row!.id, action: 'FILTER_REPLACED', targetId: oldF });
-    expect(meta?.signatureMeaning).toMatch(/PHYSICALLY DELETED/);
+    expect(meta?.beforeValue).toMatchObject({ id: row!.id, action: 'FILTER_REPLACED', targetId: oldF, copyVersion: 2 });
+    expect(meta?.signatureMeaning).toMatch(/PERMANENTLY DELETED; this record keeps it whole/);
+    // WAPT-10: the gap verifies against the whole copy - a note, not a break.
+    const at = Number(row!.chainPosition);
+    const around = await verifyAuditChain({ fromPosition: at - 1, toPosition: at + 1 });
+    expect(around.anomalies.map((a) => [a.kind, a.position, a.informational])).toEqual([['DELETED_WITH_RECORD', at, true]]);
+    expect(around.recordedChanges.deleted).toBe(1);
+    expect(around.intact).toBe(true);
     expect(meta).toMatchObject({ userId: SA, userName: SA });
 
     const trig = await prisma.$queryRawUnsafe<Array<{ tgenabled: string }>>(
@@ -905,5 +933,48 @@ describe('LOG-08: a real performer, and manual records say so in the lists', () 
     expect((await feed('replacements', saToken)).find((r) => r.id === manualRow!.id)).toMatchObject({ performedBy: LOW, manualRecord: 'ENTERED' });
     // Keyed in by a Super Admin, so lower roles never see it at all (getReplacements' existing rule).
     expect((await feed('replacements', lowToken)).find((r) => r.id === manualRow!.id)).toBeUndefined();
+  });
+});
+
+// WAPT-10 (2026-12-16, DECISIONS #87): an edit never rewrites a REDACTED audit row - it would put back data the
+// redaction removed - as PUT /api/audit/:id already refused. Refused BEFORE the signature: no password asked, no
+// REAUTH_* row. An edit that leaves the audit row alone (a retired filter's name) is still allowed.
+describe('WAPT-10: a redacted record is never rewritten', () => {
+  const signatures = (since: Date) => prisma.auditTrail.count({
+    where: { userId: SA, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } },
+  });
+  const markRedacted = (id: string) => prisma.$executeRaw`UPDATE audit_trail SET redacted_at = now() WHERE id = ${id}::uuid`;
+
+  it('replacement edit: 409 REDACTED before the signature, the row untouched', async () => {
+    const oldF = await newFilter('W10-REP-OLD');
+    const newF = await newFilter('W10-REP-NEW');
+    await call('POST', '/api/super-admin/filter-data/replacements', { _changeReason: REASON, oldFilterId: oldF, newFilterId: newF, remarks: 'kept' });
+    const row = await lastAudit(oldF, 'FILTER_REPLACED');
+    await markRedacted(row!.id);
+    const since = new Date();
+    const res = await call('PUT', `/api/super-admin/filter-data/replacements/${row!.id}`, { _changeReason: REASON, remarks: 'put back' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: 'REDACTED', message: 'A redacted record cannot be edited.' });
+    expect(await signatures(since)).toBe(0);
+    expect((await prisma.auditTrail.findUnique({ where: { id: row!.id } }))?.afterValue).toEqual(row!.afterValue);
+    expect(await prisma.auditTrail.count({ where: { targetId: row!.id, action: 'AUDIT_RECORD_UPDATED' } })).toBe(0);
+  });
+
+  it('retirement edit: date / performer / remarks refused (409 REDACTED, no signature); a name-only edit still saves', async () => {
+    const id = await newFilter('W10-RET');
+    expect((await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: id, remarks: 'kept' })).statusCode).toBe(200);
+    const row = await lastAudit(id, 'FILTER_RETIRED');
+    await markRedacted(row!.id);
+    const since = new Date();
+    for (const change of [{ remarks: 'put back' }, { retiredAt: '2024-01-01T00:00:00.000Z' }, { retiredBy: LOW }]) {
+      const res = await call('PUT', `/api/super-admin/filter-data/retirements/${id}`, { _changeReason: REASON, ...change });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toBe('REDACTED');
+    }
+    expect(await signatures(since)).toBe(0);
+    const nameOnly = await call('PUT', `/api/super-admin/filter-data/retirements/${id}`, { _changeReason: REASON, name: `${PREFIX}-W10-RET-RENAMED` });
+    expect(nameOnly.statusCode).toBe(200);
+    expect(nameOnly.json()).toMatchObject({ name: `${PREFIX}-W10-RET-RENAMED`, chainBroken: false });
+    expect(await prisma.auditTrail.count({ where: { targetId: row!.id, action: 'AUDIT_RECORD_UPDATED' } })).toBe(0);
   });
 });

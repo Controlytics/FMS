@@ -528,16 +528,25 @@ GET /api/debug/traces?pageSize= behaves the same way.
 GET    /api/audit/verify-chain    SUPER_ADMIN only. ?fromPosition&toPosition&maxAnomalies
        Reads the trail 5,000 chain positions per query (DB-07, 2026-12-10); one year
        (7.4 M rows) takes about 4.5 minutes. With no range, a row that has no chain
-       position is reported as UNCHAINED_ROW (informational: does not flip intact).
+       position is reported as UNCHAINED_ROW and, since 2026-12-16 (WAPT-10), flips intact
+       (was informational); counted in `unchainedRows`. A Super Admin's audit-record edit or
+       deletion that verifies against its record is reported as EDITED_WITH_RECORD /
+       DELETED_WITH_RECORD (informational: intact stays true), counted in
+       `recordedChanges: { edited, deleted }` (DECISIONS #87).
        Since 2026-12-10 (DB-02): CHAIN_START_MISSING (a keyed chain does not start at
        AUDIT_CHAIN_KEYED_FROM) and CHAIN_TAIL_MISSING (the trail ends below audit_chain_head,
        the last position handed out) both flip intact. TRUNCATE of audit_trail is refused.
 
 POST   /api/audit/:id/redact      SUPER_ADMIN only, Reauth always: REDACT_AUDIT_RECORD        Body: { reason }
 POST   /api/audit/bulk-redact     SUPER_ADMIN only, Reauth always: BULK_REDACT_AUDIT_RECORDS  Body: { ids, reason }
-PUT    /api/audit/:id             SUPER_ADMIN only, Reauth always: UPDATE_AUDIT_RECORD        Body: { reason, ...fields }  (breaks the hash chain)
-DELETE /api/audit/:id             AUDIT_DELETE,     Reauth always: DELETE_AUDIT_RECORD        Body: { reason }             (breaks the hash chain)
-POST   /api/audit/bulk-delete     AUDIT_DELETE,     Reauth always: BULK_DELETE_AUDIT_RECORDS  Body: { ids, reason }        (breaks the hash chain)
+PUT    /api/audit/:id             SUPER_ADMIN only, Reauth always: UPDATE_AUDIT_RECORD        Body: { reason, ...fields }  (verifies against its record)
+DELETE /api/audit/:id             AUDIT_DELETE,     Reauth always: DELETE_AUDIT_RECORD        Body: { reason }             (see below)
+POST   /api/audit/bulk-delete     AUDIT_DELETE,     Reauth always: BULK_DELETE_AUDIT_RECORDS  Body: { ids, reason }        (see below)
+       Since 2026-12-16 (WAPT-10, DECISIONS #87) a SUPER_ADMIN's edit or deletion verifies against its chained
+       record (the edit's old values, the deletion's whole copy) and leaves verify-chain intact; a deletion by
+       any other role holding AUDIT_DELETE still breaks the hash chain. PUT answers { success, chainBroken: false },
+       409 REDACTED on a redacted row (before the password), 409 CONCURRENT_CHANGE when the row changed
+       since it was read.
        The AUDIT_RECORD_DELETED / AUDIT_RECORDS_BULK_DELETED record keeps a FULL copy of each deleted row
        (beforeValue = the copy, or { recordCount, records: [copies] }; copyVersion 2: every column incl.
        checksum, previousChecksum, chainPosition, redaction columns). Any row may be deleted, records of

@@ -336,7 +336,7 @@ export function AuditTable({
                             variant="ghost"
                             size="sm"
                             onClick={() => onEditRecord(record)}
-                            title="Edit record (Super Admin - rewrites this audit row, breaks the hash chain from here)"
+                            title="Edit record (Super Admin - rewrites this audit row; Verify Chain checks it against the record of the edit)"
                             className="text-amber-600 hover:text-amber-700 hover:bg-amber-50"
                           >
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -368,7 +368,7 @@ export function AuditTable({
                             variant="ghost"
                             size="sm"
                             onClick={() => onHardDeleteRecord(record.id)}
-                            title="Delete permanently (physically removes the row — breaks the hash chain)"
+                            title="Delete permanently (removes the row; a Super Admin's deletion keeps a full copy in its record)"
                             className="text-red-500 hover:text-red-700 hover:bg-red-50"
                           >
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

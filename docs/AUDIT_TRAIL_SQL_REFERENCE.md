@@ -13,9 +13,9 @@ The application already has audited, chain-aware paths for the same jobs. Prefer
 | Job | App path | What it does to the chain |
 | --- | --- | --- |
 | Create a record | Any normal action, or Config → Filter Data Management → Retirement / Replacement tab → Create | Writes a correctly chained row through `auditLog()` |
-| Edit a record | Audit Trail tab → Edit (`PUT /api/audit/:id`, SUPER_ADMIN + re-auth + reason) | Writes an `AUDIT_RECORD_UPDATED` meta-row first; the edited row then fails verification (reported as `chainBroken: true`) |
+| Edit a record | Audit Trail tab → Edit (`PUT /api/audit/:id`, SUPER_ADMIN + re-auth + reason) | Rewrites the row and writes an `AUDIT_RECORD_UPDATED` record of the fields written and their old values; since 2026-12-16 (WAPT-10, DECISIONS #87) the row verifies against that record and the chain reads intact, with a note (`chainBroken: false`). The same change made by SQL, with no record, still fails |
 | Hide a payload | Audit Trail page → Redact (`POST /api/audit/:id/redact`) | NULLs before/after values, stamps `redacted_at`; chain stays intact |
-| Remove a record | Audit Trail page → Delete Permanently (`DELETE /api/audit/:id`, `POST /api/audit/bulk-delete`) | Writes an `AUDIT_RECORD_DELETED` meta-row, disables the trigger for one transaction, deletes; chain is broken from that point on, by design |
+| Remove a record | Audit Trail page → Delete Permanently (`DELETE /api/audit/:id`, `POST /api/audit/bulk-delete`) | Writes an `AUDIT_RECORD_DELETED` record keeping the whole row, disables the trigger for one transaction, deletes. A Super Admin's deletion is checked against that copy and the chain reads intact, with a note (WAPT-10); a deletion by another role, or by SQL, breaks the chain from that point on |
 
 ## The audit_trail table, column by column
 
@@ -315,6 +315,12 @@ The chain is **already not intact** on the dev machine, so compare counts before
 | `PER_ROW_CHECKSUM_MISMATCH` | 17 | A row's fields no longer match its checksum (in-place edits) |
 | `LEGACY_V1_KEY_ORDER` | 2,376 | Informational: pre-2026-05-30 rows whose JSON keys Postgres reordered; proven not tampered |
 | `LEGACY_V1_KEY_ORDER_UNVERIFIABLE` | 931 | Informational: same era, payload too large to prove |
+
+Kinds added after that baseline (2026-12-16, WAPT-10, DECISIONS #87): `EDITED_WITH_RECORD` (a Super Admin's edit that
+verifies once its recorded old values are put back) and `DELETED_WITH_RECORD` (positions a Super Admin deleted, filled
+from the whole copy the deletion record keeps) are informational. `UNCHAINED_ROW` (a row with `chain_position` NULL)
+now counts against `intact`; it was informational. Some of the 2026-10-03 gaps and checksum mismatches above came from
+Super Admin edits and deletions, so a fresh count can be lower without anything having been repaired.
 
 ### Structure checks you can do in SQL
 

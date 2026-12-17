@@ -4,8 +4,8 @@
  * "every column" edit, Stage Approval record.
  *
  * RFID rows ARE audit rows (ASSET_IDENTIFIER_CREATED = Assigned,
- * ASSET_IDENTIFIER_DELETED = Removed): an edit rewrites the row (chain break,
- * meta-audited first) and, only when the row is the tag's LATEST event,
+ * ASSET_IDENTIFIER_DELETED = Removed): an edit rewrites the row (meta-audited;
+ * since WAPT-10 the row verifies against that record, chainBroken false) and, only when the row is the tag's LATEST event,
  * corrects the live asset_identifiers row (update / create / delete / none) or
  * refuses the two states that cannot be made consistent silently (409).
  *
@@ -18,6 +18,8 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from './test-helper.js';
 import { prisma } from '../lib/prisma.js';
 import { auditLog } from '../lib/audit.js';
+import { verifyAuditChecksum } from '../lib/hash-chain.js';
+import { loadAuditChangeIndex, verifyRowWithRecords } from '../lib/audit-recorded-changes.js';
 import superAdminRoutes from '../modules/super-admin/routes.js';
 import {
   runSuffix, createRole, createUser, login, deleteUsers, deleteRoles, cleanupAll,
@@ -94,7 +96,7 @@ afterAll(async () => {
 describe('PUT /filter-data/rfid-events/:id', () => {
   const url = (id: string) => `/api/super-admin/filter-data/rfid-events/${id}`;
 
-  it('rewrites a latest Assigned row and MOVES the live tag to the corrected number (meta-audited, chainBroken)', async () => {
+  it('rewrites a latest Assigned row and MOVES the live tag to the corrected number (meta-audited; verifies against the record)', async () => {
     const fa = await newFilter('RF-A');
     const t1 = tag('T1');
     await prisma.assetIdentifier.create({ data: { assetId: fa, identifierType: 'RFID', identifierValue: t1, isPrimary: true } });
@@ -104,7 +106,7 @@ describe('PUT /filter-data/rfid-events/:id', () => {
       _changeReason: REASON, rfidNumber: ` ${tag('T1B')} `, timestamp: '2026-01-02T00:00:00.000Z', userId: saId, remarks: 'typo in tag',
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ success: true, chainBroken: true, liveTag: 'update', liveTagNote: 'Live tag moved to match the edited assignment.' });
+    expect(res.json()).toEqual({ success: true, chainBroken: false, liveTag: 'update', liveTagNote: 'Live tag moved to match the edited assignment.' });
     expect(await liveTag(t1)).toBeNull();
     expect(await liveTag(tag('T1B'))).toMatchObject({ assetId: fa, updatedBy: saId });
 
@@ -123,6 +125,10 @@ describe('PUT /filter-data/rfid-events/:id', () => {
     expect(await liveTag(tag('T1B'))).toBeNull();
     const flipped = await prisma.auditTrail.findUnique({ where: { id: rowId } });
     expect(flipped).toMatchObject({ action: 'ASSET_IDENTIFIER_DELETED', afterValue: { deleted: true } });
+    // WAPT-10: after both edits the row fails as it is and verifies once they are undone (action flipped too).
+    expect(verifyAuditChecksum(flipped as never)).toBe(false);
+    const v = verifyRowWithRecords(flipped as never, rowId, flipped!.chainPosition, await loadAuditChangeIndex());
+    expect([v.valid, v.editsUndone]).toEqual([true, 2]);
     expect(flipped?.beforeValue).toMatchObject({ identifierValue: tag('T1B'), assetId: fa });
 
     // Removed again with nothing live: nothing to remove.
@@ -241,6 +247,27 @@ describe('PUT /filter-data/rfid-events/:id', () => {
     expect((await call('PUT', url(rowId), { _changeReason: '      ' })).json().error).toBe('REASON_REQUIRED');
     expect((await call('PUT', url(rowId), { _changeReason: REASON }, lowToken)).statusCode).toBe(403);
     expect(await prisma.auditTrail.count({ where: { targetId: rowId, action: 'AUDIT_RECORD_UPDATED' } })).toBe(0);
+  });
+
+  // WAPT-10 (2026-12-16, DECISIONS #87): a redacted row is never rewritten (it would put back what the redaction
+  // removed). Refused before the signature: no password taken, no REAUTH_* row, the row and the live tag untouched.
+  it('a REDACTED row is refused 409 REDACTED before the signature', async () => {
+    const fr = await newFilter('RF-REDACTED');
+    const tr = tag('TR');
+    await prisma.assetIdentifier.create({ data: { assetId: fr, identifierType: 'RFID', identifierValue: tr, isPrimary: true } });
+    const rowId = await rfidRow('ASSIGN', tr, fr, new Date('2026-01-05T00:00:00Z'));
+    await prisma.$executeRaw`UPDATE audit_trail SET redacted_at = now() WHERE id = ${rowId}::uuid`;
+    const before = await prisma.auditTrail.findUnique({ where: { id: rowId } });
+    const since = new Date();
+    const res = await call('PUT', url(rowId), { _changeReason: REASON, rfidNumber: tag('TR2') });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: 'REDACTED', message: 'A redacted record cannot be edited.' });
+    expect(await prisma.auditTrail.count({
+      where: { userId: SA, timestamp: { gte: since }, action: { in: ['REAUTH_SUCCESS', 'REAUTH_FAILED'] } },
+    })).toBe(0);
+    expect(await prisma.auditTrail.findUnique({ where: { id: rowId } })).toEqual(before);
+    expect(await lastAudit(rowId, 'AUDIT_RECORD_UPDATED')).toBeNull();
+    expect(await liveTag(tr)).toMatchObject({ assetId: fr });
   });
 });
 

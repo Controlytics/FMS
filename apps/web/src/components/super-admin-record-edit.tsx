@@ -80,7 +80,7 @@ export interface SuperAdminRecordEditDialogProps {
   fields: EditFieldSpec[];
   /** Current values, keyed by field key. ISO strings for `datetime`; the stored value (ISO or yyyy-mm-dd) for `date`. */
   initial: Record<string, any>;
-  /** The record is an audit row: editing breaks the hash chain from it onward. */
+  /** The record is an audit row: saving rewrites it in place (Verify Chain checks it against the record of the edit, WAPT-10). */
   chainWarning?: boolean;
   /**
    * Called with ONLY the changed fields (datetime already converted to an
@@ -203,8 +203,8 @@ export function SuperAdminRecordEditDialog({
 
           <div className="px-6 py-5 space-y-4 overflow-y-auto" style={{ maxHeight: 'calc(90vh - 170px)' }}>
             {chainWarning && (
-              <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-[12px] text-red-700">
-                This record is stored as an audit-trail row. Saving rewrites that row and <strong>permanently breaks the audit hash chain</strong> from this record onward. The original values are preserved in a new audit record.
+              <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-[12px] text-amber-800">
+                This record is stored as an audit-trail row. Saving <strong>rewrites that row in place</strong>. Its original values are kept in a new audit record, and Verify Chain checks the row against that record.
               </div>
             )}
             {error && <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-700">{error}</div>}

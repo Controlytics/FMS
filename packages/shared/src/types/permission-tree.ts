@@ -261,8 +261,9 @@ export const PERMISSION_TREE: SidebarGroup[] = [
         reauthAction: 'REDACT_AUDIT_RECORD', enforce: 'a',
         gate: [] },
       // 2026-07-01: PHYSICAL hard-delete (grantable picker toggle). WARNING: unlike
-      // redact, deletion BREAKS the tamper-evident hash chain — verify-chain reports
-      // the downstream chain invalid, permanently. Grant-set includes AUDIT_READ (must
+      // redact, deletion removes the row. Its record keeps a full copy; verify-chain
+      // accepts the gap against it only when a Super Admin deleted it (WAPT-10), and
+      // reports anyone else's as a broken chain. Grant-set includes AUDIT_READ (must
       // see the page to delete). gate = the discriminating AUDIT_DELETE backend perm.
       { id: 'audit.delete', label: 'Delete Audit Record (permanent)', sidebarId: 'audit', page: 'Audit', action: 'Delete',
         icon: 'trash', category: 'System', permissions: ['AUDIT_DELETE', 'AUDIT_READ'],

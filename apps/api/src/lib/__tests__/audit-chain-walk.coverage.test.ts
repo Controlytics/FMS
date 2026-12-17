@@ -187,15 +187,18 @@ describe('verifyAuditChain', () => {
 
   // A row with no chain_position is in no window - and the old single read
   // skipped it too (its WHERE drops NULL). It is reported, never passed.
-  it('reports a row with no chain position on a whole-trail check (UNCHAINED_ROW, informational), never as verified', async () => {
+  it('reports a row with no chain position on a whole-trail check (UNCHAINED_ROW), never as verified, and it counts', async () => {
     const chained = chain(1, 2);
     db.rows = [...chained, { ...row(null, 'p', f(0)), id: 'loose-1' }];
     const res = await verifyAuditChain();
     expect(res.totalRowsChecked).toBe(2);
-    expect(res.anomalies).toEqual([expect.objectContaining({ kind: 'UNCHAINED_ROW', id: 'loose-1', position: -1, informational: true })]);
-    // Informational: a JSON backup from before chain positions restores rows
-    // without one, which is not tampering (open operator decision).
-    expect(res.intact).toBe(true);
+    expect(res.anomalies).toEqual([expect.objectContaining({ kind: 'UNCHAINED_ROW', id: 'loose-1', position: -1 })]);
+    expect(res.anomalies[0].informational).toBeUndefined();
+    expect(res.unchainedRows).toBe(1);
+    // WAPT-10 (operator 2026-12-16, DECISIONS #87): it counts. Was informational
+    // (an old JSON backup restores rows without a position); a row outside the
+    // chain is a row nothing vouches for, and a check that passes with it is wrong.
+    expect(res.intact).toBe(false);
     // A ranged check is about its range only.
     expect((await verifyAuditChain({ fromPosition: 1, toPosition: 2 })).anomalies).toEqual([]);
   });
@@ -205,7 +208,11 @@ describe('verifyAuditChain', () => {
     db.rows = Array.from({ length: UNCHAINED_ROWS_LISTED + 3 }, (_, i) => ({ ...row(null, 'p', f(i)), id: `u-${String(i).padStart(5, '0')}` }));
     const res = await verifyAuditChain();
     expect(res.anomalies).toHaveLength(UNCHAINED_ROWS_LISTED + 1);
-    expect(res.anomalies.at(-1)).toMatchObject({ kind: 'UNCHAINED_ROW', id: '', informational: true, message: `3 more rows have no chain position (${UNCHAINED_ROWS_LISTED + 3} in all).` });
+    expect(res.anomalies.at(-1)).toMatchObject({ kind: 'UNCHAINED_ROW', id: '', message: `3 more rows have no chain position (${UNCHAINED_ROWS_LISTED + 3} in all).` });
+    expect(res.anomalies.every((a) => a.informational === undefined)).toBe(true);
+    // Every one counts, the ones past the listed few included.
+    expect(res.unchainedRows).toBe(UNCHAINED_ROWS_LISTED + 3);
+    expect(res.intact).toBe(false);
     expect((await verifyAuditChain({ maxAnomalies: 2 })).anomalies.map((a) => a.id)).toEqual(['u-00000', 'u-00001']);
   });
 

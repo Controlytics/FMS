@@ -499,7 +499,7 @@ describe('Filter Data Management — replacements tab', () => {
   });
 
   it('editing warns that the hash chain breaks, and PUTs only the edited fields with _changeReason', async () => {
-    const api = renderFdm([{ method: 'PUT', path: `${REP}/p1`, body: { chainBroken: true } }, PERFORMERS]);
+    const api = renderFdm([{ method: 'PUT', path: `${REP}/p1`, body: { chainBroken: false } }, PERFORMERS]);
     await openTab('Replacements');
     await screen.findByText('FLT-OLD');
     await click(within(row('FLT-OLD')).getByRole('button', { name: /Edit/ }));
@@ -518,7 +518,7 @@ describe('Filter Data Management — replacements tab', () => {
     fireEvent.change(within(r).getByDisplayValue('FLT-OLD'), { target: { value: 'FLT-OLD2' } });
     await click(within(r).getByRole('button', { name: /Save/ }));
     const dlg = modal('Edit replacement record');
-    expect(dlg).toHaveTextContent('This change breaks the audit hash chain from this record onward');
+    expect(dlg).toHaveTextContent('This change rewrites or removes that row permanently');
     expect(dlg).toHaveTextContent('FLT-OLD to FLT-NEW');
     typeReason(dlg, 'Correct remarks');
     await click(within(dlg).getByRole('button', { name: 'Save changes' }));
