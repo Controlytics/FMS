@@ -89,9 +89,29 @@ afterAll(async () => {
 beforeEach(() => { internalErrors.length = 0; });
 
 describe('PUT /api/config/action-reauth refusals (nothing written)', () => {
-  it('needs ROLE_MANAGE', async () => {
+  it('a role with no permission is refused', async () => {
     const res = await authPut(app, '/api/config/action-reauth', roToken, {}, PW);
     expect(res.statusCode).toBe(403);
+  });
+
+  // WAPT-20 (2026-12-16, operator: "make it super admin only", DECISIONS #89). ADM_ROLE holds ROLE_MANAGE, which used
+  // to read and save the policy with no rank check: it could switch off the password on its own rows and on the
+  // Super Admin's. Now SUPER_ADMIN only, refused BEFORE the always-on UPDATE_REAUTH_CONFIG signature.
+  it('a ROLE_MANAGE holder is refused the read and the save, even with its password, and nothing is written', async () => {
+    const before = await stored('action-reauth');
+    const rowsBefore = await prisma.auditTrail.count({ where: { userId: ADM_USER } });
+    const read = await authGet(app, '/api/config/action-reauth', admToken);
+    expect([read.statusCode, read.json().error]).toEqual([403, 'FORBIDDEN']);
+    const save = await authPut(app, '/api/config/action-reauth', admToken, { DELETE_USER: [] }, PW);
+    expect([save.statusCode, save.json().error]).toEqual([403, 'FORBIDDEN']);
+    expect(await stored('action-reauth')).toEqual(before);
+    // No REAUTH_SUCCESS / REAUTH_FAILED and no CONFIG_CHANGED: the refusal comes before the signature.
+    expect(await prisma.auditTrail.count({ where: { userId: ADM_USER } })).toBe(rowsBefore);
+    // The per-user reads every page needs stay open to it.
+    expect((await authGet(app, '/api/config/action-reauth/my-actions', admToken)).statusCode).toBe(200);
+    expect((await authGet(app, '/api/config/action-reauth/check?action=DELETE_USER', admToken)).statusCode).toBe(200);
+    // The Super Admin still reads it.
+    expect((await authGet(app, '/api/config/action-reauth', saToken)).statusCode).toBe(200);
   });
 
   it('refuses a policy whose roles are not a list (schema VALIDATION_ERROR)', async () => {

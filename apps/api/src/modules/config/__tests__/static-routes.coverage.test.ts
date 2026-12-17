@@ -677,7 +677,6 @@ describe('policy-driven re-auth (UPDATE_CONFIG_PAGE and friends) for a role the 
       ['UPDATE_CONFIG_PAGE', ADM_ROLE],
       ['UPDATE_BRANDING', ADM_ROLE],
       ['UPDATE_USERID_CONFIG', ADM_ROLE],
-      ['UPDATE_REAUTH_CONFIG', ADM_ROLE],
       // D03-15: the SUPER_ADMIN-only writes below are signed by SUPER_ADMIN.
       ['UPDATE_CONFIG_PAGE', 'SUPER_ADMIN'],
       ['UPDATE_BRANDING', 'SUPER_ADMIN'],
@@ -694,6 +693,9 @@ describe('policy-driven re-auth (UPDATE_CONFIG_PAGE and friends) for a role the 
     ['pm-schedule-filters', '/api/config/pm-schedule-filters', {}, 'UPDATE_CONFIG_PAGE'],
     ['replacement-schedule-filters', '/api/config/replacement-schedule-filters', {}, 'UPDATE_CONFIG_PAGE'],
     ['report-labels', '/api/config/report-labels', {}, 'UPDATE_CONFIG_PAGE'],
+    // WAPT-20 (2026-12-16, DECISIONS #89): the e-signature policy too. It was a ROLE_MANAGE write, and ADM_ROLE holds
+    // ROLE_MANAGE: now 403 before its always-on signature, while SUPER_ADMIN is asked for the password.
+    ['action-reauth', '/api/config/action-reauth', {}, 'UPDATE_REAUTH_CONFIG'],
     ['report-page-titles', '/api/config/report-page-titles', {}, 'UPDATE_CONFIG_PAGE'],
     ['cleaning-profile-assignment', '/api/config/cleaning-profile-assignment', { mode: 'BY_ENTITY', rules: [] }, 'UPDATE_CONFIG_PAGE'],
     ['branding', '/api/config/branding', {}, 'UPDATE_BRANDING'],
@@ -701,7 +703,6 @@ describe('policy-driven re-auth (UPDATE_CONFIG_PAGE and friends) for a role the 
   // Still CONFIG_UPDATE / ROLE_MANAGE writes: the policy-named role is asked to sign.
   const permissionGated: Array<[string, string, unknown, string]> = [
     ['user-id', '/api/config/user-id', {}, 'UPDATE_USERID_CONFIG'],
-    ['action-reauth', '/api/config/action-reauth', {}, 'UPDATE_REAUTH_CONFIG'],
   ];
 
   for (const [key, url, body] of saOnly) {

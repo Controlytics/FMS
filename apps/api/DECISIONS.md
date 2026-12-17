@@ -513,6 +513,46 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 89. WAPT-20: the e-signature (Action Re-auth) policy is read and saved by the Super Admin only (2026-12-16)
+
+**Operator 2026-12-16: "make it super admin only"** (after asking "only super admin configure that setting right"; the
+answer was: in practice yes, but nothing locked it). Found in the WAPT review of 2026-12-15 (local, not in git),
+WAPT-20: the policy that decides which role is asked for its password on which action was read and saved through
+`GET` / `PUT /api/config/action-reauth`, gated on `ROLE_MANAGE` ("Manage Roles"). That toggle is configurable, so a
+Super Admin can tick it for another role, and its save had no rank check: such a role could untick the password on
+its own rows, or on the Super Admin's. The always-on actions (OD-01, 40 rows) were never affected (`enforceReauthAlways`
+ignores the policy), and the save itself always took a password (`UPDATE_REAUTH_CONFIG`, always-on).
+
+- **API:** `GET` and `PUT /api/config/action-reauth` are `requireSuperAdmin()` (were `requirePermission('ROLE_MANAGE')`).
+  The refusal comes before the always-on signature: a refused role writes no `REAUTH_*` row and nothing else (tested).
+  `GET /action-reauth/my-actions` and `/action-reauth/check` stay open to every signed-in user: every page reads them.
+  This was the policy's only writer (the dynamic settings routes skip it: its def is `hasCustomPage`).
+- **Web:** Config → Roles & Access shows its Re-auth tab to the Super Admin ROLE only (`canEditSignaturePolicy`,
+  `role-access.tsx`); a "Manage Roles" holder keeps Roles, Permissions and Sidebar, and the page subtitle drops
+  "re-authentication" for it. The standalone page `/config/action-reauth` was already Super Admin only.
+- **Who loses anything:** nobody today. Only SUPER_ADMIN holds `ROLE_MANAGE` on digilog_db and in the fresh-install
+  baseline, and migration `20261207120000` (#57) sets `roles.manage` off for all six roles at an upgrade. A role a
+  Super Admin gives "Manage Roles" later can still manage roles, permissions and menus, but not the policy.
+- **Found in the page check, fixed (older than this change):** the Sidebar tab read the user list (`GET /api/users`,
+  `USER_READ`) on every visit. "Manage Roles" grants only `ROLE_MANAGE`, so a role given it without "View Users" got a
+  403 there (console only, the global handler shows no 403 toast) and a "Configure by User" picker reading "No users
+  found". The list is now read only when the viewer may (`useCan('users.view')`), and the picker says "Listing users
+  needs the "View Users" permission." (`sidebar-tab.tsx`).
+- **Unchanged:** every count (no permission, re-auth action, sidebar item, config def or audit action added or
+  removed), no migration, the stored policy, `UPDATE_REAUTH_CONFIG` always-on.
+- **OQ:** no approved step opens the Re-auth tab or saves the policy. Two reasons: no OQ role can open Roles & Access
+  at all (`roles.manage` is off for all six roles, #57, and only SUPER_ADMIN holds `ROLE_MANAGE` in the baseline), and
+  the 91 local copies, read with XML entities decoded and case ignored, never name "Role(s) & / and Access", a Re-auth
+  tab, an e-signature policy or a re-authentication page (0 hits; TS-06..TS-09 only quote what "Action Re-auth asks" a
+  role for, which this does not change). #72 holds. Granules gets this only with a new Setup.
+- The Configuration index card for Roles & Access ("… and re-authentication") needed no change: it sits in the Super
+  Admin Settings section, which no other role sees (`EXPLICIT_GRANT_KEYS` is empty, `config/index.tsx`).
+- Guards: `config-service-paths.coverage.test.ts` (a ROLE_MANAGE holder: 403 on read and save even with its password,
+  no audit row, `my-actions` / `check` still 200), `az08-config-reads.test.ts` (moved to the Super Admin only list),
+  `static-routes.coverage.test.ts`, `od01-always-reauth.test.ts`; web `role-access-reauth.test.tsx` "is the Super Admin
+  only", `role-access-sidebar.test.tsx` (no user list without View Users), `od01-always-reauth-prompt.test.tsx`. Page
+  check on a throwaway copy (Super Admin and a "Manage Roles" holder): tabs aligned, no failed request from the page.
+
 ## 88. WAPT-14: a restore never undoes a redaction or a Super Admin's recorded edit of an audit record (2026-12-16)
 
 **Operator 2026-12-16: "b"**, the choice offered as "A restore never undoes a redaction or a Super Admin's recorded edit.

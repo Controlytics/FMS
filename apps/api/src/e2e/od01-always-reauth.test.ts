@@ -460,9 +460,24 @@ describe('OD-01: record-destroying, record-rewriting and rule-changing actions a
     });
   }
 
+  // WAPT-20 (2026-12-16, DECISIONS #89): the e-signature policy save is SUPER_ADMIN only, so LOW_ROLE (which holds
+  // ROLE_MANAGE, the save's old gate) no longer reaches its signature: 403 first, no REAUTH_* row, nothing written.
+  // That SUPER_ADMIN is always asked for the password on it is covered by the per-action cases above.
+  it('UPDATE_REAUTH_CONFIG: a ROLE_MANAGE holder is refused before the signature (Super Admin only)', async () => {
+    const c = CASES.find((x) => x.action === 'UPDATE_REAUTH_CONFIG')!;
+    const { call } = await c.setup();
+    const since = new Date();
+    const res = await send(lowToken, await withPayload('UPDATE_REAUTH_CONFIG', call), LOW_PW);
+    expect(res.statusCode, res.body).toBe(403);
+    expect(res.json().error).toBe('FORBIDDEN');
+    expect(await myWrites(LOW, since)).toEqual([]);
+    expect(await signatureRows(LOW, 'REAUTH_SUCCESS', 'UPDATE_REAUTH_CONFIG', since)).toEqual([]);
+    expect(await signatureRows(LOW, 'REAUTH_FAILED', 'UPDATE_REAUTH_CONFIG', since)).toEqual([]);
+  });
+
   // Routes a non-SUPER_ADMIN can reach. The policy has never heard of LOW_ROLE,
   // so under the old policy-driven gate every one of these went through unsigned.
-  for (const action of ['CREATE_ROLE', 'UPDATE_ROLE_CONFIG', 'UPDATE_REAUTH_CONFIG', 'DELETE_AUDIT_RECORD', 'APPROVE_ADMIN_REQUEST']) {
+  for (const action of ['CREATE_ROLE', 'UPDATE_ROLE_CONFIG', 'DELETE_AUDIT_RECORD', 'APPROVE_ADMIN_REQUEST']) {
     it(`${action}: a role absent from the policy is still asked for the password`, async () => {
       const c = CASES.find((x) => x.action === action)!;
       const { call, untouched } = await c.setup();

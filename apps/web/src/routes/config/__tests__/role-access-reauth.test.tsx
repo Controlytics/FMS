@@ -283,3 +283,35 @@ describe('Role & Access — Re-auth tab, the stored policy did not load', { time
     expect(api.calls('PUT', PATH)[0].json).toEqual({ EDIT_FILTER: ['ADMIN'] });
   });
 });
+
+/**
+ * WAPT-20 (2026-12-16, operator: "make it super admin only", DECISIONS #89): the e-signature policy is the Super
+ * Admin's only. Another role that holds ROLE_MANAGE still opens Roles & Access, but gets no Re-auth tab and never
+ * reads the policy (its API answers 403 to everyone but the Super Admin).
+ */
+describe('Role & Access — Re-auth tab is the Super Admin only (WAPT-20)', { timeout: 30000 }, () => {
+  it('a ROLE_MANAGE holder sees Roles, Permissions and Sidebar but no Re-auth tab, and the policy is never read', async () => {
+    const api = mockApi([
+      { path: PATH, body: CONFIG },
+      { path: '/api/roles', body: ACTIVE },
+      { path: '/api/roles/active', body: ACTIVE },
+      ...commonRoutes(),
+    ]);
+    renderPage(<RoleAccessPage />, { route: '/config/roles', user: { role: 'ADMIN', permissions: ['ROLE_MANAGE'] }, api });
+    await screen.findByText('Quality', { selector: 'span' }); // roles loaded
+    for (const name of ['Roles', 'Permissions', 'Sidebar']) {
+      expect(screen.getByRole('button', { name }), name).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('button', { name: 'Re-auth' })).toBeNull();
+    expect(screen.getByText('Manage roles, permissions and sidebar visibility')).toBeInTheDocument();
+    expect(api.calls('GET', PATH)).toHaveLength(0);
+    expect(api.calls('PUT', PATH)).toHaveLength(0);
+  });
+
+  it('the Super Admin keeps the tab', async () => {
+    setup();
+    await openTab();
+    expect(screen.getByRole('button', { name: 'Re-auth' })).toBeInTheDocument();
+    expect(screen.getByText('Manage roles, permissions, sidebar visibility, and re-authentication')).toBeInTheDocument();
+  });
+});

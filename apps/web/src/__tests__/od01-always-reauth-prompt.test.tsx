@@ -102,7 +102,11 @@ describe('Role & Access — rule changes (role permissions, re-auth policy)', ()
       await cancelThePrompt();
       onlyTheRefusedCall(api, 'PUT', '/api/config/roles/ADMIN');
     });
+  }
 
+  // WAPT-20 (2026-12-16, DECISIONS #89): the re-auth policy is the Super Admin's only; a MANAGER holding ROLE_MANAGE
+  // gets no Re-auth tab (role-access-reauth.test.tsx "is the Super Admin only").
+  for (const user of [SA]) {
     it(`${user.role}: saving the re-auth policy — the prompt appears; cancel sends nothing more`, async () => {
       const api = mockApi(routes(reauthRequired('PUT', '/api/config/action-reauth')));
       renderPage(<RoleAccessPage />, { route: '/config/roles', user, api });

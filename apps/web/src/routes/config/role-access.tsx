@@ -46,6 +46,10 @@ export function RoleAccessPage() {
   const mutateRoles = useCallback(() => mutate((key: unknown) => typeof key === 'string' && key.startsWith('/api/roles')), [mutate]);
 
   const isSuperAdmin = user?.role === 'SUPER_ADMIN' || (user?.permissions?.includes('ROLE_MANAGE') ?? false);
+  // WAPT-20 (2026-12-16, DECISIONS #89): the e-signature policy (Re-auth tab) is the Super Admin's ONLY - the ROLE
+  // itself, not "holds ROLE_MANAGE" like `isSuperAdmin` above. Its API (/api/config/action-reauth) refuses everyone
+  // else, so a "Manage Roles" holder never sees the tab.
+  const canEditSignaturePolicy = user?.role === 'SUPER_ADMIN';
 
   const selectableRoles = useMemo(() => {
     if (!activeRoles) return [];
@@ -152,7 +156,10 @@ export function RoleAccessPage() {
     { id: 'roles', label: 'Roles', icon: 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z' },
     { id: 'permissions', label: 'Permissions', icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z' },
     { id: 'sidebar', label: 'Sidebar', icon: 'M4 6h16M4 12h16M4 18h7' },
-    { id: 'reauth', label: 'Re-auth', icon: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z' },
+    // WAPT-20: the e-signature policy tab is the Super Admin's only (canEditSignaturePolicy).
+    ...(canEditSignaturePolicy
+      ? [{ id: 'reauth' as const, label: 'Re-auth', icon: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z' }]
+      : []),
   ];
 
   // ── Header save button helpers ──
@@ -187,7 +194,7 @@ export function RoleAccessPage() {
         </Button>
       );
     }
-    if (activeTab === 'reauth' && reauthState.hasChanges) {
+    if (activeTab === 'reauth' && canEditSignaturePolicy && reauthState.hasChanges) {
       return (
         <div className="flex items-center gap-2">
           <Button onClick={() => reauthRef.current?.reset()} variant="outline" className="bg-white/10 text-white border-white/20 hover:bg-white/20 font-semibold">
@@ -225,7 +232,11 @@ export function RoleAccessPage() {
               </div>
               <div>
                 <h1 className="text-2xl font-bold">Role & Access Configuration</h1>
-                <p className="text-brand-100/80 text-sm">Manage roles, permissions, sidebar visibility, and re-authentication</p>
+                <p className="text-brand-100/80 text-sm">
+                  {canEditSignaturePolicy
+                    ? 'Manage roles, permissions, sidebar visibility, and re-authentication'
+                    : 'Manage roles, permissions and sidebar visibility'}
+                </p>
               </div>
             </div>
           </div>
@@ -296,7 +307,7 @@ export function RoleAccessPage() {
       )}
 
       {/* ═══════════════════ RE-AUTH TAB ═══════════════════ */}
-      {activeTab === 'reauth' && (
+      {activeTab === 'reauth' && canEditSignaturePolicy && (
         <ReauthTab ref={reauthRef} selectableRoles={selectableRoles} onStateChange={setReauthState} />
       )}
 

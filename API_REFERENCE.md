@@ -206,9 +206,11 @@ PUT /api/config/roles/:role            Permission: ROLE_MANAGE, Reauth always: U
 GET /api/config/users/:userId          Permission: ROLE_MANAGE (2026-12-10, AZ-08; was CONFIG_READ). Read or saved by anyone but a
                                        Super Admin: an account the user list hides is 404, a higher-ranked one 403 (the save
                                        refuses before its signature)
-GET /api/config/action-reauth          Permission: ROLE_MANAGE (2026-12-10, AZ-08; was CONFIG_READ)
+GET /api/config/action-reauth          SUPER_ADMIN only (2026-12-16, WAPT-20, DECISIONS #89; was ROLE_MANAGE, AZ-08)
 PUT /api/config/users/:userId          Permission: ROLE_MANAGE, Reauth always: UPDATE_USER_CONFIG
-PUT /api/config/action-reauth          Permission: ROLE_MANAGE, Reauth always: UPDATE_REAUTH_CONFIG
+PUT /api/config/action-reauth          SUPER_ADMIN only (2026-12-16, WAPT-20; was ROLE_MANAGE), refused before the
+                                       signature; Reauth always: UPDATE_REAUTH_CONFIG. /action-reauth/my-actions
+                                       and /action-reauth/check stay open to every signed-in user
 GET /api/ldap/config, GET /api/ldap/status, POST /api/ldap/test-connection   SUPER_ADMIN only (2026-10-22, D03-15)
 PUT /api/ldap/config                   SUPER_ADMIN only (2026-10-22, D03-15), Reauth always: UPDATE_LDAP_CONFIG (the group -> role mapping)
 POST /api/admin-requests/:id/process   Permission: ADMIN_REQUEST_APPROVE / ADMIN_REQUEST_REJECT (by action), Reauth: APPROVE_ADMIN_REQUEST;

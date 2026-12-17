@@ -3,8 +3,9 @@
  *
  *  - The lists edited on SUPER_ADMIN-only pages are SUPER_ADMIN-only (they were CONFIG_READ, so every ADMIN read
  *    them: the full re-auth policy, the configuration access matrix, report identity, signatories, ...).
- *  - The Roles & Access reads (roles, roles/:role, users/:userId, action-reauth) follow ROLE_MANAGE, the guard of
- *    that page and of its saves.
+ *  - The Roles & Access reads (roles, roles/:role, users/:userId) follow ROLE_MANAGE, the guard of that page and of
+ *    its saves. The full re-auth policy (action-reauth) is SUPER_ADMIN only since WAPT-20 (2026-12-16, #89): its Re-auth
+ *    tab is shown to the Super Admin only.
  *  - users/:userId, read or saved by anyone but a Super Admin: an account the user list hides is 404, a
  *    higher-ranked one 403; the save refuses BEFORE its always-on signature (no REAUTH_* row).
  *  - Every read the app needs for every role (`*\/current`, `/resolved`, `/my-*`, `/check`) stays open.
@@ -37,10 +38,12 @@ const SA_ONLY = [
   '/api/config/export-options', '/api/config/report-page-titles', '/api/config/report-signatories',
   '/api/config/pm-schedule-filters', '/api/config/replacement-schedule-filters',
   '/api/config/pagination', '/api/config/export-limit', '/api/config/backup-format',
+  // WAPT-20 (2026-12-16): was a ROLE_MANAGE read (below).
+  '/api/config/action-reauth',
 ];
 /** Reads of Config -> Roles & Access (ROLE_MANAGE). */
 const roleManageReads = () => [
-  '/api/config/roles', `/api/config/roles/${R_RM}`, '/api/config/action-reauth', `/api/config/users/${id.low}`,
+  '/api/config/roles', `/api/config/roles/${R_RM}`, `/api/config/users/${id.low}`,
 ];
 /** Reads every signed-in role needs. */
 const OPEN = [

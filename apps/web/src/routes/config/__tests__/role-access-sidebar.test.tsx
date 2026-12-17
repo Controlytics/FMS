@@ -250,6 +250,18 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
     expect(screen.queryByTestId('user-config-out-of-reach')).toBeNull();
   });
 
+  // 2026-12-16 (found in the WAPT-20 page check): "Manage Roles" grants only ROLE_MANAGE. A role given it without
+  // "View Users" (USER_READ) got a 403 on /api/users every visit and a picker reading "No users found".
+  it('a ROLE_MANAGE holder without View Users: the user list is not requested, and the picker says why', async () => {
+    const api = setup({ user: { role: 'MANAGER', permissions: ['ROLE_MANAGE', 'CONFIG_READ'] } });
+    await openTab();
+    fireEvent.click(screen.getByRole('button', { name: /Configure by User/ }));
+    expect(await screen.findByTestId('user-list-needs-view-users')).toHaveTextContent('Listing users needs the "View Users" permission.');
+    expect(screen.queryByText('No users found')).toBeNull();
+    expect(screen.queryByText('Loading users...')).toBeNull();
+    expect(api.calls('GET', '/api/users')).toHaveLength(0);
+  });
+
   it('shows the users list immediately while it loads, then the list with search', async () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: 'Sidebar' }));

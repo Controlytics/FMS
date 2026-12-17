@@ -6,6 +6,22 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - The e-signature (Action Re-auth) policy: Super Admin only (WAPT-20)
+
+Decision record: `apps/api/DECISIONS.md` #89 (operator: "make it super admin only").
+
+- Fixed (security, WAPT-20): the policy that decides who is asked for a password on which action was read and saved
+  with "Manage Roles" (ROLE_MANAGE). A Super Admin can give that toggle to another role, and the save had no rank
+  check: that role could switch off the password on its own rows, or on the Super Admin's. `GET` / `PUT
+  /api/config/action-reauth` are now Super Admin only, refused before the always-on signature (no password asked, no
+  audit row); `/action-reauth/my-actions` and `/check` stay open to everyone. The Roles & Access page shows its Re-auth
+  tab to the Super Admin only. Nobody loses anything today: only the Super Admin holds "Manage Roles" (digilog_db, a
+  fresh install, and every role after migration `20261207120000`).
+- Fixed (found in the page check, older): the Roles & Access Sidebar tab read the user list on every visit, so a role
+  with "Manage Roles" but not "View Users" got a 403 and a "Configure by User" list reading "No users found". The list
+  is read only when allowed; otherwise it says "Listing users needs the "View Users" permission."
+- No count, migration or OQ step changes. Granules gets it only with a new Setup.
+
 ### 2026-12-16 - After an in-app .dump restore, notifications by rule are sent again without restarting the API
 
 Found while checking WAPT-14 on a copy of digilog_db; not caused by it (the .dump restore has rebuilt the schema this

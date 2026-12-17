@@ -8,6 +8,8 @@ import { useReauth, isReauthCancelled } from '@/hooks/use-reauth';
 import { ReauthPrompt } from '@/components/reauth-prompt';
 import { useToast } from '@/hooks/use-toast';
 import { useAccountReach } from '@/hooks/use-account-reach';
+import { useCan } from '@/hooks/use-can';
+import { useAuth } from '@/hooks/use-auth';
 import { SIDEBAR_ITEMS } from '@digilog/shared';
 import type { RoleData } from '@digilog/shared';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
@@ -71,7 +73,14 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
       }
     }, [allRoles, sidebarSelectedRole]);
 
-    const { data: usersData, isLoading: loadingUsers } = useSWR('/api/users');
+    // The user list is GET /api/users (USER_READ, "View Users"). "Manage Roles" grants only ROLE_MANAGE, so a role
+    // given it without View Users got a 403 here on every visit and an empty picker reading "No users found"
+    // (found 2026-12-16 in the WAPT-20 page check). Not read then; the picker says why - once the signed-in user is
+    // known (until then it reads "Loading users...", never the note).
+    const { user: signedIn } = useAuth();
+    const canListUsers = useCan()('users.view');
+    const { data: usersData, isLoading: fetchingUsers } = useSWR(canListUsers ? '/api/users' : null);
+    const loadingUsers = !signedIn || fetchingUsers;
 
     const { mutate } = useSWRConfig();
     const roleKey = sidebarSubTab === 'role' && sidebarSelectedRole ? `/api/config/roles/${sidebarSelectedRole}` : null;
@@ -465,7 +474,11 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
                   </div>
                 </div>
                 <div className="max-h-80 overflow-y-auto">
-                  {loadingUsers ? (
+                  {signedIn && !canListUsers ? (
+                    <div className="p-6 text-center text-slate-500 text-sm" data-testid="user-list-needs-view-users">
+                      Listing users needs the &quot;View Users&quot; permission.
+                    </div>
+                  ) : loadingUsers ? (
                     <div className="p-6 text-center text-slate-500">
                       <svg className="w-5 h-5 animate-spin mx-auto mb-2" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
                       Loading users...

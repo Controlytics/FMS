@@ -9,15 +9,18 @@ import { enforceReauthAlways } from '../../../lib/reauth-check.js';
 // Extracted from the main config/routes.ts monolith — see TODO in that file
 // for the full extraction plan.
 export async function actionReauthRoutes(app: FastifyInstance) {
-  // GET full config (SUPER_ADMIN via CONFIG_READ)
+  // WAPT-20 (2026-12-16, operator: "make it super admin only", DECISIONS #89): the e-signature policy is read and
+  // saved by the SUPER_ADMIN only, like its page (main.tsx /config/action-reauth) and the Re-auth tab of Roles &
+  // Access (shown to the Super Admin only). Both were ROLE_MANAGE, which a Super Admin can tick for another role on
+  // the Roles page: that role could then switch off the password on its own rows, or on the Super Admin's. The
+  // per-user reads below (/check, /my-actions) stay open: every page needs them.
+  // AZ-08 (2026-12-10) had moved the read from CONFIG_READ to ROLE_MANAGE.
   app.get('/action-reauth', {
-    // AZ-08 (2026-12-10): read on the page that edits it, Config -> Roles & Access (/config/roles), whose route
-    // guard and saves are ROLE_MANAGE. Was CONFIG_READ, which let any config reader see it.
-    preHandler: [app.requirePermission('ROLE_MANAGE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Config'],
       summary: 'Get action re-authentication configuration',
-      description: 'Retrieve the full action re-authentication matrix. Each key is an action name, each value is an array of role names that require re-auth for that action.',
+      description: 'Retrieve the full action re-authentication matrix. Each key is an action name, each value is an array of role names that require re-auth for that action. SUPER_ADMIN only (WAPT-20, 2026-12-16; was ROLE_MANAGE).',
       response: { 200: { type: 'object', additionalProperties: true } },
     },
   }, async () => {
@@ -26,14 +29,14 @@ export async function actionReauthRoutes(app: FastifyInstance) {
 
   // PUT update config
   app.put('/action-reauth', {
-    // M6 (2026-06-30): the reauth policy is security-meta administration → ROLE_MANAGE,
-    // not generic CONFIG_UPDATE. Standalone /config/action-reauth page is SUPER_ADMIN-only
-    // (bypasses), Re-auth tab lives in the ROLE_MANAGE-gated Roles & Access page.
-    preHandler: [app.requirePermission('ROLE_MANAGE')],
+    // WAPT-20 (2026-12-16, DECISIONS #89): SUPER_ADMIN only, refused before the always-on signature below (no
+    // REAUTH_* row for a refused role). Was ROLE_MANAGE (M6, 2026-06-30), which had no rank check: a holder could
+    // switch off the password on the rows of its own role and of the Super Admin.
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Config'],
       summary: 'Update action re-authentication configuration',
-      description: 'Set which actions require password re-authentication for each role. Pass an object mapping action names to arrays of role names.',
+      description: 'Set which actions require password re-authentication for each role. Pass an object mapping action names to arrays of role names. SUPER_ADMIN only (WAPT-20, 2026-12-16; was ROLE_MANAGE), refused before the always-on UPDATE_REAUTH_CONFIG signature.',
       body: { type: 'object', additionalProperties: true },
       response: {
         200: {

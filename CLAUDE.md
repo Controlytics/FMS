@@ -300,7 +300,9 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   `FIELD_ID_UPDATE` gate (a permission-tree question). **2026-12-11 (AZ-08, #64)** the READS too: access matrix,
   audit templates, cleaning-profile assignment, export options, report identity + signatories, PM / replacement
   schedule filters, pagination, export limit, backup format. Exception: the Roles & Access reads (`roles`,
-  `roles/:role`, `users/:userId`, `action-reauth`) stay on `ROLE_MANAGE`, the page's own permission;
+  `roles/:role`, `users/:userId`) stay on `ROLE_MANAGE`, the page's own permission (the e-signature policy
+  `action-reauth`, read AND save, is SUPER_ADMIN only since 2026-12-16, WAPT-20, #89; its Re-auth tab shows to the
+  Super Admin only; `/action-reauth/my-actions` + `/check` stay open);
   `users/:userId` answers 404 for a hidden account and 403 for the same or a higher rank (read and save, the save before
   the signature; same rank since WAPT-07, #86). The Configuration index reads `my-modules`. **2026-12-16 (WAPT-06, #85)** also every route of
   `/api/notification-rules` and `/api/user-groups`, and the delivery logs + template list of `/api/notification-settings`
