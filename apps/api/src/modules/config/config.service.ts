@@ -346,7 +346,9 @@ export const configService = {
     return config ?? { userId, sidebarItems: [], homeWidgets: [], permissions: {} };
   },
 
-  async updateUserConfig(userId: string, data: { sidebarItems?: string[]; homeWidgets?: string[]; permissions?: Record<string, boolean> }, ctx: RequestContext, reasonIn: string) {
+  // WAPT-35 (DECISIONS #95): menu items and home widgets only. A per-user privilege override was never enforced, so
+  // it can no longer be written (a row stored before keeps it, inert: no check and no page reads it).
+  async updateUserConfig(userId: string, data: { sidebarItems?: string[]; homeWidgets?: string[] }, ctx: RequestContext, reasonIn: string) {
     // 2026-12-01: every save carries a reason (see updateRoleConfig).
     const reason = requireChangeReason({ reason: reasonIn });
     // D-CFG-2 (2026-10-22): user_configs.user_id has no foreign key, so a save
@@ -360,7 +362,7 @@ export const configService = {
 
     // The change and its audit row commit together or not at all (2026-12-03).
     return prisma.$transaction(async (tx) => {
-      const config = await configRepository.upsertUserConfig(userId, data, existing, ctx.userId, tx);
+      const config = await configRepository.upsertUserConfig(userId, { sidebarItems: data.sidebarItems, homeWidgets: data.homeWidgets }, existing, ctx.userId, tx);
 
       await auditLog({
         userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',

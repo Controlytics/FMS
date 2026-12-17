@@ -6,6 +6,13 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-17 - Privileges are set per role only (WAPT-35)
+
+- Fixed: `PUT /api/config/users/:userId` refuses a per-user privilege override (400
+  `PER_USER_PERMISSIONS_NOT_SUPPORTED`, before the signature, nothing stored). It was stored and never enforced, and no
+  page sent one. Per-user menu items and home widgets are unchanged. DECISIONS #95.
+- WAPT-34 (directory group matching) accepted, no change: LDAP is not used at Granules.
+
 ### 2026-12-17 - A request from the sign-in page may not ask for a Super Admin account (WAPT-33)
 
 - Fixed: `POST /api/admin-requests` (public, "Contact Admin") refuses a new-account request for the Super Admin role

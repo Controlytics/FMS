@@ -3,6 +3,7 @@ import { enforceReauthAlways } from '../../../lib/reauth-check.js';
 import { buildContext } from '../../../lib/build-context.js';
 import { configService } from '../config.service.js';
 import { requireChangeReason, changeReasonSchemaProp } from '../../../lib/change-reason.js';
+import { AppError } from '../../../lib/errors.js';
 
 export async function rolesConfigRoutes(app: FastifyInstance) {
   app.get('/roles', {
@@ -150,7 +151,7 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Config'],
       summary: 'Update user-specific configuration',
-      description: 'Update sidebar items, home widgets, and permissions for a specific user. Overrides role-level configuration.',
+      description: 'Update sidebar items and home widgets for a specific user (overrides the role\'s menu). Privileges are set per ROLE only: a body carrying `permissions` is 400 PER_USER_PERMISSIONS_NOT_SUPPORTED (WAPT-35, DECISIONS #95; they were stored and never enforced).',
       params: {
         type: 'object',
         required: ['userId'],
@@ -176,6 +177,14 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
       },
     },
   }, async (req, reply) => {
+    // WAPT-35 (operator 2026-12-17, DECISIONS #95): a per-user privilege override was stored and never enforced (not by
+    // the API, not by the web's buttons; no page ever sent one). Refused, before the reason and the signature, so
+    // nothing that looks like a revoked privilege can be stored. `permissions` stays in the schema only so the caller
+    // gets this answer instead of having the field silently dropped.
+    if ((req.body as { permissions?: unknown } | undefined)?.permissions !== undefined) {
+      throw new AppError(400, 'PER_USER_PERMISSIONS_NOT_SUPPORTED',
+        "Privileges are set per role, not per user. Change the user's role, or that role's privileges.");
+    }
     // 2026-12-01: every save of a user's overrides needs a reason (it was asked
     // only when permissions changed) — a sidebar save and "Reset to role
     // default" (an empty sidebar list) included. Checked before the signature.
@@ -187,13 +196,12 @@ export async function rolesConfigRoutes(app: FastifyInstance) {
     const { ok } = await enforceReauthAlways('UPDATE_USER_CONFIG', req, reply);
     if (!ok) return;
     const { userId } = req.params as { userId: string };
-    const { sidebarItems, homeWidgets, permissions } = req.body as {
+    const { sidebarItems, homeWidgets } = req.body as {
       sidebarItems?: string[];
       homeWidgets?: string[];
-      permissions?: Record<string, boolean>;
     };
     const ctx = buildContext(req);
-    const config = await configService.updateUserConfig(userId, { sidebarItems, homeWidgets, permissions }, ctx, reason);
+    const config = await configService.updateUserConfig(userId, { sidebarItems, homeWidgets }, ctx, reason);
     return { success: true, data: config };
   });
 

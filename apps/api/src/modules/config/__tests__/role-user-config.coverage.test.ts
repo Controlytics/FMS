@@ -287,8 +287,8 @@ describe('user-specific config', () => {
     expect(res.json()).toEqual({ userId: bareUserId, sidebarItems: [], homeWidgets: [], permissions: {} });
   });
 
-  it('every save needs a reason — permissions, sidebar (incl. the empty "reset to role default") and widgets', async () => {
-    const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { permissions: { 'users.view': true } }, PW);
+  it('every save needs a reason — sidebar (incl. the empty "reset to role default") and widgets', async () => {
+    const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { sidebarItems: ['audit'] }, PW);
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('REASON_REQUIRED');
     const reset = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, { sidebarItems: [] }, PW);
@@ -313,12 +313,32 @@ describe('user-specific config', () => {
     expect(my.json().sidebarItems).toEqual(['users', 'quality-notifications']);
   });
 
-  it('a permissions save updates the row in place, keeps home widgets, and records the reason', async () => {
+  // WAPT-35 (DECISIONS #95): a per-user privilege override was stored and never enforced. Refused before the reason
+  // and the signature (no REAUTH row), with or without other fields; nothing is stored.
+  it('a save carrying per-user privileges is refused before the signature and stores nothing (WAPT-35)', async () => {
+    const before = await prisma.userConfig.findUnique({ where: { userId: targetUserId } });
+    const signatures = () => prisma.auditTrail.count({ where: { userId: CALLER_USER, action: { startsWith: 'REAUTH_' } } });
+    const sigBefore = await signatures();
+    for (const body of [
+      { permissions: { 'audit.view': false }, reason: REASON },
+      { sidebarItems: ['audit'], permissions: { 'audit.view': true }, reason: REASON },
+      { permissions: {} },
+    ]) {
+      const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken, body, PW);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: 'PER_USER_PERMISSIONS_NOT_SUPPORTED' });
+    }
+    expect(await signatures()).toBe(sigBefore);
+    expect(await prisma.userConfig.findUnique({ where: { userId: targetUserId } })).toEqual(before);
+    expect(internalErrors).toEqual([]);
+  });
+
+  it('a sidebar save updates the row in place, keeps home widgets, and records the reason', async () => {
     const res = await authPut(app, `/api/config/users/${targetUserId}`, callerToken,
-      { sidebarItems: ['audit'], permissions: { 'audit.view': true }, reason: REASON }, PW);
+      { sidebarItems: ['audit'], reason: REASON }, PW);
     expect(res.statusCode).toBe(200);
     const cfg = await prisma.userConfig.findUnique({ where: { userId: targetUserId } });
-    expect(cfg).toMatchObject({ sidebarItems: ['audit'], homeWidgets: ['audit_trail'], permissions: { 'audit.view': true } });
+    expect(cfg).toMatchObject({ sidebarItems: ['audit'], homeWidgets: ['audit_trail'], permissions: {} });
     const row = await chainedAuditRow({ action: 'CONFIG_CHANGED', targetType: 'user_config', targetId: targetUserId });
     expect(row.reason).toBe(REASON);
     expect(row.beforeValue).toEqual({ sidebarItems: [], homeWidgets: ['audit_trail'], permissions: {} });
@@ -326,7 +346,7 @@ describe('user-specific config', () => {
 
   it('once the user config has sidebar items, my-config returns it instead of the role config', async () => {
     const my = await authGet(app, '/api/config/my-config', targetToken);
-    expect(my.json()).toEqual({ sidebarItems: ['audit'], homeWidgets: ['audit_trail'], permissions: { 'audit.view': true } });
+    expect(my.json()).toEqual({ sidebarItems: ['audit'], homeWidgets: ['audit_trail'], permissions: {} });
   });
 
   it('a GET returns the stored user config', async () => {

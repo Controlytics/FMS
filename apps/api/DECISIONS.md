@@ -513,6 +513,25 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 95. WAPT-35: privileges are set per role only; a per-user privilege override is refused (2026-12-17)
+
+**Operator 2026-12-17: "A".** Found in the WAPT review of 2026-12-15 (WAPT-35, B-06). `PUT /api/config/users/:userId`
+stored a `permissions` map ("this user loses / gains privilege X") that nothing ever read for a decision: not the
+API's permission checks (`rbac.ts`, `/me` returns the ROLE's permissions), not the web's buttons (`useCan`), not the
+sidebar. No page sent one either: for a single user the Roles & Access page offers only the Sidebar tab (menu items).
+A stored override would only have looked like a restriction that did not exist.
+
+- The route answers 400 `PER_USER_PERMISSIONS_NOT_SUPPORTED` ("Privileges are set per role, not per user. Change the
+  user's role, or that role's privileges.") whenever the body carries `permissions` (even `{}`), before the reason, the
+  rank check and the signature: no REAUTH row, nothing stored. `configService.updateUserConfig` takes menu items and
+  home widgets only.
+- Not changed: per-user MENU items and home widgets (they only show or hide; the role still decides what the user may
+  open). A row stored before keeps its `permissions` (inert; digilog_db had none on 2026-12-17). The read endpoints keep
+  the field in their answer.
+- OQ: no step sets a per-user privilege. No message an OQ step quotes changed.
+- Guard: `role-user-config.coverage.test.ts` "a save carrying per-user privileges is refused before the signature"
+  (fails on the old code: 200).
+
 ## 94. WAPT-33: a request from the sign-in page may not ask for a Super Admin account (2026-12-17)
 
 **Operator 2026-12-17: "A".** Found in the WAPT review of 2026-12-15 (WAPT-33, A-11; 2026-12-10 G-04 rest). The

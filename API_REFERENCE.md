@@ -207,7 +207,9 @@ GET /api/config/users/:userId          Permission: ROLE_MANAGE (2026-12-10, AZ-0
                                        Super Admin: an account the user list hides is 404, a higher-ranked one 403 (the save
                                        refuses before its signature)
 GET /api/config/action-reauth          SUPER_ADMIN only (2026-12-16, WAPT-20, DECISIONS #89; was ROLE_MANAGE, AZ-08)
-PUT /api/config/users/:userId          Permission: ROLE_MANAGE, Reauth always: UPDATE_USER_CONFIG
+PUT /api/config/users/:userId          Permission: ROLE_MANAGE, Reauth always: UPDATE_USER_CONFIG. Menu items + home widgets only:
+                                       a body with `permissions` is 400 PER_USER_PERMISSIONS_NOT_SUPPORTED before the signature
+                                       (2026-12-17, WAPT-35, DECISIONS #95: privileges are set per role)
 PUT /api/config/action-reauth          SUPER_ADMIN only (2026-12-16, WAPT-20; was ROLE_MANAGE), refused before the
                                        signature; Reauth always: UPDATE_REAUTH_CONFIG. /action-reauth/my-actions
                                        and /action-reauth/check stay open to every signed-in user
