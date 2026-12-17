@@ -88,6 +88,19 @@
   pre-restore data back, restore the service start type and start the service.
 .PARAMETER SkipDiskSpaceCheck
   Do not refuse when the free-space estimate says the disk may be too small.
+.PARAMETER FromApp
+  A restore the APPLICATION asked for (2026-12-17, DECISIONS #91: a backup over 100 MB
+  restored from the Backup page). Run only by the on-demand task "DigiLog Restore
+  Database" (register-restart-tasks.ps1). Takes the oldest request file from
+  <backups>\restore-requests, STOPS THE APPLICATION FIRST (operator: down from the
+  start until the end), checks the request against the database (helper
+  verify-request) and the file (size, checksum, and the FMS signature for anyone but
+  the Super Admin), then restores without asking anything: the request carries the
+  reason, the signature and the "Restore anyway" choice. Progress and result go to
+  <backups>\restore-status\<restoreId>.json, which the page reads when the
+  application is back. The application is started again whatever happens.
+.PARAMETER RequestDir
+  TEST MODE (or an explicit folder): where -FromApp finds the request files.
 .PARAMETER TestDatabaseUrl
   TEST MODE (development PC only). postgresql:// URL of a DISPOSABLE database whose
   name ends in _perf. No service is stopped or started. Uses the repo's
@@ -117,6 +130,9 @@ param(
   [switch]$AcceptChainAnomalies,
   [switch]$RollBackInterrupted,
   [switch]$SkipDiskSpaceCheck,
+  [switch]$FromApp,
+  [string]$RequestDir,
+  [int]$RequestDelaySeconds = 5,
   [string]$InstallDir = 'C:\Program Files\DigiLog',
   [string]$DataRoot   = 'C:\ProgramData\DigiLog',
   [string]$ApiService = 'DigiLogAPI',
@@ -547,6 +563,29 @@ function Invoke-MoveBack($asides, [string[]]$preSchemas, [string]$keepSchema, $o
 }
 
 # ===========================================================================
+# Status file of a restore the application asked for (-FromApp, 2026-12-17)
+# ===========================================================================
+# <backups>\restore-status\<restoreId>.json, read by the API (modules/backup/large-restore.ts) once it runs again.
+# Written whole and renamed into place, so a reader never sees half a file. Never fatal.
+$statusDir = Join-Path $backupDir 'restore-status'
+function Write-RestoreStatusFile([string]$restoreId, $fields) {
+  if ($restoreId -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { return }
+  try {
+    New-Item -ItemType Directory -Force -Path $statusDir | Out-Null
+    $f = Join-Path $statusDir "$restoreId.json"
+    $s = [ordered]@{ restoreId = $restoreId }
+    if (Test-Path -LiteralPath $f) {
+      $old = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+      foreach ($p in $old.PSObject.Properties) { $s[$p.Name] = $p.Value }
+    }
+    foreach ($k in $fields.Keys) { $s[$k] = $fields[$k] }
+    if ($s.state -in @('succeeded', 'failed', 'rolled-back')) { $s.finishedAt = (Get-Date).ToUniversalTime().ToString('o') }
+    [System.IO.File]::WriteAllText("$f.tmp", ($s | ConvertTo-Json -Depth 4), $utf8)
+    Move-Item -LiteralPath "$f.tmp" -Destination $f -Force
+  } catch { LogFileOnly "  (could not write the restore status file: $($_.Exception.Message))" }
+}
+
+# ===========================================================================
 # -RollBackInterrupted
 # ===========================================================================
 if ($RollBackInterrupted) {
@@ -575,6 +614,11 @@ if ($RollBackInterrupted) {
       [void](Start-Api $st)
     }
     if (Test-Path $stateFile) { Remove-Item $stateFile }
+    # A restore the application asked for: its page waits on this file (-FromApp).
+    if ($state -and $state.restoreId) {
+      Write-RestoreStatusFile ([string]$state.restoreId) ([ordered]@{ state = 'rolled-back'; step = 'rolled back after an interruption'
+        message = 'The restore was interrupted and has been rolled back: the database is as it was before it.' })
+    }
     Add-RestoreHistory 'ROLLED-BACK' 'interrupted restore undone'
   } catch {
     Log "FAILED: $($_.Exception.Message)" Red
@@ -582,6 +626,74 @@ if ($RollBackInterrupted) {
     $exitCode = 1
   } finally { Clear-PgEnv; Remove-Item -Recurse -Force $workDir -ErrorAction SilentlyContinue }
   exit $exitCode
+}
+
+# ===========================================================================
+# -FromApp: take the application's request (2026-12-17, DECISIONS #91)
+# ===========================================================================
+# Nothing is asked in this mode: the request carries the reason, the signature and the "Restore anyway" choice.
+# The request file is only a pointer: the restore runs only when the database confirms it (verify-request) and the
+# file is the one the application checked (size + checksum; the FMS signature for anyone but the Super Admin).
+$RequestMode = [bool]($FromApp -or $RequestDir)
+$request = $null
+$requestTaken = $null
+if ($RequestMode) {
+  if (-not $RequestDir) { $RequestDir = Join-Path $backupDir 'restore-requests' }
+  # Let the API commit its BACKUP_RESTORE_REQUESTED row and answer the page first.
+  if ($RequestDelaySeconds -gt 0) { Start-Sleep -Seconds $RequestDelaySeconds }
+  $pending = @(Get-ChildItem -LiteralPath $RequestDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
+  # Requests that expired before a run took them (the task did not start then) are closed first, so they never stand
+  # in front of a newer one: each is marked failed for its page and removed.
+  $live = $null
+  foreach ($p in $pending) {
+    $old = $null
+    try { $old = Get-Content -LiteralPath $p.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $old = $null }
+    if ($old -and $old.expiresAt -and ([datetime]$old.expiresAt).ToUniversalTime() -lt (Get-Date).ToUniversalTime()) {
+      Write-RestoreStatusFile ([string]$old.restoreId) ([ordered]@{ state = 'failed'; step = 'not started'
+        message = 'The restore request expired before it was started. Nothing was changed.' })
+      Remove-Item -LiteralPath $p.FullName -ErrorAction SilentlyContinue
+      Add-RestoreHistory 'REFUSED' "request $($old.restoreId) expired before it was started"
+      continue
+    }
+    $live = $p
+    break
+  }
+  if (-not $live) { Log 'No restore request is waiting. Nothing was changed.' Yellow; exit 0 }
+  # Claim it by renaming: a second run of the task cannot take the same request.
+  $requestTaken = [System.IO.Path]::ChangeExtension($live.FullName, '.taken')
+  try { Move-Item -LiteralPath $live.FullName -Destination $requestTaken -ErrorAction Stop }
+  catch { Log 'The request was taken by another run. Nothing was changed.' Yellow; exit 0 }
+  $problem = $null
+  try { $request = Get-Content -LiteralPath $requestTaken -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $request = $null }
+  if (-not $request -or $request.version -ne 1 -or "$($request.restoreId)" -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') {
+    $problem = 'The restore request cannot be read.'
+  } else {
+    $script:requestStartedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Write-RestoreStatusFile $request.restoreId ([ordered]@{ state = 'running'; step = 'starting'; startedAt = $script:requestStartedAt })
+    $uploads = [System.IO.Path]::GetFullPath((Join-Path $backupDir 'large-uploads')).TrimEnd('\')
+    $full = [System.IO.Path]::GetFullPath([string]$request.file)
+    if (([datetime]$request.expiresAt).ToUniversalTime() -lt (Get-Date).ToUniversalTime()) {
+      $problem = 'The restore request expired before it was started.'
+    } elseif (-not $full.StartsWith($uploads + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+      $problem = 'The request names a file outside the uploads folder.'
+    } elseif (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+      $problem = 'The uploaded backup file is gone.'
+    } elseif ((Get-Item -LiteralPath $full).Length -ne [long]$request.sizeBytes) {
+      $problem = 'The uploaded backup file changed size since it was checked.'
+    }
+  }
+  if ($problem) {
+    Log "REFUSED: $problem Nothing was changed." Red
+    if ($request) { Write-RestoreStatusFile $request.restoreId ([ordered]@{ state = 'failed'; step = 'checking the request'; message = "$problem Nothing was changed." }) }
+    Add-RestoreHistory 'REFUSED' "request: $problem"
+    Remove-Item -LiteralPath $requestTaken -ErrorAction SilentlyContinue
+    exit 2
+  }
+  $DumpFile = $full
+  $Reason = [string]$request.reason
+  $Force = $true
+  $ApplyMigrations = $true
+  $AcceptChainAnomalies = [bool]$request.force
 }
 
 # ===========================================================================
@@ -598,6 +710,7 @@ $origComments = @{}
 $finalOk = $false
 $exitCode = 1
 $keepWorkDir = $false
+$script:refusalCode = $null   # -FromApp: a refusal the page can act on (AUDIT_ANOMALIES)
 
 try {
   Log "DigiLog database restore  ($(if ($TestMode) { 'TEST MODE' } else { 'installed server' }))" Cyan
@@ -614,6 +727,33 @@ try {
   if (-not (Test-Path $migrationsDir)) { Fail "Missing $migrationsDir." }
   if (Test-Path $stateFile) {
     Fail "A previous restore did not finish ($stateFile exists). Run this script with -RollBackInterrupted first."
+  }
+
+  # --- 0. A restore the application asked for: stop it FIRST, then check the request ----------
+  $signer = $null
+  if ($RequestMode) {
+    Log "[0/9] Restore requested from the application by $($request.username) (restore $($request.restoreId))" Cyan
+    Write-RestoreStatusFile $request.restoreId ([ordered]@{ step = 'stopping the application' })
+    if (-not $TestMode) {
+      $serviceStartType = Get-StartType $ApiService
+      # The state file names the restore, so -RollBackInterrupted can close its status after a power cut.
+      Save-State ([ordered]@{ stamp = $stamp; database = $db; dumpFile = $DumpFile; phase = 'stopping'; preSchemas = @();
+                              keepSchema = $keepSchema; serviceStartType = $serviceStartType; originalSchemaComments = @{};
+                              safetyDump = $null; restoreId = $request.restoreId })
+      $apiStopped = $true   # set first: a failed stop must still restore the start type
+      Stop-Api
+    } else { Log '  (test mode: no service)' DarkGray }
+    Write-RestoreStatusFile $request.restoreId ([ordered]@{ step = 'checking the request' })
+    $v = Invoke-Helper @('verify-request', '--request', $requestTaken) -AppCode
+    if (-not $v.ok) { Fail "The restore request was refused: $($v.error) Nothing was changed." }
+    $signer = $v
+    Log "  Signed in the application by $($v.userId) ($($v.userName), $($v.userRole)); signature row $($v.signatureAuditId)" Green
+    Log '  Checking the file is the one the application checked (reads the whole file) ...'
+    $vf = Invoke-Helper @('verify-file', '--file', $DumpFile) -AppCode
+    if (-not $vf.ok) { Fail "The backup file could not be checked: $($vf.error)" }
+    if ($request.contentSha256 -and $vf.contentSha256 -ne $request.contentSha256) { Fail 'The uploaded file changed since the application checked it. Nothing was changed.' }
+    if ($v.userRole -ne 'SUPER_ADMIN' -and $vf.state -ne 'signed') { Fail "Only a Super Admin may restore a file this server did not sign ($($vf.reason)). Nothing was changed." }
+    Log "  File: FMS signature $($vf.state)$(if ($vf.signedAt) { ", signed $($vf.signedAt)" })."
   }
 
   # --- 1. The backup file ---------------------------------------------------
@@ -743,9 +883,11 @@ SELECT x FROM (
   # The electronic signature (OD-01: an in-app restore always takes a Super Admin
   # password). Checked against the CURRENT database by the app's own code; the
   # REAUTH_SUCCESS row it writes is carried into the restored trail and the
-  # BACKUP_RESTORED row points at it.
-  $signer = $null
-  if ($EmergencyUnsigned) {
+  # BACKUP_RESTORED row points at it. A restore the application asked for was signed
+  # there and checked against the database in step 0.
+  if ($RequestMode) {
+    Log "  Signed in the application by $($signer.userId); no question is asked in this mode." Green
+  } elseif ($EmergencyUnsigned) {
     $probe = Invoke-Helper @('signer-probe') -AppCode
     if (-not $probe.ok) { Fail "Could not check whether a Super Admin can sign: $($probe.error)" }
     if ($probe.available) { Fail "-EmergencyUnsigned is only for a database whose users cannot be read. This one has $($probe.reason): sign with a Super Admin account instead." }
@@ -776,8 +918,19 @@ SELECT x FROM (
   # The current chain, so the restored one can be compared with it. After the
   # confirmation (it can take a while) but before the application stops.
   $preChain = $null
-  if ($ChainCheck -eq 'Full') {
-    Log '  Verifying the CURRENT audit-trail hash chain. The application keeps running; about 20 min per year of data ...'
+  $preChainFile = $null
+  if ($RequestMode -and $request.preChainFile) {
+    # The application verified the current chain while it was still running (when it checked the upload), so the
+    # restore does not spend that time with the application stopped. Taken only from the uploads folder.
+    $p = [System.IO.Path]::GetFullPath([string]$request.preChainFile)
+    if ($p.StartsWith($uploads + '\', [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $p -PathType Leaf)) { $preChainFile = $p }
+  }
+  if ($preChainFile) {
+    $preChain = Get-Content -LiteralPath $preChainFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $preChain.ok) { $preChain = $null }
+    else { Log "  Current chain (verified by the application at $($preChain.checkedAt)): $($preChain.totalRows) rows, $(if ($preChain.intact) { 'intact' } else { "$($preChain.tamperingCount) anomalies" })" }
+  } elseif ($ChainCheck -eq 'Full') {
+    Log "  Verifying the CURRENT audit-trail hash chain. $(if ($RequestMode) { 'The application is stopped' } else { 'The application keeps running' }); about 20 min per year of data ..."
     $preChain = Invoke-Helper @('verify-chain') -AppCode
     if (-not $preChain.ok) { Log "  WARNING: the current chain could not be verified ($($preChain.error)). Anomalies after the restore cannot be compared with it." Yellow; $preChain = $null }
     else { Log "  Current chain: $($preChain.totalRows) rows, $(if ($preChain.intact) { 'intact' } else { "$($preChain.tamperingCount) anomalies" }) ($($preChain.seconds) s)" }
@@ -787,7 +940,14 @@ SELECT x FROM (
   Log '[4/9] Stopping the application' Cyan
   $state = [ordered]@{ stamp = $stamp; database = $db; dumpFile = $DumpFile; phase = 'stopping'; preSchemas = $preSchemas;
                        keepSchema = $keepSchema; serviceStartType = $null; originalSchemaComments = @{}; safetyDump = $null }
-  if (-not $TestMode) {
+  if ($request) { $state.restoreId = $request.restoreId }
+  if ($RequestMode) { Write-RestoreStatusFile $request.restoreId ([ordered]@{ step = 'safety backup and load' }) }
+  if (-not $TestMode -and $apiStopped) {
+    # -FromApp: stopped in step 0.
+    $state.serviceStartType = $serviceStartType
+    Save-State $state
+    Log '  (already stopped in step 0)' DarkGray
+  } elseif (-not $TestMode) {
     $serviceStartType = Get-StartType $ApiService
     $state.serviceStartType = $serviceStartType
     Save-State $state
@@ -834,6 +994,10 @@ SELECT x FROM (
   }
   $r = Invoke-Native $pgRestore @('--list', $safety)
   if ($r.Code -ne 0) { Fail 'The safety backup cannot be read back. Nothing was changed.' }
+  # Signed like every backup this server makes (2026-12-17), so an Admin can undo this restore from the Backup page.
+  $sg = Invoke-Helper @('sign-file', '--file', $safety) -AppCode
+  if (-not $sg.ok) { Log "  WARNING: the safety backup could not be signed ($($sg.error)); only a Super Admin can restore it." Yellow }
+  elseif (-not $sg.signed) { Log '  (no audit-chain key: the safety backup is not signed)' DarkGray }
   $safetySha = (Get-FileHash -Algorithm SHA256 -Path $safety).Hash.ToLower()
   $state.safetyDump = $safety
   Log "  $safety ($([math]::Round((Get-Item $safety).Length / 1MB, 1)) MB, SHA-256 $safetySha)"
@@ -986,6 +1150,23 @@ $check$;
   $sourceLabel = @{}
   $has = Sql "SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = '$asidePublic'::regnamespace AND relname = 'audit_trail' AND relkind = 'r';"
   if ($has.Count) { $sources += "$asidePublic.audit_trail"; $sourceLabel["$asidePublic.audit_trail"] = 'the current audit trail' }
+
+  # WAPT-14 (#88) and INJ-06 (#69), as the in-app restore does them (missing here until 2026-12-17): the server's copy
+  # of an audit record redacted, or edited by the Super Admin, after the backup was taken is put back over the
+  # backup's; then every record of this server that the backup brings back CHANGED is counted. Those count like new
+  # chain anomalies in step 8 (a refusal unless accepted). Before the carry-over, after any migration (same columns).
+  $liveKept = $null
+  $changedCount = 0
+  if ($has.Count) {
+    $liveKept = Invoke-Helper @('keep-live-copies', '--source', $asidePublic) -AppCode
+    if (-not $liveKept.ok) { Fail "Keeping this server's redacted / edited audit records failed: $($liveKept.error)" }
+    if ($liveKept.kept) { Log "  Kept this server's copy of $($liveKept.kept) audit record(s) redacted or edited after the backup was taken." Green }
+    $changedCount = [int]$liveKept.changedCount
+    if ($changedCount) {
+      Log "  $changedCount audit record(s) of this server come back CHANGED from the backup (changed here without a recorded redaction or Super Admin edit, or changed in the file):" Yellow
+      foreach ($c in @($liveKept.changedSamples)) { Log "    position $($c.position)  $($c.id)" Yellow }
+    }
+  }
   foreach ($a in ($asides | Where-Object { $_.IsPark })) {
     $has = Sql "SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = '$($a.Aside)'::regnamespace AND relname = 'audit_trail' AND relkind = 'r';"
     if ($has.Count) { $sources += "$($a.Aside).audit_trail"; $sourceLabel["$($a.Aside).audit_trail"] = "live park $($a.Original) (renamed $($a.Aside))" }
@@ -1046,6 +1227,8 @@ $check$;
     Log "  More than 10000 anomalies: they cannot be compared one by one with the current chain." Yellow
     $newCount = [int]$chain.tamperingCount
   }
+  # #69 (2026-12-17): a record of this server that comes back changed counts as a new problem too.
+  if ($changedCount) { $newCount += $changedCount }
   $fromBackup = @($new | Where-Object { $backupTip -and $_.position -le $backupTip.Position })
   $fromCarry = @($new | Where-Object { -not $backupTip -or $_.position -gt $backupTip.Position })
   Log "  $($chain.totalRows) rows checked from position $($chain.fromPosition) in $($chain.seconds) s: $(if ($chain.tamperingCount -eq 0) { 'intact' } else { "$($chain.tamperingCount) anomalies, $newCount not present before the restore" })"
@@ -1061,7 +1244,13 @@ $check$;
       Log '    reinstalled), AUDIT_CHAIN_KEY in digilog.env must be the one that wrote the backup - see the guide.' Yellow
     }
     if ($fromCarry.Count) { Log '    Anomalies in carried-over rows are expected when the backup is not from this database''s own history (their links point to rows the backup does not have).' Yellow }
+    if ($changedCount) { Log "  ... and $changedCount record(s) of this server that come back changed (listed in step 7)." Yellow }
     if ($AcceptChainAnomalies) { Log '  Continuing (-AcceptChainAnomalies); recorded as forced in the audit trail.' Yellow; $forced = $true }
+    elseif ($RequestMode) {
+      # A code the page reads (restore-status file, `refusal`): it then offers "Restore anyway" on the kept upload.
+      $script:refusalCode = 'AUDIT_ANOMALIES'
+      Fail 'The restored audit trail shows problems this server did not have (listed in the restore log). To restore this backup all the same, choose "Restore anyway" (it is recorded).'
+    }
     elseif ($Force) { Fail 'New audit-chain anomalies after the restore. Re-run with -AcceptChainAnomalies to restore anyway (recorded), or use another backup.' }
     else {
       $typed = Read-Host 'Type ACCEPT to put this restore into service anyway (recorded in the audit trail), anything else to undo it'
@@ -1074,7 +1263,10 @@ $check$;
   # Signed: the row belongs to the Super Admin who signed (so it is visible exactly
   # as an in-app restore's row is) and points at the REAUTH_SUCCESS signature row.
   # Emergency: the Windows account and the typed name, flagged - never silently.
-  if ($signer) {
+  if ($RequestMode) {
+    $who = @{ userId = $signer.userId; userName = $signer.userName; userRole = $signer.userRole; signatureAuditId = $signer.signatureAuditId
+              meaning = 'Database restored from a large backup at the request made and signed in the application'; signature = 'SIGNED' }
+  } elseif ($signer) {
     $who = @{ userId = $signer.userId; userName = $signer.userName; userRole = $signer.userRole; signatureAuditId = $signer.signatureAuditId
               meaning = 'Database restored from a pg_dump backup on the server (restore-database.ps1), signed by a Super Admin'; signature = 'SIGNED' }
   } else {
@@ -1099,7 +1291,17 @@ $check$;
       migrationsApplied = $migrationsApplied
       schemaProtectionsChecked = $true; schemaProblemsRemaining = $schemaProblemsRemaining
       chainCheck = [ordered]@{ mode = $ChainCheck; rowsChecked = $chain.totalRows; anomalies = $chain.tamperingCount; newAnomalies = $newCount; forced = $forced }
+      # WAPT-14 / #69 here too (2026-12-17), named as the in-app restore names them.
+      auditRowsKeptFromServer = $(if ($liveKept) { [int]$liveKept.kept } else { 0 })
+      auditRecordsKeptFromServer = $(if ($liveKept) { @($liveKept.keptIds) } else { @() })
+      changedRecords = $changedCount
     }
+  }
+  if ($RequestMode) {
+    $payload.afterValue.method = 'in-app large restore (restore-database.ps1 -FromApp)'
+    $payload.afterValue.restoreId = $request.restoreId
+    $payload.afterValue.requestAuditId = $request.requestAuditId
+    $payload.afterValue.fileSignature = $vf.state
   }
   $payloadFile = Join-Path $workDir 'restored-row.json'
   [System.IO.File]::WriteAllText($payloadFile, ($payload | ConvertTo-Json -Depth 6), $utf8)
@@ -1146,6 +1348,15 @@ $check$;
   else { Log "  WARNING: ANALYZE failed (psql exit $($an.Code)); autovacuum refreshes the statistics later." Yellow }
   $final = Get-Fingerprint
   Log "  Restored database: audit trail $($final.Counts['audit_trail']) rows, last chain position $($final.Tip.Position)."
+  if ($RequestMode) {
+    # Written BEFORE the application starts: the page that waits reads it as soon as the application answers.
+    Write-RestoreStatusFile $request.restoreId ([ordered]@{ state = 'succeeded'; step = 'done'
+      message = "The database was restored from $($request.fileName). Safety backup of the previous database: $safety" })
+    # The uploaded file has done its work (the safety backup keeps the previous database).
+    Remove-Item -LiteralPath $DumpFile, ([System.IO.Path]::ChangeExtension($DumpFile, '.json')) -ErrorAction SilentlyContinue
+    if ($preChainFile) { Remove-Item -LiteralPath $preChainFile -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $requestTaken -ErrorAction SilentlyContinue
+  }
   if ($apiStopped) { [void](Start-Api $serviceStartType); $apiStopped = $false }
   Log ''
   Log "RESTORE COMPLETE. Safety backup of the previous database: $safety" Green
@@ -1155,12 +1366,17 @@ $check$;
 catch {
   $failMsg = $_.Exception.Message
   Log "FAILED: $failMsg" Red
+  $outcome = 'failed'
+  $outcomeNote = ' Nothing was changed.'
   if ($movedAside) {
     Log 'Putting the pre-restore data back ...' Yellow
     $code = Invoke-MoveBack $asides $preSchemas $keepSchema $origComments
+    $outcomeNote = ' Putting the previous data back FAILED: the application stays stopped; run restore-database.ps1 -RollBackInterrupted on the server.'
     if ($code -eq 0) {
       $post = Get-Fingerprint
       $diff = Compare-Fingerprint $preFp $post
+      $outcome = 'rolled-back'
+      $outcomeNote = ' The database was put back exactly as it was.'
       if ($diff.Count -eq 0) { Log 'The database is exactly as it was before the restore (row counts, audit chain tip and schemas verified).' Green; Remove-Item $stateFile -ErrorAction SilentlyContinue }
       else { Log "WARNING: after moving back, these differ from before: $($diff -join '; '). The safety backup is $safety." Red; $keepWorkDir = $true }
       foreach ($a in ($asides | Where-Object { $_.IsPark })) {
@@ -1174,6 +1390,15 @@ catch {
   } elseif ($script:ownState -and -not $finalOk) {
     # Failed before the load committed: the database never changed.
     Remove-Item $stateFile -ErrorAction SilentlyContinue
+  }
+  if ($RequestMode -and $request) {
+    # Most refusals before the load already say "Nothing was changed."; never say it twice.
+    if ($outcome -eq 'failed' -and $failMsg -match 'Nothing was changed|database is unchanged') { $outcomeNote = '' }
+    # Before the application starts again (the waiting page reads it then). The upload is kept for another try.
+    $st = [ordered]@{ state = $outcome; step = 'stopped'; message = "$failMsg$outcomeNote" }
+    if ($script:refusalCode) { $st.refusal = $script:refusalCode }
+    Write-RestoreStatusFile $request.restoreId $st
+    if ($requestTaken) { Remove-Item -LiteralPath $requestTaken -ErrorAction SilentlyContinue }
   }
   if ($apiStopped -and -not (Test-Path $stateFile)) { [void](Start-Api $serviceStartType); $apiStopped = $false }
   elseif ($apiStopped) { Log "$ApiService stays stopped and Disabled until the interrupted restore is rolled back." Red }

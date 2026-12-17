@@ -17,6 +17,23 @@ Use it when you need to put the database back to the state of an earlier backup,
 
 For a small file that the Backup page accepts, you can still use the Backup page.
 
+### 1a. From the Backup page instead (since 2026-12-17, FMS after 1.2.x)
+
+The Backup page's **Restore from Backup** takes a backup of any size since 2026-12-17 (DECISIONS #91): above 100 MB
+it uploads the file in pieces, checks it, and then runs THIS tool on the server for you (the Windows task
+"DigiLog Restore Database"). Everything in §2 still applies (users signed out, tablets synced, the time in §8).
+
+- **Who:** the Super Admin and the Admin. The Admin may restore only a backup **signed by this FMS server** (the DUMP
+  download of the Backup page, the nightly backup, a safety backup); any other file only the Super Admin.
+- **Which files:** a pg_dump backup (`.dump` from the Backup page, `nightly-*.sql`). A backup from **another FMS
+  server** restores only when both servers have the same `AUDIT_CHAIN_KEY` and `AUDIT_CHAIN_KEYED_FROM` in
+  `digilog.env` (§2), and needs **Restore anyway**: its audit trail is not this server's.
+- **The application is stopped from the moment you confirm until the restore ends**, then starts again by itself,
+  whether the restore worked or was rolled back. The page waits and shows the result; everyone signs in again.
+- If the server loses power during the restore, the application stays stopped: run this tool with
+  `-RollBackInterrupted` (§5), as for an interrupted run from here.
+- The tool's log is in `C:\ProgramData\DigiLog\logs\restore-database-<time>.log`, as always.
+
 > **Restoring is a big step.** Everything entered after the backup was taken (cleaning
 > cycles, PM records, filters, users, settings) is **lost**. The only thing that is kept is
 > the **audit trail**: audit records written after the backup are carried over, so the

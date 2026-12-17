@@ -594,8 +594,9 @@ GET  /api/backup/export?format=dump|json|sql|csv|bak   (default dump)
 Permission: BACKUP_EXPORT, Reauth: EXPORT_BACKUP
 format=dump (full pg_dump, stored password hashes included): every role with BACKUP_EXPORT
   (2026-12-14, DECISIONS #72: the approved OQ script TS-01 12.1 offers the Admin DUMP; the
-  Super-Admin-only rule of 2026-12-10, DB-01, was reversed as an accepted risk). Restoring a
-  dump stays SUPER_ADMIN only.
+  Super-Admin-only rule of 2026-12-10, DB-01, was reversed as an accepted risk). The .dump is
+  SIGNED with the server's audit-chain key (2026-12-17, DECISIONS #91; BACKUP_CREATED records
+  signed + sha256): an Admin may restore a signed dump; an unsigned one stays SUPER_ADMIN only.
   json / sql / csv / bak replace every stored password hash with __BACKUP_STRIPPED__.
 Response: File download
 
@@ -606,10 +607,31 @@ Body: multipart/form-data (backup file)
   (WAPT-14, DECISIONS #88; JSON / BAK and .dump, with or without force); BACKUP_RESTORED records
   auditRowsKeptFromServer + auditRecordsKeptFromServer (first 100 ids). The .dump audit-history check does not count
   those as changed records. A .dump restore closes the API's database connections after each load (2026-12-16).
+  A pg_dump archive this server did not sign: 403 BACKUP_UNSIGNED for anyone but SUPER_ADMIN, before the password
+  (DECISIONS #91). A .bak unpacks to at most ~512 MB (V8's longest string), off the event loop (WAPT-23, #92).
 
 POST /api/backup/validate
 Permission: BACKUP_EXPORT | BACKUP_RESTORE
 Body: multipart/form-data (backup file)
+
+A backup over 100 MB, or a pg_dump script of any size (2026-12-17, DECISIONS #91). All BACKUP_RESTORE; only the
+person who started an upload sees, adds to or restores it; one large upload at a time on the server.
+POST   /api/backup/large-uploads                 { fileName, size } -> 201 upload (chunkSize 16 MB, missing[])
+                                                  409 LARGE_UPLOAD_IN_PROGRESS (someone else's), 507 INSUFFICIENT_STORAGE
+PUT    /api/backup/large-uploads/:id/chunks/:n   application/octet-stream (one piece), header x-chunk-sha256
+                                                  400 CHUNK_CHECKSUM_MISMATCH / BAD_CHUNK; a piece may be sent again
+GET    /api/backup/large-uploads/:id             the upload: missing pieces, state uploading|checking|checked|refused,
+                                                  checkStep, check { format, signature, sameHistory, historyNote, problems }
+POST   /api/backup/large-uploads/:id/complete    every piece in: the check runs in the background (poll the GET)
+DELETE /api/backup/large-uploads/:id             cancel (204)
+POST   /api/backup/large-uploads/:id/restore     { reason (5+), force? } Reauth always: RESTORE_BACKUP -> 202 { restoreId }
+  Before the password: 403 BACKUP_UNSIGNED (not SUPER_ADMIN and not signed by this server), 409 BACKUP_DIFFERENT_HISTORY
+  (another history without force), 409 RESTORE_IN_PROGRESS, 409 SERVICE_CONTROL_UNAVAILABLE (no "DigiLog Restore
+  Database" task). Writes BACKUP_RESTORE_REQUESTED + the request file, starts the task: the APPLICATION STOPS within
+  seconds until the restore ends, then starts again by itself.
+GET    /api/backup/large-restores/:id            progress / result { state, step, message, ... } (BACKUP_RESTORE)
+GET    /api/backup/restore-outcome/:id           NO sign-in (every session ends with a restore): { state, finishedAt }
+                                                  state queued|running|succeeded|failed|rolled-back
 ```
 
 ---

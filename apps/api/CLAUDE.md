@@ -70,6 +70,11 @@ admin-requests, ahu-state, assets, audit, auth, backup, block-change-requests, c
   lists (instances / identifiers / hierarchy tree / hierarchy filters). Version = `cache_versions` counters moved
   by commit-time triggers on the tables in `CACHE_DOMAIN_TABLES`; a list served from it must read only those.
   Restores call `bumpAllCacheVersions` + `clearReferenceListCache`. `REFERENCE_LIST_CACHE=off` disables it.
+- `backup-file-signature.ts` — (2026-12-17, DECISIONS #91) the FMS signature on a backup FILE (one trailer line: sha256
+  + HMAC with `AUDIT_CHAIN_KEY`). Pure (no database): the restore helper and the nightly backup use it too. An Admin
+  restores only a file signed with this server's key.
+- `whole-chain-check.ts` — (2026-12-17) the whole audit chain through `verifyAuditChain` in windows; ONE walk for the
+  server restore tool (helper `verify-chain`) and the app's check of a large backup upload.
 - `config-discovery.ts` — Auto-discover config definitions at startup
 - `config-registry.ts` — Self-registering config module pattern
 - `jwt.ts` — JWT token management
@@ -164,7 +169,12 @@ has a **pre-existing intermittent flake** (unrelated to this change — passes
 in isolation and in most full runs; absent `[Config] Validation failed`
 warning rules out data corruption); single-fork masks it in practice.
 
-**Latest full run** (WAPT-07 #86, WAPT-10 #87, WAPT-14 #88, the .dump connection fix, WAPT-20 #89, WAPT-21 #90, just
+**Latest full run** (the in-app large restore #91, WAPT-23 #92, WAPT-77 #93, uncommitted, on top of the seven commits
+of the run below + `e07177a`, branch `RFID`): API 2026-12-17, single-fork, 21 chunks of 25 files: **6362 passed,
+0 failed, 15 skipped (505 files)**. Web **6026/6026 (413 files)**, 4 shards x 1 worker (2 workers ran this PC out of
+memory); API + web `tsc` clean; shared **470/470 (30 files)**.
+
+Previous full run (WAPT-07 #86, WAPT-10 #87, WAPT-14 #88, the .dump connection fix, WAPT-20 #89, WAPT-21 #90, just
 before their six commits, branch `RFID`): API 2026-12-17, single-fork, 21 chunks of 25 files: **6331 passed, 1 failed,
 15 skipped (502 files)**. The 1 was a test added DURING the run for the next work (WAPT-77, `pg-tools-spawn.test.ts`,
 not in these commits): its chunk read a stale copy of `pg-tools.ts`; alone it passed 20/20. The tree also held the

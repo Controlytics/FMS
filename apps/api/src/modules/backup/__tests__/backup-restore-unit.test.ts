@@ -1104,7 +1104,14 @@ describe('exportDump temp directory', () => {
     });
     const out = await exportDump('cov-sa', sa);
     expect(existsSync(out.filePath)).toBe(true);
-    expect(m.auditLog).toHaveBeenCalledWith(expect.objectContaining({ afterValue: expect.objectContaining({ format: 'dump', bytes: 10, serverMajor: 18 }) }));
+    // DECISIONS #91: the archive is signed (one trailer line after it) when the server has an audit-chain key.
+    const { readFileSignature } = await import('../../../lib/backup-file-signature.js');
+    const sig = await readFileSignature(out.filePath);
+    const { size } = await (await import('node:fs/promises')).stat(out.filePath);
+    expect(sig ? sig.contentLength : size).toBe(10);
+    expect(m.auditLog).toHaveBeenCalledWith(expect.objectContaining({
+      afterValue: expect.objectContaining({ format: 'dump', bytes: size, serverMajor: 18, signed: !!sig }),
+    }));
     await out.cleanup();
     expect(existsSync(dirname(out.filePath))).toBe(false);
   });

@@ -1,3 +1,31 @@
+# Large (GB) backups restored from the Backup page, 2026-12-17 (operator: same Restore section, Admin + Super Admin, app down until done + auto restart, another FMS's file too; DECISIONS #91-#93)
+
+- [x] First: full suites on the WAPT fixes (API 6331/1*/15 of 502, *a test added mid-run, 20/20 alone; web 6011/6011;
+  shared 470/470), then SIX commits 38429d5 (W07) 148c4d3 (W10) 182551c (W14) 2955722 (.dump connections) 15e89b4
+  (W20) cb16642 (W21), not pushed. Each type-checked on its own tree (API + web).
+- [x] Signed backup files (`lib/backup-file-signature.ts`): DUMP download, nightly backup, the tool's safety backup.
+- [x] Upload in pieces + background check (`modules/backup/large-backup.ts`), restore request + status
+  (`large-restore.ts`), routes (`large-backup.routes.ts`), public outcome path, BACKUP_RESTORE_REQUESTED.
+- [x] Tool `restore-database.ps1 -FromApp` (stop first, verify-request, verify-file, no questions, status file before
+  Start-Api); helper sign-file / verify-file / verify-request / keep-live-copies; `\restrict` lock (WAPT-28);
+  #88 + #69 in the tool; `lib/whole-chain-check.ts`; task "DigiLog Restore Database" (no time limit) + uninstall.
+- [x] WAPT-23 (.bak cap + async gunzip), WAPT-77 (`{app}\pgsql\bin`), Admin + signed small DUMP.
+- [x] Web: same section, progress, same card / dialog / result, waiting screen; pg_dump script of any size.
+- [x] Type checks (API + web clean) + touch-point tests (API 30 files, web 5 files, all green after fixes).
+- [x] Drills, tool -FromApp in test mode on digilog_lr91_perf: custom archive OK; redaction after the backup KEPT;
+  tampered file refused, nothing changed; injected failure rolled back; plain .sql + the app's saved chain check OK;
+  signed .sql with `\! echo PWNED` refused by the psql lock, marker never written, nothing changed.
+- [x] Browser (throwaway API :3911, Admin, 134 MB signed .sql): progress, check steps, card, dialog, password, the
+  no-task refusal; only the expected 409. Fixed after: size in MB, message wording, backup date from the signature.
+- [x] Review fixes: refusal AUDIT_ANOMALIES -> "Restore anyway" offered on the kept upload; queued > 3 min = failed;
+  expired requests closed first; Admin told up front for SQL / CSV; WAPT-22 note (#91, report, memory).
+- [x] Time the in-app chain check on digilog_perf (7.4 M rows) with the query limits on: first run FAILED (30 s limit in
+  `newestChangeRecordPosition`), fixed by `e07177a` (16 ms); rerun walked 7.4 M rows in ~336 s, then stopped only on
+  `audit_chain_head` missing (that copy is at 32 of 41 migrations; an install has it).
+- [x] Full suites again: API 6362/0/15 (505 files), web 6026/6026 (413 files, 1 worker), shared 470/470; then ONE
+  commit (separate from the six + `e07177a`), not pushed.
+- [ ] NOT possible on the dev PC: the real task / service stop / restart. Needs a Setup build + a throwaway install.
+
 # WAPT-02 fix 2026-12-16 (operator: "give that only for super admin ... sidebar option ... in future ... give to other role users")
 
 - [x] Shared: AHU_FILTER_SET_VIEW / _UPDATE, toggles ahu_filter_set.view / .edit, menu item ahu-filter-set,

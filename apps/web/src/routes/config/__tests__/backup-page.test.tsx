@@ -209,10 +209,21 @@ describe('Backup - export', () => {
 
   // The API lets a role other than Super Admin restore only a server-signed JSON /
   // BAK file, so the restore picker offers only those to it (2026-12-10).
-  it('restore: a non-Super-Admin is offered only .json / .bak', async () => {
+  // DECISIONS #91 (2026-12-17): the Admin may also restore a DUMP / nightly .sql this server signed (any size).
+  it('restore: a non-Super-Admin is offered .json / .bak and this server\'s .dump / .sql', async () => {
     setup({ user: { role: 'ADMIN', permissions: ['BACKUP_EXPORT', 'BACKUP_RESTORE'] } });
-    await waitFor(() => expect(screen.getByText('Supported formats: .json, .bak (a backup downloaded from this server)')).toBeInTheDocument());
-    expect(document.querySelector('input[type="file"]')).toHaveAttribute('accept', '.json,.bak');
+    await waitFor(() => expect(screen.getByText('Supported formats: .json, .bak, .dump, .sql (a backup made by this server)')).toBeInTheDocument());
+    expect(document.querySelector('input[type="file"]')).toHaveAttribute('accept', '.json,.bak,.dump,.sql');
+  });
+
+  it('restore: an Admin is told up front that the app\'s own SQL export needs a Super Admin (no restore button, no password)', async () => {
+    const { container } = setup({
+      user: { role: 'ADMIN', permissions: ['BACKUP_EXPORT', 'BACKUP_RESTORE'] },
+      extra: [{ method: 'POST', path: VALIDATE, body: { ...VALID, checksumSupported: false, metadata: { ...meta, format: 'sql' } } }],
+    });
+    await pickFile(container, 'export.sql');
+    expect(await screen.findByTestId('restore-needs-super-admin')).toHaveTextContent('Only a Super Admin can restore this file.');
+    expect(screen.queryByRole('button', { name: /Restore Database from This Backup/ })).toBeNull();
   });
 
   it('restore: a Super Admin is offered every format', async () => {

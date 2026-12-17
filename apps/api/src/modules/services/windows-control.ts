@@ -56,6 +56,12 @@ export function taskDescription(key: FmsTaskKey): string {
   return FMS_TASKS[key].description.split('{folder}').join(backupFolder());
 }
 
+/**
+ * The on-demand task behind restoring a backup over 100 MB from the Backup page (2026-12-17, DECISIONS #91;
+ * modules/backup/large-restore.ts). Registered by scripts/register-restart-tasks.ps1; not shown on the Services page.
+ */
+export const FMS_RESTORE_TASK = 'DigiLog Restore Database';
+
 /** On-demand helper tasks that restart a service from outside the API process. */
 export const FMS_RESTART_TASKS: Record<FmsServiceKey, string> = {
   api: 'DigiLog Restart API',

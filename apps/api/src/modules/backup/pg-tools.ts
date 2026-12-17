@@ -22,7 +22,7 @@
  */
 import { spawn } from 'node:child_process';
 import { access, constants } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 /** Max bytes captured from a child process's stderr (guards a runaway log). */
 const MAX_STDERR = 64 * 1024;
@@ -40,6 +40,15 @@ function candidateBinDirs(): string[] {
   const dirs: string[] = [];
   const envDir = process.env.PG_BIN_DIR?.trim();
   if (envDir) dirs.push(envDir);
+  // WAPT-77 / WAPT-50 (operator 2026-12-17): an installed FMS server carries its own PostgreSQL tools in
+  // {app}\pgsql\bin, the SAME version as its database, and nothing set PG_BIN_DIR: on a server with no separate
+  // PostgreSQL the Admin's DUMP download (OQ TS-01 12.1) and the check of a large backup could not find pg_dump /
+  // pg_restore (and a bare name falls back to PATH). The API runs as {app}\runtime\node.exe there; only then is the
+  // folder beside it a candidate (a development PC's node lives elsewhere and nothing changes).
+  const runtimeDir = dirname(process.execPath);
+  if (process.platform === 'win32' && basename(runtimeDir).toLowerCase() === 'runtime') {
+    dirs.push(join(runtimeDir, '..', 'pgsql', 'bin'));
+  }
   if (process.platform === 'win32') {
     // Newest major first — pg_dump must be >= the server, never below.
     for (const major of ['18', '17', '16', '15']) {

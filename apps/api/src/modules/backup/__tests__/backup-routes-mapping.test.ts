@@ -16,6 +16,9 @@ import { join } from 'node:path';
 const svc = vi.hoisted(() => ({
   exportDump: vi.fn(), exportSql: vi.fn(), exportCsv: vi.fn(), exportBak: vi.fn(), exportJson: vi.fn(),
   restore: vi.fn(), restoreDump: vi.fn(), validate: vi.fn(),
+  // DECISIONS #91 (2026-12-17): who may restore a dump, asked before the signature; open here (its own tests are
+  // in backup-routes.test.ts and large-backup-restore.test.ts).
+  assertDumpRestoreAllowed: vi.fn(),
   // DB-01 (2026-12-10): the route asks this before the signature for a dump.
 }));
 vi.mock('../backup.service.js', () => svc);

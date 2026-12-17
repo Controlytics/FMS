@@ -252,7 +252,10 @@ const PUBLIC_PATHS = [
 // `/uploads/photos/` LEFT 2026-12-14 (S9, DECISIONS #75): a profile photo is shown only to a signed-in user
 // (header + My Profile), which loads it with the token (web `hooks/use-photo-src.ts`); before, anyone who had a
 // photo's address could fetch it with no sign-in, the random name being its only protection.
-const PUBLIC_GET_PATHS = ['/api/config/branding', '/api/config/datetime/current', '/uploads/branding/', '/api/roles/active', '/api/admin-requests/user-lookup'];
+// `/api/backup/restore-outcome/` (2026-12-17, DECISIONS #91): a large restore ends every session, so the page that
+// started it asks how it ended with no session. Only the state, keyed by the restore's random id
+// (modules/backup/large-backup.routes.ts).
+const PUBLIC_GET_PATHS = ['/api/config/branding', '/api/config/datetime/current', '/uploads/branding/', '/api/roles/active', '/api/admin-requests/user-lookup', '/api/backup/restore-outcome/'];
 
 async function authPlugin(app: FastifyInstance) {
   // Per-request ambient store (2026-09-25): carries the e-signature row id from

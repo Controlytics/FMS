@@ -6,6 +6,36 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-17 - Verify Chain works at one-year scale again (fix to WAPT-10)
+
+- Fixed (e07177a): the newest change-record position (WAPT-10, #87) was asked with `max(...) WHERE action IN (...)`,
+  which PostgreSQL answered by walking the whole chain index at 7.4 M rows: over 30 s, past the API's statement
+  limit, so Verify Chain / the backup check failed with a timeout on a one-year site once the change index was needed.
+  Now one index probe per action: 16 ms; the whole one-year trail verifies in about 5.6 minutes with the limits on.
+
+### 2026-12-17 - A backup over 100 MB is restored from the Backup page (Admin and Super Admin)
+
+Decision records: `apps/api/DECISIONS.md` #91 (large restore), #92 (WAPT-23), #93 (WAPT-77).
+
+- New: the Backup page's **Restore from Backup** takes a backup of any size. Above 100 MB it uploads the file in
+  16 MB pieces (resumable), the server checks it (a complete pg_dump file with the FMS tables, no psql command in it,
+  whose signature, whether its audit trail is this server's) and verifies the current audit trail while the
+  application still runs; then the same card, dialog, reason and password as today. The application is stopped from
+  the confirm until the restore ends and starts again by itself; the page waits and shows the same result. Run by the
+  server tool through the new on-demand task "DigiLog Restore Database" (`restore-database.ps1 -FromApp`).
+- New: every backup file the FMS makes is signed (one trailer line: sha256 + HMAC with the audit-chain key): the DUMP
+  download, the nightly backup, the restore tool's safety backup. An Admin may restore a signed DUMP of any size; any
+  other file stays Super Admin only. A backup of another FMS server restores when both share the audit-chain key, with
+  "Restore anyway".
+- Fixed (server tool, also when run by hand): it brought back the backup's copy of an audit record redacted, or edited
+  by the Super Admin, after the backup (#88 did not cover it) and did not count records coming back changed (#69).
+- Fixed (security, WAPT-28): the server tool now locks psql with its own key before the backup streams in, so no psql
+  command in a backup file (`\!` runs a program as SYSTEM) can run.
+- Fixed (WAPT-23): checking a .bak unpacks at most what the server can read (~512 MB), off the event loop.
+- Fixed (WAPT-77): an installed server finds pg_dump / pg_restore in its own `pgsql\bin`.
+- Audit actions 122 -> 123 (`BACKUP_RESTORE_REQUESTED`), templates 187 -> 188. No migration. Granules gets it only
+  with a new Setup; a Setup build and a rehearsal on a throwaway install are still owed (the dev PC has no services).
+
 ### 2026-12-16 - Profile-photo uploads: at most 30 an hour per account (WAPT-21)
 
 Decision record: `apps/api/DECISIONS.md` #90 (operator: "b", an upload limit).

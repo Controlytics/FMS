@@ -100,6 +100,24 @@ describe('resolvePgBinary', () => {
     ]);
   });
 
+  // WAPT-77 (operator 2026-12-17): an installed server runs {app}\runtime\node.exe and ships its own tools in
+  // {app}\pgsql\bin; that folder comes right after PG_BIN_DIR. Off an install (here) it is not a candidate.
+  it('an FMS install looks in its own pgsql\\bin first (after PG_BIN_DIR)', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const realExec = process.execPath;
+    Object.defineProperty(process, 'execPath', { value: 'C:\\Program Files\\DigiLog\\runtime\\node.exe', configurable: true });
+    try {
+      delete process.env.PG_BIN_DIR;
+      accessMock.mockImplementation(async (p: string) => {
+        if (!p.includes('DigiLog')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+      expect(await resolvePgBinary('pg_dump')).toBe(join('C:\\Program Files\\DigiLog\\runtime', '..', 'pgsql', 'bin', 'pg_dump.exe'));
+      expect(accessMock.mock.calls.map((c) => c[0])).toEqual([join('C:\\Program Files\\DigiLog\\pgsql\\bin', 'pg_dump.exe')]);
+    } finally {
+      Object.defineProperty(process, 'execPath', { value: realExec, configurable: true });
+    }
+  });
+
   it('falls back to the bare name (PATH) when no candidate exists', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     accessMock.mockRejectedValue(new Error('ENOENT'));

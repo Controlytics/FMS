@@ -238,6 +238,13 @@ export const AUDIT_TEMPLATE_DEFAULTS: Record<string, AuditTemplateDefinition> = 
     template: 'Database restored from backup by {actor}',
     placeholders: ['actor'],
   },
+  // 2026-12-17 (DECISIONS #91): the signed request for a large restore; BACKUP_RESTORED follows when the server is done.
+  BACKUP_RESTORE_REQUESTED: {
+    label: 'Backup Restore Requested',
+    category: 'Backup',
+    template: 'Restore of a large backup requested by {actor} with reason "{reason}"',
+    placeholders: ['actor', 'reason'],
+  },
 
   // Data & Approvals
   DATA_EXPORTED: {

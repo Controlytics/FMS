@@ -33,6 +33,7 @@
  */
 import { createReadStream, readFileSync, writeFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -71,11 +72,19 @@ function done(obj) {
 //     (provision-db.ps1 creates them as `postgres`), so the app role may not
 //     COMMENT on them. CREATE EXTENSION IF NOT EXISTS is harmless and is kept.
 // pg_dump writes each of these on ONE line, outside any COPY block.
+//   - the dump's own \restrict / \unrestrict pair (PostgreSQL 18): `load` locks psql
+//     with a key of its OWN before the first line of the stream and never unlocks it,
+//     so no psql command in the file can run (`\!` runs a program as the account
+//     doing the restore; WAPT-28, 2026-12-17). A file knows its own key and could
+//     unlock itself; it cannot know this one. A second \restrict is an error, so the
+//     file's own lines are dropped, not passed on.
 const SKIP_LINE = [
   /^CREATE SCHEMA public;$/,
   /^ALTER SCHEMA public OWNER TO .*;$/,
   /^COMMENT ON SCHEMA public IS .*;$/,
   /^COMMENT ON EXTENSION .*;$/,
+  /^\\restrict \S+$/,
+  /^\\unrestrict \S+$/,
 ];
 const DUMP_COMPLETE = '-- PostgreSQL database dump complete';
 
@@ -225,6 +234,10 @@ async function load() {
 
   const SENTINEL = "SELECT pg_catalog.set_config('digilog.stream_complete', 'yes', true);\n";
   let source = { ok: false };
+  // WAPT-28 (2026-12-17): from here on psql refuses every backslash command (it ends
+  // the session, ON_ERROR_STOP, and the transaction rolls back). The key is random
+  // and never written to the stream again: nothing in the backup can unlock it.
+  psql.stdin.write(`\\restrict ${randomBytes(24).toString('hex')}\n`);
 
   if (sqlFile) {
     progress(`streaming plain SQL ${sqlFile}`);
@@ -365,86 +378,18 @@ async function chainTip() {
 }
 
 /**
- * Written when the app's verifyAuditChain loaded every requested row at once, which
- * does not fit at production volume (7.4 M rows at one year). Since DB-07 (2026-12-10)
- * it reads 5,000 positions per query itself; this outer walk stays correct and
- * unchanged (a ranged call never reports UNCHAINED_ROW). Walk it in row windows that OVERLAP
- * BY ONE ROW: the verifier treats the first row of each call as a genesis (no link
- * or gap check), so window k+1 starts AT the last row of window k and that row's
- * successor link is checked inside window k+1. Same technique as
- * tests/performance/data-generation/verify-perf-chain.ts.
+ * The whole chain through the app's own verifier, in windows: lib/whole-chain-check.ts
+ * (moved there 2026-12-17, unchanged, so the app's check of a large upload and this
+ * tool share ONE walk; the app runs it while it is still up, DECISIONS #91).
  */
-// PowerShell 5.1's ConvertFrom-Json refuses JSON over 2 MB, so at most this many
-// anomalies are listed (the counts per kind are always complete).
-const MAX_LISTED_ANOMALIES = 10000;
-
 async function verifyChain() {
   const windowSize = Number(arg('--window') ?? 200000);
   const fromPosition = arg('--from-position') != null ? Number(arg('--from-position')) : 0;
   const { prisma, mod } = await loadApp();
   try {
-    const { verifyAuditChain } = await mod('lib/audit-verify');
-    const t0 = Date.now();
-    const bounds = await prisma.$queryRawUnsafe(
-      'SELECT min(chain_position)::text AS lo, max(chain_position)::text AS hi FROM audit_trail WHERE chain_position >= $1', BigInt(fromPosition));
-    let lo = bounds[0]?.lo == null ? null : Number(bounds[0].lo);
-    const last = bounds[0]?.hi == null ? null : Number(bounds[0].hi);
-    const first = lo;
-    const anomaliesByKind = {};
-    const anomalies = [];
-    const seen = new Set();
-    let tamperingCount = 0;
-    let totalRows = 0;
-    let windows = 0;
-    let highest = null;
-    while (lo != null) {
-      const hiRow = await prisma.$queryRawUnsafe(
-        'SELECT chain_position::text AS p FROM audit_trail WHERE chain_position >= $1 ORDER BY chain_position OFFSET $2 LIMIT 1',
-        BigInt(lo), windowSize - 1);
-      const hi = hiRow[0] ? Number(hiRow[0].p) : last;
-      // DB-02 (2026-12-10): the first window starts at the REQUESTED position and
-      // the last one has no end, so the app's own start check (the keyed chain must
-      // begin at AUDIT_CHAIN_KEYED_FROM) and tail check (the trail must reach
-      // audit_chain_head) run here too. Same rows either way.
-      const r = await verifyAuditChain({
-        fromPosition: windows === 0 ? fromPosition : lo,
-        toPosition: hi >= last ? undefined : hi,
-      });
-      windows++;
-      totalRows += r.totalRowsChecked - (windows > 1 ? 1 : 0);
-      if (r.highestPosition != null) highest = r.highestPosition;
-      for (const a of r.anomalies) {
-        const key = `${a.id}:${a.kind}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        anomaliesByKind[a.kind] = (anomaliesByKind[a.kind] ?? 0) + 1;
-        if (!a.informational && !a.kind.startsWith('LEGACY_')) tamperingCount++;
-        if (anomalies.length < MAX_LISTED_ANOMALIES) {
-          anomalies.push({ id: a.id, position: a.position, kind: a.kind, informational: !!a.informational });
-        }
-      }
-      progress(`chain: ${totalRows} rows checked (window ${windows}, up to position ${hi})`);
-      if (hi >= last) break;
-      lo = hi;
-    }
-    // Rows with no chain_position are outside every window above; count them so a
-    // NULL position is reported rather than silently skipped.
-    const nulls = await prisma.$queryRawUnsafe('SELECT count(*)::text AS n FROM audit_trail WHERE chain_position IS NULL');
-    done({
-      ok: true,
-      fromPosition: first,
-      highestPosition: highest,
-      totalRows,
-      nullPositionRows: Number(nulls[0].n),
-      windows,
-      intact: tamperingCount === 0,
-      tamperingCount,
-      anomalyCount: seen.size,
-      anomaliesTruncated: seen.size > anomalies.length,
-      anomaliesByKind,
-      anomalies,
-      seconds: Math.round((Date.now() - t0) / 100) / 10,
-    });
+    const { checkWholeChain } = await mod('lib/whole-chain-check');
+    const r = await checkWholeChain({ fromPosition, windowSize, onProgress: progress });
+    done({ ok: true, ...r });
   } finally {
     await prisma.$disconnect();
   }
@@ -583,7 +528,126 @@ async function writeRestoredRow() {
   }
 }
 
+// ─── 2026-12-17: large restores from the app (DECISIONS #91) ─────────────────
+
+/**
+ * A pure app module (no database): --api-src / --api-dist, and the env file for
+ * AUDIT_CHAIN_KEY. Used by sign-file / verify-file, which the nightly backup also
+ * runs, so they must not need a database connection.
+ */
+async function loadPureModule(rel) {
+  const src = arg('--api-src');
+  const dist = arg('--api-dist');
+  if (!src === !dist) throw new Error('give exactly one of --api-src / --api-dist');
+  const root = src ?? dist;
+  const envFile = arg('--env-file');
+  if (envFile) {
+    const req = createRequire(path.join(path.resolve(root, '..'), 'package.json'));
+    req('dotenv').config({ path: envFile, quiet: true });
+  }
+  return import(pathToFileURL(path.join(root, rel + (src ? '.ts' : '.js'))).href);
+}
+
+/** Sign a backup file this server made (the app's lib/backup-file-signature: one trailer line, HMAC with AUDIT_CHAIN_KEY). */
+async function signFile() {
+  const file = arg('--file');
+  if (!file) throw new Error('sign-file needs --file');
+  const { signBackupFile } = await loadPureModule('lib/backup-file-signature');
+  const key = process.env.AUDIT_CHAIN_KEY?.trim() || null;
+  const sig = await signBackupFile(file, key);
+  done({ ok: true, signed: !!sig, sha256: sig?.sha256 ?? null, signedAt: sig?.signedAt ?? null });
+}
+
+/** Check a backup file's FMS signature against this server's key (streams the whole file). */
+async function verifyFile() {
+  const file = arg('--file');
+  if (!file) throw new Error('verify-file needs --file');
+  const { checkBackupFileSignature } = await loadPureModule('lib/backup-file-signature');
+  const check = await checkBackupFileSignature(file, process.env.AUDIT_CHAIN_KEY?.trim() || null);
+  done({ ok: true, ...check });
+}
+
+/**
+ * A restore the APP asked for (restore-database.ps1 -RequestDir): the request file
+ * is trusted only as far as the database confirms it. Its signature row must be a
+ * REAUTH_SUCCESS for RESTORE_BACKUP by the same user, recent; its request row a
+ * BACKUP_RESTORE_REQUESTED by that user, naming this restore and linked to that
+ * signature; the user ENABLED, of the same role, and that role still allowed to
+ * restore (SUPER_ADMIN, or BACKUP_RESTORE in its permissions). The FILE checks
+ * (size, checksum, signature for anyone but the Super Admin) are the script's.
+ */
+async function verifyRequest() {
+  const req = JSON.parse(readFileSync(arg('--request'), 'utf8'));
+  const maxAgeMs = Number(arg('--max-age-minutes') ?? 60) * 60_000;
+  const { prisma } = await loadApp();
+  const refuse = (error) => { done({ ok: false, error }); process.exitCode = 1; };
+  try {
+    const row = async (id) => (await prisma.$queryRawUnsafe(
+      `SELECT action, user_id, "timestamp", after_value, signature_audit_id::text AS signature_audit_id
+         FROM audit_trail WHERE id = $1::uuid`, id))[0];
+    const sig = await row(req.signatureAuditId);
+    if (!sig || sig.action !== 'REAUTH_SUCCESS' || sig.user_id !== req.username || sig.after_value?.reauthAction !== 'RESTORE_BACKUP') {
+      return refuse('The request is not backed by a RESTORE_BACKUP signature of its user.');
+    }
+    if (Date.now() - new Date(sig.timestamp).getTime() > maxAgeMs) return refuse('The signature of the request is too old.');
+    const rq = await row(req.requestAuditId);
+    if (!rq || rq.action !== 'BACKUP_RESTORE_REQUESTED' || rq.user_id !== req.username
+        || rq.after_value?.restoreId !== req.restoreId || rq.signature_audit_id !== req.signatureAuditId) {
+      return refuse('The request has no matching BACKUP_RESTORE_REQUESTED record.');
+    }
+    const user = (await prisma.$queryRawUnsafe(
+      'SELECT role, status, full_name FROM users WHERE username = $1', req.username))[0];
+    if (!user || user.status !== 'ENABLED') return refuse(`The user ${req.username} is not an enabled account.`);
+    if (user.role !== req.userRole) return refuse(`The role of ${req.username} changed since the request.`);
+    if (user.role !== 'SUPER_ADMIN') {
+      const r = (await prisma.$queryRawUnsafe('SELECT permissions FROM roles WHERE name = $1', user.role))[0];
+      const perms = Array.isArray(r?.permissions) ? r.permissions : [];
+      if (!perms.includes('BACKUP_RESTORE')) return refuse(`The role ${user.role} may no longer restore backups.`);
+    }
+    done({ ok: true, userId: req.username, userName: user.full_name, userRole: user.role, signatureAuditId: req.signatureAuditId });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+/**
+ * WAPT-14 (#88) and INJ-06 (#69) for the server tool, as the in-app .dump restore
+ * does them (found missing 2026-12-17). `--source S` = the schema holding the LIVE
+ * audit trail the load moved aside. In one transaction: the server's copy of every
+ * record redacted, or edited by the Super Admin, after the backup was taken is put
+ * back over the backup's (the app's liveAuditCopiesToKeepFromPark +
+ * putBackLiveAuditCopies). Then counts the records of this server that the backup
+ * brings back CHANGED (the app's findChangedAuditRecords, the kept ones excluded):
+ * the script treats them like new chain anomalies (a refusal unless accepted).
+ */
+async function keepLiveCopies() {
+  const source = arg('--source');
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(source ?? '')) throw new Error('keep-live-copies needs --source <schema>');
+  const { prisma, mod } = await loadApp();
+  try {
+    const live = await mod('modules/backup/live-audit-copies');
+    const check = await mod('modules/backup/dump-audit-check');
+    const kept = await prisma.$transaction(async (tx) => {
+      const k = await live.liveAuditCopiesToKeepFromPark(tx, source);
+      const n = await live.putBackLiveAuditCopies(tx, source, k.map((x) => x.id));
+      if (n !== k.length) throw new Error(`Kept the server copy of ${n} of ${k.length} audit records redacted or edited after the backup`);
+      return k;
+    }, { timeout: 60 * 60_000, maxWait: 60_000 });
+    const changed = await check.findChangedAuditRecords(source, kept.map((k) => k.id));
+    done({
+      ok: true, kept: kept.length, keptIds: kept.slice(0, 100).map((k) => k.id),
+      changedCount: changed.count, changedSamples: changed.samples,
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
 const commands = {
+  'sign-file': signFile,
+  'verify-file': verifyFile,
+  'verify-request': verifyRequest,
+  'keep-live-copies': keepLiveCopies,
   'inspect-sql': () => inspectSql(rest[0]),
   load,
   'carry-over': carryOver,

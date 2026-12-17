@@ -11,6 +11,10 @@ import { useDatetimeFormat } from '@/hooks/use-datetime-format';
 import { useBackupFormat } from '@/hooks/use-backup-format';
 import { apiUrl } from '@/lib/url-utils';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
+import {
+  LargeBackupError, forgetLargeUpload, getRestoreStatus, goesTheLargeWay, startLargeRestore, uploadLargeBackup,
+  waitForRestoreOutcome, type LargeUploadView, type RestoreOutcomeState,
+} from '@/lib/large-backup';
 
 /**
  * Audit-chain integrity of the backup's audit_trail rows, as reported by
@@ -58,6 +62,37 @@ function recordedChangesNote(r: ChainReport): string | null {
   return `${parts} by the Super Admin. Each verifies against the record of that change.`;
 }
 
+/** A checked large backup shown in the same "Backup file is valid" card (DECISIONS #91). */
+function largeValidation(v: LargeUploadView): ValidationResult {
+  const c = v.check!;
+  const signed = c.signature.state === 'signed';
+  return {
+    valid: true,
+    metadata: {
+      // A plain script records no date of its own; this server's signature says when the backup was made.
+      version: 'pg_dump', timestamp: c.createdAt ?? c.signature.signedAt ?? null, generatedBy: c.pgDumpVersion ? `pg_dump ${c.pgDumpVersion}` : 'pg_dump',
+      tableCount: c.tableCount, checksum: '',
+    },
+    tableSummary: {},
+    // This server's signature IS an independent check of the whole file (sha256 + HMAC with its key).
+    checksumValid: signed,
+    checksumSupported: signed,
+    totalRecords: null,
+    auditChain: null,
+  };
+}
+
+/** A file size the way a person reads it: MB below 1 GB, then GB. */
+function gigabytes(n: number): string {
+  if (n < 1024 ** 3) return `${Math.max(1, Math.round(n / 1024 ** 2))} MB`;
+  return `${(n / 1024 ** 3).toFixed(n >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
+}
+
+function minutesOf(ms: number): string {
+  const m = Math.floor(ms / 60000);
+  return m < 1 ? 'less than a minute' : m === 1 ? '1 minute' : `${m} minutes`;
+}
+
 interface ValidationResult {
   valid: boolean;
   metadata: {
@@ -66,6 +101,8 @@ interface ValidationResult {
     generatedBy: string;
     tableCount: number | null;
     checksum: string;
+    /** json | bak | sql | csv | dump (absent in old answers). */
+    format?: string;
   };
   tableSummary: Record<string, number>;
   checksumValid: boolean;
@@ -167,10 +204,11 @@ export function BackupRestorePage() {
   // Restore: a role other than Super Admin may restore only a backup this server
   // signed (JSON / BAK); the API refuses every other file for it (backup.service,
   // "Only a backup file produced by this server ..."). Offer only what will work.
-  const restoreAccept = isSuperAdmin ? '.dump,.json,.bak,.sql,.zip' : '.json,.bak';
+  // 2026-12-17 (DECISIONS #91): the Admin may also restore a DUMP (or nightly .sql) that this server SIGNED, of any size.
+  const restoreAccept = isSuperAdmin ? '.dump,.json,.bak,.sql,.zip' : '.json,.bak,.dump,.sql';
   const restoreFormatsHint = isSuperAdmin
     ? 'Supported formats: .dump (full restore), .json, .bak, .sql, .zip (CSV)'
-    : 'Supported formats: .json, .bak (a backup downloaded from this server)';
+    : 'Supported formats: .json, .bak, .dump, .sql (a backup made by this server)';
   const [selectedFormat, setSelectedFormat] = useState<BackupFormat>(startFormat);
   const [formatTouched, setFormatTouched] = useState(false);
   useEffect(() => {
@@ -198,6 +236,17 @@ export function BackupRestorePage() {
   // typed in the confirm dialog BEFORE the prompt opens, and "Restore Database"
   // stays disabled until it meets the rule.
   const [restoreReason, setRestoreReason] = useState('');
+  // Large backups (over 100 MB, DECISIONS #91): uploaded in pieces, checked on the server, restored by the server tool
+  // with the application stopped. `largeWait` = waiting for the result of a restore this page started.
+  const [large, setLarge] = useState<LargeUploadView | null>(null);
+  const [largeProgress, setLargeProgress] = useState<{ sent: number; total: number; phase: 'uploading' | 'checking'; step?: string | null } | null>(null);
+  const [largeWait, setLargeWait] = useState<{ restoreId: string; state: RestoreOutcomeState | 'server-down'; elapsedMs: number } | null>(null);
+  // The server tool refused a restore for audit-trail problems this server did not have (status `refusal`): the kept
+  // upload is offered again with "Restore anyway". Reset with every new file.
+  const [largeRefusedForAnomalies, setLargeRefusedForAnomalies] = useState(false);
+  const largeNeedsForce = large?.check?.sameHistory === false || largeRefusedForAnomalies;
+  const largeBlocked = !!large && !isSuperAdmin && large.check?.signature.state !== 'signed';
+  const smallBlocked = !large && !isSuperAdmin && !!validation && ['sql', 'csv'].includes(validation.metadata.format ?? '');
   const restoreReasonOk = isRemarkValid(restoreReason, 'changeReason');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -270,6 +319,29 @@ export function BackupRestorePage() {
     setChainBlock(null);
     setAckForce(false);
     setRestoreReason('');
+    setLarge(null);
+    setLargeRefusedForAnomalies(false);
+
+    // Over 100 MB, or a pg_dump script of any size: the same section, the large way (pieces, then the server's
+    // check). DECISIONS #91.
+    if (await goesTheLargeWay(file)) {
+      setValidating(true);
+      try {
+        const v = await uploadLargeBackup(file, (sent, total, phase, step) => setLargeProgress({ sent, total, phase, step }));
+        if (v.state === 'checked' && v.check) {
+          setLarge(v);
+          setValidation(largeValidation(v));
+        } else {
+          setError(v.error ?? v.check?.problems.join(' ') ?? 'This file cannot be restored.');
+        }
+      } catch (err) {
+        setError((err as Error).message || 'Failed to upload the backup file');
+      } finally {
+        setValidating(false);
+        setLargeProgress(null);
+      }
+      return;
+    }
 
     setValidating(true);
     try {
@@ -310,6 +382,29 @@ export function BackupRestorePage() {
     setError('');
     setConfirmRestore(false);
     const done = () => setRestoring(false);
+    if (large) {
+      // The request only: the server tool restores with the application stopped; the effect below waits for it.
+      const uploadId = large.id;
+      reauth.execute('RESTORE_BACKUP', async (password?) => {
+        try {
+          const r = await startLargeRestore(uploadId, reason, force, password);
+          // The restore ends every session: the sign-in page says why (cleared again if it is rolled back).
+          sessionStorage.setItem('digilog_login_notice', 'restore');
+          setLargeWait({ restoreId: r.restoreId, state: 'queued', elapsedMs: 0 });
+        } catch (err) {
+          const e = err as LargeBackupError;
+          throw Object.assign(new Error(e.message), { error: e.code, status: e.status });
+        }
+      }, {
+        onSuccess: done,
+        onError: (err: any) => {
+          setRestoreResult({ success: false, message: err?.message || 'Restore failed unexpectedly' });
+          done();
+        },
+        onCancel: done,
+      });
+      return;
+    }
     reauth.execute('RESTORE_BACKUP', async (password?) => {
       const formData = new FormData();
       // The text fields go BEFORE the file part: the server reads them from
@@ -370,6 +465,42 @@ export function BackupRestorePage() {
       onCancel: done,
     });
   };
+
+  // Wait for the large restore this page started: the application is DOWN meanwhile, then back.
+  const waitingFor = largeWait?.restoreId;
+  useEffect(() => {
+    if (!waitingFor) return;
+    const ac = new AbortController();
+    waitForRestoreOutcome(waitingFor, (state, elapsedMs) => setLargeWait({ restoreId: waitingFor, state, elapsedMs }), ac.signal)
+      .then(async (final) => {
+        if (final === 'succeeded') {
+          if (restoreFile) forgetLargeUpload(restoreFile);
+          setRestoreResult({ success: true, message: 'Database restored successfully' });
+          setRestoreFile(null);
+          setValidation(null);
+          setLarge(null);
+          setAckForce(false);
+          setRestoreReason('');
+          if (fileInputRef.current) fileInputRef.current.value = '';
+        } else {
+          // Rolled back: every session is still valid, nobody is signed out.
+          sessionStorage.removeItem('digilog_login_notice');
+          const detail = await getRestoreStatus(waitingFor).catch(() => null);
+          if (detail?.refusal === 'AUDIT_ANOMALIES') setLargeRefusedForAnomalies(true);
+          setRestoreResult({
+            success: false,
+            message: detail?.message
+              ?? (final === 'rolled-back'
+                ? 'The restore did not complete; the database was put back exactly as it was.'
+                : 'The restore did not complete. The details are in the restore log on the server.'),
+          });
+        }
+        setLargeWait(null);
+      })
+      .catch(() => undefined);
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingFor]);
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -534,7 +665,12 @@ export function BackupRestorePage() {
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
               </svg>
-              <span className="text-sm text-blue-700 font-medium">Validating backup file...</span>
+              <span className="text-sm text-blue-700 font-medium" data-testid="validating-text">
+                {!largeProgress ? 'Validating backup file...'
+                  : largeProgress.phase === 'uploading'
+                    ? `Uploading the backup file: ${Math.floor((largeProgress.sent / largeProgress.total) * 100)}% (${gigabytes(largeProgress.sent)} of ${gigabytes(largeProgress.total)})`
+                    : `${largeProgress.step ?? 'Checking the backup file'} on the server...`}
+              </span>
             </div>
           )}
 
@@ -585,7 +721,9 @@ export function BackupRestorePage() {
                     <p className="text-xs text-slate-500 mt-0.5">
                       {csState === 'ok' ? 'Checksum verified. File has not been tampered with.'
                         : csState === 'fail' ? 'The file may be corrupted or modified. Do not restore from this file.'
-                        : 'SQL/CSV backups carry no independent integrity digest, so tampering cannot be detected. Use a .json or .bak backup if you need a verifiable checksum.'}
+                        : large
+                          ? 'This file carries no signature of this server, so whether it was changed cannot be checked.'
+                          : 'SQL/CSV backups carry no independent integrity digest, so tampering cannot be detected. Use a .json or .bak backup if you need a verifiable checksum.'}
                     </p>
                   </div>
                 </div>
@@ -703,17 +841,42 @@ export function BackupRestorePage() {
                 );
               })()}
 
+              {/* A large backup (DECISIONS #91): whose signature, and whether its audit trail is this server's. */}
+              {large?.check && (
+                <div className="rounded-xl border border-slate-200/50 bg-white px-4 py-3 space-y-1 text-sm" data-testid="large-backup-check">
+                  <p className="text-slate-700">
+                    A large backup ({gigabytes(large.size)}). It is restored on the server: the application stops for everyone
+                    from the moment you confirm until the restore ends, then starts again by itself.
+                  </p>
+                  <p className={large.check.signature.state === 'signed' ? 'text-emerald-700' : 'text-amber-700'}>
+                    {large.check.signature.state === 'signed'
+                      ? 'Signed by this server.'
+                      : `Not signed by this server: ${large.check.signature.reason ?? ''}${isSuperAdmin ? '' : ' Only a Super Admin can restore it.'}`}
+                  </p>
+                  {large.check.historyNote && (
+                    <p className={largeNeedsForce ? 'text-amber-700' : 'text-slate-600'}>{large.check.historyNote}</p>
+                  )}
+                </div>
+              )}
+
               {/* Restore button — 2026-05-26 gated on BACKUP_RESTORE
                   (explicit, NOT covered by BACKUP_MANAGE suffix). Available when
                   the file isn't a proven-tampered json/bak (csState 'ok' or 'na');
                   SQL/CSV ('na') has no verifiable checksum but restore() skips the
                   check for those formats, so they remain restorable as before. */}
-              {csState !== 'fail' && (
+              {/* Small files a role below Super Admin cannot restore (the app's SQL / CSV exports; the API refuses them
+                  after the password): said here, before any password. A signed .json / .bak / .dump passes. */}
+              {smallBlocked && (
+                <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-testid="restore-needs-super-admin">
+                  Only a Super Admin can restore this file.
+                </p>
+              )}
+              {csState !== 'fail' && !smallBlocked && (
                 <>
                   <Button
                     onClick={() => setConfirmRestore(true)}
-                    disabled={restoring || !canRestore}
-                    title={!canRestore ? 'BACKUP_RESTORE permission required' : undefined}
+                    disabled={restoring || !canRestore || largeBlocked || !!largeWait}
+                    title={!canRestore ? 'BACKUP_RESTORE permission required' : largeBlocked ? 'Only a Super Admin can restore a file this server did not sign' : undefined}
                     className="w-full gap-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 shadow-lg disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -731,6 +894,20 @@ export function BackupRestorePage() {
             </div>
             );
           })()}
+
+          {/* A large restore under way (the application is stopped meanwhile). */}
+          {largeWait && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-1" data-testid="large-restore-waiting">
+              <p className="font-semibold text-sm text-blue-800">Restore in progress</p>
+              <p className="text-sm text-blue-700">
+                {largeWait.state === 'server-down'
+                  ? 'The application is stopped while the database is restored.'
+                  : 'The restore is starting: the application stops in a few seconds.'}{' '}
+                It starts again by itself when the restore ends. Keep this page open: it shows the result.
+              </p>
+              <p className="text-xs text-blue-600">Waiting for {minutesOf(largeWait.elapsedMs)}.</p>
+            </div>
+          )}
 
           {/* Restore result */}
           {restoreResult && (
@@ -791,6 +968,7 @@ export function BackupRestorePage() {
                 <li>Restore data from the backup file</li>
                 <li>Terminate all active sessions</li>
                 <li>Require you to log in again</li>
+                {large && <li>Stop the application for everyone until the restore ends (it starts again by itself)</li>}
               </ul>
               <p className="mt-2 font-semibold">This action cannot be undone. Make sure you have a current backup before proceeding.</p>
             </div>
@@ -852,6 +1030,30 @@ export function BackupRestorePage() {
             </div>
           )}
 
+          {/* A large backup whose audit trail is not this server's (another system, or this trail was replaced). */}
+          {largeNeedsForce && (
+            <div className="mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200" data-testid="large-history-warning">
+              <p className="text-sm font-semibold text-amber-800">
+                {largeRefusedForAnomalies ? 'The last attempt found audit-trail problems this server did not have' : "The backup's audit trail is not this server's"}
+              </p>
+              <p className="text-sm text-amber-700 mt-1">
+                {largeRefusedForAnomalies ? 'The restore was put back; the problems are listed in the restore log on the server.' : large?.check?.historyNote}{' '}
+                Proceeding is recorded as an override in the audit trail.
+              </p>
+              <label className="flex items-start gap-2 mt-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ackForce}
+                  onChange={(e) => setAckForce(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-brand-600/15"
+                />
+                <span className="text-sm text-amber-800">
+                  I have reviewed this and accept restoring audit history that is not this server's.
+                </span>
+              </label>
+            </div>
+          )}
+
           <RemarksField
             value={restoreReason}
             onChange={setRestoreReason}
@@ -868,12 +1070,12 @@ export function BackupRestorePage() {
           <Button variant="outline" onClick={() => setConfirmRestore(false)}>Cancel</Button>
           <Button
             variant="destructive"
-            onClick={() => handleRestore(chainAnomalies > 0)}
-            disabled={restoring || !canRestore || (chainAnomalies > 0 && !ackForce) || !restoreReasonOk}
+            onClick={() => handleRestore(chainAnomalies > 0 || largeNeedsForce)}
+            disabled={restoring || !canRestore || ((chainAnomalies > 0 || largeNeedsForce) && !ackForce) || !restoreReasonOk}
             title={
               !canRestore
                 ? 'BACKUP_RESTORE permission required'
-                : chainAnomalies > 0 && !ackForce
+                : (chainAnomalies > 0 || largeNeedsForce) && !ackForce
                   ? 'Acknowledge the audit-integrity warning to continue'
                   : !restoreReasonOk
                     ? 'Enter the reason for this restore to continue'
@@ -881,7 +1083,7 @@ export function BackupRestorePage() {
             }
             className="bg-gradient-to-r from-red-500 to-rose-500 hover:from-red-600 hover:to-rose-600 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {restoring ? 'Restoring...' : chainAnomalies > 0 ? 'Restore Anyway (Override)' : 'Restore Database'}
+            {restoring ? 'Restoring...' : chainAnomalies > 0 || largeNeedsForce ? 'Restore Anyway (Override)' : 'Restore Database'}
           </Button>
         </DialogFooter>
       </Dialog>

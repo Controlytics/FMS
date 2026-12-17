@@ -43,12 +43,14 @@ else {
   Unregister-ScheduledTask -TaskName 'DigiLog Certificate Check' -Confirm:$false -ErrorAction SilentlyContinue
   Write-Host "Removed scheduled task 'DigiLog Certificate Check' (certificates kept)." -ForegroundColor Gray
 }
-# The Services page's restart tasks (point at {app}\scripts\restart-fms-service.ps1).
-if ($DryRun) { Write-Host "[dry-run] unregister scheduled tasks 'DigiLog Restart API', 'DigiLog Restart Database'" -ForegroundColor Yellow }
+# The Services page's restart tasks (point at {app}\scripts\restart-fms-service.ps1) and the Backup page's
+# large-restore task (2026-12-17, {app}\scripts\restore-database.ps1 -FromApp).
+if ($DryRun) { Write-Host "[dry-run] unregister scheduled tasks 'DigiLog Restart API', 'DigiLog Restart Database', 'DigiLog Restore Database'" -ForegroundColor Yellow }
 else {
   Unregister-ScheduledTask -TaskName 'DigiLog Restart API' -Confirm:$false -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName 'DigiLog Restart Database' -Confirm:$false -ErrorAction SilentlyContinue
-  Write-Host "Removed scheduled tasks 'DigiLog Restart API' and 'DigiLog Restart Database'." -ForegroundColor Gray
+  Unregister-ScheduledTask -TaskName 'DigiLog Restore Database' -Confirm:$false -ErrorAction SilentlyContinue
+  Write-Host "Removed scheduled tasks 'DigiLog Restart API', 'DigiLog Restart Database' and 'DigiLog Restore Database'." -ForegroundColor Gray
 }
 
 # Firewall rule cleanup (best-effort)

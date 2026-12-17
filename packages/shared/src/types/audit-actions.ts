@@ -67,6 +67,10 @@ export const AUDIT_ACTIONS = {
   BULK_USER_DELETED: 'BULK_USER_DELETED',
   BACKUP_CREATED: 'BACKUP_CREATED',
   BACKUP_RESTORED: 'BACKUP_RESTORED',
+  // 2026-12-17 (DECISIONS #91): a backup over 100 MB restored from the Backup page. The app records the signed
+  // request; the server tool (restore-database.ps1 -FromApp) then restores with the application stopped and writes
+  // BACKUP_RESTORED as the same person.
+  BACKUP_RESTORE_REQUESTED: 'BACKUP_RESTORE_REQUESTED',
 
   // Entity Management
   ASSET_TEMPLATE_CREATED: 'ASSET_TEMPLATE_CREATED',

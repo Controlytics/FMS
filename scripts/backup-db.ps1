@@ -145,6 +145,25 @@ if ($dumpCode -ne 0 -or -not (Test-Path $backupFile) -or (Get-Item $backupFile).
   if (Test-Path $backupFile) { Remove-Item -Force $backupFile -ErrorAction SilentlyContinue }
   Finish $false "pg_dump exited $dumpCode (partial file discarded)" '(none)' 0
 }
+
+# Signed with this server's audit-chain key (2026-12-17, DECISIONS #91: an Admin may restore only a backup an FMS
+# server signed; lib/backup-file-signature.ts through the restore helper, one trailer line after "dump complete").
+# A failure to sign never fails the backup: the file is complete, only a Super Admin can restore it then.
+$signNote = 'not signed'
+$node = Join-Path $InstallDir 'runtime\node.exe'
+$helper = Join-Path $PSScriptRoot 'restore-database-helper.mjs'
+$apiDist = Join-Path $InstallDir 'runtime\api\dist'
+if ((Test-Path $node) -and (Test-Path $helper) -and (Test-Path $apiDist)) {
+  $out = & $node $helper sign-file --file $backupFile --api-dist $apiDist --env-file $envFile 2>$null
+  $res = @($out | Where-Object { "$_" -like '@@restore-result@@*' }) | Select-Object -Last 1
+  if ($res) {
+    $r = ("$res".Substring('@@restore-result@@'.Length)) | ConvertFrom-Json
+    if ($r.ok -and $r.signed) { $signNote = 'signed' }
+    elseif ($r.ok) { $signNote = 'not signed (no audit-chain key)' }
+    else { $signNote = "not signed ($($r.error))" }
+  } else { $signNote = "not signed (the signing helper exited $LASTEXITCODE)" }
+} else { $signNote = 'not signed (node / helper / API not found)' }
+Write-Host "    $signNote" -ForegroundColor DarkGray
 $size = (Get-Item $backupFile).Length
 
 # Prune AFTER a verified-good dump only - never drop yesterday's good backup on a
@@ -160,4 +179,4 @@ foreach ($n in $stale) {
   else { $pruned++; Write-Host "    pruned $n" -ForegroundColor DarkGray }
 }
 
-Finish $true "pg_dump OK; kept the backups of the newest $RetainDays day(s), deleted $pruned older file(s)" $backupFile $size
+Finish $true "pg_dump OK, $signNote; kept the backups of the newest $RetainDays day(s), deleted $pruned older file(s)" $backupFile $size

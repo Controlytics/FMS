@@ -513,6 +513,102 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 93. WAPT-77: an installed server finds the PostgreSQL tools in its own folder (2026-12-17)
+
+**Operator 2026-12-17: "Yes, add FMS's folder".** Found in the WAPT review of 2026-12-15 (WAPT-77, with WAPT-50).
+`modules/backup/pg-tools.ts` looked for pg_dump / pg_restore only in `PG_BIN_DIR` (which nothing sets) and in
+`C:\Program Files\PostgreSQL\18..15\bin`, then fell back to the bare name (PATH). An installed server carries its own
+tools in `{app}\pgsql\bin`, the same version as its database, and may have no separate PostgreSQL: there the Admin's
+DUMP download (approved OQ TS-01 12.1) and the check of a large backup (#91) could not find them.
+
+- `candidateBinDirs`: after `PG_BIN_DIR`, `{app}\pgsql\bin`, only when the API runs as `{app}\runtime\node.exe` (an
+  installed server). A development PC's node lives elsewhere: its order is unchanged. On an install the bundled tool
+  is found by its full path before any PATH lookup (WAPT-50, for these two tools).
+- OQ: TS-01 12.1 stays true (and can now work on a server with no separate PostgreSQL). No message changed.
+- Guard: `pg-tools-spawn.test.ts` "an FMS install looks in its own pgsql\bin first".
+
+## 92. WAPT-23: checking a .bak file unpacks at most what the server can read, off the event loop (2026-12-17)
+
+**Operator 2026-12-17: "A".** `POST /api/backup/validate` (no password, Admin + Super Admin; approved OQ TS-01 12.6)
+unpacked a .bak with `gunzipSync` up to 2 GB: a 100 MB crafted file froze the single API process for everyone
+(tablets included) and could exhaust its memory.
+
+- The .bak cap is now `buffer.constants.MAX_STRING_LENGTH` (536,870,888 on this Node): a .bak that unpacks past it
+  could never be read anyway (`.toString` fails), so no backup that restores today is refused. The unpack runs in
+  zlib's thread pool (`gunzip`, promisified), so the API keeps answering meanwhile; reading the JSON afterwards is still
+  on the main thread (a few seconds near the cap).
+- The CSV zip's declared-size cap stays 2 GB: each entry is decoded on its own, so a large zip that works today keeps
+  working.
+- Operator asked: the cap never stops a restore half-way. A .bak over it is refused while the file is checked, before
+  anything changes; a restore is one transaction.
+- OQ: TS-01 12.5 / 12.6 messages unchanged; no password added to the check.
+
+## 91. A backup over 100 MB is restored from the Backup page, by the Admin or the Super Admin (2026-12-17)
+
+**Operator 2026-12-17:** restore GB backups "inside application level"; "dont give as seperate option, what ever
+restore option was there now, from there only i able to restore the backup file as a admin or super admin"; "untill
+restoration is done app should down, after complete automatically app should restart"; "same app backup file can
+upload in the another system fms application also"; then "proceed". Asked and answered the same day: an Admin
+restores a SIGNED dump of ANY size ("Yes, any size"), knowing approved OQ TS-01 12.2's "(JSON or BAK)" list becomes
+incomplete (the step still passes).
+
+- **Same section, same words.** Up to 100 MB nothing changes (TS-01 12.1-12.9). Above, the page uploads the file in
+  16 MB pieces (each with its sha256, resumable; `apps/web/src/lib/large-backup.ts`), the server checks it in the
+  background (`modules/backup/large-backup.ts`): a pg_dump file read to the end, the FMS tables present, no psql
+  command outside its data, whose signature, whether its audit trail is this server's, and the CURRENT chain verified
+  while the application still runs. The same "Backup file is valid" card, Confirm Database Restore dialog, reason and
+  password follow; then "Restore in progress", and the same "Restore Successful" / signed-out result.
+- **The application is DOWN from the confirm to the end and starts again by itself**, success or rollback.
+  `POST /api/backup/large-uploads/:id/restore` (always signed, RESTORE_BACKUP, OD-01) writes `BACKUP_RESTORE_REQUESTED`
+  (new audit action + template) and a one-time request file in `<BACKUP_DIR>\restore-requests`, and starts the new
+  on-demand SYSTEM task "DigiLog Restore Database" (`register-restart-tasks.ps1`; no time limit, `-NonInteractive`).
+  It runs `restore-database.ps1 -FromApp`: stops the API first, checks the request against the database (helper
+  `verify-request`: the REAUTH_SUCCESS row, the request row, the user, the role still allowed) and the file (size,
+  sha256, signature for anyone but the Super Admin), restores asking nothing, writes
+  `<BACKUP_DIR>\restore-status\<restoreId>.json` BEFORE it starts the API again. The page waits on the public,
+  id-keyed `GET /api/backup/restore-outcome/:id` (state only: every session ended with the restore).
+- **Signed backups.** Every backup FILE the FMS makes ends with one trailer line
+  (`lib/backup-file-signature.ts`: sha256 of the content + HMAC with `AUDIT_CHAIN_KEY`): the DUMP download, the nightly
+  backup (`backup-db.ps1`), the restore tool's safety backup. pg_restore and psql read past it (checked). An Admin may
+  restore only a file signed with THIS server's key (in the large way, and now a small DUMP too); any other file stays
+  Super Admin only (the 2026-09-24 rule: a backup carries every user and password hash).
+- **A pg_dump script of ANY size goes this way** (a young site's nightly .sql is under 100 MB): the in-app restore of
+  up to 100 MB reads the app's own formats and never read a real pg_dump script. Uploads nobody restored are removed
+  after 24 h by the nightly clean-up (`photo_orphan_sweep`, 00:10) and when a new upload starts, never one a waiting
+  request names.
+- **Another FMS system's backup:** restorable when both servers share `AUDIT_CHAIN_KEY` + `AUDIT_CHAIN_KEYED_FROM`
+  (the audit trail needs it anyway); its history is never this server's, so "Restore anyway" is asked up front.
+- **Found and fixed in the server tool (both modes):** it had neither #88 (it brought back the backup's copy of a
+  record redacted or Super-Admin-edited after it) nor #69 (records coming back changed): helper `keep-live-copies`,
+  the app's own functions, before the carry-over; a changed record counts as a new anomaly. **WAPT-28:** psql is
+  locked with the helper's own random `\restrict` key before the backup streams in and never unlocked; the file's own
+  pair is dropped (a file could unlock itself with its own key; checked on PG 18: a locked `\!` stops the load).
+- **The page never dead-ends.** A restore the tool refuses for audit-trail problems this server did not have (new chain
+  anomalies or records coming back changed) writes `refusal: AUDIT_ANOMALIES` into its status: the page then offers
+  "Restore anyway" on the kept upload. A request still "queued" after 3 minutes (the task never took it) reads as failed,
+  nothing changed; the tool closes expired requests before it takes a live one. An Admin is told before any password
+  that the app's own SQL / CSV export needs a Super Admin.
+- **WAPT-22 changes (operator: tell).** WAPT-22 (a crafted .dump plants database objects) was accepted on 2026-12-16
+  because a .dump restore was Super Admin only. Now an Admin restores a SIGNED dump, and with a shared
+  `AUDIT_CHAIN_KEY` a dump made on another FMS server counts as signed here: whoever controls that other server's
+  database can hand this one a crafted, signed dump through an Admin. The psql lock (WAPT-28) and the INJ-06
+  protection check still apply; the rest of WAPT-22 (objects a dump may create) does not get better.
+- **Drills (tool test mode, a copy of the test database, 240,000 audit rows, 2026-12-17):** a custom archive and a
+  plain .sql restored through `-FromApp` (request checked against the database, the app's saved chain check used,
+  post-backup rows carried over, BACKUP_RESTORED as the signer, status before start); a record redacted after the
+  backup kept; a file changed after its check refused with nothing changed; a failure after the load rolled back; a
+  signed .sql carrying `\! echo PWNED > marker` refused by the lock (psql exit 3), the marker never written, nothing
+  changed. Browser: the Admin flow on a throwaway API (upload of a 134 MB signed .sql, card, dialog, password, the
+  refusal on a PC with no restore task); only the expected 409 in the console.
+- **Not proven yet:** the real Windows task, the service stop and the automatic restart need a Setup build and a
+  rehearsal on a throwaway install (the development PC has no FMS services).
+- Downtime measured on the one-year copy (7.7 GB): about 70 minutes (safety copy 10, load 35, counts 3, chain 22);
+  the check of the current chain (about 22 min / year) runs before, with the application up.
+- Not covered: a power cut during the restore leaves the application stopped until `-RollBackInterrupted` (as for the
+  tool run by hand); the page then reads the restore as failed (a "running" state older than 3 minutes is reported as
+  interrupted).
+- No permission, sidebar item, config def or migration added. Audit actions 122 -> 123, templates 187 -> 188.
+
 ## 90. WAPT-21: profile-photo uploads, at most 30 an hour per signed-in account (2026-12-16)
 
 **Operator 2026-12-16: "b"** (of: A keep only the newest unused photo per user, B an upload limit, C no change). Found

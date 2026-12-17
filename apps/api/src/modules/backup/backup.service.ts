@@ -1,4 +1,6 @@
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gzipSync, gunzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { constants as bufferConstants } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,6 +21,19 @@ import { runPgDump, runPgRestore, listPgArchive, PgToolError } from './pg-tools.
  * `.toString('utf-8')` would hit anyway.
  */
 const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
+
+/**
+ * WAPT-23 (operator 2026-12-17: "A", DECISIONS #92): a .bak unpacks to at most what this Node can turn into text
+ * (V8's longest string, 536,870,888 on Node 24; ~2 GB was a wrong guess above). A larger .bak always failed at
+ * `.toString` anyway, after holding up to 2 GB: no backup that restores today is refused. The unpack runs in zlib's
+ * thread pool (async `gunzip`), so the API keeps answering meanwhile. The CSV zip keeps MAX_DECOMPRESSED_BYTES: each
+ * of its entries is decoded on its own, so a large zip that works today must keep working.
+ */
+let maxBakUnpackedBytes: number = bufferConstants.MAX_STRING_LENGTH;
+export function __setBakUnpackLimitForTest(bytes: number | null): void {
+  maxBakUnpackedBytes = bytes ?? bufferConstants.MAX_STRING_LENGTH;
+}
+const gunzipAsync = promisify(gunzip);
 
 import { auditLog } from '../../lib/audit.js';
 import { prisma, renewDatabaseConnections } from '../../lib/prisma.js';
@@ -54,6 +69,7 @@ import {
   type BackupData,
 } from './backup.helpers.js';
 import { getAuditChainKey } from '../../lib/hash-chain.js';
+import { checkBackupBufferSignature, signBackupFile } from '../../lib/backup-file-signature.js';
 import { AppError } from '../../lib/errors.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { getModuleLogger } from '../../lib/logger.js';
@@ -572,11 +588,12 @@ async function parseBackupFile(rawBuffer: Buffer): Promise<BackupData> {
   if (rawBuffer[0] === 0x1f && rawBuffer[1] === 0x8b) {
     try {
       // maxOutputLength is the only thing between a 100 MB upload and an OOM:
-      // gzip reaches ~1000:1 on repetitive input, so an unbounded gunzipSync of
+      // gzip reaches ~1000:1 on repetitive input, so an unbounded unpack of
       // a max-size upload can demand ~100 GB of heap. This is a single-process
       // API serving the tablet fleet — killing it takes the cleanroom floor with
       // it. zlib throws past the cap, which the catch turns into INVALID_BAK.
-      content = gunzipSync(rawBuffer, { maxOutputLength: MAX_DECOMPRESSED_BYTES }).toString('utf-8');
+      // Async, in zlib's thread pool (WAPT-23): the event loop stays free.
+      content = (await gunzipAsync(rawBuffer, { maxOutputLength: maxBakUnpackedBytes })).toString('utf-8');
     } catch {
       throw Object.assign(new Error('Failed to decompress .bak file. File may be corrupted or expands beyond the decompression limit.'), {
         code: 'INVALID_BAK',
@@ -758,6 +775,9 @@ export async function exportDump(
   let handedOff = false;
   try {
     await runPgDump(filePath, { serverMajor });
+    // Signed with this server's audit-chain key (DECISIONS #91): an Admin may restore only a backup this server signed.
+    // One trailer line after the archive; pg_restore reads past it. No key (development): the file stays unsigned.
+    const signature = await signBackupFile(filePath, getAuditChainKey());
     const { size } = await stat(filePath);
 
     await auditLog({
@@ -766,7 +786,7 @@ export async function exportDump(
       action: 'BACKUP_CREATED',
       targetType: 'system',
       targetId: 'database_backup',
-      afterValue: { format: 'dump', timestamp: new Date().toISOString(), bytes: size, serverMajor },
+      afterValue: { format: 'dump', timestamp: new Date().toISOString(), bytes: size, serverMajor, signed: !!signature, sha256: signature?.sha256 ?? null },
       signatureMeaning: 'Full pg_dump database backup created by administrator',
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,
@@ -837,6 +857,15 @@ async function replacePublicSchema(archive: string): Promise<void> {
  * as the JSON/BAK restore does. It is gated on BACKUP_RESTORE + re-auth and is
  * itself audited (the BACKUP_RESTORED row is written to the restored trail).
  */
+/** Who may restore a pg_dump archive: the Super Admin any; anyone else only one this server signed (#91). */
+export function assertDumpRestoreAllowed(fileBuffer: Buffer, role: string): void {
+  if (role === 'SUPER_ADMIN') return;
+  if (checkBackupBufferSignature(fileBuffer, getAuditChainKey()).state !== 'signed') {
+    throw new AppError(403, 'BACKUP_UNSIGNED',
+      'Only a backup file signed by this server (a DUMP download or nightly backup of this FMS) can be restored by your role. Other files require a Super Admin.');
+  }
+}
+
 export async function restoreDump(
   fileBuffer: Buffer,
   ctx: RequestContext,
@@ -847,9 +876,9 @@ export async function restoreDump(
   const reason = requireRemark(opts.reason, { kind: 'changeReason' });
   // Audit 2026-09-24 (api #1): a pg_dump archive carries no server signature and
   // executes whatever it contains — SUPER_ADMIN only.
-  if (ctx.userRole !== 'SUPER_ADMIN') {
-    throw new AppError(403, 'BACKUP_UNSIGNED', 'Restoring a pg_dump archive requires a Super Admin.');
-  }
+  // 2026-12-17 (DECISIONS #91, operator "Yes, any size"): an Admin may restore an archive THIS server signed; any other
+  // archive stays Super Admin only. Also checked before the password (routes.ts); here again, for any other caller.
+  assertDumpRestoreAllowed(fileBuffer, ctx.userRole);
   // INJ-06 (security audit 2026-12-10): the archive runs as the database owner and
   // can drop or disable the audit protections. Read them BEFORE anything is touched;
   // after the load, a protection the database had and the archive removed refuses

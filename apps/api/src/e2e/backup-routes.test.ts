@@ -430,13 +430,17 @@ describe('POST /api/backup/restore — refusals that fire before anything is wri
     expect(res.json().error).toBe('CHECKSUM_MISMATCH');
   });
 
-  it('a non-Super-Admin cannot restore an unsigned file (403 BACKUP_UNSIGNED), nor a pg_dump archive', async () => {
+  it('a non-Super-Admin cannot restore an unsigned file (403 BACKUP_UNSIGNED), nor a pg_dump archive this server did not sign', async () => {
     const unsigned = await guardedRestore(rs, backupJson({ users: [] }));
     expect(unsigned.statusCode).toBe(403);
     expect(unsigned.json().error).toBe('BACKUP_UNSIGNED');
+    // DECISIONS #91 (2026-12-17): a SIGNED archive is allowed to an Admin; an unsigned one is refused BEFORE the
+    // password (no REAUTH row), with the same code.
+    const before = await prisma.auditTrail.count({ where: { action: { startsWith: 'REAUTH_' }, userId: { not: null } } });
     const dump = await guardedRestore(rs, Buffer.concat([Buffer.from('PGDMP'), Buffer.alloc(16)]), PW, 'x.dump');
     expect(dump.statusCode).toBe(403);
-    expect(dump.json()).toMatchObject({ error: 'BACKUP_UNSIGNED', message: 'Restoring a pg_dump archive requires a Super Admin.' });
+    expect(dump.json()).toMatchObject({ error: 'BACKUP_UNSIGNED', message: expect.stringMatching(/^Only a backup file signed by this server/) });
+    expect(await prisma.auditTrail.count({ where: { action: { startsWith: 'REAUTH_' }, userId: { not: null } } })).toBe(before);
   });
 
   it('an audit trail that does not verify is refused with the chain report (400 BACKUP_AUDIT_CHAIN_INVALID)', async () => {

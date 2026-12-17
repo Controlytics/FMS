@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, existsSync, mkdtempSync, writeFileSync, rmSy
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { FMS_TASKS, FMS_RESTART_TASKS } from '../../modules/services/windows-control.js';
+import { FMS_TASKS, FMS_RESTART_TASKS, FMS_RESTORE_TASK } from '../../modules/services/windows-control.js';
 
 /**
  * Rules for the Windows scripts the installer ships (scripts/*.ps1|cmd|mjs),
@@ -40,7 +40,9 @@ function registeredTaskNames(file: string): string[] {
   const src = read(`scripts/${file}`);
   const one = src.match(/\$taskName\s*=\s*'([^']+)'/)?.[1];
   const many = [...(src.match(/\$taskNames\s*=\s*@\(([^)]*)\)/)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
-  const names = one ? [one] : many;
+  // 2026-12-17: register-restart-tasks.ps1 also registers the large-restore task ($restoreTask).
+  const restore = src.match(/\$restoreTask\s*=\s*'([^']+)'/)?.[1];
+  const names = [...(one ? [one] : many), ...(restore ? [restore] : [])];
   if (names.length === 0) throw new Error(`${file}: no $taskName / $taskNames - update this test`);
   return names;
 }
@@ -114,7 +116,8 @@ describe('Windows scripts', () => {
   // renamed task would read "not installed" on every server, silently.
   it('the Services page names exactly the tasks the scripts register', () => {
     const registered = REGISTRARS.flatMap(registeredTaskNames).sort();
-    const onPage = [...Object.values(FMS_TASKS).map((t) => t.name), ...Object.values(FMS_RESTART_TASKS)].sort();
+    // + the Backup page's large-restore task (2026-12-17), named in the app but not shown on the Services page.
+    const onPage = [...Object.values(FMS_TASKS).map((t) => t.name), ...Object.values(FMS_RESTART_TASKS), FMS_RESTORE_TASK].sort();
     expect(onPage).toEqual(registered);
     // and the restart script restarts the two services the page shows
     const restart = read('scripts/restart-fms-service.ps1');
@@ -484,6 +487,89 @@ describe('restore-database.ps1 checks the database protections (INJ-06)', () => 
     expect(helper).not.toMatch(/pg_trigger|pg_rewrite|pg_proc/);
   });
 
+});
+
+// 2026-12-17 (DECISIONS #91): a backup over 100 MB restored from the Backup page runs through restore-database.ps1
+// -FromApp, started by the on-demand task "DigiLog Restore Database". The operator: the application is DOWN from the
+// start until the end, and starts again by itself.
+describe('restore-database.ps1 -FromApp (large restore from the app)', () => {
+  const ps = withoutComments(read('scripts/restore-database.ps1'));
+  const helper = read('scripts/restore-database-helper.mjs');
+  const reg = withoutComments(read('scripts/register-restart-tasks.ps1'));
+
+  it('the task: SYSTEM, -FromApp, -NonInteractive, NO time limit, never two at once', () => {
+    expect(reg).toMatch(/\$restoreTask\s*=\s*'DigiLog Restore Database'/);
+    expect(reg).toMatch(/\$restoreArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"\$restoreScript`" -FromApp /);
+    expect(reg).toMatch(/-MultipleInstances IgnoreNew -ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/);
+    expect(reg).toMatch(/New-ScheduledTaskPrincipal -UserId 'SYSTEM'/);
+  });
+
+  it('stops the application FIRST, then checks the request against the database and the file', () => {
+    const step0 = ps.indexOf('Restore requested from the application');
+    const stop = ps.indexOf('Stop-Api', step0);
+    const verify = ps.indexOf("Invoke-Helper @('verify-request'");
+    const file = ps.indexOf("Invoke-Helper @('verify-file'");
+    expect(step0).toBeGreaterThan(0);
+    expect(stop).toBeGreaterThan(step0);
+    expect(verify).toBeGreaterThan(stop);
+    expect(file).toBeGreaterThan(verify);
+    expect(file).toBeLessThan(ps.indexOf("Log '[1/9] Checking the backup file'"));
+    expect(ps).toMatch(/if \(\$v\.userRole -ne 'SUPER_ADMIN' -and \$vf\.state -ne 'signed'\) \{ Fail /);
+    expect(ps).toMatch(/\$vf\.contentSha256 -ne \$request\.contentSha256\) \{ Fail /);
+  });
+
+  it('asks nothing: the request carries reason, signature and "Restore anyway"; anomalies refuse instead of a prompt', () => {
+    expect(ps).toMatch(/\$Reason = \[string\]\$request\.reason\s+\$Force = \$true\s+\$ApplyMigrations = \$true\s+\$AcceptChainAnomalies = \[bool\]\$request\.force/);
+    expect(ps.indexOf('elseif ($RequestMode) { Fail')).toBeLessThan(ps.indexOf("Read-Host 'Type ACCEPT"));
+    expect(ps.indexOf('if ($RequestMode) {\n    Log "  Signed in the application')).toBeGreaterThan(0);
+  });
+
+  it('a refusal "Restore anyway" can cure carries its code; expired requests never stand in front of a newer one', () => {
+    expect(ps).toMatch(/\$script:refusalCode = 'AUDIT_ANOMALIES'/);
+    expect(ps).toMatch(/if \(\$script:refusalCode\) \{ \$st\.refusal = \$script:refusalCode \}/);
+    const loop = ps.indexOf('foreach ($p in $pending)');
+    expect(loop).toBeGreaterThan(0);
+    expect(ps.slice(loop, loop + 900)).toMatch(/message = 'The restore request expired before it was started\. Nothing was changed\.'/);
+    expect(ps.indexOf('$requestTaken = [System.IO.Path]::ChangeExtension($live.FullName')).toBeGreaterThan(loop);
+  });
+
+  it('writes the result BEFORE the application starts again, on success and on failure', () => {
+    const ok = ps.indexOf("state = 'succeeded'");
+    expect(ok).toBeGreaterThan(0);
+    expect(ok).toBeLessThan(ps.indexOf('if ($apiStopped) { [void](Start-Api $serviceStartType); $apiStopped = $false }', ok));
+    const catchAt = ps.lastIndexOf('catch {');
+    const failStatus = ps.indexOf('state = $outcome', catchAt);
+    expect(failStatus).toBeGreaterThan(catchAt);
+    expect(failStatus).toBeLessThan(ps.indexOf('Start-Api $serviceStartType', failStatus - 1));
+  });
+
+  it('WAPT-14 / #69 here too: the server copies are kept and changed records counted before the carry-over', () => {
+    const keep = ps.indexOf("Invoke-Helper @('keep-live-copies', '--source', $asidePublic) -AppCode");
+    expect(keep).toBeGreaterThan(ps.indexOf("& (Join-Path $PSScriptRoot 'apply-schema.ps1')"));
+    expect(keep).toBeLessThan(ps.indexOf('Invoke-Helper $carryArgs -AppCode'));
+    expect(ps).toMatch(/if \(\$changedCount\) \{ \$newCount \+= \$changedCount \}/);
+    expect(helper).toMatch(/live\.liveAuditCopiesToKeepFromPark\(tx, source\)/);
+    expect(helper).toMatch(/live\.putBackLiveAuditCopies\(tx, source,/);
+    expect(helper).toMatch(/check\.findChangedAuditRecords\(source,/);
+  });
+
+  it('WAPT-28: psql is locked with the helper\'s own key before the backup streams in; the file\'s own pair is dropped', () => {
+    expect(helper).toMatch(/\/\^\\\\restrict \\S\+\$\//);
+    expect(helper).toMatch(/\/\^\\\\unrestrict \\S\+\$\//);
+    const lock = helper.indexOf("psql.stdin.write(`\\\\restrict ${randomBytes(24).toString('hex')}\\n`)");
+    expect(lock).toBeGreaterThan(0);
+    expect(lock).toBeLessThan(helper.indexOf('const seen = await walkSqlFile(sqlFile, psql.stdin)'));
+    expect(helper).not.toMatch(/stdin\.write\(`\\\\unrestrict/);
+  });
+
+  it('the nightly backup and the safety backup are signed; a failure to sign never fails the backup', () => {
+    const b = withoutComments(read('scripts/backup-db.ps1'));
+    const sign = b.indexOf('& $node $helper sign-file --file $backupFile');
+    expect(sign).toBeGreaterThan(b.indexOf('Finish $false "pg_dump exited $dumpCode'));
+    expect(sign).toBeLessThan(b.indexOf('$size = (Get-Item $backupFile).Length'));
+    expect(b.slice(sign, b.indexOf('$size = (Get-Item $backupFile).Length'))).not.toMatch(/Finish \$false/);
+    expect(ps.indexOf("Invoke-Helper @('sign-file', '--file', $safety)")).toBeLessThan(ps.indexOf('$safetySha = (Get-FileHash'));
+  });
 });
 
 // The upgrade's folder step, run for real (Windows PowerShell 5.1): a BACKUP_DIR still on the former default

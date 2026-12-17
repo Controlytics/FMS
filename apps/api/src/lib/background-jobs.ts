@@ -87,7 +87,7 @@ export const BACKGROUND_JOB_DEFS: readonly BackgroundJobDef[] = [
   {
     id: 'photo_orphan_sweep',
     label: 'Photo clean-up',
-    description: 'Deletes uploaded profile photos that no user record refers to (older than 24 hours).',
+    description: 'Deletes uploaded profile photos that no user record refers to (older than 24 hours), and large backup uploads that were not restored (older than 24 hours).',
     schedule: '10 0 * * *',
     scheduleText: 'Daily at 00:10',
     alsoAtStart: false,

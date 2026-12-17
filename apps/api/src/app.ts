@@ -74,6 +74,7 @@ import { sweepOverdueDeviations } from './modules/pm-schedules/pm-deviations.js'
 import { sweepExpiredSessions } from './modules/auth/session-sweep.js';
 import { sweepPasswordExpiryNotifications } from './modules/auth/password-expiry-sweep.js';
 import { sweepOrphanPhotos } from './lib/photo-orphan-sweep.js';
+import { sweepLargeUploads } from './modules/backup/large-backup.js';
 import { failStrandedRetries } from './modules/notification-delivery/delivery.service.js';
 import { supersedeExistingOrphans } from './modules/stage-approvals/supersede.js';
 import { purgeRemovedGuestAuditRecords } from './modules/audit/purge-removed-guest-records.js';
@@ -657,7 +658,8 @@ try {
     registerJob('pm_overdue_check', pmOverdueSweep);
     // M55 (QA 2026-10-19): remove profile-photo files nothing references (replaced
     // or never-saved uploads). Only generator-named files older than 24 h.
-    registerJob('photo_orphan_sweep', () => sweepOrphanPhotos());
+    // + large backup uploads nobody restored (2026-12-17, DECISIONS #91): same kind of clean-up, same 24 h.
+    registerJob('photo_orphan_sweep', async () => ({ photos: await sweepOrphanPhotos(), largeBackupUploads: await sweepLargeUploads() }));
     // DB-12 (security audit 2026-12-10): counts history rows that point to a missing record; changes nothing.
     registerJob('history_reference_check', runHistoryReferenceCheck);
     registerJob('notification_retry_recovery', failStrandedRetries);

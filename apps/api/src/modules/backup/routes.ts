@@ -5,6 +5,7 @@ import { errorResponses } from '../../lib/error-schemas.js';
 import { buildContext } from '../../lib/build-context.js';
 import { requireRemark } from '../../lib/remarks.js';
 import * as backupService from './backup.service.js';
+import largeBackupRoutes from './large-backup.routes.js';
 
 // The backup upload limit (restore + validate), larger than MAX_FILE_SIZE on
 // purpose: a whole-database backup is not a photo. One constant for the limit
@@ -13,6 +14,9 @@ const BACKUP_MAX_FILE_SIZE = 100 * 1024 * 1024;
 const BACKUP_MAX_MB = BACKUP_MAX_FILE_SIZE / 1024 / 1024;
 
 export default async function backupRoutes(app: FastifyInstance) {
+  // A backup over 100 MB (DECISIONS #91): upload in pieces, the server's check, the restore request. Encapsulated, so
+  // its raw-bytes parser and 16 MB body limit stay on its own piece route.
+  await app.register(largeBackupRoutes);
 
   // GET /api/backup/export — Generate and download backup.
   // Permission gate (2026-05-14): BACKUP_EXPORT is implicitly granted to
@@ -175,6 +179,11 @@ export default async function backupRoutes(app: FastifyInstance) {
       // always-on signature (D03-09): a missing reason costs no password.
       const reasonField = (file.fields as any)?.reason;
       const reason = requireRemark(reasonField?.value, { kind: 'changeReason' });
+
+      // A pg_dump archive this server did not sign: Super Admin only (DECISIONS #91), refused before the password.
+      if (rawBuffer.subarray(0, 5).toString('latin1') === 'PGDMP') {
+        backupService.assertDumpRestoreAllowed(rawBuffer, req.user.role);
+      }
 
       // OD-01 (2026-10-22): a restore rewrites every record — always signed, for
       // every caller incl. SUPER_ADMIN. The password rides in x-reauth-password
