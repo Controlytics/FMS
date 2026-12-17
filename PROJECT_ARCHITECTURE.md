@@ -82,7 +82,7 @@
 │       ├── main.tsx               Route definitions (77 routes), lazy loading, error boundaries
 │       ├── routes/                23 route module dirs
 │       ├── components/            Layout (sidebar, header), UI primitives, dialogs
-│       ├── hooks/                 26 custom hooks (auth, session, branding, offline, etc.)
+│       ├── hooks/                 32 custom hooks (auth, session, branding, offline, etc.; `ls` 2026-12-16)
 │       └── lib/                   API client, SWR config, themes, offline store, sync engine
 │
 ├── apps/android/                  (Capacitor Android wrapper)

@@ -23,6 +23,10 @@ const USER = {
   lastLogin: '2026-10-15T10:30:00.000Z', passwordChangedAt: null,
 };
 const SA: TestUser = { id: 'u-test', role: 'SUPER_ADMIN', permissions: [] };
+// The ranks, as /api/roles/active answers them (the shipped levels). WAPT-07: the page compares them.
+const ACTIVE_ROLES = [
+  ['SUPER_ADMIN', 6], ['ADMIN', 5], ['SUPERVISOR', 4], ['QA', 3], ['MANAGER', 1], ['SHIFTOFFICER', 1], ['OPERATOR', 1],
+].map(([name, hierarchyLevel]) => ({ name, displayName: name, hierarchyLevel, color: 'bg-slate-600' }));
 
 function routes(opts: { user?: Record<string, unknown>; reauth?: string[]; extra?: MockRoute[]; creatable?: unknown[] } = {}): MockRoute[] {
   return [
@@ -33,6 +37,7 @@ function routes(opts: { user?: Record<string, unknown>; reauth?: string[]; extra
     { path: /^\/api\/roles\/[A-Z_]+\/creatable$/, body: opts.creatable ?? CREATABLE },
     { path: '/api/config/field-ids/current', body: [] },
     { path: '/api/users/u-1', body: { ...USER, ...(opts.user ?? {}) } },
+    { path: '/api/roles/active', body: ACTIVE_ROLES },
   ];
 }
 
@@ -292,6 +297,48 @@ describe('Edit User — save', () => {
     expect(screen.queryByText('User update failed')).toBeNull();
     expect(screen.queryByText(/Cancelled/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+  });
+});
+
+// WAPT-07 (operator 2026-12-16: "only super admin can manage an admin"): an account ranked at or above the signed-in
+// user is shown, never changed here; the server refuses it the same way (403, before the signature).
+describe('Edit User — an account out of reach (WAPT-07)', () => {
+  const ADMIN: TestUser = { id: 'u-adm', role: 'ADMIN', permissions: ['USER_READ', 'USER_UPDATE', 'USER_RESET_PASSWORD'] };
+
+  it("an ADMIN opening another ADMIN's account: a note, read-only fields, no Save, no temporary password", async () => {
+    const api = mockApi(routes({ user: { role: 'ADMIN' } }));
+    open(api, ADMIN);
+    expect(await screen.findByTestId('account-out-of-reach')).toHaveTextContent('managed by a higher role');
+    expect(byValue('jane@x.io')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Generate Temporary Password/ })).toBeNull();
+    expect(screen.getByText('Managed by a higher role')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Reason for this change')).toBeNull();
+    expect(api.unmatched).toEqual([]);
+    expect(con.errors).toEqual([]);
+  });
+
+  it('the same ADMIN opening a SUPERVISOR account edits it as before', async () => {
+    const api = mockApi(routes({ user: { role: 'SUPERVISOR' } }));
+    open(api, ADMIN);
+    expect(await screen.findByRole('button', { name: 'Save Changes' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Generate Temporary Password/ })).toBeInTheDocument();
+    expect(screen.queryByTestId('account-out-of-reach')).toBeNull();
+  });
+
+  it('the Super Admin edits an ADMIN account', async () => {
+    const api = mockApi(routes({ user: { role: 'ADMIN' } }));
+    open(api);
+    expect(await screen.findByRole('button', { name: 'Save Changes' })).toBeInTheDocument();
+    expect(screen.queryByTestId('account-out-of-reach')).toBeNull();
+  });
+
+  it("a rank the page does not know (a role missing from the list) keeps the buttons: the server decides", async () => {
+    const api = mockApi(routes({ user: { role: 'CUSTOM_GONE' } }));
+    open(api, ADMIN);
+    expect(await screen.findByRole('button', { name: 'Save Changes' })).toBeInTheDocument();
+    expect(screen.queryByTestId('account-out-of-reach')).toBeNull();
   });
 });
 

@@ -195,7 +195,7 @@ export default async function adminRequestRoutes(app: FastifyInstance) {
   }, async (req) => {
     const { status } = req.query as { status?: string };
     const [data, pendingCount] = await Promise.all([
-      adminRequestService.list(status),
+      adminRequestService.list(status, req.user.role),
       adminRequestService.pendingCount(),
     ]);
     return { data, pendingCount };

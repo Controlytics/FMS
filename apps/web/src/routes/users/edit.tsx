@@ -4,6 +4,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { updateUserSchema, isDepartmentValid, DEPARTMENT_MAX, type UpdateUserInput, type PasswordPolicyConfig, type RoleData } from '@digilog/shared';
 import { useAuth } from '@/hooks/use-auth';
+import { useAccountReach } from '@/hooks/use-account-reach';
 import { useReauth } from '@/hooks/use-reauth';
 import { useToast } from '@/hooks/use-toast';
 import { useFieldLabels } from '@/hooks/use-field-labels';
@@ -45,8 +46,7 @@ export function EditUserPage() {
   // hitting the 403. Now each action is gated to match the BE.
   const perms: string[] = (currentUser?.permissions as string[] | undefined) ?? [];
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
-  const canEdit = isSuperAdmin || perms.includes('USER_UPDATE');
-  const canResetPassword = isSuperAdmin || perms.includes('USER_RESET_PASSWORD');
+  const reaches = useAccountReach();
   const [error, setError] = useState('');
   const [tempPasswordDialog, setTempPasswordDialog] = useState(false);
   const [generatedPassword, setGeneratedPassword] = useState('');
@@ -74,6 +74,11 @@ export function EditUserPage() {
   const creatableRoles = creatableRolesData || [];
 
   const { data: userData, error: loadError, mutate } = useSWR(id ? `/api/users/${id}` : null);
+  // WAPT-07 (2026-12-16, operator: "only super admin can manage an admin"): an account ranked at or above the signed-in
+  // user (another Admin's, or an Admin's own) is shown, never changed here. The server refuses it the same way.
+  const manageable = !userData || reaches(userData.role);
+  const canEdit = (isSuperAdmin || perms.includes('USER_UPDATE')) && manageable;
+  const canResetPassword = (isSuperAdmin || perms.includes('USER_RESET_PASSWORD')) && manageable;
   // The role choices: the creatable roles, plus the user's current role when it
   // is not one of them (see the <Select> below for why it is one keyed list).
   const roleOptions: Array<{ name: string; displayName: string }> = [
@@ -268,7 +273,15 @@ export function EditUserPage() {
             </div>
           )}
 
-          {/* User Details Section */}
+          {!manageable && (
+            <div className="mx-6 mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600" data-testid="account-out-of-reach">
+              This account is managed by a higher role: you can view it here, not change it. An Admin account is managed
+              by the Super Admin. Your own details: My Profile.
+            </div>
+          )}
+
+          {/* User Details Section (WAPT-07: read-only when it cannot be saved) */}
+          <fieldset disabled={!canEdit} className="contents">
           <div className="p-6 border-b border-slate-100">
             <div className="flex items-center gap-3 mb-6">
               <div className="p-2 rounded-lg bg-slate-100">
@@ -392,6 +405,7 @@ export function EditUserPage() {
               </div>
             </div>
           </div>
+          </fieldset>
 
                     {/* Account Activity Section */}
           <div className="p-6 bg-slate-50 border-b border-slate-100">
@@ -466,7 +480,9 @@ export function EditUserPage() {
                 directory's — the server refuses a reset (409), so none is offered.
                 Nor for a LOCKED account (checked first, as the server does): a reset
                 would lift the lock, and Unlock is the only way out of one. */}
-            {userData?.status === 'LOCKED' ? (
+            {!manageable ? (
+              <span className="text-xs text-slate-500">Managed by a higher role</span>
+            ) : userData?.status === 'LOCKED' ? (
               <span className="text-xs text-slate-500">Account locked: use Unlock on the Users list</span>
             ) : userData?.directoryManaged ? (
               <span className="text-xs text-slate-500">Password managed by the company directory</span>

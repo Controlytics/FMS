@@ -47,7 +47,8 @@ const process = (id: string, tok: string, body: Record<string, unknown>, pw?: st
 describe('reset request decisions need remarks', () => {
   beforeAll(async () => {
     await createRole(R_TARGET, ['USER_READ']);
-    await createRole(R_SIGNER, ['USER_READ', 'USER_RESET_PASSWORD']);
+    // Ranks 2, above its target's role (1): a peer of the same rank is out of reach (WAPT-07, 2026-12-16).
+    await createRole(R_SIGNER, ['USER_READ', 'USER_RESET_PASSWORD'], 2);
     ids.SA = await createUser(SA, 'SUPER_ADMIN', PW);
     ids.SIGNER = await createUser(SIGNER, R_SIGNER, PW);
     ids.TARGET = await createUser(TARGET, R_TARGET, PW);

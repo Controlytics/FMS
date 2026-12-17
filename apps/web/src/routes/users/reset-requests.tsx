@@ -33,6 +33,9 @@ interface ResetRequest {
   directoryManaged?: boolean;
   /** 2026-12-02: the account is LOCKED — approval is refused (Unlock is the only way out of a lock). */
   accountLocked?: boolean;
+  /** WAPT-07 (2026-12-16): the account ranks at or above the signed-in user (another Admin's, for an Admin): the
+   *  server refuses both decisions; the Super Admin decides it. */
+  outOfReach?: boolean;
 }
 
 export function ResetRequestsPage() {
@@ -279,6 +282,11 @@ export function ResetRequestsPage() {
                       </p>
                     </div>
                   </div>
+                  {request.outOfReach ? (
+                    <span className="self-center text-xs text-slate-500" data-testid={`reset-request-out-of-reach-${request.id}`}>
+                      Managed by a higher role: the Super Admin decides this request
+                    </span>
+                  ) : (
                   <div className="flex items-center gap-3">
                     <Button
                       size="sm"
@@ -312,6 +320,7 @@ export function ResetRequestsPage() {
                       </Button>
                     )}
                   </div>
+                  )}
                 </div>
               ))}
             </div>

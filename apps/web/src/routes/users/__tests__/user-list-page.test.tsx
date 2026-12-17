@@ -173,6 +173,53 @@ describe('User list — permission gating (useCan)', () => {
   });
 });
 
+// WAPT-07 (operator 2026-12-16: "only super admin can manage an admin"): an account ranked at or above the signed-in
+// user offers View in place of Edit and no account action. The ranks come from /api/roles/active; the fixture above
+// carries none, so every other test here keeps the old behaviour (an unknown rank never hides a button).
+describe('User list — accounts out of reach (WAPT-07)', () => {
+  const RANKED = [
+    ['SUPER_ADMIN', 6], ['ADMIN', 5], ['QA', 3], ['MANAGER', 1], ['OPERATOR', 1],
+  ].map(([name, hierarchyLevel]) => ({ ...ROLES.find((r) => r.name === name)!, hierarchyLevel }));
+  const peer = { id: 'u-7', username: 'apeer', fullName: 'Ada Peer', email: 'ada@x.io', role: 'ADMIN', status: 'ENABLED', lastLogin: null };
+  const lockedPeer = { id: 'u-8', username: 'lpeer', fullName: 'Lou Peer', email: 'lou@x.io', role: 'ADMIN', status: 'LOCKED', lastLogin: null };
+  const ADMIN_USER: TestUser = {
+    id: 'u-test', role: 'ADMIN', permissions: ['USER_READ', 'USER_UPDATE', 'USER_ENABLE_DISABLE', 'USER_UNLOCK', 'USER_RESET_PASSWORD'],
+  };
+
+  it('an ADMIN: another ADMIN, a locked ADMIN and its own row are View only with a note; lower ranks keep their actions', async () => {
+    const api = mockApi(routes({
+      users: [U.jane, U.ravi, U.lock, U.self, peer, lockedPeer],
+      extra: [{ path: '/api/roles/active', body: RANKED }],
+    }));
+    renderPage(<UserListPage />, { user: ADMIN_USER, api });
+    await screen.findByText('Ada Peer');
+    for (const name of ['Ada Peer', 'Lou Peer', 'Test User']) {
+      const row = rowOf(name);
+      await waitFor(() => expect(within(row).getByRole('link', { name: 'View' })).toBeInTheDocument());
+      expect(within(row).queryByRole('link', { name: 'Edit' })).toBeNull();
+      for (const action of ['Disable', 'Enable', 'Lock', 'Unlock']) expect(within(row).queryByRole('button', { name: action })).toBeNull();
+      expect(within(row).getByText('Managed by a higher role')).toBeInTheDocument();
+    }
+    expect(within(rowOf('Jane Doe')).getByRole('link', { name: 'Edit' })).toBeInTheDocument();
+    expect(within(rowOf('Jane Doe')).getByRole('button', { name: 'Disable' })).toBeInTheDocument();
+    expect(within(rowOf('Jane Doe')).getByRole('button', { name: 'Lock' })).toBeInTheDocument();
+    expect(within(rowOf('Ravi Kumar')).getByRole('button', { name: 'Enable' })).toBeInTheDocument();
+    expect(within(rowOf('Lena Locke')).getByRole('button', { name: 'Unlock' })).toBeInTheDocument();
+    expect(within(rowOf('Jane Doe')).queryByText('Managed by a higher role')).toBeNull();
+    expect(api.unmatched).toEqual([]);
+    expect(con.errors).toEqual([]);
+  });
+
+  it('the Super Admin manages an ADMIN row as before', async () => {
+    const api = mockApi(routes({ users: [U.jane, peer], extra: [{ path: '/api/roles/active', body: RANKED }] }));
+    renderPage(<UserListPage />, { user: SA, api });
+    await screen.findByText('Ada Peer');
+    expect(await within(rowOf('Ada Peer')).findByRole('link', { name: 'Edit' })).toBeInTheDocument();
+    expect(within(rowOf('Ada Peer')).getByRole('button', { name: 'Disable' })).toBeInTheDocument();
+    expect(within(rowOf('Ada Peer')).queryByText('Managed by a higher role')).toBeNull();
+  });
+});
+
 describe('User list — Lock rides the Lock / Unlock permission (2026-12-02)', () => {
   it('USER_ENABLE_DISABLE alone shows Disable / Enable but no Lock', async () => {
     const api = mockApi(routes());

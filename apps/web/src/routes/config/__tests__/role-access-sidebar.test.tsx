@@ -22,7 +22,7 @@ const USERS = {
 const ADMIN_ITEMS = ['users', 'dashboard', 'cleaning-cycles', 'rfid-track-record', 'approvals'];
 const ROLE_PUT = '/api/config/roles/ADMIN';
 
-function setup(opts: { extra?: MockRoute[]; adminConfig?: unknown; active?: unknown[] } = {}) {
+function setup(opts: { extra?: MockRoute[]; adminConfig?: unknown; active?: unknown[]; user?: { role: string; permissions: string[] } } = {}) {
   const api = mockApi([
     ...(opts.extra ?? []),
     { path: '/api/roles', body: ACTIVE },
@@ -34,7 +34,7 @@ function setup(opts: { extra?: MockRoute[]; adminConfig?: unknown; active?: unkn
     { path: '/api/config/users/u2', body: {} },
     ...commonRoutes(),
   ]);
-  renderPage(<RoleAccessPage />, { route: '/config/roles', user: SUPER_ADMIN, api });
+  renderPage(<RoleAccessPage />, { route: '/config/roles', user: opts.user ?? SUPER_ADMIN, api });
   return api;
 }
 
@@ -232,6 +232,23 @@ describe('Role & Access — Sidebar tab, by user', { timeout: 30000 }, () => {
   const userCard = (label: string) => screen.getAllByText(label, { selector: 'span' })
     .map((s) => s.closest('div.flex.items-center.gap-3.p-3') as HTMLElement).find(Boolean)!;
   const USER_PUT = '/api/config/users/u1';
+
+  // WAPT-07 (2026-12-16): an ADMIN (ROLE_MANAGE) selecting another ADMIN: the server refuses that account's overrides
+  // (403), so the tab neither reads them nor offers a save; it says who sets that menu. A lower rank loads as before.
+  it("an ADMIN selecting another ADMIN gets a note, no read and no save; a lower-ranked user loads", async () => {
+    const api = setup({ user: { role: 'ADMIN', permissions: ['ROLE_MANAGE', 'CONFIG_READ', 'USER_READ'] } });
+    await openUsers();
+    fireEvent.click(userRow('Jane Doe'));
+    expect(await screen.findByTestId('user-config-out-of-reach')).toHaveTextContent('Managed by a higher role');
+    expect(api.calls('GET', USER_PUT)).toHaveLength(0);
+    expect(userReasonBox()).toBeNull();
+    expect(headerSave()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    // bob Smith's role is not in the active list: rank unknown, so the page asks the server as before.
+    fireEvent.click(userRow('bob Smith'));
+    await waitFor(() => expect(api.calls('GET', '/api/config/users/u2')).toHaveLength(1));
+    expect(screen.queryByTestId('user-config-out-of-reach')).toBeNull();
+  });
 
   it('shows the users list immediately while it loads, then the list with search', async () => {
     setup();

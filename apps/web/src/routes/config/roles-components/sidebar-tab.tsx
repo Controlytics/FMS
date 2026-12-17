@@ -7,6 +7,7 @@ import { api } from '@/lib/api-client';
 import { useReauth, isReauthCancelled } from '@/hooks/use-reauth';
 import { ReauthPrompt } from '@/components/reauth-prompt';
 import { useToast } from '@/hooks/use-toast';
+import { useAccountReach } from '@/hooks/use-account-reach';
 import { SIDEBAR_ITEMS } from '@digilog/shared';
 import type { RoleData } from '@digilog/shared';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
@@ -74,7 +75,11 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
 
     const { mutate } = useSWRConfig();
     const roleKey = sidebarSubTab === 'role' && sidebarSelectedRole ? `/api/config/roles/${sidebarSelectedRole}` : null;
-    const userKey = sidebarSubTab === 'user' && selectedUser ? `/api/config/users/${selectedUser.id}` : null;
+    // WAPT-07 (2026-12-16): an account ranked at or above the signed-in user (another Admin's, for an Admin) is
+    // configured by a higher role; the server refuses its overrides (403), so they are not read or offered here.
+    const reaches = useAccountReach();
+    const userInReach = !selectedUser || reaches(selectedUser.role);
+    const userKey = sidebarSubTab === 'user' && selectedUser && userInReach ? `/api/config/users/${selectedUser.id}` : null;
     const { data: sidebarRoleConfig, error: roleConfigError, isValidating: validatingSidebarRoleConfig, mutate: reloadRoleConfig } = useSWR<SidebarConfig>(
       roleKey, { revalidateOnMount: true, dedupingInterval: 0 },
     );
@@ -189,7 +194,7 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
     ) || [];
 
     const handleSaveSidebar = sidebarSubTab === 'role' ? handleSaveSidebarRole : handleSaveSidebarUser;
-    const canSave = sidebarSubTab === 'role' || !!selectedUser;
+    const canSave = sidebarSubTab === 'role' || (!!selectedUser && userInReach);
 
     useEffect(() => {
       onStateChange({ dirty: sidebarDirty, saving: sidebarSaving, canSave, reasonOk: reasonValid });
@@ -513,22 +518,26 @@ export const SidebarTab = forwardRef<SidebarTabHandle, SidebarTabProps>(
                         </div>
                       </div>
                       <div className="flex gap-2">
-                        <Button variant="outline" size="sm" onClick={enableAllSidebar} disabled={!canEdit}>Enable All</Button>
-                        <Button variant="outline" size="sm" onClick={disableAllSidebar} disabled={!canEdit}>Disable All</Button>
-                        <Button variant="outline" size="sm" onClick={resetUserToRoleDefault} disabled={!canEdit || sidebarSaving || !reasonValid} className="text-amber-600 hover:text-amber-700">Reset to Role Default</Button>
+                        <Button variant="outline" size="sm" onClick={enableAllSidebar} disabled={!canEdit || !userInReach}>Enable All</Button>
+                        <Button variant="outline" size="sm" onClick={disableAllSidebar} disabled={!canEdit || !userInReach}>Disable All</Button>
+                        <Button variant="outline" size="sm" onClick={resetUserToRoleDefault} disabled={!canEdit || !userInReach || sidebarSaving || !reasonValid} className="text-amber-600 hover:text-amber-700">Reset to Role Default</Button>
                       </div>
                     </div>
 
                     {/* One reason for this user's override: Save (header) and Reset to Role
                         Default both send it and stay disabled until it meets the rule. */}
-                    {!loadFailed && (
+                    {!loadFailed && userInReach && (
                       <RemarksField value={changeReason} onChange={setChangeReason}
                         label="Reason for this change" kind="changeReason" max={CONFIG_REASON_MAX} className="mt-0"
                         placeholder="Why is this user's menu changing?"
                         hint="Required to save or reset this user's menu. Recorded on the audit trail." />
                     )}
 
-                    {loadFailed ? renderLoadError('user') : (<>
+                    {!userInReach ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600" data-testid="user-config-out-of-reach">
+                        Managed by a higher role: this account&apos;s menu is set by the Super Admin.
+                      </div>
+                    ) : loadFailed ? renderLoadError('user') : (<>
                     {sidebarIsLoading ? (
                       <div className="p-8 text-center">
                         <svg className="w-6 h-6 animate-spin mx-auto mb-2 text-brand-600" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>

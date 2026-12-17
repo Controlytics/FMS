@@ -6,6 +6,21 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-16 - Only a higher rank manages an account; an Admin account only the Super Admin (WAPT-07)
+
+Decision record: `apps/api/DECISIONS.md` #86 (operator: "only super admin can manage an admin").
+
+- Fixed (security, WAPT-07): one ADMIN could manage another (reset its password and read the temporary password,
+  unlock, enable, disable, lock, edit, approve its requests, change its per-user overrides): the rank check refused only
+  a HIGHER rank. Now anyone but the Super Admin manages only accounts ranked strictly below their own (shared rule
+  `canManageAccount`), refused with 403 before any password. An Admin's own account too (My Profile is unchanged).
+- Fixed: rejecting a reset request for an account out of reach met the rank check only after the password; it is now
+  checked first.
+- Web: Users shows View (no account actions) on such a row, the edit page is read-only with a note, the reset request
+  and admin request pages offer no decision the server would refuse, Roles & Access shows a note for such a user.
+- Not changed: who may create or promote an account to a role (an Admin can still create an ADMIN). No migration; web
+  hooks 31 -> 32. Granules gets it only with a new Setup.
+
 ### 2026-12-16 - Notification rules, user groups, delivery logs: Super Admin only on the API (WAPT-06)
 
 Decision record: `apps/api/DECISIONS.md` #85 (operator: "super admin only").

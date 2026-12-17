@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
 import type { PasswordPolicyConfig } from '@digilog/shared';
+import { OUT_OF_REACH_NOTE } from '@/hooks/use-account-reach';
 
 const statusBadge: Record<string, string> = {
   ENABLED: 'bg-gradient-to-r from-emerald-400 to-emerald-400 text-white border-0',
@@ -50,6 +51,9 @@ interface UserTableProps {
   onUnlock: (userId: string, username: string, directoryManaged: boolean) => void;
   generatePassword: (policy: PasswordPolicyConfig) => string;
   policy: PasswordPolicyConfig;
+  /** WAPT-07 (2026-12-16): may the signed-in user manage an account of this role (`useAccountReach`)? An account out
+   *  of reach (another Admin's, or your own, for an Admin) offers View in place of Edit and no account action. */
+  reaches?: (role: string) => boolean;
 }
 
 export function UserTable({
@@ -71,6 +75,7 @@ export function UserTable({
   userLabels,
   onAction,
   onUnlock,
+  reaches = () => true,
 }: UserTableProps) {
   return (
     <Table>
@@ -97,7 +102,9 @@ export function UserTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {displayedUsers.map((user: any) => (
+        {displayedUsers.map((user: any) => {
+          const manageable = reaches(user.role);
+          return (
           <TableRow key={user.id} className={selectedIds.has(user.id) ? 'bg-blue-50/50' : ''}>
             {canDeleteUsers && (
               <TableCell className="w-12">
@@ -152,14 +159,24 @@ export function UserTable({
                 {canEditUsers && (
                   <Link to={`/users/${user.id}`}>
                     <Button variant="outline" size="sm" className="gap-1.5 border-slate-200 hover:bg-slate-50">
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                      </svg>
-                      Edit
+                      {manageable ? (
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                        </svg>
+                      ) : (
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                        </svg>
+                      )}
+                      {manageable ? 'Edit' : 'View'}
                     </Button>
                   </Link>
                 )}
-                {canUnlockUsers && user.status === 'LOCKED' && (
+                {!manageable && (canUnlockUsers || canDisableUsers) && (
+                  <span className="self-center text-xs text-slate-500">{OUT_OF_REACH_NOTE}</span>
+                )}
+                {manageable && canUnlockUsers && user.status === 'LOCKED' && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -175,7 +192,7 @@ export function UserTable({
                 {/* 2026-12-02 (operator): an administrator may lock an ENABLED
                     account — never a Super Admin, never their own. The
                     "Lock / Unlock Accounts" permission (users.unlock). */}
-                {canUnlockUsers && user.status === 'ENABLED' && user.role !== 'SUPER_ADMIN' && user.id !== currentUser?.id && (
+                {manageable && canUnlockUsers && user.status === 'ENABLED' && user.role !== 'SUPER_ADMIN' && user.id !== currentUser?.id && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -188,7 +205,7 @@ export function UserTable({
                     Lock
                   </Button>
                 )}
-                {canDisableUsers && user.status === 'ENABLED' && (
+                {manageable && canDisableUsers && user.status === 'ENABLED' && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -201,7 +218,7 @@ export function UserTable({
                     Disable
                   </Button>
                 )}
-                {canDisableUsers && user.status === 'DISABLED' && (
+                {manageable && canDisableUsers && user.status === 'DISABLED' && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -231,7 +248,8 @@ export function UserTable({
               </div>
             </TableCell>
           </TableRow>
-        ))}
+          );
+        })}
         {displayedUsers.length === 0 && (
           <TableRow>
             <TableCell colSpan={canDeleteUsers ? 7 : 6} className="text-center py-16">

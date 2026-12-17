@@ -108,6 +108,20 @@ describe('Reset requests — locked account', () => {
     expect(within(card('emp2002')).getByRole('button', { name: /Approve/ })).toBeInTheDocument();
     expect(con.errors).toEqual([]);
   });
+
+  // WAPT-07 (2026-12-16): a request for an account ranked at or above the signed-in user (another Admin's, for an
+  // Admin): the server refuses approve AND reject (403), so neither is offered; the Super Admin decides it.
+  it('a request flagged outOfReach offers neither Approve nor Reject, and says the Super Admin decides it', async () => {
+    const api = mockApi(routes({ data: [{ ...PENDING_FULL, outOfReach: true }, PENDING_BARE] }));
+    renderPage(<ResetRequestsPage />, { user: SA, api });
+    await screen.findByText('Asha Rao');
+    expect(within(card('Asha Rao')).queryByRole('button', { name: /Approve/ })).toBeNull();
+    expect(within(card('Asha Rao')).queryByRole('button', { name: /Reject/ })).toBeNull();
+    expect(within(card('Asha Rao')).getByText('Managed by a higher role: the Super Admin decides this request')).toBeInTheDocument();
+    expect(within(card('emp2002')).getByRole('button', { name: /Approve/ })).toBeInTheDocument();
+    expect(within(card('emp2002')).getByRole('button', { name: /Reject/ })).toBeInTheDocument();
+    expect(con.errors).toEqual([]);
+  });
 });
 
 describe('Reset requests — approve', () => {

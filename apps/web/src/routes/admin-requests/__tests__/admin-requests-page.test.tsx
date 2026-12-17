@@ -466,6 +466,21 @@ describe('Admin Requests — details panel', () => {
     // (An unflagged request still offers Approve: "Approve and Reject stay disabled…" above.)
   });
 
+  // WAPT-07 (2026-12-16): approving a request about an account ranked at or above the approver (another Admin's, for
+  // an Admin) is refused (403); the list flags it, the page offers Reject only and says who approves it.
+  it('a request flagged targetOutOfReach offers Reject only and says the Super Admin approves it', async () => {
+    const reqs = REQS().map((r) => (r.id === 'r4' ? { ...r, targetOutOfReach: true, targetLocked: true } : r));
+    const api = mockApi(routes(reqs));
+    renderPage(<AdminRequestsPage />, { user: APPROVER, api });
+    fireEvent.click(await screen.findByRole('button', { name: /Forgot Password request from dave/ }));
+    const panel = screen.getByRole('dialog', { name: /Forgot Password request from dave/ });
+    expect(within(panel).getByTestId('admin-request-out-of-reach')).toHaveTextContent('Managed by a higher role: the Super Admin approves this request');
+    // The rank note wins over the lock note: no approval is possible either way, and the rank one says who can.
+    expect(within(panel).queryByText('Account locked: reject this request and use Unlock')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument();
+  });
+
   it('only the actions the role holds are offered', async () => {
     const api = mockApi(routes(REQS()));
     renderPage(<AdminRequestsPage />, { user: { role: 'MANAGER', permissions: ['ADMIN_REQUEST_REJECT'] }, api });

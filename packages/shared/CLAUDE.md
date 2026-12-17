@@ -43,6 +43,12 @@ import { PERMISSIONS, loginSchema, createUserSchema } from '@digilog/shared';
 - `generatePassword(policy)` (`src/password/generate-password.ts`, 2026-10-07) — the ONE
   temporary-password generator for web and API; exactly the policy's `minLength`.
 
+### Account management
+- `canManageAccount(callerRole, callerLevel, targetLevel)` + `ACCOUNT_OUT_OF_REACH_MESSAGE`
+  (`src/account-management.ts`, 2026-12-16, WAPT-07, DECISIONS #86) — the ONE rule for who may manage an account:
+  the Super Admin any; anyone else only a strictly LOWER rank; nothing when a rank is unknown. API
+  `assertCanManageTarget`, web `useAccountReach`.
+
 ### Types
 - Role hierarchy types
 - Notification event types

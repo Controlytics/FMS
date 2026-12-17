@@ -3,7 +3,7 @@ import { storedUsername } from '../../lib/username.js';
 import { auditLog, type AuditTx } from '../../lib/audit.js';
 import { typedText } from '../../lib/typed-text.js';
 import { AppError, NotFoundError, ValidationError } from '../../lib/errors.js';
-import { userService, assertCanManageTarget, assertNotLocked, type InCallerTx } from '../users/user.service.js';
+import { userService, assertCanManageTarget, accountReachFor, assertNotLocked, type InCallerTx } from '../users/user.service.js';
 import { userRepository } from '../users/user.repository.js';
 import { updateUserSchema, generatePassword, isDepartmentValid, DEPARTMENT_MAX } from '@digilog/shared';
 import type { PasswordGeneratorPolicy } from '@digilog/shared';
@@ -27,6 +27,12 @@ const APPROVAL_TX_TIMEOUT_MS = 30_000;
 function targetUsernameOf(r: { requestData: unknown }): string {
   return String(((r.requestData ?? {}) as Record<string, unknown>).username ?? '').trim();
 }
+
+/**
+ * The request types that act on an EXISTING account (requestData.username): their approval runs the account-management
+ * rule (assertCanProcess). WAPT-07 (2026-12-16): the list marks those the caller may not manage.
+ */
+const ACCOUNT_TARGET_TYPES = new Set(['FORGOT_PASSWORD', 'UNLOCK', 'ENABLE_ACCOUNT', 'DISABLE_ACCOUNT', 'MODIFY_USER']);
 
 /**
  * A pending request whose approval a LOCKED account refuses (2026-12-02): a
@@ -291,7 +297,7 @@ export const adminRequestService = {
     return request;
   },
 
-  async list(status?: string) {
+  async list(status?: string, callerRole?: string) {
     const where = status ? { status } : {};
     const rows = await prisma.adminRequest.findMany({
       where,
@@ -308,7 +314,24 @@ export const adminRequestService = {
       const user = await userRepository.findByUsername(username);
       if (user?.status === 'LOCKED') lockedNames.add(username);
     }
-    return rows.map((r) => (isLockSensitive(r) && lockedNames.has(targetUsernameOf(r)) ? { ...r, targetLocked: true } : r));
+    // WAPT-07 (2026-12-16): say which PENDING requests are about an account the caller may not manage (a peer ADMIN's,
+    // for an ADMIN). Approving them is refused (403, before the signature); rejecting stays allowed.
+    const outOfReachNames = new Set<string>();
+    if (callerRole && callerRole !== 'SUPER_ADMIN') {
+      const canReach = await accountReachFor(callerRole);
+      const names = [...new Set(rows.filter((r) => r.status === 'PENDING' && ACCOUNT_TARGET_TYPES.has(r.requestType)).map(targetUsernameOf))].filter(Boolean);
+      for (const username of names) {
+        const user = await userRepository.findByUsername(username);
+        if (user && !canReach((user as any).role)) outOfReachNames.add(username);
+      }
+    }
+    return rows.map((r) => {
+      const locked = isLockSensitive(r) && lockedNames.has(targetUsernameOf(r));
+      const outOfReach = r.status === 'PENDING' && ACCOUNT_TARGET_TYPES.has(r.requestType) && outOfReachNames.has(targetUsernameOf(r));
+      return locked || outOfReach
+        ? { ...r, ...(locked ? { targetLocked: true } : {}), ...(outOfReach ? { targetOutOfReach: true } : {}) }
+        : r;
+    });
   },
 
   async pendingCount() {

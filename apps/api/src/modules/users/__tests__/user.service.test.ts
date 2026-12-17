@@ -52,6 +52,11 @@ vi.mock('../../notification-delivery/notification-dispatcher.js', () => ({ dispa
 import { userService } from '../user.service.js';
 
 const ctx = { userId: 'admin', userSub: 'sub-1', userRole: 'ADMIN', ipAddress: '127.0.0.1', userAgent: 'test', sessionId: 'sess-1' };
+// Role levels by NAME, as the database answers (WAPT-07, 2026-12-16): a peer of the caller's own rank is out of reach, so
+// a mock that gave every role one level made every target the caller's peer. Shipped levels; OP / ANY are test roles.
+const ROLE_LEVELS: Record<string, number> = { SUPER_ADMIN: 6, ADMIN: 5, SUPERVISOR: 4, QA: 3, OPERATOR: 2, OP: 2, ANY: 2 };
+// Any other name (a fixture user with no role field) is a low role, level 1, as the old catch-all mock answered.
+const roleByName = (name: string) => Promise.resolve({ name, hierarchyLevel: ROLE_LEVELS[name] ?? 1, isActive: true });
 // 2026-12-01: every account change carries a reason (>= 5), decisions remarks (>= 3).
 const R = "Test change reason";
 const NOTES = "Approved after identity check";
@@ -74,6 +79,7 @@ const withRow = (row: Record<string, unknown>) => async (...args: any[]) => {
 describe('userService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockUserRepo.findRole.mockImplementation(roleByName);
     mockAuditLog.mockResolvedValue(undefined);
     mockCreateNotification.mockResolvedValue(undefined);
     mockDispatch.mockResolvedValue(undefined);
@@ -169,7 +175,7 @@ describe('userService', () => {
   describe('create', () => {
     it('creates user with validation', async () => {
       mockValidateUserId.mockResolvedValue({ valid: true, errors: [] });
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OPERATOR', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
       mockUserRepo.findByUsernameOrEmail.mockResolvedValue(null);
       mockHashPassword.mockResolvedValue('hashed');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
@@ -373,7 +379,7 @@ describe('userService', () => {
       ['disable', () => userService.disable('1', ctx, R)],
       ['update status', () => userService.update('1', { status: 'ENABLED' } as any, ctx, R)],
     ])('%s: 409 ACCOUNT_LOCKED_USE_UNLOCK, nothing written', async (_n, call) => {
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OP', status: 'LOCKED', failedLoginAttempts: 5 });
       mockUserRepo.findById.mockResolvedValue({ id: '1', username: 'u1', role: 'OP', status: 'LOCKED' });
       await expect(call()).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK', message: 'This account is locked. Use Unlock.' });
@@ -387,7 +393,7 @@ describe('userService', () => {
   describe('lock', () => {
     const enabled = { id: '1', username: 'u1', fullName: 'F', role: 'OP', status: 'ENABLED', failedLoginAttempts: 1 };
     beforeEach(() => {
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
     });
 
     it('locks an ENABLED account: audit in the tx, sessions ended, notified', async () => {
@@ -462,7 +468,7 @@ describe('userService', () => {
 
     // 2026-12-02: a reset would lift a lock; Unlock is the only way out of one.
     it('refuses a LOCKED account (409 ACCOUNT_LOCKED_USE_UNLOCK); nothing written', async () => {
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
       mockUserRepo.findByIdFull.mockResolvedValue({ id: '1', username: 'u1', fullName: 'F', role: 'OP', status: 'LOCKED', failedLoginAttempts: 5 });
       await expect(userService.resetPassword('1', 'NewPass@1', ctx, R)).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK' });
       await expect(userService.assertPasswordSettable('1', 'ADMIN')).rejects.toMatchObject({ statusCode: 409, code: 'ACCOUNT_LOCKED_USE_UNLOCK' });
@@ -475,7 +481,7 @@ describe('userService', () => {
   // ── 2026-12-01: department is mandatory (create + every edit) ──
   describe('department is mandatory', () => {
     const user = { id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'ENABLED', failedLoginAttempts: 0 };
-    beforeEach(() => { mockUserRepo.findRole.mockResolvedValue({ name: 'ANY', hierarchyLevel: 3, isActive: true }); });
+    beforeEach(() => { mockUserRepo.findRole.mockImplementation(roleByName); });
 
     it.each([[undefined], [''], ['     ']])('create refuses department %j before any lookup', async (department) => {
       await expect(userService.create({ username: 'EMP009', fullName: 'T', department, role: 'OP', password: 'Test@Pass1234' } as any, ctx))
@@ -520,7 +526,7 @@ describe('userService', () => {
   describe('change reason on account changes', () => {
     const target = { id: '1', username: 'u1', fullName: 'F', email: 'e', role: 'OP', status: 'DISABLED', department: 'QA', failedLoginAttempts: 0 };
     // Caller and target at the same level: the privilege guard lets it through.
-    beforeEach(() => { mockUserRepo.findRole.mockResolvedValue({ name: 'ANY', hierarchyLevel: 3, isActive: true }); });
+    beforeEach(() => { mockUserRepo.findRole.mockImplementation(roleByName); });
 
     it.each([
       ['enable', () => userService.enable('1', ctx, '   ')],
@@ -560,7 +566,7 @@ describe('userService', () => {
 
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'user-1', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'u1', role: 'OPERATOR' });
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OPERATOR', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
       mockHashPassword.mockResolvedValue('hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(null);
       await userService.processResetRequest('req-1', 'approve', 'NewPass@1', '  Caller verified by phone  ', ctx);
@@ -574,7 +580,7 @@ describe('userService', () => {
   describe('processResetRequest', () => {
     // 2026-12-02: approving would lift a lock — refused; rejecting still works.
     it('approve refuses a LOCKED account (nothing written); reject still works', async () => {
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'user-1', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'user-1', username: 'u1', role: 'OP' });
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'user-1', username: 'u1', fullName: 'F', role: 'OP', status: 'LOCKED' });
@@ -632,19 +638,19 @@ describe('userService', () => {
 
     it('ADMIN cannot resetPassword a SUPER_ADMIN', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'sa', username: 'superadmin', fullName: 'SA', role: 'SUPER_ADMIN', status: 'ENABLED' });
-      await expect(userService.resetPassword('sa', 'NewPass@1', adminCtx, R)).rejects.toThrow(/higher than yours/);
+      await expect(userService.resetPassword('sa', 'NewPass@1', adminCtx, R)).rejects.toThrow(/Only a higher role can manage this account/);
       expect(mockUserRepo.resetPassword).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot unlock a SUPER_ADMIN', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'sa', username: 'superadmin', fullName: 'SA', role: 'SUPER_ADMIN', status: 'LOCKED', failedLoginAttempts: 5 });
-      await expect(userService.unlock('sa', 'NewPass@1', adminCtx, R)).rejects.toThrow(/higher than yours/);
+      await expect(userService.unlock('sa', 'NewPass@1', adminCtx, R)).rejects.toThrow(/Only a higher role can manage this account/);
       expect(mockUserRepo.unlockUser).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot disable a SUPER_ADMIN', async () => {
       mockUserRepo.findByIdFull.mockResolvedValue({ id: 'sa', username: 'superadmin', fullName: 'SA', role: 'SUPER_ADMIN', status: 'ENABLED' });
-      await expect(userService.disable('sa', adminCtx, R)).rejects.toThrow(/higher than yours/);
+      await expect(userService.disable('sa', adminCtx, R)).rejects.toThrow(/Only a higher role can manage this account/);
       expect(mockUserRepo.updateAudited).not.toHaveBeenCalled();
     });
 
@@ -661,15 +667,62 @@ describe('userService', () => {
     it('ADMIN cannot approve a reset request for a SUPER_ADMIN', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'sa', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'sa', username: 'superadmin', role: 'SUPER_ADMIN' });
-      await expect(userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, adminCtx)).rejects.toThrow(/higher than yours/);
+      await expect(userService.processResetRequest('req-1', 'approve', 'NewPass@1', NOTES, adminCtx)).rejects.toThrow(/Only a higher role can manage this account/);
       expect(mockUserRepo.approveResetRequest).not.toHaveBeenCalled();
     });
 
     it('ADMIN cannot reject a reset request for a SUPER_ADMIN', async () => {
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: 'sa', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: 'sa', username: 'superadmin', role: 'SUPER_ADMIN' });
-      await expect(userService.processResetRequest('req-1', 'reject', undefined, 'not allowed', adminCtx)).rejects.toThrow(/higher than yours/);
+      await expect(userService.processResetRequest('req-1', 'reject', undefined, 'not allowed', adminCtx)).rejects.toThrow(/Only a higher role can manage this account/);
       expect(mockUserRepo.rejectResetRequest).not.toHaveBeenCalled();
+    });
+
+    // WAPT-07 (operator 2026-12-16: "only super admin can manage an admin", DECISIONS #86): a PEER of the caller's own
+    // rank is out of reach too. One ADMIN resetting another learned the temporary password and could sign as them.
+    describe('WAPT-07: an ADMIN cannot manage another ADMIN (or its own account here); the Super Admin can', () => {
+      const peer = { id: 'ad2', username: 'admin2', fullName: 'Admin Two', role: 'ADMIN', status: 'ENABLED', department: 'QA', failedLoginAttempts: 0 };
+      const OUT = /Only a higher role can manage this account/;
+      const saCtx = { ...ctx, userRole: 'SUPER_ADMIN' };
+
+      it('resetPassword, unlock, disable, enable, lock and edit are all refused; nothing is written', async () => {
+        mockUserRepo.findByIdFull.mockResolvedValue(peer);
+        mockUserRepo.findById.mockResolvedValue(peer);
+        await expect(userService.resetPassword('ad2', 'NewPass@1', adminCtx, R)).rejects.toThrow(OUT);
+        mockUserRepo.findByIdFull.mockResolvedValue({ ...peer, status: 'LOCKED', failedLoginAttempts: 3 });
+        mockUserRepo.findById.mockResolvedValue({ ...peer, status: 'LOCKED' });
+        await expect(userService.unlock('ad2', 'NewPass@1', adminCtx, R)).rejects.toThrow(OUT);
+        mockUserRepo.findByIdFull.mockResolvedValue(peer);
+        mockUserRepo.findById.mockResolvedValue(peer);
+        await expect(userService.disable('ad2', adminCtx, R)).rejects.toThrow(OUT);
+        await expect(userService.lock('ad2', adminCtx, R)).rejects.toThrow(OUT);
+        await expect(userService.update('ad2', { email: 'x@y.test' }, adminCtx, R)).rejects.toThrow(OUT);
+        mockUserRepo.findByIdFull.mockResolvedValue({ ...peer, status: 'DISABLED' });
+        mockUserRepo.findById.mockResolvedValue({ ...peer, status: 'DISABLED' });
+        await expect(userService.enable('ad2', adminCtx, R)).rejects.toThrow(OUT);
+        for (const m of ['resetPassword', 'unlockUser', 'updateAudited', 'clearLock'] as const) expect(mockUserRepo[m]).not.toHaveBeenCalled();
+        expect(mockAuditLog).not.toHaveBeenCalled();
+      });
+
+      it("approving or rejecting another ADMIN's reset request is refused; the pre-sign check says so too", async () => {
+        mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-2', userId: 'ad2', status: 'PENDING' });
+        mockUserRepo.findById.mockResolvedValue(peer);
+        await expect(userService.processResetRequest('req-2', 'approve', 'NewPass@1', NOTES, adminCtx)).rejects.toThrow(OUT);
+        await expect(userService.processResetRequest('req-2', 'reject', undefined, 'not mine', adminCtx)).rejects.toThrow(OUT);
+        await expect(userService.assertResetRequestReachable('req-2', 'ADMIN')).rejects.toThrow(OUT);
+        await expect(userService.assertResetRequestApprovable('req-2', 'ADMIN')).rejects.toThrow(OUT);
+        expect(mockUserRepo.approveResetRequest).not.toHaveBeenCalled();
+        expect(mockUserRepo.rejectResetRequest).not.toHaveBeenCalled();
+      });
+
+      it('the Super Admin still manages an ADMIN (reset password, reset request)', async () => {
+        mockUserRepo.findByIdFull.mockResolvedValue(peer);
+        mockUserRepo.findById.mockResolvedValue(peer);
+        await userService.resetPassword('ad2', 'NewPass@1', saCtx, R);
+        expect(mockUserRepo.resetPassword).toHaveBeenCalled();
+        mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-2', userId: 'ad2', status: 'PENDING' });
+        await expect(userService.assertResetRequestReachable('req-2', 'SUPER_ADMIN')).resolves.toBeUndefined();
+      });
     });
 
     it('ADMIN CAN approve a reset request for a lower-level user', async () => {
@@ -692,7 +745,7 @@ describe('userService', () => {
     const WEAK = 'weakpass';
 
     beforeEach(() => {
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OPERATOR', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
       mockHashPassword.mockResolvedValue('new-hash');
       mockUserRepo.getPasswordExpiresAt.mockResolvedValue(new Date());
     });
@@ -744,7 +797,7 @@ describe('userService', () => {
     const STATUS_FOR: Record<string, string> = { enable: 'DISABLED', disable: 'ENABLED', lock: 'ENABLED', resetPassword: 'ENABLED', 'approve reset request': 'ENABLED' };
     let status = 'LOCKED';
     const arrange = () => {
-      mockUserRepo.findRole.mockResolvedValue({ name: 'OP', hierarchyLevel: 2, isActive: true });
+      mockUserRepo.findRole.mockImplementation(roleByName);
       mockUserRepo.findByIdFull.mockResolvedValue({ ...target, status });
       mockUserRepo.findResetRequestById.mockResolvedValue({ id: 'req-1', userId: '1', status: 'PENDING' });
       mockUserRepo.findById.mockResolvedValue({ id: '1', username: 'u1', role: 'OP' });

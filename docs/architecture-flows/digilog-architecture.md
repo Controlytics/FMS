@@ -322,8 +322,10 @@ into `roles.permissions`). Two privilege-escalation guards bracket every write.
 - **`role.service.assertRoleWithinCallerPrivilege`** — a non-SA cannot: modify their own role; modify/create a role
   at or above their own hierarchy; grant any permission they do not themselves hold (subset check on newly-added
   perms). Enforced on role **create + update**.
-- **`user.service.assertCanManageTarget`** — cannot manage a user whose role hierarchy exceeds the caller's; cannot
-  change one's own role; create-with-higher-role blocked. Enforced on update/delete/reset/unlock/enable.
+- **`user.service.assertCanManageTarget`** — cannot manage a user whose role ranks at or above the caller's (since
+  2026-12-16, WAPT-07, DECISIONS #86: was "above"; shared rule `canManageAccount`; an Admin account is managed by the
+  Super Admin only); cannot change one's own role; create-with-higher-role blocked. Enforced on
+  update/reset/unlock/enable/disable/lock, reset-request + admin-request decisions and per-user overrides.
 
 ### 1.4 Auth flow depth
 

@@ -28,7 +28,7 @@ const U = (t: string) => `az08_${t}_${SUF}`.toLowerCase();
 
 let app: FastifyInstance;
 const tok: Record<'sa' | 'reader' | 'rm' | 'plain', string> = { sa: '', reader: '', rm: '', plain: '' };
-const id: Record<'sa' | 'peer' | 'high' | 'admin', string> = { sa: '', peer: '', high: '', admin: '' };
+const id: Record<'sa' | 'peer' | 'high' | 'admin' | 'low', string> = { sa: '', peer: '', high: '', admin: '', low: '' };
 const userIds: string[] = [];
 
 /** Reads edited on SUPER_ADMIN-only pages. */
@@ -40,7 +40,7 @@ const SA_ONLY = [
 ];
 /** Reads of Config -> Roles & Access (ROLE_MANAGE). */
 const roleManageReads = () => [
-  '/api/config/roles', `/api/config/roles/${R_RM}`, '/api/config/action-reauth', `/api/config/users/${id.peer}`,
+  '/api/config/roles', `/api/config/roles/${R_RM}`, '/api/config/action-reauth', `/api/config/users/${id.low}`,
 ];
 /** Reads every signed-in role needs. */
 const OPEN = [
@@ -64,12 +64,15 @@ beforeAll(async () => {
   await createRole(R_READER, ['CONFIG_READ', 'CONFIG_UPDATE']);
   await createRole(R_RM, ['ROLE_MANAGE', 'CONFIG_READ']);
   await createRole(R_HIGH, []);
-  await prisma.role.update({ where: { name: R_HIGH }, data: { hierarchyLevel: 3 } }); // above R_RM (1)
+  await prisma.role.update({ where: { name: R_HIGH }, data: { hierarchyLevel: 3 } }); // above R_RM
+  // WAPT-07 (2026-12-16): a peer of the same rank is out of reach, so R_RM ranks 2, above R_PLAIN (1, the allowed
+  // target `low`) and below R_HIGH (3). `peer` (also R_RM) is now a REFUSED target.
+  await prisma.role.update({ where: { name: R_RM }, data: { hierarchyLevel: 2 } });
   await createRole(R_PLAIN, []);
   userIds.push(id.sa = await createUser(U('sa'), 'SUPER_ADMIN', PW));
   userIds.push(await createUser(U('rd'), R_READER, PW));
   userIds.push(await createUser(U('rm'), R_RM, PW));
-  userIds.push(await createUser(U('pl'), R_PLAIN, PW));
+  userIds.push(id.low = await createUser(U('pl'), R_PLAIN, PW));
   userIds.push(id.peer = await createUser(U('peer'), R_RM, PW));
   userIds.push(id.high = await createUser(U('high'), R_HIGH, PW));
   userIds.push(id.admin = await createUser(U('adm'), 'ADMIN', PW));
@@ -115,6 +118,8 @@ describe('AZ-08: config reads follow their page', () => {
     expect(await answer(id.sa)).toEqual([404, 'NOT_FOUND']);
     expect(await answer(id.admin)).toEqual([404, 'NOT_FOUND']);
     expect(await answer(id.high)).toEqual([403, 'FORBIDDEN']);
+    // WAPT-07: a peer of the same rank too.
+    expect(await answer(id.peer)).toEqual([403, 'FORBIDDEN']);
     // An unknown id still answers the defaults (nothing to hide).
     expect((await authGet(app, `/api/config/users/${randomUUID()}`, tok.rm)).statusCode).toBe(200);
   });
@@ -123,21 +128,22 @@ describe('AZ-08: config reads follow their page', () => {
     const body = { sidebarItems: ['home'], reason: 'AZ-08 probe of the save' };
     const before = await signatures(U('rm'));
     for (const [uid, status, code] of [
-      [id.sa, 404, 'NOT_FOUND'], [id.admin, 404, 'NOT_FOUND'], [id.high, 403, 'FORBIDDEN'], [randomUUID(), 404, 'NOT_FOUND'],
+      [id.sa, 404, 'NOT_FOUND'], [id.admin, 404, 'NOT_FOUND'], [id.high, 403, 'FORBIDDEN'], [id.peer, 403, 'FORBIDDEN'],
+      [randomUUID(), 404, 'NOT_FOUND'],
     ] as const) {
       const res = await authPut(app, `/api/config/users/${uid}`, tok.rm, body, PW);
       expect([uid, res.statusCode, res.json().error]).toEqual([uid, status, code]);
     }
     expect(await signatures(U('rm'))).toBe(before);
-    expect(await prisma.userConfig.count({ where: { userId: { in: [id.sa, id.admin, id.high] } } })).toBe(0);
+    expect(await prisma.userConfig.count({ where: { userId: { in: [id.sa, id.admin, id.high, id.peer] } } })).toBe(0);
   });
 
   it('the save is live for an allowed target (positive control: signed, stored)', async () => {
     const before = await signatures(U('rm'));
-    const res = await authPut(app, `/api/config/users/${id.peer}`, tok.rm, { sidebarItems: ['home'], reason: 'AZ-08 control save' }, PW);
+    const res = await authPut(app, `/api/config/users/${id.low}`, tok.rm, { sidebarItems: ['home'], reason: 'AZ-08 control save' }, PW);
     expect(res.statusCode).toBe(200);
     expect(await signatures(U('rm'))).toBe(before + 1);
-    expect((await prisma.userConfig.findUnique({ where: { userId: id.peer } }))?.sidebarItems).toEqual(['home']);
+    expect((await prisma.userConfig.findUnique({ where: { userId: id.low } }))?.sidebarItems).toEqual(['home']);
   });
 
   it('every read the app needs for every role stays open to a role with no permissions', async () => {

@@ -119,6 +119,7 @@ describe('an administrator\'s Lock', () => {
   it('refuses, BEFORE the signature and without writing anything: own account, Super Admin, above the caller, not ENABLED, unknown, no reason', async () => {
     const sa = await mk('sa', 'SUPER_ADMIN');
     const high = await mk('high', R_HIGH);
+    const peer = await mk('peer', R_ADM); // WAPT-07: the caller's own rank
     const disabled = await mk('disabled', R_OP, { status: 'DISABLED' });
     const lockedAlready = await mk('locked', R_OP, { status: 'LOCKED', failedLoginAttempts: 5 });
     const plain = await mk('plain', R_OP);
@@ -126,7 +127,8 @@ describe('an administrator\'s Lock', () => {
     const cases: Array<[string, Record<string, unknown>, number, string | RegExp]> = [
       [adminId, { reason: REASON }, 400, 'You cannot lock your own account'],
       [users[sa], { reason: REASON }, 403, 'A Super Admin account cannot be locked'],
-      [users[high], { reason: REASON }, 403, /higher than yours/],
+      [users[high], { reason: REASON }, 403, /Only a higher role can manage this account/],
+      [users[peer], { reason: REASON }, 403, /Only a higher role can manage this account/],
       [users[disabled], { reason: REASON }, 409, 'Only an enabled account can be locked (this one is DISABLED).'],
       [users[lockedAlready], { reason: REASON }, 409, 'Only an enabled account can be locked (this one is LOCKED).'],
       ['00000000-0000-4000-8000-000000000000', { reason: REASON }, 404, 'User not found'],
@@ -140,7 +142,7 @@ describe('an administrator\'s Lock', () => {
     expect(await signatures()).toBe(sigsBefore);
     expect((await row(plain)).status).toBe('ENABLED');
     expect((await row(disabled)).status).toBe('DISABLED');
-    for (const u of [sa, high, plain, disabled]) expect(await auditFor('ACCOUNT_LOCKED_BY_ADMIN', users[u])).toBeNull();
+    for (const u of [sa, high, peer, plain, disabled]) expect(await auditFor('ACCOUNT_LOCKED_BY_ADMIN', users[u])).toBeNull();
   });
 
   it('needs the Lock / Unlock permission', async () => {

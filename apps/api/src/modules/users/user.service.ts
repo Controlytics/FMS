@@ -16,6 +16,8 @@ import { getLogger } from '../../lib/logger.js';
 import { requireRemark } from '../../lib/remarks.js';
 import { ldapService } from '../ldap/ldap.service.js';
 import { isDirectoryManaged, isDirectoryManagedNow, assertNotDirectoryManaged } from '../auth/password-check.js';
+import { canManageAccount, ACCOUNT_OUT_OF_REACH_MESSAGE } from '@digilog/shared';
+import { prisma } from '../../lib/prisma.js';
 
 const userLog = getLogger('users', 'application');
 
@@ -33,14 +35,12 @@ const changeReason = (reason: unknown): string => requireRemark(reason, { kind: 
 // Profile, in lib/department.ts. LDAP just-in-time provisioning is exempt.
 
 /**
- * Privilege-boundary guard for user-mutating operations (audit C2 fix).
- * A caller may only manage a target user whose role is at or below the caller's
- * hierarchy level — mirroring the `>` semantics already in create()/update() so
- * peer management still works. SUPER_ADMIN (top of hierarchy) manages everyone;
- * nobody below may reset/unlock/update/disable/enable a SUPER_ADMIN (or any role
- * above their own). Fails CLOSED if a role can't be resolved.
- */
-/**
+ * Privilege-boundary guard for user-mutating operations (audit C2 fix; WAPT-07, operator 2026-12-16: "only super admin
+ * can manage an admin", DECISIONS #86). ONE rule, `canManageAccount` (@digilog/shared): a SUPER_ADMIN manages everyone;
+ * anyone else manages only a target whose role ranks strictly BELOW their own. Until 2026-12-16 only a HIGHER rank was
+ * refused, so an ADMIN could edit, disable, lock, unlock or reset another ADMIN (a reset shows the temporary password to
+ * the one who made it). Fails CLOSED if a role can't be resolved.
+ *
  * Exported 2026-09-02 for admin-requests. Its callers there must run it BEFORE
  * deciding whether an account-state request is a no-op — the check otherwise
  * lives inside unlock/enable/disable, and a guard that returns early would skip
@@ -53,9 +53,21 @@ export async function assertCanManageTarget(callerRole: string, targetRoleName: 
   if (!caller) throw new ForbiddenError('Your role is not recognized');
   const target = await userRepository.findRole(targetRoleName);
   if (!target) throw new ForbiddenError('Target user role is not recognized');
-  if (target.hierarchyLevel > caller.hierarchyLevel) {
-    throw new ForbiddenError('You cannot manage a user whose role is higher than yours');
+  if (!canManageAccount(callerRole, caller.hierarchyLevel, target.hierarchyLevel)) {
+    throw new ForbiddenError(ACCOUNT_OUT_OF_REACH_MESSAGE);
   }
+}
+
+/**
+ * The same rule without throwing, for a list that marks the rows its caller may not act on (password reset
+ * requests, admin requests). Reads every role's level ONCE. An unknown role is out of reach (as above).
+ */
+export async function accountReachFor(callerRole: string): Promise<(targetRoleName: string | null | undefined) => boolean> {
+  if (callerRole === 'SUPER_ADMIN') return () => true;
+  const roles = await prisma.role.findMany({ select: { name: true, hierarchyLevel: true } });
+  const level = new Map(roles.map((r) => [r.name, r.hierarchyLevel]));
+  const callerLevel = level.get(callerRole);
+  return (targetRoleName) => canManageAccount(callerRole, callerLevel, targetRoleName ? level.get(targetRoleName) : undefined);
 }
 
 /**
@@ -671,6 +683,18 @@ export const userService = {
     await assertNotDirectoryManaged(user);
   },
 
+  /**
+   * WAPT-07 (2026-12-16): a reset request is decided (approve OR reject) only by someone who may manage its account,
+   * checked BEFORE the signature (D03-09); the reject used to find it out only after the password.
+   */
+  async assertResetRequestReachable(requestId: string, callerRole: string) {
+    const resetRequest = await userRepository.findResetRequestById(requestId);
+    if (!resetRequest) throw new NotFoundError('Reset request not found');
+    const user = await userRepository.findById(resetRequest.userId);
+    if (!user) throw new NotFoundError('User not found');
+    await assertCanManageTarget(callerRole, (user as any).role);
+  },
+
   async assertResetRequestApprovable(requestId: string, callerRole?: string) {
     const resetRequest = await userRepository.findResetRequestById(requestId);
     if (!resetRequest) throw new NotFoundError('Reset request not found');
@@ -784,6 +808,9 @@ export const userService = {
     // 2026-12-02: say which requests are for a company-directory account (their
     // approval is refused); the LDAP config is read only when one could be.
     const ldapConfig = users.some((u: any) => u.authSource === 'ldap') ? await ldapService.getConfig() : { enabled: false };
+    // WAPT-07 (2026-12-16): a request for an account the caller may not manage (a peer ADMIN's, for an ADMIN) is
+    // refused, approve AND reject; the page says so instead of offering both. Same rule as the decision's own check.
+    const canReach = callerRole ? await accountReachFor(callerRole) : () => true;
 
     return {
       data: requests.map((request: any) => {
@@ -802,6 +829,7 @@ export const userService = {
           // 2026-12-02: a LOCKED account's request cannot be approved (Unlock is
           // the only way out of a lock); the page offers Reject and says so.
           accountLocked: user?.status === 'LOCKED',
+          outOfReach: user ? !canReach(user.role) : false,
         };
       }),
     };

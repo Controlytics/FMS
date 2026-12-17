@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import useSWR from 'swr';
 import { useAuth } from '@/hooks/use-auth';
+import { useAccountReach } from '@/hooks/use-account-reach';
 import { useCan } from '@/hooks/use-can';
 import { useReauth } from '@/hooks/use-reauth';
 import { useToast } from '@/hooks/use-toast';
@@ -63,6 +64,8 @@ export function UserListPage() {
 
   // Fetch all active roles with dynamic colors
   const { roleColors, rolesData } = useRoleColors();
+  // WAPT-07 (2026-12-16): accounts the signed-in user may manage (Super Admin: all; others: a lower rank only).
+  const reaches = useAccountReach();
 
   // Get available roles for filter, excluding SUPER_ADMIN for Admin users
   const availableRoles = useMemo(() => {
@@ -379,6 +382,7 @@ export function UserListPage() {
         onUnlock={handleUnlockOpen}
         generatePassword={generatePassword}
         policy={policy}
+        reaches={reaches}
       />
       )}
 

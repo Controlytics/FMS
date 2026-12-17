@@ -37,10 +37,14 @@ export async function cleanupAll(steps: Array<[label: string, fn: () => Promise<
 
 export const runSuffix = () => (Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5)).toUpperCase();
 
-export async function createRole(name: string, permissions: string[]): Promise<string> {
+/**
+ * `hierarchyLevel` (default 1, the lowest shipped rank): since WAPT-07 (2026-12-16) a role manages only accounts ranked
+ * strictly BELOW it, so a test role that manages users needs a level above its targets'.
+ */
+export async function createRole(name: string, permissions: string[], hierarchyLevel = 1): Promise<string> {
   if (name.length > 20) throw new Error(`role name too long: ${name}`);
   const r = await prisma.role.create({
-    data: { name, displayName: name, hierarchyLevel: 1, permissions, isSystem: false, isActive: true, createdBy: 'coverage-test' },
+    data: { name, displayName: name, hierarchyLevel, permissions, isSystem: false, isActive: true, createdBy: 'coverage-test' },
   });
   invalidateRolePermsCache(name);
   return r.id;

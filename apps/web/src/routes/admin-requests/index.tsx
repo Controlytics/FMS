@@ -651,7 +651,11 @@ export function AdminRequestsPage() {
                 {/* 2026-12-02: a Forgot Password or status change for a LOCKED
                     account cannot be approved (409 ACCOUNT_LOCKED_USE_UNLOCK —
                     Unlock is the only way out of a lock); the list says so. */}
-                {canApprove && selectedRequest.targetLocked ? (
+                {/* WAPT-07 (2026-12-16): a request about an account ranked at or above the signed-in user (another
+                    Admin's, for an Admin) cannot be approved by them (403); the Super Admin decides it. */}
+                {canApprove && selectedRequest.targetOutOfReach ? (
+                  <span className="flex-1 self-center text-xs text-slate-500" data-testid="admin-request-out-of-reach">Managed by a higher role: the Super Admin approves this request</span>
+                ) : canApprove && selectedRequest.targetLocked ? (
                   <span className="flex-1 self-center text-xs text-slate-500">Account locked: reject this request and use Unlock</span>
                 ) : canApprove && (
                   <button onClick={() => handleProcess('approve')} disabled={processing || !remarksOk}

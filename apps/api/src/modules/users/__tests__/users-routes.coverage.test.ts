@@ -263,11 +263,16 @@ describe('users routes', () => {
     it('a manager cannot touch a user above it, change its own role, or assign a role above it', async () => {
       const high = await authPut(app, `/api/users/${ids.HIGH}`, mgrTok, { reason: R, fullName: 'Nope' }, PW);
       expect(high.statusCode).toBe(403);
-      expect(high.json().message).toBe('You cannot manage a user whose role is higher than yours');
+      expect(high.json().message).toBe('Only a higher role can manage this account: an Admin account is managed by the Super Admin');
 
+      // WAPT-07 (2026-12-16): a caller's own account is of its own rank, so it is out of reach through Users (My
+      // Profile is the self-service page); that refusal answers before the own-role rule.
       const self = await authPut(app, `/api/users/${ids.MGR}`, mgrTok, { reason: R, role: R_LOW }, PW);
       expect(self.statusCode).toBe(403);
-      expect(self.json().message).toBe('Cannot change your own role');
+      expect(self.json().message).toBe('Only a higher role can manage this account: an Admin account is managed by the Super Admin');
+      // The own-role rule still holds for the Super Admin, who manages every account.
+      const saSelf = await authPut(app, `/api/users/${ids.SA}`, saTok, { reason: R, role: R_LOW }, PW);
+      expect([saSelf.statusCode, saSelf.json().message]).toEqual([403, 'Cannot change your own role']);
 
       const raise = await authPut(app, `/api/users/${ids.LOW2}`, mgrTok, { reason: R, role: R_HIGH }, PW);
       expect(raise.statusCode).toBe(403);
@@ -379,7 +384,9 @@ describe('users routes', () => {
       const res = await authGet(app, '/api/users/reset-requests', mgrTok);
       expect(res.statusCode).toBe(200);
       const mine = res.json().data.find((r: any) => r.id === reqA);
-      expect(mine).toMatchObject({ userId: LOW1, userFullName: `Coverage ${LOW1}`, status: 'PENDING' });
+      expect(mine).toMatchObject({ userId: LOW1, userFullName: `Coverage ${LOW1}`, status: 'PENDING', outOfReach: false });
+      // WAPT-07: the list says which requests the caller may not decide (the account ranks at or above it).
+      expect(res.json().data.find((r: any) => r.id === reqHigh)).toMatchObject({ outOfReach: true });
       // A request whose user row is gone falls back to the raw id.
       expect(res.json().data.find((r: any) => r.id === reqGhost)).toMatchObject({ userId: '00000000-0000-4000-8000-0000000000d0', userEmail: '' });
       const count = await authGet(app, '/api/users/reset-requests/pending', mgrTok);
@@ -467,6 +474,10 @@ describe('users routes', () => {
   describe('re-auth gate (role with every user action configured)', () => {
     it('401s REAUTH_REQUIRED on each gated write and changes nothing', async () => {
       const username = await validUserId();
+      // A request this role may decide (LOW3 ranks below it): since WAPT-07 a reject for an account out of reach is
+      // refused before the signature, so the request for HIGH would answer 403, not 401.
+      const reqLow3 = (await prisma.passwordResetRequest.create({ data: { userId: ids.LOW3 } })).id;
+      resetRequestIds.push(reqLow3);
       const calls: Array<[string, () => Promise<any>]> = [
         ['CREATE_USER', () => authPost(app, '/api/users', rauTok, { department: 'Coverage', username, fullName: 'X', role: R_LOW, password: PW, confirmPassword: PW })],
         ['UPDATE_USER', () => authPut(app, `/api/users/${ids.LOW3}`, rauTok, { reason: R, fullName: 'Nope' })],
@@ -474,7 +485,7 @@ describe('users routes', () => {
         ['DISABLE_USER', () => authPost(app, `/api/users/${ids.LOW3}/disable`, rauTok, { reason: R })],
         ['UNLOCK_USER', () => authPost(app, `/api/users/${ids.LOW3}/unlock`, rauTok, { reason: R, newPassword: NEW_PW })],
         ['RESET_PASSWORD', () => authPost(app, `/api/users/${ids.LOW3}/reset-password`, rauTok, { reason: R, newPassword: NEW_PW })],
-        ['PROCESS_RESET_REQUEST', () => authPost(app, `/api/users/reset-requests/${resetRequestIds[2]}/process`, rauTok, { action: 'reject', notes: 'signed' })],
+        ['PROCESS_RESET_REQUEST', () => authPost(app, `/api/users/reset-requests/${reqLow3}/process`, rauTok, { action: 'reject', notes: 'signed' })],
       ];
       for (const [action, call] of calls) {
         const res = await call();

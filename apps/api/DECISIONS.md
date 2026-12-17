@@ -513,6 +513,49 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 86. WAPT-07: an account is managed only by a HIGHER rank; an Admin account by the Super Admin (2026-12-16)
+
+**Operator 2026-12-16: "only super admin can manage an admin".** Found in the WAPT review of 2026-12-15 (local, not in
+git): the rank check on account management (`assertCanManageTarget`, audit C2 2026-07) refused only a HIGHER rank
+(`target > caller`), so one ADMIN could manage another: reset its password and read the temporary password (then sign
+in and sign as that Admin), unlock, enable, disable, lock or edit it, approve its Forgot Password / Unlock / Enable /
+Disable / Modify requests, decide its reset requests, and read or change its per-user overrides.
+
+- **One rule, `canManageAccount` (`packages/shared/src/account-management.ts`)**: the Super Admin manages every account;
+  anyone else only an account whose role ranks strictly BELOW its own (`targetLevel < callerLevel`), and nothing when a
+  rank is unknown. The same rule role management already used (`role.service.ts`). `assertCanManageTarget` calls it, so
+  every existing caller changes at once: user edit, enable / disable, lock, unlock, reset password, reset-request
+  approve AND reject, the admin-request approvals (FORGOT_PASSWORD / UNLOCK / ENABLE_ACCOUNT / DISABLE_ACCOUNT through
+  `loadManageableTarget`, MODIFY_USER through `assertCanUpdate`) and the per-user overrides (`assertMayConfigureUser`,
+  read and save). Its missing-role refusals are unchanged. Message: "Only a higher role can manage this account: an
+  Admin account is managed by the Super Admin" (403).
+- **Before the signature (D03-09)**: every refusal above already ran before the password, except a reset-request
+  REJECT, which met the rank check only after it. The route now calls `assertResetRequestReachable` first for a reject
+  too. Tested with the password sent and each action's re-auth switched on for ADMIN: no `REAUTH_*` row, nothing changed.
+- **An Admin's OWN account** is of its own rank, so it is out of reach through Users too (edit, disable, reset). My
+  Profile (`PUT /api/auth/profile`: name, e-mail, department, photo) is unchanged. The own-role rule ("Cannot change
+  your own role") now only answers a Super Admin.
+- **The lists say so**: `GET /api/users/reset-requests` carries `outOfReach` per row; `GET /api/admin-requests` marks a
+  PENDING account request `targetOutOfReach` (computed for the caller, `accountReachFor`). The web (`useAccountReach`,
+  the same shared rule with the ranks of `/api/roles/active`) shows View in place of Edit and no account action on such
+  a row, a read-only edit page, no Approve / Reject on such a reset request, no Approve on such an admin request
+  (Reject stays: rejecting changes no account), and a note in place of a peer's overrides on Roles & Access. An unknown
+  rank hides nothing: the server decides.
+- **Not changed (operator's call, asked)**: who may CREATE or PROMOTE to a role (`create()` / role assignment keep
+  `>`): an Admin can still create an ADMIN account, or reset a lower account and then raise it to ADMIN. Nor the
+  pending counts / notices, which still count requests an Admin cannot decide. Rejecting a peer's ADMIN REQUEST is
+  allowed, rejecting a peer's RESET request is refused (that check was already there, C2).
+- **Shipped ranks**: SUPER_ADMIN 6, ADMIN 5, SUPERVISOR 4, QA 3, MANAGER / SHIFTOFFICER / OPERATOR 1. Only ADMIN and
+  SUPER_ADMIN hold user-management permissions there, so the only change in practice is Admin over Admin. A role given
+  user rights later manages only roles BELOW it (a level-1 role manages no level-1 account).
+- **OQ**: TS-01 names no role for its test user, but steps 6-9, 13 and 18 pass only if that user is not an Admin (or
+  the step is done by the Super Admin), and 17.4's locked test Admin is unlocked only by the Super Admin now.
+- Guards: `e2e/wapt07-same-rank-accounts.test.ts` (fails on the old code: 5 of 8), `account-management.test.ts`,
+  `user.service.test.ts` WAPT-07 block, the web `user-list-page` / `user-edit-page` / `reset-requests-page` /
+  `admin-requests-page` / `role-access-sidebar` WAPT-07 tests (fail on the old pages). No migration; no permission,
+  re-auth action, sidebar item or config def added (web hooks 31 -> 32, `use-account-reach.ts`).
+  Granules gets it only with a new Setup.
+
 ## 85. WAPT-06: notification rules, user groups, delivery logs and the template list are Super Admin only on the API too (2026-12-16)
 
 **Operator 2026-12-16: "super admin only".** Found in the WAPT review of 2026-12-15 (local, not in git): the Notification

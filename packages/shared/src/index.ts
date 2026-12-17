@@ -107,6 +107,8 @@ export { REMARK_MIN, CHANGE_REASON_MIN, JUSTIFICATION_MIN, REMARK_MAX, REMARK_MI
 export type { RemarkKind } from './remarks.js';
 // The most items one request may carry in a list (SEC-15, operator 2026-12-14).
 export { MAX_LIST_ITEMS, inPieces } from './list-limit.js';
+// Who may manage which account (WAPT-07, operator 2026-12-16): Super Admin any; anyone else only a LOWER rank.
+export { canManageAccount, ACCOUNT_OUT_OF_REACH_MESSAGE } from './account-management.js';
 // The one operating-limit rule of an equipment-group instrument (operator 2026-12-07): both limits are whole
 // steps of the least count, because the operator's reading list starts at Operating Min and steps by it.
 export { leastCountDecimals, isWholeStepOfLeastCount, operatingLimitStepProblem } from './instrument-steps.js';

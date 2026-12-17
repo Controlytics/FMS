@@ -158,6 +158,7 @@ export default async function userRoutes(app: FastifyInstance) {
                   requestedAt: { type: 'string', format: 'date-time' }, processedAt: { type: 'string', format: 'date-time', nullable: true },
                   userFullName: { type: 'string' }, userEmail: { type: 'string' }, userDepartment: { type: 'string' },
                   directoryManaged: { type: 'boolean', description: 'The account\'s password belongs to the company directory: approving is refused (409), reject instead (2026-12-02).' },
+                  outOfReach: { type: 'boolean', description: 'WAPT-07: the account ranks at or above the caller (a peer ADMIN\'s, for an ADMIN): approve and reject are both refused (403); only a higher role (the Super Admin) decides it' },
                   accountLocked: { type: 'boolean', description: 'The account is LOCKED: approving is refused (409 ACCOUNT_LOCKED_USE_UNLOCK), reject and use Unlock instead (2026-12-02).' },
                 },
               },
@@ -214,6 +215,8 @@ export default async function userRoutes(app: FastifyInstance) {
     // or a company-directory account (409 PASSWORD_MANAGED_BY_DIRECTORY) is refused
     // before the signature; the request stays pending and can be rejected.
     if (body.action === 'approve') await userService.assertResetRequestApprovable(id, req.user.role);
+    // WAPT-07 (2026-12-16): a reject is refused for an account out of reach too, before the signature (D03-09).
+    else await userService.assertResetRequestReachable(id, req.user.role);
 
     const { ok } = await enforceReauth('PROCESS_RESET_REQUEST', req, reply);
     if (!ok) return;
