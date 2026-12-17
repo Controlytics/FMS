@@ -217,6 +217,34 @@ describe('large backup: the restore request', () => {
     expect(r.json()).toMatchObject({ error: 'BACKUP_DIFFERENT_HISTORY' });
   }, 300_000);
 
+  it('a file signed by ANOTHER FMS (other key): an Admin is refused before the password; the Super Admin is not', async () => {
+    const other = join(dir, 'other-server.dump');
+    await writeFile(other, dumpUnsigned);
+    await signBackupFile(other, 'another-fms-server-key-'.padEnd(64, 'o'));
+    const otherFile = await readFile(other);
+
+    const ad = await uploadAndCheck(tok[AD], otherFile);
+    expect(ad.state, JSON.stringify(ad)).toBe('checked');
+    expect(ad.check.signature.state).toBe('invalid');
+    expect(ad.check.contentSha256).toBe(sha(dumpUnsigned));
+    const before = await prisma.auditTrail.count({ where: { userId: AD, action: { startsWith: 'REAUTH_' } } });
+    const refused = await api('POST', `/api/backup/large-uploads/${ad.id}/restore`, tok[AD], { reason: 'Large restore test' }, { 'x-reauth-password': PW });
+    expect(refused.json()).toMatchObject({ error: 'BACKUP_UNSIGNED' });
+    expect(await prisma.auditTrail.count({ where: { userId: AD, action: { startsWith: 'REAUTH_' } } })).toBe(before);
+    await api('DELETE', `/api/backup/large-uploads/${ad.id}`, tok[AD]);
+
+    // The Super Admin passes the signature rule; with no task installed it stops at the NEXT check, so nothing is
+    // requested here (the full request is the Admin's test below).
+    const sa = await uploadAndCheck(tok[SA], otherFile);
+    expect(sa.check.signature.state).toBe('invalid');
+    win.installed = false;
+    try {
+      const r = await api('POST', `/api/backup/large-uploads/${sa.id}/restore`, tok[SA], { reason: 'Large restore test' }, { 'x-reauth-password': PW });
+      expect(r.json()).toMatchObject({ error: 'SERVICE_CONTROL_UNAVAILABLE' });
+    } finally { win.installed = true; }
+    await api('DELETE', `/api/backup/large-uploads/${sa.id}`, tok[SA]);
+  }, 300_000);
+
   it('signed by the Admin: request row linked to the signature, request file for the tool, task started, public outcome', async () => {
     win.started.length = 0;
     const v = await uploadAndCheck(tok[AD], dumpSigned);
