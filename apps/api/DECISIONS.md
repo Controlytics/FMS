@@ -513,6 +513,32 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 104. WAPT-44: the audit-chain key stays in digilog.env; what the keyed chain protects against, stated (2026-12-19)
+
+**Operator 2026-12-19: "A" (accept, write the limit down; no code change).** Re-verified on today's scripts: Setup writes
+`AUDIT_CHAIN_KEY` (+ `AUDIT_CHAIN_KEYED_FROM`) into `config\digilog.env` beside `DATABASE_URL` (the app role's
+password). The config folder is locked to SYSTEM + Administrators (`Set-DigilogLockedAcl`), and both FMS services run
+as LocalSystem (WAPT-25, moved by the operator to a separate project).
+
+**What the keyed audit chain (V3, HMAC) protects against:** someone who can change the database but cannot read the
+server's settings file: a database login other than the PostgreSQL superuser, or a copy of the database or of a
+backup taken off the server. They cannot re-seal a row they change, insert or delete; Verify Chain reports it.
+
+**What it does NOT protect against:** the server PC's own Windows Administrators and anything running as SYSTEM, which
+includes code that gets to run inside the FMS API or the database service, and the PostgreSQL superuser (the database
+service runs as SYSTEM and can read files). They can read the key, rewrite a range of the trail, re-seal every later
+row and set `audit_chain_head`; Verify Chain then reports the chain intact. Against them the audit trail rests on who
+is trusted with the server, not on cryptography. (The same holds for the newest rows, WAPT-11, accepted 2026-12-16.)
+
+- **Why no change:** on one Windows PC no storage of the key (a separate file, Windows DPAPI, the TPM) keeps it from a
+  local Administrator, who can always run code as the account that reads it; and while the API runs as SYSTEM a
+  separated key protects almost nothing. Options offered and not taken: B, DPAPI storage (only defeats a copied file;
+  touches Setup, upgrade, nightly backup signing, the restore tool); C, a signed record of the trail's last position
+  kept off the server (the real fix for this and WAPT-11; a new feature).
+- **For the validation documents:** the sentence above ("does NOT protect against …") is the residual risk the review
+  asks to be stated there. QA writes it; the approved OQ documents are not edited (#72).
+- **Never** describe the keyed chain as tamper-proof against the server's administrators.
+
 ## 103. WAPT-43: the tablet's batch scan has the same 5,000-item limit as every other list (2026-12-19)
 
 **Operator 2026-12-19: "C".** Re-verified on today's code: `POST /api/filters/bulk-operate` took any number of items

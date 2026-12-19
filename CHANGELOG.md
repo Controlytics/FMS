@@ -8,6 +8,10 @@ clean-machine install, Super Admin probe session and the performance / endurance
 
 ### 2026-12-19 - The tablet's batch scan takes at most 5,000 filters per request (WAPT-43)
 
+- Docs: WAPT-44 accepted, no change (DECISIONS #104): the audit-chain key stays in `digilog.env`. The sealed audit
+  trail protects against a database login or a stolen copy of the database / a backup, NOT against the server PC's
+  own Windows Administrators (or anything running as SYSTEM), who can read the key.
+
 - Changed: `POST /api/filters/bulk-operate` was the one bulk action with no limit on its list; it now has the same
   5,000-item limit as every other list (400 `TOO_MANY_ITEMS` before the password, nothing written). A real batch is a
   cart of 50-100 tags, so nothing changes on the tablet. A report sent for review stays unlimited. DECISIONS #103.
