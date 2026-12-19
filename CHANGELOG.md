@@ -6,6 +6,16 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-19 - Outbound replies have one time limit for the whole reply and are capped at 64 KB (WAPT-41, WAPT-42)
+
+- Fixed: the e-mail sign-in token request, the e-mail sign-in page's code exchange and the SMS HTTP gateway stopped
+  their 5-second limit as soon as the reply's first line arrived, so a server that then sent the rest slowly held the
+  send for as long as it liked; Twilio and Vonage had no limit at all and read a reply of any size. Now the limit covers
+  the whole reply (5 s as before; 10 s for Twilio and Vonage) and every reply is read up to 64 KB. A provider slower
+  or bigger than that is a failed delivery in the delivery log, retried like any other. The SMS gateway's accepted
+  reply cut by the limit still counts as sent (no double SMS). The live instrument reading now says "Timed out" (was
+  "Request failed") for an instrument that answers too slowly. DECISIONS #102.
+
 ### 2026-12-19 - "Get Latest Values" takes the same time for every failure and returns only the asked keys (WAPT-40)
 
 - Fixed: on Equipment Groups, "Get Latest Values" on a typed address could be used to map the plant network: a closed

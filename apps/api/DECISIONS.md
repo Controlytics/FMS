@@ -513,6 +513,51 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 102. WAPT-41 + WAPT-42: one time limit for the whole outbound reply, and every reply capped (2026-12-19)
+
+**Operator 2026-12-19: "B".** Re-verified on today's code:
+- **WAPT-41:** `hardenedFetch` (`lib/ssrf.ts`) cleared its 5 s timer as soon as the headers arrived; reading the body
+  had no limit. Its callers: the e-mail OAuth2 token request (Microsoft, Google, custom token URL; `email-channel.ts`),
+  the OAuth2 callback's code exchange (`notification-delivery/routes.ts`) and the SMS HTTP gateway (`sms-channel.ts`;
+  its reply was already capped at 64 KB, INJ-07, but not timed). A server that sent the status line and then stalled
+  its body held the send, and its retry, for as long as it liked. Shown with a local server: the old `hardenedFetch`
+  was still waiting when vitest's 30 s test limit ended it.
+- **WAPT-42:** Twilio and Vonage (`sendViaTwilio` / `sendViaVonage`) called the global `fetch` with no time limit at
+  all and read a reply of any size (`res.json()`).
+
+- **One timer for the whole reply:** `lib/whole-reply-timeout.ts` `fetchWithWholeReplyTimeout(start, ms)` runs from the
+  request until the body has been read to the end (or the reader stops reading). At the limit it aborts the request
+  AND errors the returned body with a `TimeoutError` ("The operation was aborted due to timeout", the wording of Node's
+  own `AbortSignal.timeout`), so `text()` / `json()` / `readCappedBody` reject instead of waiting, whatever the
+  transport does with the abort. `hardenedFetch` uses it (5 s, unchanged); Twilio and Vonage use it with
+  `SMS_PROVIDER_TIMEOUT_MS` = 10 s (the report's figure; fixed public hosts, so no SSRF guard, as its annex says).
+- **Every reply capped:** `lib/read-capped.ts` `REPLY_MAX_BYTES` = 64 KB and `readCappedJson` (a reply over the cap is
+  refused, never parsed in part; not JSON = JSON.parse's own error, the sentence `res.json()` gave). The three token
+  requests, the callback and both SMS providers read through it; a token error reply puts at most 500 characters of
+  itself into the message (was the whole body).
+- **A slow or oversized reply is a failed delivery, like any other (D3):** logged in the delivery log and retried. E-mail
+  token: the one fixed sentence "OAuth2 token request failed: could not reach the token endpoint." (the cause is in the
+  services log). OAuth2 callback page: the error sentence, nothing saved. Twilio / Vonage: "SMS request failed
+  (twilio): The operation was aborted due to timeout" or "... The reply was longer than 65536 bytes".
+- **The one exception, the SMS HTTP gateway:** a 2xx reply whose body the limit cuts is judged on what arrived
+  (`readCappedBody(…, { keepPartialOnError: true })`), like a too-long one (INJ-07). Its status line already said whether
+  the gateway took the message, and failing an accepted SMS would retry it and send it twice. A failure text in the
+  part that arrived, or a non-2xx status, still fails.
+- **Found on the way:** the instrument fetch (`fetchReadingObject`, its own 5 s timer; the annex's PASS) does give up on
+  a stalled body at 5 s, but called it "Request failed", not "Timed out": the body fails as a broken connection, not
+  an AbortError. It now asks its own signal (`controller.signal.aborted`). The typed-address test answers "Request
+  failed" for both anyway (#101); the live reading's error now says "Timed out" for a slow instrument.
+- **Changed on purpose:** `hardenedFetch`'s timeout rejects as a `TimeoutError` (was a bare `AbortError`); no caller reads
+  the name. A reply whose body is never read keeps its timer until the limit and is then aborted (every caller reads
+  its body).
+- **Limits (accepted):** the name lookup of `checkOutboundUrl` runs before the timer starts, as before. A cut or
+  oversized e-mail token reply reads "could not reach the token endpoint" (the log has the exact cause).
+- **Guards:** `lib/__tests__/whole-reply-timeout.test.ts` (real sockets: a stalled body, no headers, normal replies, the
+  capped readers, `hardenedFetch` and the instrument fetch on this PC's LAN address); `ssrf.mutation.test.ts` (the
+  headers alone do not stop the timer); `pinned-fetch.test.ts` (`TimeoutError`); `sms-channel.test.ts` (the 10 s signal,
+  the cap, a cut reply, the gateway judged on its part); `email-channel.test.ts`; `notification-settings-routes.test.ts`
+  (the callback). Every new test fails on the old code; the old callback SAVED a 70 KB token reply.
+
 ## 101. WAPT-40: the instrument URL test takes the same time for every failure and returns only the asked keys (2026-12-19)
 
 **Operator 2026-12-19: "C".** Re-verified on today's code: after INJ-04 (#60-#61) every far-side failure of the

@@ -115,9 +115,13 @@ describe.skipIf(!lanIp)('SEC-14: the connection goes to the checked address', ()
     expect(hitsOn('/hello')).toBe(0);
   });
 
-  it('times out with an AbortError', async () => {
+  // 2026-12-19 (WAPT-41, DECISIONS #102): the limit covers the whole reply and fails as a TimeoutError (was a bare
+  // AbortError; nothing reads the name, the callers log it or turn it into their own sentence).
+  it('times out with a TimeoutError', async () => {
+    const t = performance.now();
     const err = await hardenedFetch(`http://slow.${base}/hang`, {}, 300).catch((e) => e);
-    expect(err?.name).toBe('AbortError');
+    expect(err?.name).toBe('TimeoutError');
+    expect(performance.now() - t).toBeLessThan(3_000);
   });
 
   it('a refused connection says only "fetch failed" (no address or port in the message)', async () => {

@@ -16,7 +16,7 @@
  *  - the body and headers normalised by `new Request()` (a URLSearchParams body gets its content type);
  *  - a network or TLS failure is `TypeError('fetch failed')` with the detail only in `cause`: the address, port or
  *    certificate text never reaches a message a test endpoint could return (SEC-08: no port-scan oracle);
- *  - an abort rejects with the signal's reason (an `AbortError`);
+ *  - an abort rejects with the signal's reason (`hardenedFetch`: a `TimeoutError`; none given: an `AbortError`);
  *  - `redirect: 'error'` (default) refuses any redirect status; `'manual'` hands it back to be refused on its status.
  * A redirect is never followed. No connection pooling (`agent: false`): a pooled socket must not outlive its check.
  */

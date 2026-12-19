@@ -28,6 +28,7 @@
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { pinnedFetch, type PinnedInit } from './pinned-fetch.js';
+import { fetchWithWholeReplyTimeout } from './whole-reply-timeout.js';
 
 export const DEFAULT_TIMEOUT_MS = 5000;
 
@@ -134,17 +135,12 @@ export async function hardenedFetch(
   const check = await checkOutboundUrl(rawUrl);
   if (!check.ok) throw new Error(`Blocked outbound request: ${check.error}`);
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await pinnedFetch(check.url, {
-      method: init.method,
-      headers: init.headers,
-      body: init.body,
-      redirect: 'error', // a redirect aborts the call (SSRF defense)
-      signal: controller.signal,
-    }, check.addresses);
-  } finally {
-    clearTimeout(timer);
-  }
+  // WAPT-41 (DECISIONS #102): the limit covers the whole reply, body included (it used to stop at the headers).
+  return fetchWithWholeReplyTimeout((signal) => pinnedFetch(check.url, {
+    method: init.method,
+    headers: init.headers,
+    body: init.body,
+    redirect: 'error', // a redirect aborts the call (SSRF defense)
+    signal,
+  }, check.addresses), timeoutMs);
 }

@@ -14,7 +14,8 @@ import { getSmsConfig } from '../config-loader.js';
 import { hardenedFetch } from '../../../lib/ssrf.js';  // SAST-01
 import { getLogger } from '../../../lib/logger.js';
 import { testAdminRegex, adminPatternProblem, SMS_PATTERN_TIMEOUT_MS } from '../../../lib/admin-regex.js';
-import { readCappedBody } from '../../../lib/read-capped.js';
+import { readCappedBody, readCappedJson } from '../../../lib/read-capped.js';
+import { fetchWithWholeReplyTimeout } from '../../../lib/whole-reply-timeout.js';
 
 const smsLog = getLogger('sms-channel', 'services');
 
@@ -37,6 +38,14 @@ function isValidPhone(phone: string): boolean {
   return /^\+[1-9]\d{6,14}$/.test(phone);
 }
 
+/**
+ * WAPT-42 (2026-12-19, operator "B", DECISIONS #102): Twilio and Vonage are fixed public hosts (not admin-typed, so no
+ * SSRF guard), but their calls had no time limit and read an unbounded reply. Now one limit for the whole reply
+ * (`fetchWithWholeReplyTimeout`) and a capped read (`readCappedJson`). A send past the limit is a failed send (logged,
+ * retried) like any other transport failure.
+ */
+export const SMS_PROVIDER_TIMEOUT_MS = 10_000;
+
 async function sendViaTwilio(config: SmsConfig, to: string, message: string): Promise<DeliveryResult> {
   const { twilioAccountSid, twilioAuthToken, twilioFromNumber } = config;
   if (!twilioAccountSid || !twilioAuthToken || !twilioFromNumber) {
@@ -52,16 +61,17 @@ async function sendViaTwilio(config: SmsConfig, to: string, message: string): Pr
     Body: message,
   });
 
-  const res = await fetch(url, {
+  const res = await fetchWithWholeReplyTimeout((signal) => fetch(url, {
     method: 'POST',
     headers: {
       'Authorization': `Basic ${auth}`,
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body: body.toString(),
-  });
+    signal,
+  }), SMS_PROVIDER_TIMEOUT_MS);
 
-  const data = await res.json() as Record<string, unknown>;
+  const data = await readCappedJson<Record<string, unknown>>(res);
   if (!res.ok) {
     return { success: false, error: String(data.message ?? `Twilio error: ${res.status}`) };
   }
@@ -75,7 +85,7 @@ async function sendViaVonage(config: SmsConfig, to: string, message: string): Pr
     return { success: false, error: 'Vonage credentials not configured' };
   }
 
-  const res = await fetch('https://rest.nexmo.com/sms/json', {
+  const res = await fetchWithWholeReplyTimeout((signal) => fetch('https://rest.nexmo.com/sms/json', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -85,9 +95,10 @@ async function sendViaVonage(config: SmsConfig, to: string, message: string): Pr
       from: vonageFromNumber ?? config.senderId ?? 'DigiLog',
       text: message,
     }),
-  });
+    signal,
+  }), SMS_PROVIDER_TIMEOUT_MS);
 
-  const data = await res.json() as Record<string, unknown>;
+  const data = await readCappedJson<Record<string, unknown>>(res);
   const messages = data.messages as Array<Record<string, unknown>> | undefined;
   if (messages?.[0]?.status !== '0') {
     return { success: false, error: String(messages?.[0]?.['error-text'] ?? 'Vonage send failed') };
@@ -248,8 +259,11 @@ async function sendViaHttpGateway(config: SmsConfig, to: string, message: string
   // error body. Interpret the body (operator-configured success regex when set,
   // else an unambiguous JSON-failure check) instead of trusting the status code.
   // INJ-07: at most SMS_REPLY_MAX_BYTES of the reply is read; a longer one is judged on that much.
-  const { text, truncated } = await readCappedBody(res, SMS_REPLY_MAX_BYTES);
-  if (truncated) smsLog.warn({ status: res.status, limitBytes: SMS_REPLY_MAX_BYTES }, 'SMS HTTP gateway reply was longer than the limit; judged on its first part');
+  // WAPT-41 (#102): a reply whose body does not finish within the time limit is judged on what arrived, like a
+  // too-long one: its status line already said whether the gateway accepted, and failing an accepted SMS would retry it.
+  const { text, truncated, interrupted } = await readCappedBody(res, SMS_REPLY_MAX_BYTES, { keepPartialOnError: true });
+  if (interrupted) smsLog.warn({ status: res.status }, 'SMS HTTP gateway reply did not finish in time; judged on its first part');
+  else if (truncated) smsLog.warn({ status: res.status, limitBytes: SMS_REPLY_MAX_BYTES }, 'SMS HTTP gateway reply was longer than the limit; judged on its first part');
   const outcome = interpretHttpGatewayResult(res.ok, res.status, text, config.httpGatewaySuccessRegex);
   if (!outcome.ok) {
     smsLog.warn({ status: res.status, reply: outcome.detail }, 'SMS HTTP gateway did not accept the message');

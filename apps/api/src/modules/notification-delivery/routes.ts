@@ -26,6 +26,7 @@ const escapeHtml = (s: unknown): string =>
   String(s ?? '').replace(/[&<>"']/g, (c) => (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string));
 import { enforceReauth } from '../../lib/reauth-check.js';
 import { hardenedFetch } from '../../lib/ssrf.js';  // SAST-01: admin-typed tokenUrl
+import { readCappedJson } from '../../lib/read-capped.js';  // WAPT-41: the token reply is capped
 import { oauth2RedirectUri } from './oauth-redirect-uri.js';
 
 const MASK = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
@@ -425,7 +426,8 @@ export default async function notificationDeliveryRoutes(app: FastifyInstance) {
         body: body.toString().replace(/%7E/gi, '~'),
       });
 
-      const tokenData = await tokenRes.json() as Record<string, unknown>;
+      // WAPT-41 (#102): read capped, under the same time limit as the request.
+      const tokenData = await readCappedJson<Record<string, unknown>>(tokenRes);
       // OAuth2 token exchange completed (status logged only for debugging)
       // OAuth2 redirect processed
       // OAuth2 client authenticated

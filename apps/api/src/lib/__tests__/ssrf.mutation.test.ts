@@ -139,12 +139,27 @@ describe('hardenedFetch', () => {
     await settled;
   });
 
-  it('a call that finishes in time clears its timer (the signal is never aborted later)', async () => {
+  // 2026-12-19 (WAPT-41, DECISIONS #102): a call FINISHES when its body has been read, not when its headers arrive
+  // (the old rule left a slow body with no limit at all).
+  it('a call whose body is read in time clears its timer (the signal is never aborted later)', async () => {
     let seen: AbortSignal | undefined;
     pin.fetch.mockImplementation(vi.fn(async (_u: string, init: RequestInit) => { seen = init.signal!; return new Response('ok'); }));
     vi.useFakeTimers();
-    await hardenedFetch('https://lan.example/fast', {}, 1000);
+    const res = await hardenedFetch('https://lan.example/fast', {}, 1000);
+    expect(await res.text()).toBe('ok');
     await vi.advanceTimersByTimeAsync(5000);
     expect(seen!.aborted).toBe(false);
+  });
+
+  it('the headers alone do not stop the timer: a body not read by the limit is aborted', async () => {
+    let seen: AbortSignal | undefined;
+    pin.fetch.mockImplementation(vi.fn(async (_u: string, init: RequestInit) => { seen = init.signal!; return new Response('ok'); }));
+    vi.useFakeTimers();
+    const res = await hardenedFetch('https://lan.example/fast', {}, 1000);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(seen!.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen!.aborted).toBe(true);
+    await expect(res.text()).rejects.toMatchObject({ name: 'TimeoutError' });
   });
 });

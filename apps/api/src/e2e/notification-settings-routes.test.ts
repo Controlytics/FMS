@@ -455,6 +455,23 @@ describe('OAuth2 authorization-code flow', () => {
     expect((await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=c&state=e-st' })).body).toContain('<p>Token exchange failed</p>');
   });
 
+  // WAPT-41 (2026-12-19, DECISIONS #102): the token reply is read capped (64 KB) and within the time limit.
+  it('WAPT-41: a token reply over 64 KB, or one whose body breaks part-way, is an error and nothing is saved', async () => {
+    await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'w-st', oauth2PendingStateAt: Date.now(), ...BY });
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600, pad: 'y'.repeat(70_000) }), { status: 200 }));
+    const big = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=c&state=w-st' });
+    expect(big.body).toContain('<h2>Error</h2><p>The reply was longer than 65536 bytes</p>');
+    expect((await storedEmail()).accessToken).toBeUndefined();
+
+    fetchMock.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new TextEncoder().encode('{"access_token":"AT"')); },
+      pull(c) { c.error(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })); },
+    }), { status: 200 }));
+    const cut = await app.inject({ method: 'GET', url: '/api/notification-settings/email/oauth2/code?code=c&state=w-st' });
+    expect(cut.body).toContain('<h2>Error</h2><p>The operation was aborted due to timeout</p>');
+    expect((await storedEmail()).accessToken).toBeUndefined();
+  });
+
   it('a transport failure during the exchange is reported escaped', async () => {
     await setConfig('notification-email', { ...EMAIL_BASE, oauth2Provider: 'microsoft', clientId: 'id', oauth2PendingState: 'x-st', oauth2PendingStateAt: Date.now(), ...BY });
     fetchMock.mockRejectedValueOnce(new Error('connect ETIMEDOUT <idp>'));

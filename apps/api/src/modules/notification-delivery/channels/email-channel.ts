@@ -9,6 +9,7 @@ import { isIP } from 'node:net';
 import type { EmailConfig, NotificationPayload, DeliveryResult, NotificationChannel as IChannel } from '../types.js';
 import { getEmailConfig } from '../config-loader.js';
 import { hardenedFetch, checkOutboundHost } from '../../../lib/ssrf.js';  // SAST-01: admin-typed tokenUrl; SEC-08: SMTP host
+import { readCappedBody, readCappedJson, REPLY_MAX_BYTES } from '../../../lib/read-capped.js';  // WAPT-41: token replies capped
 import { escapeHtml, unescapeHtml } from '../template-engine.js';
 import { getLogger } from '../../../lib/logger.js';
 import { prisma } from '../../../lib/prisma.js';
@@ -139,11 +140,12 @@ async function fetchOAuth2Token(config: EmailConfig): Promise<string> {
     });
 
     if (!res.ok) {
-      const err = await res.text();
+      // WAPT-41 (#102): every token reply is read capped and under the time limit.
+      const err = (await readCappedBody(res, REPLY_MAX_BYTES)).text.slice(0, 500);
       throw new OAuth2TokenError(`Microsoft OAuth2 token error: ${err}`);
     }
 
-    const data = await res.json() as { access_token: string; expires_in: number; refresh_token?: string };
+    const data = await readCappedJson<{ access_token: string; expires_in: number; refresh_token?: string }>(res);
     cachedOAuthToken = {
       token: data.access_token,
       expiresAt: Date.now() + (data.expires_in * 1000),
@@ -191,11 +193,11 @@ async function fetchOAuth2Token(config: EmailConfig): Promise<string> {
     });
 
     if (!res.ok) {
-      const err = await res.text();
+      const err = (await readCappedBody(res, REPLY_MAX_BYTES)).text.slice(0, 500);
       throw new OAuth2TokenError(`Google OAuth2 token error: ${err}`);
     }
 
-    const data = await res.json() as { access_token: string; expires_in: number };
+    const data = await readCappedJson<{ access_token: string; expires_in: number }>(res);
     cachedOAuthToken = {
       token: data.access_token,
       expiresAt: Date.now() + (data.expires_in * 1000),
@@ -222,11 +224,11 @@ async function fetchOAuth2Token(config: EmailConfig): Promise<string> {
     if (!res.ok) {
       // The token URL is admin-typed: its response body is logged, not returned —
       // returned, it let any HTTP endpoint on the LAN be read through the test.
-      mailLog.warn({ status: res.status, body: (await res.text()).slice(0, 500) }, 'Custom OAuth2 token endpoint refused');
+      mailLog.warn({ status: res.status, body: (await readCappedBody(res, REPLY_MAX_BYTES)).text.slice(0, 500) }, 'Custom OAuth2 token endpoint refused');
       throw new OAuth2TokenError(`OAuth2 token error: HTTP ${res.status}`);
     }
 
-    const data = await res.json() as { access_token: string; expires_in: number };
+    const data = await readCappedJson<{ access_token: string; expires_in: number }>(res);
     cachedOAuthToken = {
       token: data.access_token,
       expiresAt: Date.now() + (data.expires_in * 1000),

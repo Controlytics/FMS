@@ -8,7 +8,8 @@
  * notification-sms is snapshotted and restored.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { smsChannel } from '../sms-channel.js';
+import { smsChannel, SMS_PROVIDER_TIMEOUT_MS } from '../sms-channel.js';
+import { REPLY_MAX_BYTES } from '../../../../lib/read-capped.js';
 import { invalidateNotificationConfigCache } from '../../config-loader.js';
 import { snapshotConfig, restoreConfig, setConfig, type ConfigSnapshot } from '../../__tests__/cov-fixtures.js';
 
@@ -33,6 +34,11 @@ async function useSms(cfg: Record<string, unknown>) {
 }
 const send = (recipient: string, message = 'hello') => smsChannel.send({ channel: 'SMS', recipient, message });
 const jsonRes = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+/** A reply whose status line and first piece arrive, then the body breaks (as it does when the time limit is reached). */
+const brokenRes = (first: string, status = 200) => new Response(new ReadableStream<Uint8Array>({
+  start(c) { c.enqueue(new TextEncoder().encode(first)); },
+  pull(c) { c.error(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })); },
+}), { status });
 
 beforeAll(async () => {
   snap = await snapshotConfig('notification-sms');
@@ -141,6 +147,32 @@ describe('Twilio', () => {
   });
 });
 
+// WAPT-42 (2026-12-19, DECISIONS #102): Twilio and Vonage had no time limit and read their reply whole.
+describe('Twilio / Vonage: time limit and capped reply (WAPT-42)', () => {
+  it('both calls carry the 10 s whole-reply limit (a signal)', async () => {
+    expect(SMS_PROVIDER_TIMEOUT_MS).toBe(10_000);
+    await useSms({ provider: 'twilio', twilioAccountSid: 'AC1', twilioAuthToken: 't', twilioFromNumber: '+15550001111' });
+    fetchMock.mockResolvedValueOnce(jsonRes({ sid: 'S1' }, 201));
+    expect((await send('+919876543210')).success).toBe(true);
+    expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    await useSms({ provider: 'vonage', vonageApiKey: 'k', vonageApiSecret: 's' });
+    fetchMock.mockResolvedValueOnce(jsonRes({ messages: [{ status: '0', 'message-id': 'V1' }] }));
+    expect((await send('+919876543210')).success).toBe(true);
+    expect(fetchMock.mock.calls[1][1].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('a reply over 64 KB, or one that breaks part-way, is a failed send (logged and retried), never read whole', async () => {
+    await useSms({ provider: 'twilio', twilioAccountSid: 'AC1', twilioAuthToken: 't', twilioFromNumber: '+15550001111' });
+    fetchMock.mockResolvedValueOnce(jsonRes({ sid: 'S1', pad: 'y'.repeat(REPLY_MAX_BYTES) }, 201));
+    expect(await send('+919876543210')).toEqual({ success: false, error: `SMS request failed (twilio): The reply was longer than ${REPLY_MAX_BYTES} bytes` });
+    fetchMock.mockResolvedValueOnce(brokenRes('{"sid":"S1"', 201));
+    expect(await send('+919876543210')).toEqual({ success: false, error: 'SMS request failed (twilio): The operation was aborted due to timeout' });
+    await useSms({ provider: 'vonage', vonageApiKey: 'k', vonageApiSecret: 's' });
+    fetchMock.mockResolvedValueOnce(brokenRes('{"messages":[{"status":"0"'));
+    expect(await send('+919876543210')).toEqual({ success: false, error: 'SMS request failed (vonage): The operation was aborted due to timeout' });
+  });
+});
+
 describe('Vonage', () => {
   it('posts JSON with the number minus its +, and the from-number', async () => {
     await useSms({ provider: 'vonage', vonageApiKey: 'k', vonageApiSecret: 's', vonageFromNumber: 'DIGI' });
@@ -181,6 +213,18 @@ describe('Vonage', () => {
 });
 
 describe('HTTP gateway (through the real SSRF guard)', () => {
+  // WAPT-41 (2026-12-19, DECISIONS #102): the time limit now covers the body. A 2xx reply cut by it is judged on what
+  // arrived, like a too-long one (INJ-07): failing an SMS the gateway accepted would retry it and send it twice.
+  it('WAPT-41: a 2xx reply cut part-way is judged on what arrived; a failure in that part, or a non-2xx, still fails', async () => {
+    await useSms({ provider: 'http-gateway', httpGatewayUrl: 'https://gw.cov.test/x' });
+    fetchMock.mockResolvedValueOnce(brokenRes('queued, id='));
+    expect((await send('+919876543210')).success).toBe(true);
+    fetchMock.mockResolvedValueOnce(brokenRes('{"status":"failed"}'));
+    expect((await send('+919876543210')).success).toBe(false);
+    fetchMock.mockResolvedValueOnce(brokenRes('busy', 503));
+    expect(await send('+919876543210')).toMatchObject({ success: false, error: expect.stringContaining('HTTP Gateway error (503)') });
+  });
+
   it('POST: fills {phone}/{message} in the body raw and in the URL encoded; sends the configured headers', async () => {
     await useSms({
       provider: 'http-gateway',

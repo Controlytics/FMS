@@ -91,7 +91,7 @@ admin-requests, ahu-state, assets, audit, auth, backup, block-change-requests, c
 - Security audit LOW (2026-12-11, DECISIONS #64): `session-password-guard.ts` (every password checked inside a
   session; N wrong in a row end it), `prisma-error-log.ts` (the logger's `err` serializer: Prisma text never logged),
   `system-error-notice.ts` (SYSTEM_ERROR e-mail / SMS variables), `admin-regex.ts` (administrator patterns in vm +
-  timeout), `read-capped.ts` (bounded response reads), `tls-policy.ts`, `example-secrets.ts`,
+  timeout), `read-capped.ts` (bounded response reads; `readCappedJson`, 64 KB, WAPT-42) + `whole-reply-timeout.ts` (one time limit for a whole outbound reply, body included, WAPT-41, #102), `tls-policy.ts`, `example-secrets.ts`,
   `web-static-options.ts` (no `.map`), `hash-chain.ts` `auditChainKeyProblem` (production refuses to start without
   the chain key).
 - Security audit decisions (2026-12-12, DECISIONS #65): `config-secrets.ts` (the e-mail / SMS / LDAP passwords stored

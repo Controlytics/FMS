@@ -403,6 +403,27 @@ describe('OAuth2 — Google and custom providers', () => {
     expect(await emailChannel.testConnection()).toEqual({ success: false, error: 'OAuth2 token request failed: could not reach the token endpoint.' });
   });
 
+  // WAPT-41 (2026-12-19, DECISIONS #102): a token reply is read capped and within the time limit, body included.
+  it('WAPT-41: a token reply over 64 KB, or one whose body breaks part-way, fails with the one fixed sentence; nothing is held', async () => {
+    const broken = () => new Response(new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new TextEncoder().encode('{"access_token":"X')); },
+      pull(c) { c.error(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })); },
+    }), { status: 200 });
+    const UNREACHABLE = 'OAuth2 token request failed: could not reach the token endpoint.';
+    await useEmail({ authType: 'oauth2', oauth2Provider: 'custom', clientId: 'xid', clientSecret: 'xs', tokenUrl: 'https://idp.cov.test/t' });
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'A', expires_in: 30, pad: 'y'.repeat(70_000) }), { status: 200 }));
+    expect(await send()).toEqual({ success: false, error: UNREACHABLE });
+    fetchMock.mockResolvedValueOnce(broken());
+    expect(await send()).toEqual({ success: false, error: UNREACHABLE });
+    await useEmail({ authType: 'oauth2', oauth2Provider: 'google', clientId: 'gid', clientSecret: 'gs', refreshToken: 'G-RT' });
+    fetchMock.mockResolvedValueOnce(broken());
+    expect(await send()).toEqual({ success: false, error: UNREACHABLE });
+    // an error reply is capped too: at most 500 characters of it reach the message
+    fetchMock.mockResolvedValueOnce(new Response('E'.repeat(70_000), { status: 400 }));
+    expect(await send()).toEqual({ success: false, error: `Google OAuth2 token error: ${'E'.repeat(500)}` });
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
   it('testConnection fetches the OAuth2 token first, then verifies SMTP', async () => {
     await useEmail({ authType: 'oauth2', oauth2Provider: 'google', clientId: 'gid', clientSecret: 'gs', refreshToken: 'G-RT' });
     // a fresh Response per call: a body can only be read once

@@ -76,7 +76,10 @@ async function fetchJsonHardened(rawUrl: string | null | undefined): Promise<{ o
       return { ok: false, error: 'Response was not valid JSON' };
     }
   } catch (e: any) {
-    if (e?.name === 'AbortError') return { ok: false, error: 'Timed out' };
+    // 2026-12-19 (found with WAPT-41, DECISIONS #102): when the time runs out after the headers, the body fails as a
+    // broken connection, not an AbortError, so the live fetch said "Request failed" for a reply that was too slow.
+    // Whether OUR timer fired is the signal's to say.
+    if (e?.name === 'AbortError' || controller.signal.aborted) return { ok: false, error: 'Timed out' };
     return { ok: false, error: 'Request failed' };
   } finally {
     clearTimeout(timer);

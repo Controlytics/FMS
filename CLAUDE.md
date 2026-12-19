@@ -278,7 +278,10 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   `hardenedFetch` / `checkOutboundUrl`) — scheme allowlist, DNS-resolved destination
   check blocking loopback/link-local/metadata, no redirect-follow, hard timeout.
   Private LAN is allowed on purpose (instruments + on-prem SMS gateways). Never
-  add a bare `fetch()` on a configurable URL. (SAST-01, 2026-08-18.)
+  add a bare `fetch()` on a configurable URL. (SAST-01, 2026-08-18.) The timeout covers the WHOLE reply, body included
+  (`lib/whole-reply-timeout.ts`, WAPT-41, DECISIONS #102); a fixed-host provider call (Twilio, Vonage) uses
+  `fetchWithWholeReplyTimeout` too, and a reply is read through `readCappedBody` / `readCappedJson` (64 KB), never a bare
+  `res.json()`.
 - **Admin-typed non-HTTP sockets (LDAP, SMTP) use `checkOutboundHost` (`lib/ssrf.ts`) and connect to
   the CHECKED address** (typed name kept as TLS servername): no DNS-rebinding window. Their test
   endpoints never return raw socket / TLS / DNS errors (they were port-scan oracles, SEC-08); LDAP
