@@ -534,9 +534,11 @@ not possible: the page fills each "Latest value" from the values, and approved O
 - **Audit:** `INSTRUMENT_URL_TESTED` also records `askedKeys`; `keys` is now the number of values returned to the
   caller (was: every numeric value of the reply). The template reads only `success`, so old and new rows read the same.
 - **Unchanged:** the live fetch during cleaning (`getReadings` / `POST /fetch-readings`): it reads only the STORED
-  address, set under a signature, and keeps its causes.
-- **Limits (accepted):** a name whose DNS lookup alone takes longer than the floor still answers later; whether the
-  address answered a JSON object at all (ok, none of the asked keys) is in the answer, as before; a key name can still
+  address, set under a signature, and keeps its causes. Checked: its body takes only `filterId` / `groupId` /
+  `stageKey`, and the address comes from the group's row or pinned version, never from the caller.
+- **Limits (accepted):** the floor counts from before the name lookup and the 5 s fetch timer from after it, so for a
+  typed host NAME whose lookup takes longer than 250 ms a silent port answers up to (lookup time - 250 ms) later than a
+  closed one (an IP address, the usual probe, has no lookup); whether the address answered a JSON object at all (ok, none of the asked keys) is in the answer, as before; a key name can still
   be guessed, three per click, each click recorded. A caller sending no `keys` gets 400; the only caller is the web
   Equipment Groups page (the tablet reads the groups, never this test: `mobile-operations.tsx`).
 - **Guards:** `equipment-groups.e2e.test.ts` (asked keys only, the keys rule, a closed port / a silent port / a web

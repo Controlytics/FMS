@@ -137,8 +137,10 @@ export function typedAddressResult(r: ReadingObjectResult): ReadingObjectResult 
  *  2. VALUES. Every finite number of ANY JSON reply came back. Now only the values of the keys the page asks for (its
  *     instruments' response keys, at most TEST_URL_MAX_KEYS); the page shows only those, so the approved OQ steps
  *     (TS-02 14.15-14.16, TS-04 13.14-13.15, TS-06 19.13-19.14, TS-11 5.6-5.10) read the same.
- * Not covered: a name whose DNS lookup alone takes longer than the floor; whether the address answered a JSON object at
- * all (ok, no asked key) is in the answer, as before. The live fetch during cleaning (`getReadings`) is unchanged.
+ * Not covered: the floor counts from before the name lookup, the 5 s fetch timer from after it, so for a typed host NAME
+ * whose lookup takes longer than 250 ms a silent port answers up to (lookup time - 250 ms) later than a closed one (an
+ * IP address, the usual probe, has no lookup); whether the address answered a JSON object at all (ok, no asked key) is
+ * in the answer, as before. The live fetch during cleaning (`getReadings`) is unchanged.
  */
 export const TYPED_ADDRESS_FAILURE_FLOOR_MS = TIMEOUT_MS + 250;
 /** An equipment group has exactly three instruments, one response key each. */
