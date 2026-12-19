@@ -4,7 +4,8 @@
  * lock, so a list of any length let one request stall every other save. The API refuses a longer list with 400
  * TOO_MANY_ITEMS before any password is asked (apps/api/src/lib/list-size-guard.ts); a page whose selection can be
  * longer sends it in pieces of this size under one password (`inPieces`). The same number as the list-answer limit
- * (DECISIONS #44). Only the tablet's batch scan (`/api/filters/bulk-operate`) is exempt (operator 2026-09-04).
+ * (DECISIONS #44). Only a report sent for review (`POST /api/report-reviews`, its whole table) is exempt (operator
+ * 2026-12-14); the tablet's batch scan (`/api/filters/bulk-operate`) is limited too since WAPT-43 (operator 2026-12-19).
  */
 export const MAX_LIST_ITEMS = 5000;
 

@@ -3,8 +3,9 @@
  *
  * A list of more than 5,000 items in any request body is refused with 400 TOO_MANY_ITEMS BEFORE validation, the
  * permission check and the signature: the right password rides on every request and is never checked (no REAUTH_*
- * row), nothing is written. Exactly 5,000 passes the limit; the tablet's batch scan (bulk-operate) and a report sent
- * for review (its whole table, operator 2026-12-14) are not limited.
+ * row), nothing is written. Exactly 5,000 passes the limit; a report sent for review (its whole table, operator
+ * 2026-12-14) is not limited. The tablet's batch scan (bulk-operate) is limited too since WAPT-43 (operator
+ * 2026-12-19, DECISIONS #103; it was exempt from 2026-12-14).
  * Before the fix every one of these lists was accepted at any length. Real harness app; own Super Admin.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -86,10 +87,20 @@ describe('SEC-15: at most 5,000 items in a request list', () => {
     expect(res.body).toMatchObject({ success: true, count: 0 });
   }, 60_000);
 
-  it("the tablet's batch scan is not limited (operator 2026-09-04): 5,001 items reach its own validation", async () => {
-    const items = Array.from({ length: 5001 }, () => ({}));
-    const res = await sa.call('POST', '/api/filters/bulk-operate', { body: { items } });
-    expect(res.body?.error).not.toBe('TOO_MANY_ITEMS');
+  it("WAPT-43: the tablet's batch scan has the same limit: 5,001 items refused before the signature, 5,000 reach its own validation", async () => {
+    const auditBefore = await prisma.auditTrail.count({ where: { userId: sa.id } });
+    const over = await sa.call('POST', '/api/filters/bulk-operate', { body: { items: Array.from({ length: 5001 }, () => ({})) }, pw: PASSWORD });
+    expect(over.status).toBe(400);
+    expect(over.body).toEqual({
+      error: 'TOO_MANY_ITEMS',
+      message: '"items" has 5,001 items. At most 5,000 are accepted in one request: send the rest in another.',
+      details: { field: 'items', items: 5001, max: 5000 },
+    });
+    expect(await prisma.auditTrail.count({ where: { userId: sa.id } })).toBe(auditBefore); // no REAUTH row, nothing written
+
+    const atLimit = await sa.call('POST', '/api/filters/bulk-operate', { body: { items: Array.from({ length: 5000 }, () => ({})) } });
+    expect(atLimit.status).toBe(400); // its own schema refuses the empty items
+    expect(atLimit.body?.error).not.toBe('TOO_MANY_ITEMS');
   }, 60_000);
 
   it('a report sent for review is not limited (operator 2026-12-14): a 5,001-row table reaches its own checks', async () => {

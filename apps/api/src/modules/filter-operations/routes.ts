@@ -751,7 +751,7 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
         properties: {
           items: {
             type: 'array',
-            minItems: 1, // no record cap (operator decision 2026-09-04)
+            minItems: 1, // at most 5,000: the global list guard (WAPT-43, operator 2026-12-19, DECISIONS #103; was uncapped)
             items: {
               type: 'object',
               required: ['clientOpId', 'filterId', 'kind'],

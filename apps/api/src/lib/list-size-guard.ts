@@ -13,11 +13,12 @@
  * array at any depth counts (an iterative walk; the 10 MB body limit bounds it). Not JSON (multipart uploads, raw
  * bodies) is not walked.
  *
- * Two exemptions, each an operator decision; never add one without another:
- *   - the tablet's batch scan, `POST /api/filters/bulk-operate` (uncapped, 2026-09-04);
+ * One exemption, an operator decision; never add one without another:
  *   - sending a report for review, `POST /api/report-reviews` (2026-12-14): its `dataSnapshot` is the whole report
  *     table, one entry per row up to the export limit (15,000 on an install), stored as ONE record with one audit
  *     row, not a list of items acted on. The 10 MB body limit still bounds it.
+ * The tablet's batch scan, `POST /api/filters/bulk-operate`, was exempt (uncapped since 2026-09-04) until WAPT-43
+ * (operator 2026-12-19, "C", DECISIONS #103): it now has the same 5,000 limit. A real batch is a cart, 50-100 tags.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { MAX_LIST_ITEMS } from '@digilog/shared';
@@ -26,7 +27,6 @@ export { MAX_LIST_ITEMS };
 
 /** `METHOD route` (the route as registered, `routeOptions.url`, without a trailing slash) whose lists are not limited. */
 export const LIST_LIMIT_EXEMPT_ROUTES: ReadonlySet<string> = new Set([
-  'POST /api/filters/bulk-operate',
   'POST /api/report-reviews',
 ]);
 

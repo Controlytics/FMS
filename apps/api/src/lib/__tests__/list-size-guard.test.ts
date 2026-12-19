@@ -5,15 +5,15 @@ import { describe, it, expect } from 'vitest';
 import { findOversizedList, isListLimitExempt, MAX_LIST_ITEMS, LIST_LIMIT_EXEMPT_ROUTES } from '../list-size-guard.js';
 
 describe('findOversizedList', () => {
-  it('the limit is the shared 5,000; only the batch scan and a report sent for review are exempt (operator decisions)', () => {
+  it('the limit is the shared 5,000; only a report sent for review is exempt (operator decisions; bulk-operate limited since WAPT-43)', () => {
     expect(MAX_LIST_ITEMS).toBe(5000);
-    expect([...LIST_LIMIT_EXEMPT_ROUTES]).toEqual(['POST /api/filters/bulk-operate', 'POST /api/report-reviews']);
+    expect([...LIST_LIMIT_EXEMPT_ROUTES]).toEqual(['POST /api/report-reviews']);
   });
 
   it('an exemption is for its method and route only, with or without a trailing slash', () => {
     expect(isListLimitExempt('POST', '/api/report-reviews')).toBe(true);
     expect(isListLimitExempt('post', '/api/report-reviews/')).toBe(true);
-    expect(isListLimitExempt('POST', '/api/filters/bulk-operate')).toBe(true);
+    expect(isListLimitExempt('POST', '/api/filters/bulk-operate')).toBe(false); // WAPT-43 (operator 2026-12-19, #103)
     expect(isListLimitExempt('PUT', '/api/report-reviews')).toBe(false);
     expect(isListLimitExempt('POST', '/api/report-reviews/:id/review')).toBe(false);
     expect(isListLimitExempt('POST', '/api/filters/:id/advance')).toBe(false);

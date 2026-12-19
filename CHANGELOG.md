@@ -6,6 +6,12 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-19 - The tablet's batch scan takes at most 5,000 filters per request (WAPT-43)
+
+- Changed: `POST /api/filters/bulk-operate` was the one bulk action with no limit on its list; it now has the same
+  5,000-item limit as every other list (400 `TOO_MANY_ITEMS` before the password, nothing written). A real batch is a
+  cart of 50-100 tags, so nothing changes on the tablet. A report sent for review stays unlimited. DECISIONS #103.
+
 ### 2026-12-19 - Outbound replies have one time limit for the whole reply and are capped at 64 KB (WAPT-41, WAPT-42)
 
 - Fixed: the e-mail sign-in token request, the e-mail sign-in page's code exchange and the SMS HTTP gateway stopped

@@ -6,7 +6,7 @@
 
 **Size limits on every route (2026-12-14):**
 - A JSON list (array) of more than 5,000 items anywhere in a request body: 400 `TOO_MANY_ITEMS`, before validation,
-  permission and password (SEC-15, DECISIONS #71). Exempt: `POST /api/filters/bulk-operate`, `POST /api/report-reviews`.
+  permission and password (SEC-15, DECISIONS #71). Exempt: `POST /api/report-reviews` (bulk-operate since WAPT-43, 2026-12-19, is limited too).
 - An upload (multipart/form-data) carries one file and at most 10 form fields of 16 KB each: more answers 413
   `UPLOAD_FORM_TOO_LARGE` (SEC-16, DECISIONS #73). The file size limit is `MAX_FILE_SIZE` (default 5 MB; backup and
   report copy 100 MB).

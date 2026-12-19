@@ -571,7 +571,7 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   P-7 and LOG-09 skipped (operator); INF-15 (a CSP inside the APK) waits for an APK build + device check.
 - 🔴 **At most 5,000 items in one list of one request (SEC-15, DECISIONS #71).** `lib/list-size-guard.ts`, a global
   `preValidation` hook: 400 `TOO_MANY_ITEMS` before validation, permission and password. Exempt by name only (operator):
-  `POST /api/filters/bulk-operate`, `POST /api/report-reviews`. A page that can select more sends `inPieces()`
+  `POST /api/report-reviews` (bulk-operate was exempt until 2026-12-19, WAPT-43, DECISIONS #103). A page that can select more sends `inPieces()`
   (`@digilog/shared`) inside ONE re-auth callback.
 - Capacitor APK uses **HTTPS**; its Server Address is set on the tablet (`VITE_API_URL` is built blank)
 - 🔴 **Dates/times: never a native `<input type=date|datetime-local|time>` (2026-12-01).** It shows the DEVICE

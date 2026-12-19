@@ -513,6 +513,27 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 103. WAPT-43: the tablet's batch scan has the same 5,000-item limit as every other list (2026-12-19)
+
+**Operator 2026-12-19: "C".** Re-verified on today's code: `POST /api/filters/bulk-operate` took any number of items
+(the 200 cap was removed with every other cap on 2026-09-04, operator "remove all the limits") and SEC-15 kept it out
+of the 5,000-item list limit (#71, 2026-12-14). Each item is its own transaction and audit row, run one after another,
+so one request with a huge list kept the server busy until every item was done; one password signs the whole batch
+(by design: one scan of a cart, every row linked to that signature). It needs cleaning permission and the sender's
+password. Not measured: the load test used 50 tags per batch.
+
+- **The exemption is removed** (`lib/list-size-guard.ts` `LIST_LIMIT_EXEMPT_ROUTES` now holds only
+  `POST /api/report-reviews`): 5,001 items answer 400 `TOO_MANY_ITEMS` ("\"items\" has 5,001 items. At most 5,000 …")
+  before validation, permission and the password; no `REAUTH_*` row, nothing written. Exactly 5,000 pass. No per-route
+  `maxItems` (the one global rule, #71).
+- **No tablet change:** the tablet sends a whole batch in one request, and a real batch is a cart (50-100 tags), far
+  below 5,000. Options offered and not taken: keep it uncapped (A); 1,000 with the tablet sending pieces (B, needs a
+  new APK).
+- **Unchanged:** a report sent for review (`dataSnapshot`, one stored record, bounded by the 10 MB body limit and the
+  export limit; operator 2026-12-14).
+- **Guards:** `e2e/sec15-list-limit.test.ts` (5,001 refused before the signature with nothing written, 5,000 reach the
+  route's own validation; fails with the exemption back), `lib/__tests__/list-size-guard.test.ts`.
+
 ## 102. WAPT-41 + WAPT-42: one time limit for the whole outbound reply, and every reply capped (2026-12-19)
 
 **Operator 2026-12-19: "B".** Re-verified on today's code:
@@ -1672,6 +1693,7 @@ one transaction (and one password).
 - **Two routes are exempt, by operator decision, and only by name** (`LIST_LIMIT_EXEMPT_ROUTES`): `POST
   /api/filters/bulk-operate` (the tablet's batch scan, unlimited since 2026-09-04) and `POST /api/report-reviews` (a
   report sent for review carries its whole table, up to the export limit of 15,000). Never add one without the operator.
+  **2026-12-19 (WAPT-43, #103): bulk-operate is no longer exempt; only `POST /api/report-reviews` is.**
 - **The pages send in pieces of 5,000, with ONE password:** `MAX_LIST_ITEMS` + `inPieces()` in `@digilog/shared`.
   Stage Approvals bulk decide, PM approve / review / reject, Replacement schedule review / approve / reject loop over the
   pieces inside the one re-auth callback (results merged). Each piece is its own request, so a big decision writes one
