@@ -27,6 +27,7 @@
 import { prisma } from './prisma.js';
 import { verifyAuditChecksum, verifyRedactedRow, getAuditChainKeyedFrom, computeChainedChecksum, computeChecksum } from './hash-chain.js';
 import { evidenceFor, rawRowToChecksumRecord } from './audit-redaction.js';
+import { describeSignatureLinkProblem, judgeSignatureLink, linkSideOf, signatureLinkProblem } from './signature-link.js';
 import {
   loadAuditChangeIndex, newestChangeRecordPosition, verifyRowWithRecords, fillDeletedGap, describeFilledGap,
   type AuditChangeIndex,
@@ -144,7 +145,9 @@ export interface ChainAnomaly {
       | 'CHAIN_TAIL_MISSING'              // the trail ends below audit_chain_head: newest rows gone (DB-02)
       // A Super Admin's recorded change, verified against its own record (WAPT-10, DECISIONS #87) - informational:
       | 'EDITED_WITH_RECORD'              // edited in place; the original verifies once the recorded edits are undone
-      | 'DELETED_WITH_RECORD';            // deleted; the deletion record's whole copies verify and fit the gap
+      | 'DELETED_WITH_RECORD'             // deleted; the deletion record's whole copies verify and fit the gap
+      // WAPT-45 (DECISIONS #105, lib/signature-link.ts) - counted:
+      | 'SIGNATURE_LINK_INVALID';         // a signed row's link names no earlier REAUTH_SUCCESS of the same user / session
   /** true for the LEGACY_* kinds, REDACTION_PARTIALLY_VERIFIED, EDITED_WITH_RECORD and DELETED_WITH_RECORD: reported, but not counted against `intact`. */
   informational?: boolean;
   message: string;
@@ -264,6 +267,18 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
     WHERE chain_position >= ${start}
       AND chain_position <= ${stop}
     ORDER BY chain_position ASC, id ASC
+  `;
+  /**
+   * WAPT-45: rows by id - the signatures a window's signed rows name that are in neither that window nor the one
+   * before it (a link across a window edge, or to a row outside the range). A signature is written just before its
+   * records (at most 24 positions on the one-year copy), so this is rare; a join on every window cost ~150 ms each.
+   */
+  const readRowsById = (ids: string[]) => prisma.$queryRaw<AuditRow[]>`
+    SELECT id, chain_position, timestamp, user_id, user_name, user_role, action,
+           target_type, target_id, before_value, after_value, reason,
+           ip_address, user_agent, session_id, signature_meaning, signature_audit_id,
+           checksum, previous_checksum, redacted_at, redacted_by, redaction_reason, checksum_version
+    FROM audit_trail WHERE id = ANY(${ids}::uuid[])
   `;
 
   // Every change record - redactions (P1), and since WAPT-10 (2026-12-16) the
@@ -407,6 +422,25 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
     };
   };
 
+  /**
+   * WAPT-45: a signed row's link to its signature (lib/signature-link.ts). Judged as stored first, from the window's
+   * join; a failing link is judged again with the whole signature row and recorded edits undone on both rows, with
+   * one fresher read of the index (a change recorded during the walk), like a row's own verdict.
+   */
+  const judgeLink = async (row: AuditRow, signatureRow: AuditRow | null, position: number): Promise<ChainAnomaly | null> => {
+    if (signatureLinkProblem(linkSideOf(row), signatureRow ? linkSideOf(signatureRow) : null) == null) return null;
+    if (changeIndex == null) await loadChangeIndex();
+    let problem = judgeSignatureLink(row, signatureRow, changeIndex);
+    if (problem != null && await freshChangeIndex()) problem = judgeSignatureLink(row, signatureRow, changeIndex);
+    return problem == null ? null : {
+      position, id: row.id, kind: 'SIGNATURE_LINK_INVALID',
+      message: describeSignatureLinkProblem(problem, row, signatureRow),
+      expected: 'an earlier REAUTH_SUCCESS by the same user', actual: row.signature_audit_id ?? null,
+    };
+  };
+  /** WAPT-45: the rows of the window before this one, where a signature named across the window edge usually is. */
+  let previousWindowById = new Map<string, AuditRow>();
+
   /** The deleted rows that fill positions first..last, with one fresher read of the index if the first try fails. */
   const fillGap = async (gap: Parameters<typeof fillDeletedGap>[1]) => {
     if (changeIndex == null) await loadChangeIndex();
@@ -420,6 +454,14 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
     const rows = await readWindow(start, stop);
     totalRowsChecked += rows.length;
     freshnessCheckedInWindow = false;
+    // WAPT-45: every signature this window's signed rows name, from this window, the one before, or one read.
+    const windowById = new Map<string, AuditRow>();
+    for (const r of rows) windowById.set(String(r.id), r);
+    const elsewhere = [...new Set(rows.map((r) => r.signature_audit_id).filter((id): id is string =>
+      !!id && !windowById.has(id) && !previousWindowById.has(id)))];
+    const readById = new Map<string, AuditRow>();
+    for (const r of elsewhere.length > 0 ? await readRowsById(elsewhere) : []) readById.set(String(r.id), r);
+    const signatureRowOf = (id: string) => windowById.get(id) ?? previousWindowById.get(id) ?? readById.get(id) ?? null;
 
     if (startMissing && rows.length > 0) {
       startMissing = false;
@@ -463,6 +505,12 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
       const rowAnomaly = await judgeRow(row, position);
       if (rowAnomaly) {
         anomalies.push(rowAnomaly);
+        if (anomalies.length >= maxAnomalies) break walk;
+      }
+      // WAPT-45: a signed row must point at its own signature.
+      const linkAnomaly = row.signature_audit_id ? await judgeLink(row, signatureRowOf(row.signature_audit_id), position) : null;
+      if (linkAnomaly) {
+        anomalies.push(linkAnomaly);
         if (anomalies.length >= maxAnomalies) break walk;
       }
 
@@ -513,6 +561,7 @@ export async function verifyAuditChain(opts: VerifyChainOptions = {}): Promise<V
       priorPosition = position;
     }
 
+    previousWindowById = windowById;
     if (stop >= endPos) break;
     start = await nextStart(stop + 1);
   }

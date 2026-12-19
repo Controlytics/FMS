@@ -166,7 +166,8 @@ describe('Audit hash chain — C3', () => {
   it('verifyAuditChain accepts a signed row (signature_audit_id is inside the checksum)', async () => {
     // 2026-10-17: the verifier's SELECT omitted signature_audit_id, so every
     // row signed through re-auth was reported as PER_ROW_CHECKSUM_MISMATCH.
-    const signatureId = await auditLog({ userId: TEST_USERNAME, action: 'SIGNED_REAUTH', targetType: 'test', targetId: 's0' });
+    // A signed row must link to a REAUTH_SUCCESS (WAPT-45); this test used a made-up action until 2026-12-19.
+    const signatureId = await auditLog({ userId: TEST_USERNAME, action: 'REAUTH_SUCCESS', targetType: 'test', targetId: 's0' });
     const actionId = await auditLog({ userId: TEST_USERNAME, action: 'SIGNED_ACTION', targetType: 'test', targetId: 's1', signatureAuditId: signatureId });
 
     const signed = await prisma.$queryRaw<Array<{ signature_audit_id: string | null }>>`
@@ -175,6 +176,74 @@ describe('Audit hash chain — C3', () => {
     expect(signed[0]?.signature_audit_id).toBe(signatureId);
 
     const { anomalies } = await verifyOwn(await rowsById([signatureId, actionId]));
+    expect(anomalies).toEqual([]);
+  });
+
+  /**
+   * WAPT-45 (DECISIONS #105): the report's retest. A row's id is outside every checksum, so swapping the ids of two
+   * signature rows used to leave every signed record pointing at another person's signature, all checksums valid.
+   */
+  it('WAPT-45: swapping the ids of two signatures is caught on both signed records, by position and by user', async () => {
+    const sigA = await auditLog({ userId: TEST_USERNAME, action: 'REAUTH_SUCCESS', targetType: 'user', targetId: 'w45-a', sessionId: 'w45-session-a' });
+    const recA = await auditLog({ userId: TEST_USERNAME, action: 'W45_SIGNED_A', targetType: 'test', targetId: 'a', sessionId: 'w45-session-a', signatureAuditId: sigA });
+    const sigB = await auditLog({ userId: 'audit_chain_other', action: 'REAUTH_SUCCESS', targetType: 'user', targetId: 'w45-b', sessionId: 'w45-session-b' });
+    const recB = await auditLog({ userId: 'audit_chain_other', action: 'W45_SIGNED_B', targetType: 'test', targetId: 'b', sessionId: 'w45-session-b', signatureAuditId: sigB });
+    const ids = [sigA, recA, sigB, recB];
+    expect((await verifyOwn(await rowsById(ids))).anomalies).toEqual([]);
+
+    const swap = async () => {
+      const temp = '00000000-0000-4000-8000-00000000045f';
+      await prisma.$executeRaw`UPDATE audit_trail SET id = ${temp}::uuid WHERE id = ${sigA}::uuid`;
+      await prisma.$executeRaw`UPDATE audit_trail SET id = ${sigA}::uuid WHERE id = ${sigB}::uuid`;
+      await prisma.$executeRaw`UPDATE audit_trail SET id = ${sigB}::uuid WHERE id = ${temp}::uuid`;
+    };
+    await swap();
+    try {
+      const { result, anomalies } = await verifyOwn(await rowsById(ids));
+      expect(result.intact).toBe(false);
+      // Every checksum still verifies: only the links give it away.
+      expect(anomalies.filter((a) => a.kind !== 'SIGNATURE_LINK_INVALID')).toEqual([]);
+      const byRow = new Map(anomalies.map((a) => [a.id, a.message]));
+      expect([...byRow.keys()].sort()).toEqual([recA, recB].sort());
+      expect(byRow.get(recA)).toMatch(/comes after the record in the chain/);
+      expect(byRow.get(recB)).toMatch(/another user \(audit_chain_admin; the record is by audit_chain_other\)/);
+    } finally {
+      await swap(); // put the ids back: later whole-chain tests must not inherit the damage
+    }
+    expect((await verifyOwn(await rowsById(ids))).anomalies).toEqual([]);
+  });
+
+  it('WAPT-45: a link to a row that is not a signature, or to no row at all, is caught; the API answer carries it', async () => {
+    const notSignature = await auditLog({ userId: TEST_USERNAME, action: 'W45_NOT_A_SIGNATURE', targetType: 'test', targetId: 'n' });
+    const recN = await auditLog({ userId: TEST_USERNAME, action: 'W45_SIGNED_N', targetType: 'test', targetId: 'n', signatureAuditId: notSignature });
+    const recM = await auditLog({ userId: TEST_USERNAME, action: 'W45_SIGNED_M', targetType: 'test', targetId: 'm', signatureAuditId: '00000000-0000-4000-8000-0000000004ff' });
+    const rows = await rowsById([notSignature, recN, recM]);
+    const { anomalies } = await verifyOwn(rows);
+    expect(anomalies.map((a) => [a.id, a.kind])).toEqual([[recN, 'SIGNATURE_LINK_INVALID'], [recM, 'SIGNATURE_LINK_INVALID']]);
+    expect(anomalies[0].message).toMatch(/is not a signature \(it is a W45_NOT_A_SIGNATURE record\)/);
+    expect(anomalies[1].message).toMatch(/no audit row has that id/);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/audit/verify-chain?fromPosition=${rows[0].chain_position}&toPosition=${rows[2].chain_position}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    const mine = (JSON.parse(res.body).anomalies as Array<{ id: string; kind: string }>).filter((a) => a.id === recN || a.id === recM);
+    expect(mine.map((a) => a.kind)).toEqual(['SIGNATURE_LINK_INVALID', 'SIGNATURE_LINK_INVALID']);
+  });
+
+  it("WAPT-45: a signature a Super Admin deleted with a record still vouches for its records (the record's whole copy)", async () => {
+    const sig = await auditLog({ userId: TEST_USERNAME, action: 'REAUTH_SUCCESS', targetType: 'user', targetId: 'w45-del', sessionId: 'w45-session-del' });
+    const rec = await auditLog({ userId: TEST_USERNAME, action: 'W45_SIGNED_DEL', targetType: 'test', targetId: 'd', sessionId: 'w45-session-del', signatureAuditId: sig });
+    const del = await app.inject({
+      method: 'DELETE', url: `/api/audit/${sig}`,
+      headers: { authorization: `Bearer ${token}`, 'x-reauth-password': TEST_PASSWORD },
+      payload: { reason: 'WAPT-45 test: a deleted signature' },
+    });
+    expect(del.statusCode).toBe(200);
+    expect(await rowsById([sig])).toEqual([]);
+    const { anomalies } = await verifyOwn(await rowsById([rec]));
     expect(anomalies).toEqual([]);
   });
 

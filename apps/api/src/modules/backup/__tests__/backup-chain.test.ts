@@ -8,7 +8,7 @@ vi.mock('../../../lib/prisma.js', () => ({
 }));
 
 import { computeChainedChecksumV2 } from '../../../lib/hash-chain.js';
-import { verifyBackupAuditChain, describeChainReport } from '../backup.repository.js';
+import { verifyBackupAuditChain, describeChainReport, chainReportProblemCount } from '../backup.repository.js';
 import { redactionSnapshot } from '../../../lib/audit-redaction.js';
 
 const TS = '2026-08-08T10:00:00.000Z';
@@ -233,6 +233,82 @@ describe('verifyBackupAuditChain', () => {
     const report = await verifyBackupAuditChain(rows);
     expect(report.checksumFailures).toBe(20);
     expect(report.samples.length).toBeLessThanOrEqual(5);
+  });
+});
+
+/**
+ * WAPT-45 (DECISIONS #105): a signed row's link to its electronic signature. Rows are built as audit.ts writes them,
+ * `signatureAuditId` inside the checksum only when present, so every row here verifies on its own and only the link
+ * can be wrong. A row's own id is outside every checksum: swapping two ids leaves every checksum valid.
+ */
+describe('verifyBackupAuditChain: signature links (WAPT-45)', () => {
+  function makeRow(o: { id: string; position: number; previous: string | null; action: string; user: string; session: string; signatureAuditId?: string }) {
+    const fields: Record<string, unknown> = {
+      timestamp: TS, userId: o.user, userName: o.user, userRole: 'OPERATOR', action: o.action,
+      targetType: 'test', targetId: o.id, beforeValue: undefined, afterValue: { n: o.position }, reason: undefined,
+      ipAddress: '127.0.0.1', userAgent: 'vitest', sessionId: o.session, signatureMeaning: undefined,
+      ...(o.signatureAuditId ? { signatureAuditId: o.signatureAuditId } : {}),
+    };
+    return {
+      id: o.id, chain_position: String(o.position), timestamp: TS,
+      user_id: o.user, user_name: o.user, user_role: 'OPERATOR', action: o.action,
+      target_type: 'test', target_id: o.id, before_value: null, after_value: { n: o.position }, reason: null,
+      ip_address: '127.0.0.1', user_agent: 'vitest', session_id: o.session, signature_meaning: null,
+      signature_audit_id: o.signatureAuditId ?? null,
+      redacted_at: null, checksum_version: null,
+      checksum: computeChainedChecksumV2(fields, o.previous), previous_checksum: o.previous,
+    } as Record<string, any>;
+  }
+  const SIG_A = '00000000-0000-4000-8000-0000000000a1';
+  const SIG_B = '00000000-0000-4000-8000-0000000000b1';
+  /** Ravi signs at 1 and his record is at 2; Meena signs at 3 and her record is at 4. */
+  function twoSignedRecords() {
+    const r1 = makeRow({ id: SIG_A, position: 1, previous: null, action: 'REAUTH_SUCCESS', user: 'ravi', session: 's-ravi' });
+    const r2 = makeRow({ id: 'rec-a', position: 2, previous: r1.checksum, action: 'FILTER_RETIRED', user: 'ravi', session: 's-ravi', signatureAuditId: SIG_A });
+    const r3 = makeRow({ id: SIG_B, position: 3, previous: r2.checksum, action: 'REAUTH_SUCCESS', user: 'meena', session: 's-meena' });
+    const r4 = makeRow({ id: 'rec-b', position: 4, previous: r3.checksum, action: 'FILTER_RETIRED', user: 'meena', session: 's-meena', signatureAuditId: SIG_B });
+    return [r1, r2, r3, r4];
+  }
+
+  it('a record that points to its own, earlier signature by the same user is fine', async () => {
+    const report = await verifyBackupAuditChain(twoSignedRecords());
+    expect(report.signatureLinkFailures).toBe(0);
+    expect(report.checksumFailures + report.linkFailures).toBe(0);
+    expect(chainReportProblemCount(report)).toBe(0);
+  });
+
+  it("the report's retest: swapping the ids of two signatures is caught on BOTH signed records", async () => {
+    const rows = twoSignedRecords();
+    rows[0].id = SIG_B;
+    rows[2].id = SIG_A;
+    const report = await verifyBackupAuditChain(rows);
+    // Every checksum still verifies: only the links give it away.
+    expect(report.checksumFailures).toBe(0);
+    expect(report.linkFailures).toBe(0);
+    expect(report.signatureLinkFailures).toBe(2);
+    expect(report.samples.filter((s) => s.kind === 'signature').map((s) => s.id).sort()).toEqual(['rec-a', 'rec-b']);
+    expect(chainReportProblemCount(report)).toBe(2);
+    expect(describeChainReport(report)).toContain('2 signed audit record(s) do not point to their own electronic signature');
+    // Not described as a checksum problem.
+    expect(describeChainReport(report)).not.toMatch(/do not match their stored checksum/);
+  });
+
+  it('a link to a row the file does not hold, or to a row that is not a signature, is caught', async () => {
+    const missing = twoSignedRecords();
+    missing[0].id = '00000000-0000-4000-8000-0000000000ff';
+    expect((await verifyBackupAuditChain(missing)).signatureLinkFailures).toBe(1);
+
+    const notSignature = twoSignedRecords();
+    const r1 = makeRow({ id: SIG_A, position: 1, previous: null, action: 'LOGIN_SUCCESS', user: 'ravi', session: 's-ravi' });
+    notSignature[0] = r1;
+    notSignature[1] = makeRow({ id: 'rec-a', position: 2, previous: r1.checksum, action: 'FILTER_RETIRED', user: 'ravi', session: 's-ravi', signatureAuditId: SIG_A });
+    const fresh = makeRow({ id: SIG_B, position: 3, previous: notSignature[1].checksum, action: 'REAUTH_SUCCESS', user: 'meena', session: 's-meena' });
+    notSignature[2] = fresh;
+    notSignature[3] = makeRow({ id: 'rec-b', position: 4, previous: fresh.checksum, action: 'FILTER_RETIRED', user: 'meena', session: 's-meena', signatureAuditId: SIG_B });
+    const report = await verifyBackupAuditChain(notSignature);
+    expect(report.checksumFailures + report.linkFailures).toBe(0);
+    expect(report.signatureLinkFailures).toBe(1);
+    expect(report.samples).toEqual([expect.objectContaining({ id: 'rec-a', kind: 'signature' })]);
   });
 });
 

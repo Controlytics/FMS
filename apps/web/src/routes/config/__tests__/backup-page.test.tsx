@@ -330,6 +330,18 @@ describe('Backup - validate a file', () => {
     expect(screen.getByRole('button', { name: 'Restore Anyway (Override)' })).toBeDisabled();
   });
 
+  it('signed records that do not point to their own signature are a problem that needs the acknowledgement (WAPT-45)', async () => {
+    const chain = { totalRows: 900, preChainRows: 0, chainedRows: 900, checksumFailures: 0, linkFailures: 0, unchainedRows: 0, signatureLinkFailures: 2 };
+    const { container } = setup({ extra: [{ method: 'POST', path: VALIDATE, body: { ...VALID, auditChain: chain } }] });
+    await pickFile(container);
+    expect(await screen.findByText('ANOMALIES FOUND')).toBeInTheDocument();
+    expect(screen.getByTestId('chain-signature-links')).toHaveTextContent('2 signed audit record(s) in this file do not point to their own electronic signature.');
+    fireEvent.click(screen.getByRole('button', { name: /Restore Database from This Backup/ }));
+    expect(screen.getByText('Audit trail integrity could not be verified')).toBeInTheDocument();
+    expect(screen.getByText(/2 signed audit record\(s\) in this backup do not point\s+to their own electronic signature\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Restore Anyway (Override)' })).toBeDisabled();
+  });
+
   it('a refused validation shows the server message, or a generic one', async () => {
     const { container } = setup({
       extra: [

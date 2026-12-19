@@ -28,6 +28,7 @@ vi.mock('../live-audit-copies.js', async (importOriginal) => {
 
 import { prisma } from '../../../lib/prisma.js';
 import { findChangedAuditRecords, dumpAuditReport, dumpAuditHistoryOk, checkDumpAuditHistory } from '../dump-audit-check.js';
+import { chainReportProblemCount } from '../backup.repository.js';
 
 const walk = (over: Partial<VerifyChainResult> = {}): VerifyChainResult => ({
   totalRowsChecked: 100, preChainRows: 0, chainedRows: 100, highestPosition: 100, anomalies: [],
@@ -66,6 +67,15 @@ describe('the decision and the report (pure)', () => {
       { index: 40, id: 'c1', position: '40', kind: 'changed' },
       { index: -1, id: 'c2', position: null, kind: 'changed' },
     ]);
+  });
+
+  it('a broken signature link (WAPT-45) is counted on its own line, never as a checksum failure, and refuses', () => {
+    const w = walk({ intact: false, anomalies: [anomaly('SIGNATURE_LINK_INVALID', 12), anomaly('SIGNATURE_LINK_INVALID', 14)] });
+    const r = dumpAuditReport(w, { count: 0, samples: [] });
+    expect(r).toMatchObject({ checksumFailures: 0, linkFailures: 0, signatureLinkFailures: 2 });
+    expect(r.samples.map((s) => [s.id, s.kind])).toEqual([['row-12', 'signature'], ['row-14', 'signature']]);
+    expect(chainReportProblemCount(r)).toBe(2);
+    expect(dumpAuditHistoryOk(w, { count: 0, samples: [] })).toBe(false);
   });
 
   it('restores only when the walk is intact AND no record of this server changes', () => {

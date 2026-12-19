@@ -348,6 +348,12 @@ describe('PUT /filter-data/retirements/:id (edit a retirement record)', () => {
     expect(edited?.timestamp.toISOString()).toBe(newDate);
     expect(edited?.userName).toBe(LOW);
     expect(edited?.userId).toBe(LOW); // username, like retire() writes it (compliance F3)
+    // WAPT-45 (DECISIONS #105): the row keeps the Super Admin's signature; with the recorded edit undone it is the
+    // Super Admin's own record again, so Verify Chain does not report the link (the new performer is not "another user").
+    expect(edited?.signatureAuditId).toBeTruthy();
+    const at = Number(edited!.chainPosition);
+    const walked = await verifyAuditChain({ fromPosition: at, toPosition: at });
+    expect(walked.anomalies.map((a) => [a.kind, a.informational ?? false])).toEqual([['EDITED_WITH_RECORD', true]]);
     expect(edited?.afterValue).toMatchObject({ remarks: 'corrected remark', filterName: `${PREFIX}-EDIT3` });
 
     const meta = await lastAudit(original!.id, 'AUDIT_RECORD_UPDATED');

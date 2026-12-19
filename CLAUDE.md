@@ -236,6 +236,11 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   - **Limit:** this stops a DB-level forger only on a KEYED chain (`AUDIT_CHAIN_KEY` +
     `AUDIT_CHAIN_KEYED_FROM`, v3 rows). On an unkeyed (V1/V2) chain, anyone with database access can
     still recompute every checksum forward, the record included, exactly as before.
+- 🔴 **A signed record must point to its OWN signature (WAPT-45, DECISIONS #105, `lib/signature-link.ts`).** Verify Chain,
+  the restore checks and the JSON/BAK backup check report `SIGNATURE_LINK_INVALID` (counted) unless `signature_audit_id`
+  names an EARLIER (chain position, never time) `REAUTH_SUCCESS` by the same `user_id`, in the same session when both rows
+  hold one; a Super Admin's recorded edits / deletion of either row are undone first. A new writer that links a row to a
+  signature links it to the signer's own, earlier one.
 - 🔴 **A Super Admin's recorded audit edit or delete verifies against its record (WAPT-10, operator 2026-12-16:
   "dont consider superadmin to part 11", DECISIONS #87; `lib/audit-recorded-changes.ts`).** The audit Edit, the Filter
   Data Management replacement / retirement edits and the RFID Track Record edit rewrite the row and keep its checksum;

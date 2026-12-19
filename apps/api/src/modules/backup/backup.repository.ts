@@ -489,7 +489,12 @@ export interface BackupChainReport {
   /** Rows whose previous_checksum does not point at the preceding row's checksum. */
   linkFailures: number;
   /** First few offenders, for the operator-facing summary. */
-  samples: Array<{ index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' | 'unchained' }>;
+  samples: Array<{ index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' | 'unchained' | 'signature' }>;
+  /**
+   * Signed rows whose link does not name an earlier REAUTH_SUCCESS of the same user / session (WAPT-45, DECISIONS
+   * #105, `lib/signature-link.ts`). A problem. Absent from reports made before it.
+   */
+  signatureLinkFailures?: number;
   /**
    * Rows with no chain position: outside the chain, verified by nothing. Counted as a problem since WAPT-10
    * (operator 2026-12-16, DECISIONS #87). Absent from reports made before it.
@@ -539,7 +544,11 @@ export async function verifyBackupAuditChain(
   // records inside the same backup. One index, the one Verify Chain uses.
   const { evidenceFor, rawRowToChecksumRecord, toChainPosition } = await import('../../lib/audit-redaction.js');
   const { buildAuditChangeIndex, verifyRowWithRecords, fillDeletedGap } = await import('../../lib/audit-recorded-changes.js');
+  const { judgeSignatureLink } = await import('../../lib/signature-link.js');
   const changeIndex = buildAuditChangeIndex(rows);
+  // WAPT-45: a signed row's link is checked against the signature rows in the same file.
+  const byId = new Map<string, Record<string, any>>();
+  for (const r of rows) byId.set(String(r.id), r);
   const report: BackupChainReport = {
     totalRows: rows.length,
     preChainRows: 0,
@@ -548,6 +557,7 @@ export async function verifyBackupAuditChain(
     linkFailures: 0,
     samples: [],
     unchainedRows: 0,
+    signatureLinkFailures: 0,
     editedWithRecord: 0,
     deletedWithRecord: 0,
   };
@@ -557,7 +567,7 @@ export async function verifyBackupAuditChain(
     const bp = b.chain_position == null ? -1 : Number(b.chain_position);
     return ap - bp;
   });
-  const addSample = (index: number, row: Record<string, any>, kind: 'checksum' | 'link' | 'unchained') => {
+  const addSample = (index: number, row: Record<string, any>, kind: 'checksum' | 'link' | 'unchained' | 'signature') => {
     if (report.samples.length >= 5) return;
     report.samples.push({
       index,
@@ -617,6 +627,10 @@ export async function verifyBackupAuditChain(
       report.checksumFailures++;
       addSample(i, row, 'checksum');
     }
+    if (row.signature_audit_id != null && judgeSignatureLink(row, byId.get(String(row.signature_audit_id)) ?? null, changeIndex) != null) {
+      report.signatureLinkFailures!++;
+      addSample(i, row, 'signature');
+    }
     if (row.previous_checksum != null) {
       report.chainedRows++;
       if (priorChecksum != null && row.previous_checksum !== priorChecksum) {
@@ -642,7 +656,7 @@ export async function verifyBackupAuditChain(
 
 /** Problems that stop a restore (without "Restore anyway") and make the Backup page say ANOMALIES FOUND. */
 export function chainReportProblemCount(r: BackupChainReport): number {
-  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0) + (r.unchainedRows ?? 0);
+  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0) + (r.unchainedRows ?? 0) + (r.signatureLinkFailures ?? 0);
 }
 
 /**
@@ -666,6 +680,9 @@ export function describeChainReport(r: BackupChainReport): string {
   }
   if ((r.unchainedRows ?? 0) > 0) {
     parts.push(`${r.unchainedRows} audit record(s) have no place in the hash chain, so nothing verifies them`);
+  }
+  if ((r.signatureLinkFailures ?? 0) > 0) {
+    parts.push(`${r.signatureLinkFailures} signed audit record(s) do not point to their own electronic signature`);
   }
   return (
     `BACKUP_AUDIT_CHAIN_INVALID: ${parts.join('; ')}. `

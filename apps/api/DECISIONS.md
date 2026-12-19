@@ -513,6 +513,44 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 105. WAPT-45: Verify Chain checks that every signed record points to its own electronic signature (2026-12-19)
+
+**Operator 2026-12-19: "check the signature link in Verify Chain" (option B).** Re-verified on today's code: every
+audit row written inside a signed request carries `signature_audit_id` = the `REAUTH_SUCCESS` row of that password
+entry (2026-09-25, `lib/request-store.ts`), and that link is inside the signed row's checksum. But no row's own `id`
+is inside its checksum, and nothing ever looked at the link: someone with database access could swap the ids of two
+signature rows (no foreign key, no UPDATE trigger) and a signed record pointed at another person's signature, every
+checksum still verifying, no key needed.
+
+- **The rule** (`lib/signature-link.ts`, ONE for every checker): the link must name an existing `REAUTH_SUCCESS` row,
+  EARLIER in the chain, by the SAME user (`user_id`), and in the same session when both rows recorded one. A broken
+  link is the counted anomaly `SIGNATURE_LINK_INVALID` (Verify Chain answers ANOMALIES / `intact: false`).
+  - "Earlier" is the chain position, never the time: Filter Data Management records are back-dated on purpose and the
+    audit Edit may change a time.
+  - A Super Admin's recorded edits (WAPT-10, #87) are undone first, on both rows: the retirement / replacement edit
+    writes the performer into `user_id` (114 such rows on the test database), the audit Edit may change `action`. A
+    signature a Super Admin deleted with a record is read from the record's whole copy.
+  - Session: only when BOTH rows hold one. Some modules leave it off the record (26 of 199 signed rows on dev: PM
+    review / approval, filter retirement, equipment groups, filter create).
+- **Where:** Verify Chain (`verifyAuditChain`, so also the restore tool's `checkWholeChain` and the .dump restore
+  check) and the JSON / BAK backup check (`verifyBackupAuditChain`, against the file's own rows). The Backup page counts
+  it as a problem (`signatureLinkFailures`, "N signed audit record(s) ... do not point to their own electronic
+  signature"), never as a checksum mismatch; the API and web problem counts stay equal.
+- **Cost:** a signature is written just before its records (at most 24 positions apart on the one-year copy), so the
+  walk finds it in the window it already holds or the one before; only a link across a window edge or out of the range
+  is read by id. A join on every window cost ~150 ms each (+3-4 minutes on the one-year copy) and was dropped.
+  Measured on 1,000,000 positions of the one-year copy: 44 s against 42-43 s before.
+- **No change to any checksum formula**, so no stored row changes. Option C (the row id inside the checksum of new
+  rows, a new formula version) was not taken: the swap already shows as a link to another user or a later signature.
+- **Measured before shipping, nothing falsely flagged:** dev 199 links, the test database 39,281 (the 114 performer
+  edits verify once undone), the one-year copy 1,019,251.
+- **Guards:** `e2e/audit-chain.test.ts` (the report's retest: two signature ids swapped on real rows, both signed
+  records reported, put back after; a link to a non-signature / to no row; a signature deleted by a Super Admin with a
+  record still vouches), `e2e/super-admin-filter-data-records.test.ts` (a recorded performer edit is not reported),
+  `lib/__tests__/signature-link.test.ts`, `modules/backup/__tests__/backup-chain.test.ts`,
+  `modules/backup/__tests__/dump-audit-check.test.ts`, the Backup page test. A new writer that links a row to its
+  signature must link it to the signer's own, earlier `REAUTH_SUCCESS`.
+
 ## 104. WAPT-44: the audit-chain key stays in digilog.env; what the keyed chain protects against, stated (2026-12-19)
 
 **Operator 2026-12-19: "A" (accept, write the limit down; no code change).** Re-verified on today's scripts: Setup writes

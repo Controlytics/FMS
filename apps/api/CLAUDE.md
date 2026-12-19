@@ -73,6 +73,9 @@ admin-requests, ahu-state, assets, audit, auth, backup, block-change-requests, c
 - `backup-file-signature.ts` — (2026-12-17, DECISIONS #91) the FMS signature on a backup FILE (one trailer line: sha256
   + HMAC with `AUDIT_CHAIN_KEY`). Pure (no database): the restore helper and the nightly backup use it too. An Admin
   restores only a file signed with this server's key.
+- `signature-link.ts` — (2026-12-19, WAPT-45, DECISIONS #105) the ONE rule for a signed row's link to its signature
+  (an earlier `REAUTH_SUCCESS` of the same user / session; recorded Super Admin changes undone first), used by
+  `verifyAuditChain` and `verifyBackupAuditChain`.
 - `whole-chain-check.ts` — (2026-12-17) the whole audit chain through `verifyAuditChain` in windows; ONE walk for the
   server restore tool (helper `verify-chain`) and the app's check of a large backup upload.
 - `config-discovery.ts` — Auto-discover config definitions at startup

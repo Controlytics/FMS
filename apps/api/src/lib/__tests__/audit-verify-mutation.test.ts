@@ -41,6 +41,11 @@ beforeEach(() => {
       return [{ m: ps.length ? BigInt(Math.max(...ps)) : null }];
     }
     if (sql.includes('action IN')) return db.meta;
+    // WAPT-45: a signature named from outside the windows already read, looked up by id.
+    if (sql.includes('id = ANY')) {
+      const ids = new Set(values[0] as string[]);
+      return (db.walk as any[]).filter((r) => ids.has(r.id));
+    }
     if (sql.includes('chain_position IS NULL')) {
       const unplaced = (db.walk as any[]).filter((r) => pos(r) == null);
       return sql.includes('count(*)') ? [{ n: BigInt(unplaced.length) }] : unplaced.map((r) => ({ id: r.id }));
@@ -353,8 +358,33 @@ describe('verifyAuditChain: every other anomaly, its cap and its message', () =>
   });
 
   it('a signed row verifies with its signature link inside the hash', async () => {
-    db.walk = [mk(1, 'g', { signature_audit_id: 'sig-1' })];
+    const sig = mk(1, 'g', { id: 'sig-1', action: 'REAUTH_SUCCESS' });
+    db.walk = [sig, mk(2, sig.checksum as string, { signature_audit_id: 'sig-1' })];
     expect((await verifyAuditChain()).anomalies).toEqual([]);
+  });
+
+  // WAPT-45 (DECISIONS #105): the walk finds the signature in the window it holds, the one before, or by id.
+  it('finds the signature in the same window, the window before, or further back, and reports one that is missing', async () => {
+    const sig = mk(1, 'g', { id: 'sig-1', action: 'REAUTH_SUCCESS' });
+    const gap = mk(2, sig.checksum as string);
+    const rec = mk(3, gap.checksum as string, { signature_audit_id: 'sig-1' });
+    db.walk = [sig, gap, rec];
+    for (const windowSize of [5000, 2, 1]) { // same window / the one before / two windows back (read by id)
+      db.queryRaw.mockClear();
+      expect((await verifyAuditChain({ windowSize })).anomalies, `windowSize ${windowSize}`).toEqual([]);
+      const byId = db.queryRaw.mock.calls.filter((c) => (c[0] as TemplateStringsArray).join('?').includes('id = ANY'));
+      expect(byId.length, `windowSize ${windowSize}`).toBe(windowSize === 1 ? 1 : 0);
+    }
+    // Further back than the range asked: read by id too.
+    expect((await verifyAuditChain({ fromPosition: 3, toPosition: 3 })).anomalies.filter((a) => !a.informational)
+      .map((a) => a.kind)).toEqual([]);
+
+    const orphan = mk(3, gap.checksum as string, { signature_audit_id: 'sig-gone' });
+    db.walk = [sig, gap, orphan];
+    const res = await verifyAuditChain({ windowSize: 1 });
+    expect(res.anomalies.map((a) => [a.kind, a.position, a.informational])).toEqual([['SIGNATURE_LINK_INVALID', 3, undefined]]);
+    expect(res.anomalies[0].message).toMatch(/no audit row has that id/);
+    expect(res.intact).toBe(false);
   });
 
   it('positions: the head is reported even when it is 0; a NULL position is not walked, not the head, and is reported', async () => {

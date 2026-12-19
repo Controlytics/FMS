@@ -70,12 +70,15 @@ export async function findChangedAuditRecords(keepSchema: string, keptFromServer
 /** The Backup page's report (the JSON/BAK shape) from a Verify Chain walk and the changed records. Pure. */
 export function dumpAuditReport(walk: VerifyChainResult, changed: ChangedAuditRecords): BackupChainReport {
   // Rows with no chain position are counted on their own (`unchainedRows`, WAPT-10), not as checksum failures.
-  const counted = walk.anomalies.filter((a) => !a.informational && a.kind !== 'UNCHAINED_ROW');
+  // A broken signature link (WAPT-45) is counted on its own too: the row's checksum is fine.
+  const counted = walk.anomalies.filter((a) => !a.informational && a.kind !== 'UNCHAINED_ROW' && a.kind !== 'SIGNATURE_LINK_INVALID');
   const linkFailures = counted.filter((a) => LINK_KINDS.has(a.kind)).length;
+  const signatureLinkFailures = walk.anomalies.filter((a) => a.kind === 'SIGNATURE_LINK_INVALID').length;
   const samples: BackupChainReport['samples'] = [
     ...walk.anomalies.filter((a) => !a.informational).map((a) => ({
       index: a.position, id: a.id, position: a.position < 0 ? null : String(a.position),
-      kind: a.kind === 'UNCHAINED_ROW' ? 'unchained' as const : LINK_KINDS.has(a.kind) ? 'link' as const : 'checksum' as const,
+      kind: a.kind === 'UNCHAINED_ROW' ? 'unchained' as const : a.kind === 'SIGNATURE_LINK_INVALID' ? 'signature' as const
+        : LINK_KINDS.has(a.kind) ? 'link' as const : 'checksum' as const,
     })),
     ...changed.samples.map((s) => ({ index: s.position == null ? -1 : Number(s.position), id: s.id, position: s.position, kind: 'changed' as const })),
   ].slice(0, MAX_SAMPLES);
@@ -87,6 +90,7 @@ export function dumpAuditReport(walk: VerifyChainResult, changed: ChangedAuditRe
     linkFailures,
     changedRecords: changed.count,
     unchainedRows: walk.unchainedRows,
+    signatureLinkFailures,
     editedWithRecord: walk.recordedChanges.edited,
     deletedWithRecord: walk.recordedChanges.deleted,
     samples,

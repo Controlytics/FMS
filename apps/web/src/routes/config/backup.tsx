@@ -36,18 +36,20 @@ interface ChainReport {
   changedRecords?: number;
   /** WAPT-10 (2026-12-16): audit rows with no chain position - outside the chain, nothing vouches for them. They count. */
   unchainedRows?: number;
+  /** WAPT-45 (2026-12-19): signed audit rows that do not point to their own electronic signature. They count. */
+  signatureLinkFailures?: number;
   /**
    * WAPT-10: rows a Super Admin edited, and positions a Super Admin deleted, that verify against the record of the
    * change (operator: "dont consider superadmin to part 11"). A note, not a problem: they never block a restore.
    */
   editedWithRecord?: number;
   deletedWithRecord?: number;
-  samples?: { index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' | 'unchained' }[];
+  samples?: { index: number; id: string; position: string | null; kind: 'checksum' | 'link' | 'changed' | 'unchained' | 'signature' }[];
 }
 
 /** Every problem a chain report holds; any one of them needs the "Restore anyway" acknowledgment. */
 function chainProblemCount(r: ChainReport): number {
-  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0) + (r.unchainedRows ?? 0);
+  return r.checksumFailures + r.linkFailures + (r.changedRecords ?? 0) + (r.unchainedRows ?? 0) + (r.signatureLinkFailures ?? 0);
 }
 
 /** The note for changes a Super Admin made with a record (WAPT-10), or null when there are none. */
@@ -823,6 +825,12 @@ export function BackupRestorePage() {
                           they cannot be verified.
                         </p>
                       )}
+                      {(chain.signatureLinkFailures ?? 0) > 0 && (
+                        <p className="text-sm text-amber-700" data-testid="chain-signature-links">
+                          {chain.signatureLinkFailures!.toLocaleString()} signed audit record(s) in this file do not point to
+                          their own electronic signature.
+                        </p>
+                      )}
                       {recordedChangesNote(chain) && (
                         <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2" data-testid="chain-recorded-changes">
                           {recordedChangesNote(chain)}
@@ -1012,6 +1020,12 @@ export function BackupRestorePage() {
                   <>
                     {chainReport!.unchainedRows!.toLocaleString()} audit record(s) in this backup have no chain position and
                     cannot be verified.{' '}
+                  </>
+                )}
+                {(chainReport?.signatureLinkFailures ?? 0) > 0 && (
+                  <>
+                    {chainReport!.signatureLinkFailures!.toLocaleString()} signed audit record(s) in this backup do not point
+                    to their own electronic signature.{' '}
                   </>
                 )}
                 Proceeding restores that history as-is and is recorded as an override in the audit trail.

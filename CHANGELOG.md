@@ -6,6 +6,14 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-19 - Verify Chain checks that every signed record points to its own signature (WAPT-45)
+
+- Fixed: a signed audit record's link to its electronic signature (`signature_audit_id`) was never checked, and a
+  signature row's id is outside its checksum: swapping two signature ids at database level went unseen. Verify Chain,
+  the restore checks and the JSON/BAK backup check now require the link to name an earlier `REAUTH_SUCCESS` by the same
+  user (and session, when both rows hold one); otherwise `SIGNATURE_LINK_INVALID`, counted. A Super Admin's recorded
+  edits and deletions are undone first. No checksum formula changes. ~3-5% longer walk. DECISIONS #105.
+
 ### 2026-12-19 - The tablet's batch scan takes at most 5,000 filters per request (WAPT-43)
 
 - Docs: WAPT-44 accepted, no change (DECISIONS #104): the audit-chain key stays in `digilog.env`. The sealed audit
