@@ -76,13 +76,18 @@ describe('D5 — an equipment group belongs to a live Block', () => {
 
 describe.skipIf(!lanIp)('D1 — an instrument endpoint that redirects', () => {
   it('is reported as "Redirects are not allowed" for every redirect status, and the target is never fetched', async () => {
-    for (const status of [301, 302, 303, 307, 308]) {
-      hits.length = 0;
-      const res = await sa.call('POST', '/api/equipment-groups/test-url', { body: { url: `${base}/redirect/${status}` } });
-      expect(res.status, String(status)).toBe(200);
+    const STATUSES = [301, 302, 303, 307, 308];
+    // In parallel: since WAPT-40 (#101) each far-side failure of a typed address takes the same ~5 s.
+    hits.length = 0;
+    const answers = await Promise.all(STATUSES.map((status) =>
+      sa.call('POST', '/api/equipment-groups/test-url', { body: { url: `${base}/redirect/${status}`, keys: ['air'] } })));
+    for (const [i, status] of STATUSES.entries()) {
+      expect(answers[i].status, String(status)).toBe(200);
       // INJ-04: the typed address gets one sentence; the cause is still found (and logged) from the STATUS
-      expect(res.body, String(status)).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
-      expect(hits, String(status)).toEqual([`/redirect/${status}`]);
+      expect(answers[i].body, String(status)).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
+    }
+    expect([...hits].sort()).toEqual(STATUSES.map((s) => `/redirect/${s}`)); // each fetched once, the target never
+    for (const status of STATUSES) {
       hits.length = 0;
       expect(await fetchReadingObject(`${base}/redirect/${status}`), String(status)).toEqual({ ok: false, error: 'Redirects are not allowed' });
       expect(hits, String(status)).toEqual([`/redirect/${status}`]);
@@ -90,7 +95,7 @@ describe.skipIf(!lanIp)('D1 — an instrument endpoint that redirects', () => {
   });
 
   it('a normal reading still comes back', async () => {
-    const res = await sa.call('POST', '/api/equipment-groups/test-url', { body: { url: `${base}/ok` } });
+    const res = await sa.call('POST', '/api/equipment-groups/test-url', { body: { url: `${base}/ok`, keys: ['air'] } });
     expect(res.body).toMatchObject({ ok: true, reading: { air: 6.2 } });
   });
 });

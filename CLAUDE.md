@@ -282,7 +282,8 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
 - **Admin-typed non-HTTP sockets (LDAP, SMTP) use `checkOutboundHost` (`lib/ssrf.ts`) and connect to
   the CHECKED address** (typed name kept as TLS servername): no DNS-rebinding window. Their test
   endpoints never return raw socket / TLS / DNS errors (they were port-scan oracles, SEC-08); LDAP
-  failures below the protocol wait a 5 s floor. The HTTP guard (instruments, SMS, OAuth) pins the
+  failures below the protocol wait a 5 s floor; so do the instrument URL test's far-side failures (5.25 s,
+  `testTypedAddress`, WAPT-40, DECISIONS #101), which also return only the response keys asked for. The HTTP guard (instruments, SMS, OAuth) pins the
   checked address too since 2026-12-14 (SEC-14, DECISIONS #70, `lib/pinned-fetch.ts`): never a bare `fetch()` on an
   admin-typed URL, even after `checkOutboundUrl`. `ldap://` connects then upgrades with **StartTLS** before any bind (`startTls`,
   default on; a refused StartTLS refuses the bind, never cleartext); `ldaps://` = TLS. Every LDAP path

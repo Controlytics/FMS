@@ -180,7 +180,9 @@ export function EquipmentGroupsConfigPage() {
     setFetchingLatest(true); setError('');
     setLatestValues(() => { const next: Record<string, any> = {}; insts.forEach((_, idx) => { next[String(idx)] = { loading: true }; }); return next; });
     try {
-      const r = await apiClient.post<{ ok: boolean; reading?: Record<string, number>; error?: string }>('/api/equipment-groups/test-url', { url });
+      // WAPT-40 (2026-12-19, DECISIONS #101): the server sends back only the values of the keys asked for.
+      const keys = [...new Set(insts.map((i) => (i.responseKey ?? '').trim()).filter(Boolean))];
+      const r = await apiClient.post<{ ok: boolean; reading?: Record<string, number>; error?: string }>('/api/equipment-groups/test-url', { url, keys });
       const reading = r.reading ?? {};
       const failure = r.error || 'Failed to fetch readings';
       setLatestValues(() => {

@@ -513,6 +513,37 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 101. WAPT-40: the instrument URL test takes the same time for every failure and returns only the asked keys (2026-12-19)
+
+**Operator 2026-12-19: "C".** Re-verified on today's code: after INJ-04 (#60-#61) every far-side failure of the
+Equipment Groups "Get Latest Values" test already read "Request failed", but (1) a closed port answered at once, a
+silent one after the 5 s timeout, a web server that is not an instrument in a few ms, so the TIME still mapped the
+plant LAN; (2) a success returned EVERY finite number of ANY JSON reply. The report's "return only pass / fail" was
+not possible: the page fills each "Latest value" from the values, and approved OQ steps check exactly that
+(TS-02 14.15-14.16, TS-04 13.14-13.15, TS-06 19.13-19.14, TS-11 5.6-5.10; #72).
+
+- **One place** (`equipment-groups/instrument-fetch.ts` `testTypedAddress`, called by the service's `testUrl`):
+  - every far-side failure (`TYPED_ADDRESS_FAILED`) answers no sooner than `TYPED_ADDRESS_FAILURE_FLOOR_MS` = the
+    fetch timeout + 250 ms (5.25 s), like the LDAP test (SEC-08). A refusal about the address itself / our policy
+    (no URL, not http(s), loopback / link-local) stays instant: it tells nothing about the LAN, and TS-02 14.17 expects
+    the loopback refusal. TS-11 5.8 (cable pulled: an error "within a few seconds") still holds;
+  - `onlyAskedKeys`: only the values of the keys in the request come back. `POST /api/equipment-groups/test-url` now
+    requires `keys` (at most 3 = the group's three instruments, each at most 255 characters; 400 otherwise, before
+    anything is fetched or recorded). The page sends its instruments' non-empty response keys; what it shows is
+    unchanged ("6.2 bar", `Key "…" not in response`, "No key set").
+- **Audit:** `INSTRUMENT_URL_TESTED` also records `askedKeys`; `keys` is now the number of values returned to the
+  caller (was: every numeric value of the reply). The template reads only `success`, so old and new rows read the same.
+- **Unchanged:** the live fetch during cleaning (`getReadings` / `POST /fetch-readings`): it reads only the STORED
+  address, set under a signature, and keeps its causes.
+- **Limits (accepted):** a name whose DNS lookup alone takes longer than the floor still answers later; whether the
+  address answered a JSON object at all (ok, none of the asked keys) is in the answer, as before; a key name can still
+  be guessed, three per click, each click recorded. A caller sending no `keys` gets 400; the only caller is the web
+  Equipment Groups page (the tablet reads the groups, never this test: `mobile-operations.tsx`).
+- **Guards:** `equipment-groups.e2e.test.ts` (asked keys only, the keys rule, a closed port / a silent port / a web
+  server answer within 750 ms of each other and no sooner than the floor, a policy refusal at once; all 3 fail on the
+  old route + service), `instrument-fetch.test.ts`, the page test (the keys sent). The failure loops of the e2e and
+  defects tests now run in parallel (each failure takes ~5 s).
+
 ## 100. WAPT-39: the dashboard list follows the same assignment rule as opening one (2026-12-19)
 
 **Operator 2026-12-19: "B".** The finding (detail and widget data ignore the assignment scoping) was not reproduced:

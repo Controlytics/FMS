@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { fetchReadingObject, isBlockedAddress, typedAddressResult, recordableAddress, TYPED_ADDRESS_FAILED } from '../instrument-fetch.js';
+import {
+  fetchReadingObject, isBlockedAddress, typedAddressResult, recordableAddress, TYPED_ADDRESS_FAILED,
+  onlyAskedKeys, testTypedAddress, TYPED_ADDRESS_FAILURE_FLOOR_MS, TEST_URL_MAX_KEYS,
+} from '../instrument-fetch.js';
 
 // This module had NO test coverage while being one of the few places the server
 // fetches an admin-typed URL. It was refactored 2026-08-18 to consume the shared
@@ -70,6 +73,26 @@ describe('instrument-fetch — the typed-address answer (INJ-04)', () => {
       expect(r, String(url)).toEqual({ ok: false, error: refusal });
       expect(typedAddressResult(r), String(url)).toEqual(r);
     }
+  });
+
+  // WAPT-40 (2026-12-19, DECISIONS #101)
+  it('WAPT-40: only the asked keys are returned; a failure passes through; at most three keys (three instruments)', () => {
+    const ok = { ok: true as const, reading: { air: 6.2, ro: 4.1, bms_setpoint: 21 }, fetchedAt: 'T' };
+    expect(onlyAskedKeys(ok, ['air', 'missing'])).toEqual({ ok: true, reading: { air: 6.2 }, fetchedAt: 'T' });
+    expect(onlyAskedKeys(ok, [])).toEqual({ ok: true, reading: {}, fetchedAt: 'T' });
+    expect(onlyAskedKeys(ok, ['constructor', '__proto__', 'toString'])).toEqual({ ok: true, reading: {}, fetchedAt: 'T' });
+    const fail = { ok: false as const, error: TYPED_ADDRESS_FAILED };
+    expect(onlyAskedKeys(fail, ['air'])).toBe(fail);
+    expect(TEST_URL_MAX_KEYS).toBe(3);
+    expect(TYPED_ADDRESS_FAILURE_FLOOR_MS).toBeGreaterThan(5000); // past the fetch timeout, so a silent port fits under it
+  });
+
+  it('WAPT-40: a policy refusal answers at once (never waits for the floor)', async () => {
+    const t = performance.now();
+    const { fetched, answer } = await testTypedAddress('http://127.0.0.1:3000/x', ['air']);
+    expect(performance.now() - t).toBeLessThan(TYPED_ADDRESS_FAILURE_FLOOR_MS / 2);
+    expect(fetched).toEqual({ ok: false, error: 'Destination address not allowed' });
+    expect(answer).toEqual(fetched);
   });
 
   it('a recorded address carries no user name, password or credential parameter, and fits target_id', () => {

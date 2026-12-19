@@ -449,7 +449,8 @@ describe('Equipment Groups page - create', () => {
     set(keys[2], '');
     await act(async () => { fireEvent.click(getLatest()); });
     await within(dialog()).findByText('6.2 bar');
-    expect(api.calls('POST', TEST)[0].json).toEqual({ url: 'http://10.0.0.9/r' });
+    // WAPT-40 (#101): the page asks for its instruments' response keys only (the emptied one is not sent)
+    expect(api.calls('POST', TEST)[0].json).toEqual({ url: 'http://10.0.0.9/r', keys: ['ch2_pressure(bar)', 'ch1_pressure(bar)'] });
     expect(within(dialog()).getByText('Key "ch1_pressure(bar)" not in response')).toBeInTheDocument();
     expect(within(dialog()).getByText('No key set')).toBeInTheDocument();
 
@@ -596,7 +597,7 @@ describe('Equipment Groups page - edit', () => {
     await screen.findByRole('heading', { name: 'Edit Equipment Group', level: 2 });
     await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: 'Get Latest Values' })); });
     expect(await within(dialog()).findByText('5.5 bar')).toBeInTheDocument();
-    expect(api.calls('POST', TEST)[0].json).toEqual({ url: 'http://10.0.0.5/r' });
+    expect(api.calls('POST', TEST)[0].json).toEqual({ url: 'http://10.0.0.5/r', keys: ['air_pressure'] });
     expect(within(dialog()).getAllByText('No key set')).toHaveLength(2);
   });
 

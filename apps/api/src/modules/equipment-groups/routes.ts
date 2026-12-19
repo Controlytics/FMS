@@ -3,6 +3,7 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { EquipmentGroupsService } from './equipment-groups.service.js';
+import { TEST_URL_MAX_KEYS } from './instrument-fetch.js';
 import { buildContext } from '../../lib/build-context.js';
 import { errorResponses } from '../../lib/error-schemas.js';
 import { enforceReauth } from '../../lib/reauth-check.js';
@@ -163,13 +164,20 @@ export default async function equipmentGroupRoutes(app: FastifyInstance) {
     schema: {
       tags: ['Equipment Groups'],
       summary: 'Test-fetch a single instrument URL (admin config helper)',
-      body: { type: 'object', required: ['url'], properties: { url: { type: 'string' } } },
+      // WAPT-40 (#101): `keys` = the response keys of the group's instruments; only their values come back.
+      body: {
+        type: 'object', required: ['url', 'keys'],
+        properties: {
+          url: { type: 'string' },
+          keys: { type: 'array', maxItems: TEST_URL_MAX_KEYS, items: { type: 'string', maxLength: 255 } },
+        },
+      },
       response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses },
     },
   }, async (req) => {
     const ctx = buildContext(req);
-    const { url } = req.body as { url: string };
-    return service.testUrl(ctx, url);
+    const { url, keys } = req.body as { url: string; keys: string[] };
+    return service.testUrl(ctx, url, keys);
   });
 
   app.post('/', {

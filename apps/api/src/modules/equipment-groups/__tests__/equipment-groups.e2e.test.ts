@@ -17,7 +17,7 @@ import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../../lib/prisma.js';
 import { internalErrors } from '../../../e2e/test-helper.js';
 import { buildSliceApp, SliceOwner, runTag, PASSWORD, auditFor, instruments, type Caller } from '../../assets/__tests__/slice-support.js';
-import { fetchReadingObject, TYPED_ADDRESS_FAILED } from '../instrument-fetch.js';
+import { fetchReadingObject, TYPED_ADDRESS_FAILED, TYPED_ADDRESS_FAILURE_FLOOR_MS } from '../instrument-fetch.js';
 
 const own = new SliceOwner(runTag('CVEG'));
 let app: FastifyInstance;
@@ -314,37 +314,46 @@ describe('equipment-groups — delete (soft) guards', () => {
 
 describe('equipment-groups — Get Latest Values gate (2026-12-03)', () => {
   it('a create-only role may test a URL (the button is in Add too); a role without create/edit may not', async () => {
-    const created = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url: 'http://127.0.0.1:1/x' } });
-    expect(created.status).not.toBe(403);
-    const denied = await reader.call('POST', '/api/equipment-groups/test-url', { body: { url: 'http://127.0.0.1:1/x' } });
+    const created = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url: 'http://127.0.0.1:1/x', keys: [] } });
+    expect(created.status).toBe(200);
+    const denied = await reader.call('POST', '/api/equipment-groups/test-url', { body: { url: 'http://127.0.0.1:1/x', keys: [] } });
     expect(denied.status).toBe(403);
   });
 
   // INJ-04 (security audit 2026-12-10): every test of a TYPED address is recorded, a refused one too.
   it('INJ-04: a refused address is recorded (who, the address, failed) and the refusal about OUR policy is kept', async () => {
     const url = `http://127.0.0.1:1/x?run=${randomUUID()}`;
-    const res = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url } });
+    const res = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url, keys: ['air'] } });
     expect(res.body).toEqual({ ok: false, error: 'Destination address not allowed' });
     const rows = await auditFor(url, 'INSTRUMENT_URL_TESTED');
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ userId: creator.username, targetType: 'instrument_reading_url', afterValue: { url, success: false } });
+    expect(rows[0]).toMatchObject({ userId: creator.username, targetType: 'instrument_reading_url', afterValue: { url, success: false, askedKeys: ['air'] } });
     // a denied caller (403) is refused before the service: nothing is recorded for them
     const deniedUrl = `http://127.0.0.1:1/y?run=${randomUUID()}`;
-    expect((await reader.call('POST', '/api/equipment-groups/test-url', { body: { url: deniedUrl } })).status).toBe(403);
+    expect((await reader.call('POST', '/api/equipment-groups/test-url', { body: { url: deniedUrl, keys: [] } })).status).toBe(403);
     expect(await auditFor(deniedUrl, 'INSTRUMENT_URL_TESTED')).toHaveLength(0);
   });
 
   it('INJ-04: a name that does not resolve answers the same one sentence as any other far-side failure', async () => {
     const url = `http://fms-inj04-${randomUUID().slice(0, 8)}.invalid/x`;
     expect(await fetchReadingObject(url)).toEqual({ ok: false, error: 'DNS resolution failed' }); // the cause, kept for the log
-    const res = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url } });
+    const res = await creator.call('POST', '/api/equipment-groups/test-url', { body: { url, keys: [] } });
     expect(res.body).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
     expect((await auditFor(url, 'INSTRUMENT_URL_TESTED'))[0]).toMatchObject({ userId: creator.username, afterValue: { url, success: false } });
+  });
+
+  // WAPT-40 (2026-12-19, DECISIONS #101): the page sends its instruments' response keys, at most three.
+  it('WAPT-40: the keys are required and at most three; a bad body is refused before anything is fetched or recorded', async () => {
+    const url = `http://127.0.0.1:1/z?run=${randomUUID()}`;
+    expect((await creator.call('POST', '/api/equipment-groups/test-url', { body: { url } })).status).toBe(400);
+    expect((await creator.call('POST', '/api/equipment-groups/test-url', { body: { url, keys: ['a', 'b', 'c', 'd'] } })).status).toBe(400);
+    expect((await creator.call('POST', '/api/equipment-groups/test-url', { body: { url, keys: ['x'.repeat(256)] } })).status).toBe(400);
+    expect(await auditFor(url, 'INSTRUMENT_URL_TESTED')).toHaveLength(0);
   });
 });
 
 describe.skipIf(!lanIp)('equipment-groups — instrument auto-fetch through a real LAN endpoint', () => {
-  const test = (url: string) => eg.call('POST', '/api/equipment-groups/test-url', { body: { url } });
+  const test = (url: string, keys: string[] = ['air', 'ro', 'temp']) => eg.call('POST', '/api/equipment-groups/test-url', { body: { url, keys } });
 
   it('test-url returns the flat numeric reading object (with or without a `reading` wrapper)', async () => {
     const wrapped = await test(`${base}/ok`);
@@ -374,14 +383,45 @@ describe.skipIf(!lanIp)('equipment-groups — instrument auto-fetch through a re
       ['http://127.0.0.1:3000/api/users', 'Destination address not allowed'],
       ['', 'No URL configured'],
     ];
-    for (const [url, cause] of expectations) {
-      const res = await test(url);
-      expect(res.status, url).toBe(200);
-      expect(res.body, url).toEqual({ ok: false, error: POLICY.has(cause) ? cause : TYPED_ADDRESS_FAILED });
+    // In parallel: since WAPT-40 every far-side failure takes TYPED_ADDRESS_FAILURE_FLOOR_MS.
+    const answers = await Promise.all(expectations.map(([url]) => test(url)));
+    for (const [i, [url, cause]] of expectations.entries()) {
+      expect(answers[i].status, url).toBe(200);
+      expect(answers[i].body, url).toEqual({ ok: false, error: POLICY.has(cause) ? cause : TYPED_ADDRESS_FAILED });
       expect(await fetchReadingObject(url), url).toEqual({ ok: false, error: cause });
     }
     expect(internalErrors).toEqual([]);
   });
+
+  // WAPT-40 (2026-12-19, operator "C", DECISIONS #101): only the asked keys come back, never every number of the reply.
+  it('WAPT-40: test-url returns only the values of the asked keys', async () => {
+    expect((await test(`${base}/ok`, ['air'])).body).toEqual({ ok: true, reading: { air: 6.2 }, fetchedAt: expect.any(String) });
+    expect((await test(`${base}/ok`, ['air', 'nope'])).body.reading).toEqual({ air: 6.2 });
+    expect((await test(`${base}/ok`, ['label'])).body.reading).toEqual({}); // a text value is never a reading
+    expect((await test(`${base}/ok`, [])).body).toMatchObject({ ok: true, reading: {} });
+    expect((await test(`${base}/flat`, [' temp ', 'temp'])).body.reading).toEqual({ temp: 70 }); // trimmed, once
+    const run = randomUUID().slice(0, 8);
+    const url = `${base}/ok?run=${run}`;
+    await test(url, ['ro', 'nope']);
+    expect((await auditFor(url, 'INSTRUMENT_URL_TESTED'))[0]).toMatchObject({ afterValue: { url, success: true, askedKeys: ['ro', 'nope'], keys: 1 } });
+  });
+
+  // WAPT-40: a closed port, a silent one (the timeout) and a web server that is not an instrument take the same time;
+  // a refusal about our policy stays instant (approved OQ TS-02 14.17).
+  it('WAPT-40: every far-side failure takes the same time; a policy refusal does not wait', async () => {
+    const timed = async (url: string) => { const t = performance.now(); const r = await test(url); return { ms: performance.now() - t, body: r.body }; };
+    const [closed, silent, notJson, policy] = await Promise.all([
+      timed(`http://${lanIp}:${deadPort}/x`), timed(`${base}/slow`), timed(`${base}/notjson`), timed('http://127.0.0.1:3000/api/users'),
+    ]);
+    for (const [name, r] of Object.entries({ closed, silent, notJson })) {
+      expect(r.body, name).toEqual({ ok: false, error: TYPED_ADDRESS_FAILED });
+      expect(r.ms, name).toBeGreaterThanOrEqual(TYPED_ADDRESS_FAILURE_FLOOR_MS - 20);
+    }
+    const spread = Math.max(closed.ms, silent.ms, notJson.ms) - Math.min(closed.ms, silent.ms, notJson.ms);
+    expect(spread).toBeLessThan(750); // was ~5,000 ms between a closed port and a silent one
+    expect(policy.body).toEqual({ ok: false, error: 'Destination address not allowed' });
+    expect(policy.ms).toBeLessThan(2_500);
+  }, 30_000);
 
   it('test-url never follows a redirect (the 302 to the metadata address is not fetched)', async () => {
     const res = await test(`${base}/redirect`);

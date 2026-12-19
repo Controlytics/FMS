@@ -48,7 +48,7 @@ describe('INJ-05: every spelling of loopback is refused by the instrument URL te
       `http://[::ffff:a9fe:a9fe]:${port}/metadata-mapped`,
     ];
     for (const url of urls) {
-      const res = await sa.call('POST', '/api/equipment-groups/test-url', { body: { url } });
+      const res = await sa.call('POST', '/api/equipment-groups/test-url', { body: { url, keys: [] } });
       expect(res.status, url).toBe(200);
       expect(res.body, url).toEqual({ ok: false, error: 'Destination address not allowed' });
     }

@@ -6,6 +6,14 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-19 - "Get Latest Values" takes the same time for every failure and returns only the asked keys (WAPT-40)
+
+- Fixed: on Equipment Groups, "Get Latest Values" on a typed address could be used to map the plant network: a closed
+  port failed at once and a silent one after 5 s, and any machine answering JSON had every number of its reply shown.
+  Now every failure on the far side answers "Request failed" after the same ~5 seconds (a refused address such as
+  127.0.0.1 still answers at once), and the server returns only the values of the three response keys the page asks
+  for. The page shows the same as before. The live reading during cleaning is unchanged. DECISIONS #101.
+
 ### 2026-12-19 - The dashboard list follows the same assignment rule as opening one (WAPT-39)
 
 - Fixed: `GET /api/dashboards` listed every active dashboard to a user with no dashboard assignment, though opening

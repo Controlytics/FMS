@@ -128,6 +128,45 @@ export function typedAddressResult(r: ReadingObjectResult): ReadingObjectResult 
   return { ok: false, error: TYPED_ADDRESS_FAILED };
 }
 
+/**
+ * WAPT-40 (2026-12-19, operator "C", DECISIONS #101): what INJ-04 left of the typed-address test.
+ *  1. TIME. The one sentence still mapped the LAN by its timing: a closed port failed at once, a filtered one after the
+ *     5 s timeout, a web server that is not an instrument in a few ms. Every far-side failure now takes the same time,
+ *     TYPED_ADDRESS_FAILURE_FLOOR_MS (the timeout + a margin), like the LDAP test (SEC-08). The refusals about the
+ *     address itself / our policy stay instant: they tell nothing about the LAN (TS-02 14.17 expects the loopback one).
+ *  2. VALUES. Every finite number of ANY JSON reply came back. Now only the values of the keys the page asks for (its
+ *     instruments' response keys, at most TEST_URL_MAX_KEYS); the page shows only those, so the approved OQ steps
+ *     (TS-02 14.15-14.16, TS-04 13.14-13.15, TS-06 19.13-19.14, TS-11 5.6-5.10) read the same.
+ * Not covered: a name whose DNS lookup alone takes longer than the floor; whether the address answered a JSON object at
+ * all (ok, no asked key) is in the answer, as before. The live fetch during cleaning (`getReadings`) is unchanged.
+ */
+export const TYPED_ADDRESS_FAILURE_FLOOR_MS = TIMEOUT_MS + 250;
+/** An equipment group has exactly three instruments, one response key each. */
+export const TEST_URL_MAX_KEYS = 3;
+
+/** Only the asked keys' values; a key the reply does not hold is simply absent (the page says "not in response"). */
+export function onlyAskedKeys(r: ReadingObjectResult, keys: readonly string[]): ReadingObjectResult {
+  if (!r.ok) return r;
+  const reading: Record<string, number> = {};
+  for (const k of keys) if (Object.prototype.hasOwnProperty.call(r.reading, k)) reading[k] = r.reading[k];
+  return { ok: true, reading, fetchedAt: r.fetchedAt };
+}
+
+/**
+ * The configuration page's "Get Latest Values" on a TYPED address: `fetched` is the real outcome (for the services
+ * log), `answer` what the caller may see, never sooner than the floor when it is the far-side failure.
+ */
+export async function testTypedAddress(rawUrl: string, keys: readonly string[]): Promise<{ fetched: ReadingObjectResult; answer: ReadingObjectResult }> {
+  const startedAt = performance.now();
+  const fetched = await fetchReadingObject(rawUrl);
+  const answer = onlyAskedKeys(typedAddressResult(fetched), keys);
+  if (!answer.ok && answer.error === TYPED_ADDRESS_FAILED) {
+    const wait = TYPED_ADDRESS_FAILURE_FLOOR_MS - (performance.now() - startedAt);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  return { fetched, answer };
+}
+
 /** A typed address as it may be recorded: no user name / password, no credential parameter value, at most 255 characters. */
 export function recordableAddress(raw: string): string {
   let text = (raw ?? '').trim();
