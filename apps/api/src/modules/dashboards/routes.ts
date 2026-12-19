@@ -1,4 +1,5 @@
 import { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
@@ -29,24 +30,31 @@ export default async function dashboardRoutes(app: FastifyInstance) {
   // 200 with a `null` body, and a soft-deleted dashboard (which the list already
   // hides) stayed readable by id. PUT /:id deliberately does not use this helper:
   // `isActive: true` there is how a deleted dashboard is restored.
-  async function canAccessDashboard(req: FastifyRequest, dashboardId: string): Promise<boolean> {
-    const dashboard = await prisma.dashboard.findFirst({ where: { id: dashboardId, isActive: true } });
-    if (!dashboard) return false;
-
+  //
+  // WAPT-39 (2026-12-19, operator "B", DECISIONS #100): ONE rule for the list, the detail and the widget data,
+  // `visibleDashboardWhere`. The list used to show EVERY active dashboard to a user with no assignment at all, while
+  // the detail answered 404 for the same dashboards (titles listed that could not be opened). Now a user other than
+  // SUPER_ADMIN / ADMIN sees only the dashboards assigned to them or to their role; with none, none. A missing role
+  // matches no ROLE assignment.
+  function visibleDashboardWhere(req: FastifyRequest): Prisma.DashboardWhereInput {
     const role = req.user.role;
-    if (role === 'SUPER_ADMIN' || role === 'ADMIN') return true;
-
-    // Check assignment
-    const assignment = await prisma.dashboardAssignment.findFirst({
-      where: {
-        dashboardId,
-        OR: [
-          { assigneeType: 'USER', userId: req.user.sub },
-          { assigneeType: 'ROLE', roleValue: role },
-        ],
+    if (role === 'SUPER_ADMIN' || role === 'ADMIN') return { isActive: true };
+    return {
+      isActive: true,
+      assignments: {
+        some: {
+          OR: [
+            { assigneeType: 'USER' as const, userId: req.user.sub },
+            ...(role ? [{ assigneeType: 'ROLE' as const, roleValue: role }] : []),
+          ],
+        },
       },
-    });
-    return !!assignment;
+    };
+  }
+
+  async function canAccessDashboard(req: FastifyRequest, dashboardId: string): Promise<boolean> {
+    const dashboard = await prisma.dashboard.findFirst({ where: { id: dashboardId, ...visibleDashboardWhere(req) }, select: { id: true } });
+    return !!dashboard;
   }
 
   // ─── LIST DASHBOARDS (user's visible dashboards) ───────
@@ -65,29 +73,8 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     },
   }, async (req) => {
     const { page = 1, limit = 20 } = req.query as any;
-    const role = req.user.role;
-    let where: any = { isActive: true };
-
-    if (role === 'SUPER_ADMIN' || role === 'ADMIN') {
-      // No filter — see all dashboards
-    } else {
-      // Check for explicit dashboard assignments
-      const assignments = await prisma.dashboardAssignment.findMany({
-        where: {
-          OR: [
-            { assigneeType: 'USER', userId: req.user.sub },
-            { assigneeType: 'ROLE', roleValue: role },
-          ],
-        },
-        select: { dashboardId: true },
-      });
-      const ids = assignments.map(a => a.dashboardId);
-      if (ids.length > 0) {
-        // User has explicit assignments — show only those
-        where = { id: { in: ids }, isActive: true };
-      }
-      // If no assignments — user passed permission check, show all active dashboards
-    }
+    // WAPT-39 (#100): the same rule as the detail and the widget data (visibleDashboardWhere).
+    const where = visibleDashboardWhere(req);
 
     const [data, total] = await Promise.all([
       prisma.dashboard.findMany({

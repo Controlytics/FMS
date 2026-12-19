@@ -6,6 +6,13 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-19 - The dashboard list follows the same assignment rule as opening one (WAPT-39)
+
+- Fixed: `GET /api/dashboards` listed every active dashboard to a user with no dashboard assignment, though opening
+  any of them answered "not found". The list, the detail and the widget data now use one rule: Super Admin and Admin
+  see all; anyone else only the dashboards assigned to them or their role. No page uses these dashboards today.
+  DECISIONS #100.
+
 ### 2026-12-19 - A Super Admin's "cycle terminated" step names no one for other roles (WAPT-37 follow-up)
 
 - Fixed: a cycle the Super Admin terminated (by Terminate, or by retiring / replacing a filter during its cleaning)

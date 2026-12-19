@@ -379,7 +379,7 @@ export const MODULE_FLOWS: ModuleFlow[] = [
       { label: 'View Dashboard (landing page)', kind: 'system', gate: [], access: 'authenticated',
         description: 'Default route at "/", not wrapped in <RequireRole> — every authenticated user sees it. Pulls /api/users/stats (admin only), /api/audit?limit=1, /api/notifications?limit=1, /api/filters/dashboard-stats, /api/config/dashboard-cards/current, and /api/assets/instances; none of these belong to the /api/dashboards module.' },
       { label: 'Widget-dashboard CRUD (parked backend feature)', kind: 'system', gate: ['DASHBOARD_VIEW'],
-        description: 'The /api/dashboards module (list/get gate DASHBOARD_VIEW; create gates DASHBOARD_CREATE; update/delete/widgets/layout gate DASHBOARD_MANAGE; assign/unassign gate DASHBOARD_ASSIGN) is feature-complete but parked since 2026-04-30 — no frontend page calls it. The dashboard.* permission-tree toggles are grantable but have no visible effect until a drag-drop widget canvas page is built.' },
+        description: 'The /api/dashboards module (list/get gate DASHBOARD_VIEW; create gates DASHBOARD_CREATE; update/delete/widgets/layout gate DASHBOARD_MANAGE; assign/unassign gate DASHBOARD_ASSIGN) is feature-complete but parked since 2026-04-30 — no frontend page calls it. Since 2026-12-19 (WAPT-39) the list, a dashboard and its widget data follow one rule: Super Admin and Admin see all; anyone else only the dashboards assigned to them or their role (none when nothing is assigned). The dashboard.* permission-tree toggles are grantable but have no visible effect until a drag-drop widget canvas page is built.' },
     ],
   },
   {

@@ -513,6 +513,24 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 100. WAPT-39: the dashboard list follows the same assignment rule as opening one (2026-12-19)
+
+**Operator 2026-12-19: "B".** The finding (detail and widget data ignore the assignment scoping) was not reproduced:
+both have refused an unassigned dashboard with 404 since 2026-03-21, and `dashboards.coverage.test.ts` already proved
+it. The real gap was the other way: the LIST showed every active dashboard (titles, descriptions) to a user with no
+assignment at all, while opening any of them answered 404.
+
+- **One rule** (`dashboards/routes.ts` `visibleDashboardWhere`) for the list, `GET /:id` and `GET /:id/data/:widgetId`:
+  SUPER_ADMIN / ADMIN see every active dashboard; anyone else only the active dashboards assigned to their account or
+  their role. No assignment = none listed, none opened. A missing role matches no ROLE assignment.
+- **Not changed:** create / edit / delete / widgets / layout / assign keep their own permissions
+  (`DASHBOARD_CREATE` / `_MANAGE` / `_ASSIGN`), with no assignment check. A creator who is not Super Admin / Admin
+  does not see their new dashboard until it is assigned to them or their role (opening it was already refused).
+- **Impact today:** none. No page uses `/api/dashboards` (the module is parked, see the file header); the dev
+  database has 0 dashboards.
+- **Guards:** `dashboards.coverage.test.ts`: no assignment lists nothing and opens nothing (detail + widget data);
+  every listed dashboard opens and an unlisted one answers 404 (the old "sees every active dashboard" test is replaced).
+
 ## 99. WAPT-37 follow-up: a Super Admin's "cycle terminated" step names no one for other roles (2026-12-19)
 
 **Operator 2026-12-19: "hide the Super Admin's name on cycle terminated"**, after being told (correcting what was said

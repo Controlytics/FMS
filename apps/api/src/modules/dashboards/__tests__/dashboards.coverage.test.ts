@@ -210,11 +210,16 @@ describe('visibility: list + get by id', () => {
     }
   });
 
-  it('a viewer with no assignment of any kind sees every active dashboard', async () => {
+  // WAPT-39 (2026-12-19, operator "B", DECISIONS #100): the list used to show EVERY active dashboard to a user with no
+  // assignment, while opening one answered 404. One rule now: none listed, none opened.
+  it('a viewer with no assignment of any kind lists no dashboard and opens none (list = detail)', async () => {
     const res = await authGet(app, '/api/dashboards?limit=100', tok.v1);
     expect(res.statusCode).toBe(200);
-    const listed = res.json().data.map((x: any) => x.id);
-    expect(listed).toEqual(expect.arrayContaining([d1.id, d2.id]));
+    expect(res.json()).toMatchObject({ data: [], total: 0 });
+    for (const d of [d1, d2]) {
+      expect((await authGet(app, `/api/dashboards/${d.id}`, tok.v1)).statusCode).toBe(404);
+      expect((await authGet(app, `/api/dashboards/${d.id}/data/${randomUUID()}`, tok.v1)).json()).toEqual({ error: 'Dashboard not found' });
+    }
   });
 
   it('a caller without DASHBOARD_VIEW cannot list', async () => {
@@ -249,6 +254,19 @@ describe('visibility: list + get by id', () => {
     const denied = await authGet(app, `/api/dashboards/${d1.id}`, tok.v2);
     expect(denied.statusCode).toBe(404);
     expect(denied.json().error).toBe('Dashboard not found');
+  });
+
+  it('every dashboard a viewer lists opens, and one it does not list answers 404 (WAPT-39, #100)', async () => {
+    for (const t of [tok.v1, tok.v2]) {
+      const listed: string[] = (await authGet(app, '/api/dashboards?limit=100', t)).json().data.map((x: any) => x.id);
+      for (const id of listed) expect((await authGet(app, `/api/dashboards/${id}`, t)).statusCode).toBe(200);
+      for (const id of [d1.id, d2.id].filter((x) => !listed.includes(x))) {
+        expect((await authGet(app, `/api/dashboards/${id}`, t)).statusCode).toBe(404);
+      }
+    }
+    // v2 holds only the ROLE assignment of d2: d1 is neither listed nor opened.
+    const v2 = (await authGet(app, '/api/dashboards?limit=100', tok.v2)).json().data.map((x: any) => x.id);
+    expect(v2).toEqual([d2.id]);
   });
 
   it('ADMIN reads any existing dashboard and gets 404 for an unknown id', async () => {
