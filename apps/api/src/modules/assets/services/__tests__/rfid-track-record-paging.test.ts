@@ -25,11 +25,23 @@ describe('RFID Track Record paging (M10)', () => {
     expect(fn).toMatch(/auditTrail\.findMany\(\{ where: \{ id: \{ in: pageIds \} \} \}\)/);
   });
 
-  it('total counts every matching row while data holds one page, in the same order', async () => {
-    const all = await identifierService.getRfidTrackRecord({});
-    const paged = await identifierService.getRfidTrackRecord({ limit: 2, page: 1 });
+  // WAPT-37 (DECISIONS #97): the viewer's role is part of the query, for the
+  // Super Admin (every row) and for any other role (no Super Admin rows).
+  it.each(['SUPER_ADMIN', 'OPERATOR'])('total counts every matching row while data holds one page, in the same order (%s)', async (role) => {
+    const all = await identifierService.getRfidTrackRecord({}, role);
+    const paged = await identifierService.getRfidTrackRecord({ limit: 2, page: 1 }, role);
     expect(paged.total).toBe(all.total);
+    expect(all.data).toHaveLength(all.total);
     expect(paged.data).toEqual(all.data.slice(0, 2));
     expect(paged.totalPages).toBe(Math.ceil(all.total / 2));
+  });
+
+  it('applies the audit visibility rule inside the shared part of the query (count and page alike)', () => {
+    const src = readFileSync(resolve(__dirname, '../identifier.service.ts'), 'utf8');
+    const fn = src.slice(src.indexOf('async getRfidTrackRecord('));
+    expect(fn).toMatch(/viewerRole: string \| undefined\)/);
+    expect(fn).toMatch(/const visible = auditVisibilitySql\(viewerRole, 'a'\);/);
+    const ev = fn.slice(fn.indexOf('WITH ev AS ('), fn.indexOf('), x AS ('));
+    expect(ev).toContain('${visible ? Prisma.sql`AND ${visible}` : Prisma.empty}');
   });
 });

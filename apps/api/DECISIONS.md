@@ -513,6 +513,33 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 97. WAPT-37: the RFID Track Record hides the Super Admin's rows from other roles (2026-12-19)
+
+**Operator 2026-12-19: "dont show superadmin activities in other role users".** Found in the WAPT review of 2026-12-15
+(WAPT-37, B-08). The Audit Trail page, Debug Traces and the Replacement list never show another role what a Super Admin
+did. The RFID Track Record (`GET /api/assets/identifiers/track-record`) reads the same audit rows
+(`ASSET_IDENTIFIER_CREATED` / `_DELETED`) with raw SQL and skipped that rule: every role that can open it saw the tags
+a Super Admin assigned or removed, with the Super Admin's User ID and reason.
+
+- **One rule, two forms.** `lib/audit-visibility.ts` gains `auditVisibilitySql(role, alias)`, the raw-SQL twin of
+  `auditVisibilityScope` (no Super Admin rows; rows with no role, i.e. system actions, stay visible; none of the
+  console actions). `audit-visibility-sql.test.ts` runs both on the same rows of the test database and requires the
+  same result. A new raw-SQL reader of `audit_trail` that a non-Super Admin can open uses it.
+- **Applied inside the shared part of the query** (`ev`), so the total, the page and the export agree. The role comes
+  from the session (`req.user.role`); a missing role hides the rows (fails closed).
+- **A Super Admin still sees every row**, and the Super Admin's own edit of a track-record row is unchanged.
+- **Side effect (operator accepted with "A"):** a tag a Super Admin assigned has no Assigned row for other roles; the
+  tag itself still shows on the filter. A search by the Super Admin's User ID finds nothing for them.
+- **OQ:** the approved steps (TS-02 13.x, TS-04 12.x, TS-05 9.x, TS-06 18.x, TS-08 9.x) open, filter and export the
+  page as that role; none needs a Super Admin row. Their "all events shall be listed" now means all the events that
+  role may see, as on the Audit Trail page.
+- **Not changed here (asked separately):** other pages that still show a Super Admin's work to other roles, e.g. the
+  Retirement list (`retiredBy` from the `FILTER_RETIRED` row; the Replacement list already hides such rows).
+- **Guards:** `identifiers-templates.e2e.test.ts` "WAPT-37" (Operator-like, RFID and Admin roles see exactly the Super
+  Admin's list without the Super Admin's 8 rows; a system row stays; count and page agree; fails on the old code with
+  12 rows instead of 4); `rfid-track-record-paging.test.ts` (the rule sits inside `ev`; paging holds for both views);
+  `audit-visibility-sql.test.ts`.
+
 ## 96. WAPT-36: every Configuration save checks the request before the password (2026-12-17)
 
 **Operator 2026-12-17: "A".** Found in the WAPT review of 2026-12-15 (WAPT-36, B-07): three Configuration saves took

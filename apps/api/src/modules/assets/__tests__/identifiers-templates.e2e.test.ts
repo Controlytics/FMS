@@ -206,13 +206,15 @@ describe('identifiers — remove', () => {
 });
 
 describe('identifiers — RFID Track Record', () => {
+  // Read as the Super Admin, who sees every row (WAPT-37: other roles do not see
+  // the Super Admin's rows, which are most of this suite's history; next test).
   it('reconstructs assign / remove events from the audit trail, filtered in SQL and paged', async () => {
     // One legacy-shaped row: userId holds the user's UUID, not a username.
     await auditLog({
       userId: rf.id, userRole: 'X', action: 'ASSET_IDENTIFIER_CREATED', targetType: 'asset_identifier', targetId: randomUUID(),
       afterValue: { assetId: F.B, identifierType: 'RFID', identifierValue: tag('OLD') },
     });
-    const all = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag.toLowerCase()}`);
+    const all = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag.toLowerCase()}`);
     expect(all.status).toBe(200);
     // T1: assign, replaced. T2: assign, removed. RET and INA: released from the
     // retired / inactive holder, assigned, removed. OLD: the legacy row. = 11
@@ -226,25 +228,58 @@ describe('identifiers — RFID Track Record', () => {
     const times = all.body.data.map((e: any) => Date.parse(e.timestamp));
     expect(times).toEqual([...times].sort((x, y) => y - x));
 
-    const byFilter = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&filterName=${encodeURIComponent(own.n('A').toLowerCase())}`);
+    const byFilter = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&filterName=${encodeURIComponent(own.n('A').toLowerCase())}`);
     expect(byFilter.body.total).toBe(4);
-    const byAhu = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&ahu=${encodeURIComponent(own.n('AHU'))}`);
+    const byAhu = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&ahu=${encodeURIComponent(own.n('AHU'))}`);
     expect(byAhu.body.total).toBe(11);
-    const byUser = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&user=${rf.username}`);
+    const byUser = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&user=${rf.username}`);
     // rf assigned T1, removed T2, and is the UUID-keyed user of the legacy row.
     expect(byUser.body.total).toBe(3);
-    const page = await rf.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&limit=4&page=3`);
+    const page = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&limit=4&page=3`);
     expect(page.body).toMatchObject({ total: 11, page: 3, limit: 4, totalPages: 3 });
     expect(page.body.data).toHaveLength(3);
     // A LIKE wildcard in the search text is matched literally.
-    const literal = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}%25_`);
+    const literal = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}%25_`);
     expect(literal.body.total).toBe(0);
-    const future = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&from=2999-01-01`);
+    const future = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&from=2999-01-01`);
     expect(future.body).toMatchObject({ total: 0, data: [] });
-    const past = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&to=2000-01-01`);
+    const past = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&to=2000-01-01`);
     expect(past.body.total).toBe(0);
-    const window = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&from=2000-01-01&to=2999-01-01`);
+    const window = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&from=2000-01-01&to=2999-01-01`);
     expect(window.body.total).toBe(11);
+  });
+
+  it('WAPT-37: other roles do not see the rows a Super Admin wrote; system rows stay visible to all', async () => {
+    // A row with no role (a system action) is nobody's private activity.
+    await auditLog({
+      userId: 'SYSTEM', action: 'ASSET_IDENTIFIER_DELETED', targetType: 'asset_identifier', targetId: randomUUID(),
+      beforeValue: { assetId: F.E, identifierType: 'RFID', identifierValue: tag('SYS') },
+    });
+    const full = await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}`);
+    expect(full.body.total).toBe(12);
+    const ids: string[] = full.body.data.map((e: any) => e.id);
+    const saWritten = new Set((await prisma.auditTrail.findMany({
+      where: { id: { in: ids }, userRole: 'SUPER_ADMIN' }, select: { id: true },
+    })).map((r) => r.id));
+    // The Super Admin released T1, assigned T2, and released / assigned / removed RET and INA.
+    expect(saWritten.size).toBe(8);
+    const expected = full.body.data.filter((e: any) => !saWritten.has(e.id));
+    expect(expected.map((e: any) => e.rfidNumber).sort()).toEqual([tag('OLD'), tag('SYS'), tag('T1'), tag('T2')].sort());
+
+    for (const who of [viewer, rf, adm]) {
+      const res = await who.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}`);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ total: 4, page: 1, limit: 4, totalPages: 1 });
+      expect(res.body.data).toEqual(expected);
+      // The count and the page obey the same rule.
+      const p2 = await who.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&limit=3&page=2`);
+      expect(p2.body).toMatchObject({ total: 4, page: 2, limit: 3, totalPages: 2 });
+      expect(p2.body.data).toEqual(expected.slice(3));
+    }
+    // Searching by the Super Admin's User ID finds nothing for another role.
+    const bySa = await viewer.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&user=${sa.username}`);
+    expect(bySa.body).toMatchObject({ total: 0, data: [] });
+    expect((await sa.call('GET', `/api/assets/identifiers/track-record?rfid=${own.tag}&user=${sa.username}`)).body.total).toBe(8);
   });
 
   it('an unparsable date is a 400, not a 500', async () => {

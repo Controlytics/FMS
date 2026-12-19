@@ -6,6 +6,13 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-19 - The RFID Track Record hides the Super Admin's rows from other roles (WAPT-37)
+
+- Fixed: the RFID Track Record showed every role the tags a Super Admin assigned or removed, with the Super Admin's
+  User ID and reason. Other roles now see only rows written by other users or by the system, by the same rule as the
+  Audit Trail (`auditVisibilitySql`, the raw-SQL twin of `auditVisibilityScope`). The total, the page and the PDF /
+  Excel export agree. A Super Admin still sees every row. DECISIONS #97.
+
 ### 2026-12-17 - Configuration saves check the request before the password (WAPT-36)
 
 - Fixed (D03-09): a Configuration save that will be refused no longer asks for the password first. It answers its

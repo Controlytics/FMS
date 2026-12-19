@@ -10,6 +10,7 @@ import { canonicalRfidValue, sameRfidValue } from '../../../lib/rfid-canonical.j
 import { lockIdentifierScope } from './identifier-locks.js';
 import { assertAhuIdsNotRunningTx, ahuIdsOfFilters } from '../ahu-gate-targets.js';
 import { rangeStartOrThrow, rangeEndOrThrow } from '../../../lib/date-range-guard.js';
+import { auditVisibilitySql } from '../../../lib/audit-visibility.js';
 import { requireRemark } from '../../../lib/remarks.js';
 import { withSystemSentence } from '../master-data-reason.js';
 
@@ -270,11 +271,18 @@ export const identifierService = {
    * RFID number, filter + AHU, the acting user, timestamp, and (for removals) a
    * reason. The flat time-ordered list IS the assignment / removal / reassignment
    * timeline. Filters: date range, RFID, filter name, AHU, user. RFID-type only.
+   *
+   * WAPT-37 (DECISIONS #97, 2026-12-19, operator: "dont show superadmin
+   * activities in other role users"): `viewerRole` decides which rows are read,
+   * by the same rule as the Audit Trail (`auditVisibilitySql`). A Super Admin
+   * sees every row; any other role (or none) does not see rows a Super Admin
+   * wrote. Applied inside `ev`, so the total and the page both obey it.
    */
   async getRfidTrackRecord(query: {
     from?: string; to?: string; rfid?: string; filterName?: string; ahu?: string; user?: string;
     page?: number; limit?: number;
-  }) {
+  }, viewerRole: string | undefined) {
+    const visible = auditVisibilitySql(viewerRole, 'a');
     // Audit 2026-09-24 (A-F1): an unparsable date became `Invalid Date` → Prisma
     // validation error → 500 + a SYSTEM_ERROR notification, for every role. A
     // bare date is the local day at both ends (lib/date-range-guard.ts); the page
@@ -306,6 +314,7 @@ export const identifierService = {
          WHERE a.action IN ('ASSET_IDENTIFIER_CREATED', 'ASSET_IDENTIFIER_DELETED')
            ${fromD ? Prisma.sql`AND a.timestamp >= ${fromD}` : Prisma.empty}
            ${toD ? Prisma.sql`AND a.timestamp <= ${toD}` : Prisma.empty}
+           ${visible ? Prisma.sql`AND ${visible}` : Prisma.empty}
       ), x AS (
         SELECT ev.id, ev.timestamp, ev.v->>'identifierValue' AS rfid, f.name AS filter_name, p.name AS ahu_name,
                coalesce(nullif(ev.user_name, ''), u.username, ev.user_id) AS uname

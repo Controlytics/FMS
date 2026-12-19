@@ -951,7 +951,9 @@ record is the filter's own `AssetInstance` (status `Retired`) joined to its
 
 **Visibility: these audit rows are SUPER_ADMIN-only** (`lib/audit-visibility.ts`,
 one definition shared by `/api/audit` list + detail + hard-delete and by
-`/api/debug/traces`). Two rules, both applied to non-SUPER_ADMIN readers:
+`/api/debug/traces`; its raw-SQL twin `auditVisibilitySql` by the RFID Track Record
+since 2026-12-19, WAPT-37, DECISIONS #97: a new raw-SQL reader of `audit_trail` that
+another role can open must use it). Two rules, both applied to non-SUPER_ADMIN readers:
 1. **Actor** (pre-existing) - no rows authored by a SUPER_ADMIN.
 2. **Action** (2026-08-27) - no `MANUAL_RECORD_*` / `AUDIT_RECORD_*` rows,
    whoever wrote them.

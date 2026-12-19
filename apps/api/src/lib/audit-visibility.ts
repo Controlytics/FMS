@@ -1,3 +1,5 @@
+import { Prisma } from '@prisma/client';
+
 /**
  * Who may SEE which audit rows.
  *
@@ -78,4 +80,25 @@ export function auditVisibilityScope(role: string | undefined): Record<string, u
       { action: { notIn: [...SUPER_ADMIN_ONLY_AUDIT_ACTIONS] } },
     ],
   };
+}
+
+/**
+ * The SAME two rules as `auditVisibilityScope`, for a page that reads
+ * `audit_trail` with raw SQL (WAPT-37, DECISIONS #97, 2026-12-19: the RFID
+ * Track Record showed other roles the Super Admin's tag assignments; operator:
+ * "dont show superadmin activities in other role users").
+ *
+ * Returns `null` for SUPER_ADMIN (nothing hidden); otherwise a boolean SQL
+ * condition on the `audit_trail` columns of `alias`, to be ANDed into the
+ * query's WHERE: `${scope ? Prisma.sql`AND ${scope}` : Prisma.empty}`.
+ * `audit-visibility-sql.test.ts` holds it equal to the Prisma form on the
+ * database. A new raw-SQL reader of `audit_trail` that a non-Super Admin can
+ * open must use it.
+ */
+export function auditVisibilitySql(role: string | undefined, alias: string): Prisma.Sql | null {
+  if (role === 'SUPER_ADMIN') return null;
+  // The alias is a table name written in code, never user input; refuse anything else.
+  if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) throw new Error(`auditVisibilitySql: invalid table alias "${alias}"`);
+  const t = Prisma.raw(alias);
+  return Prisma.sql`((${t}.user_role IS NULL OR ${t}.user_role <> ${'SUPER_ADMIN'}) AND ${t}.action NOT IN (${Prisma.join([...SUPER_ADMIN_ONLY_AUDIT_ACTIONS])}))`;
 }

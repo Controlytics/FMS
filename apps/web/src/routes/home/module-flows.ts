@@ -352,7 +352,7 @@ export const MODULE_FLOWS: ModuleFlow[] = [
     summary: 'Read-only report of the complete RFID tag assign/remove lifecycle history across all filters, with PDF/Excel export. (RFID assignment itself is done from the Filters page, not here.)',
     steps: [
       { label: 'View RFID Track Record', kind: 'system', gate: ['ASSET_VIEW', 'FILTER_RFID_MANAGE'],
-        description: 'GET /api/assets/identifiers/track-record — requireAnyPermission(\'ASSET_VIEW\', \'FILTER_RFID_MANAGE\'). Full assign/remove history with filter/AHU/user/reason columns.' },
+        description: 'GET /api/assets/identifiers/track-record — requireAnyPermission(\'ASSET_VIEW\', \'FILTER_RFID_MANAGE\'). Full assign/remove history with filter/AHU/user/reason columns. Roles other than the Super Admin do not see the rows a Super Admin wrote (same rule as the Audit Trail).' },
       { label: 'Export RFID Track Record (PDF / Excel)', kind: 'action', gate: ['ASSET_VIEW', 'FILTER_RFID_MANAGE'],
         description: 'Client-side export, no backend export route. Gated on useCan(\'rfid_track.export\'), whose permission-tree node carries the SAME gate as the view (a cosmetic/ungated node — no dedicated export permission exists, so it inherits the page\'s read gate; SUPER_ADMIN bypasses).' },
     ],

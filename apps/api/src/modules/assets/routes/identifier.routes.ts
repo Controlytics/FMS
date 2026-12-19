@@ -95,7 +95,8 @@ export default async function identifierRoutes(app: FastifyInstance) {
       },
     },
   }, async (req) => {
-    return identifierService.getRfidTrackRecord(req.query as any);
+    // WAPT-37 (DECISIONS #97): a non-Super Admin does not see the Super Admin's rows.
+    return identifierService.getRfidTrackRecord(req.query as any, req.user?.role);
   });
 
   // 19. GET /identifiers/lookup/:value — Lookup asset by identifier value
