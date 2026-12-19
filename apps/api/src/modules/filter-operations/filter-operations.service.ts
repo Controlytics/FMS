@@ -1,6 +1,7 @@
 /**
  * Filter Operations Service — Core operations: cycle management, stage advancement, bypass.
  */
+import { hidesStepPerformer, withoutPerformer, HIDDEN_TERMINATOR_EVENT } from './hidden-terminator.js';
 import type { RequestContext } from '../../types/context.js';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
@@ -228,7 +229,19 @@ export class FilterOperationsService {
         : prisma.filterEvent.count({ where, take, orderBy: { performedAt: 'desc' } })),
     ]);
 
-    return { data, ...counted, page, limit, totalPages: cappedTotalPages(counted, page, limit, data.length) };
+    // #99: a Super Admin's "cycle terminated" step names no one for other roles (hidden-terminator.ts). Only those
+    // steps' performers are looked up, and only for such a viewer.
+    let rows: any[] = data;
+    if (ctx.userRole !== 'SUPER_ADMIN') {
+      const termIds = [...new Set(data.filter((e) => e.eventType === HIDDEN_TERMINATOR_EVENT && e.performedBy).map((e) => e.performedBy as string))];
+      if (termIds.length) {
+        const roles = new Map((await prisma.user.findMany({ where: { id: { in: termIds } }, select: { id: true, role: true } }))
+          .map((u) => [u.id, u.role as string]));
+        rows = data.map((e) => (e.performedBy && hidesStepPerformer(ctx.userRole, e.eventType, roles.get(e.performedBy)) ? withoutPerformer(e) : e));
+      }
+    }
+
+    return { data: rows, ...counted, page, limit, totalPages: cappedTotalPages(counted, page, limit, data.length) };
   }
 
   /**
@@ -706,20 +719,26 @@ export class FilterOperationsService {
     // probes on filter_events_cycle_id_idx (0.3 s and 0.6 s on the same data) —
     // and the whole page is ONE bind parameter, so no bind limit (D-DB-9) either.
     const cycleIds = data.map((c: any) => c.id);
-    const performerRows = cycleIds.length === 0 ? [] : await prisma.$queryRaw<Array<{ cycle_id: string; last_stage_by: string | null; terminal_by: string | null }>>`
+    // #99: the terminal step's TYPE comes from the same LIMIT 1 probe (a LATERAL, still one probe per cycle), so a
+    // Super Admin's "terminated" step can be told from a "completed" one without a third subquery.
+    const performerRows = cycleIds.length === 0 ? [] : await prisma.$queryRaw<Array<{ cycle_id: string; last_stage_by: string | null; terminal_by: string | null; terminal_type: string | null }>>`
       SELECT c.id::text AS cycle_id,
         (SELECT fe.performed_by::text FROM filter_events fe
           WHERE fe.cycle_id = c.id AND fe.event_type = 'STATE_TRANSITION'
           ORDER BY fe.performed_at DESC, fe.created_at DESC LIMIT 1) AS last_stage_by,
-        (SELECT fe.performed_by::text FROM filter_events fe
+        t.performed_by::text AS terminal_by,
+        t.event_type::text AS terminal_type
+      FROM unnest(${cycleIds}::uuid[]) AS c(id)
+      LEFT JOIN LATERAL (SELECT fe.performed_by, fe.event_type FROM filter_events fe
           WHERE fe.cycle_id = c.id AND fe.event_type IN ('CYCLE_COMPLETED', 'CYCLE_TERMINATED')
-          ORDER BY fe.performed_at DESC, fe.created_at DESC LIMIT 1) AS terminal_by
-      FROM unnest(${cycleIds}::uuid[]) AS c(id)`;
+          ORDER BY fe.performed_at DESC, fe.created_at DESC LIMIT 1) t ON true`;
     const terminalPerformerByCycle = new Map<string, string>();
+    const terminalTypeByCycle = new Map<string, string>();
     const lastStagePerformerByCycle = new Map<string, string>();
     for (const r of performerRows) {
       if (r.last_stage_by) lastStagePerformerByCycle.set(r.cycle_id, r.last_stage_by);
       if (r.terminal_by) terminalPerformerByCycle.set(r.cycle_id, r.terminal_by);
+      if (r.terminal_type) terminalTypeByCycle.set(r.cycle_id, r.terminal_type);
     }
     // LOG-11 (2026-12-14): "Entered late" per cycle (lib/late-entry.ts).
     const lateByCycle = await loadLateEntryMinutes(cycleIds);
@@ -733,12 +752,17 @@ export class FilterOperationsService {
     ])] as string[];
     const performers = await findInChunks(allPerformerIds, (chunk) => prisma.user.findMany({
       where: { id: { in: chunk } },
-      select: { id: true, username: true, fullName: true },
+      select: { id: true, username: true, fullName: true, role: true },
     }));
     // 2026-05-21: expose both fullName and username so the FE can choose which
     // to render. Mobile cycle view uses the username (operator login id) per
     // operator request; desktop continues to show fullName.
-    const userMap = new Map(performers.map(u => [u.id, { fullName: u.fullName || u.username, username: u.username }]));
+    const userMap = new Map(performers.map(u => [u.id, { fullName: u.fullName || u.username, username: u.username, role: u.role as string }]));
+    // #99: a Super Admin's "cycle terminated" step names no one for other roles (hidden-terminator.ts).
+    const terminatorHidden = (cycleId: string): boolean => {
+      const p = terminalPerformerByCycle.get(cycleId);
+      return !!p && hidesStepPerformer(ctx.userRole, terminalTypeByCycle.get(cycleId), userMap.get(p)?.role);
+    };
 
     // P2 (2026-06-03): resolve each cycle's profile stage set so the Cleaning
     // Cycles view can show "NA" for stages the profile doesn't configure (vs "-"
@@ -757,8 +781,8 @@ export class FilterOperationsService {
       profileStages: c.profileId ? (profileStageMap.get(c.profileId) ?? []) : [],
       // Who closed the cycle (fullName for desktop, username for mobile). Null
       // for still-IN_PROGRESS cycles (no terminal event yet).
-      completedByName: (() => { const p = terminalPerformerByCycle.get(c.id); return p ? (userMap.get(p)?.fullName ?? null) : null; })(),
-      completedByUsername: (() => { const p = terminalPerformerByCycle.get(c.id); return p ? (userMap.get(p)?.username ?? null) : null; })(),
+      completedByName: (() => { const p = terminalPerformerByCycle.get(c.id); return p && !terminatorHidden(c.id) ? (userMap.get(p)?.fullName ?? null) : null; })(),
+      completedByUsername: (() => { const p = terminalPerformerByCycle.get(c.id); return p && !terminatorHidden(c.id) ? (userMap.get(p)?.username ?? null) : null; })(),
       // Who performed the cycle's LAST STAGE. The lifecycle report's "By" column
       // prefers this over completedByUsername; see cycleEndInfo.
       lastStageByUsername: (() => { const p = lastStagePerformerByCycle.get(c.id); return p ? (userMap.get(p)?.username ?? null) : null; })(),
@@ -769,18 +793,22 @@ export class FilterOperationsService {
       // getStageInfo does — a stable identifier beats a blank cell. The fields
       // stay honestly named: a username field never carries a uuid.
       lastStageBy: lastStagePerformerByCycle.get(c.id) ?? null,
-      completedBy: terminalPerformerByCycle.get(c.id) ?? null,
+      completedBy: terminatorHidden(c.id) ? null : (terminalPerformerByCycle.get(c.id) ?? null),
+      // #99: true = the cycle was terminated by a Super Admin and this viewer is not one; nobody is named, and the
+      // web must not fall back to the retirement / replacement record (cycleEndInfo).
+      terminatedByHidden: terminatorHidden(c.id),
       // LOG-11: minutes between a replayed step's recorded time and its arrival,
       // when 4 h or more; null otherwise. The web shows "Entered late".
       lateEntryMinutes: lateByCycle.get(c.id) ?? null,
       ...((c as any).events ? {
         events: (c as any).events.map((e: any) => {
           const u = e.performedBy ? userMap.get(e.performedBy) : null;
-          return {
+          const row = {
             ...e,
             performedByName: u?.username ?? null,
             performedByUsername: u?.username ?? null,
           };
+          return hidesStepPerformer(ctx.userRole, e.eventType, u?.role) ? withoutPerformer(row) : row;
         }),
       } : {}),
     }));
@@ -817,9 +845,9 @@ export class FilterOperationsService {
     const performerIds = [...new Set(cycle.events.map(e => e.performedBy).filter(Boolean) as string[])];
     const users = performerIds.length > 0 ? await prisma.user.findMany({
       where: { id: { in: performerIds } },
-      select: { id: true, username: true, fullName: true },
+      select: { id: true, username: true, fullName: true, role: true },
     }) : [];
-    const userMap = Object.fromEntries(users.map(u => [u.id, { fullName: u.fullName || u.username, username: u.username }]));
+    const userMap = Object.fromEntries(users.map(u => [u.id, { fullName: u.fullName || u.username, username: u.username, role: u.role as string }]));
 
     // Resolve checklist question IDs to question text.
     // Phase A.1: prefer the per-event questionsSnapshot (frozen at submit time)
@@ -888,12 +916,16 @@ export class FilterOperationsService {
     // client on purpose: /api/filters/replacements hides SUPER_ADMIN-performed
     // rows from lower roles, and resolving it here would bypass that rule).
     let terminalPerformer: string | null = null;
+    let terminalType: string | null = null;
     let lastStagePerformer: string | null = null;
     for (const e of cycle.events) { // already ordered performedAt asc → last write wins
       if (!e.performedBy) continue;
       if (e.eventType === 'STATE_TRANSITION') lastStagePerformer = e.performedBy;
-      else if (e.eventType === 'CYCLE_COMPLETED' || e.eventType === 'CYCLE_TERMINATED') terminalPerformer = e.performedBy;
+      else if (e.eventType === 'CYCLE_COMPLETED' || e.eventType === 'CYCLE_TERMINATED') { terminalPerformer = e.performedBy; terminalType = e.eventType; }
     }
+    // #99: same rule as getCycles (hidden-terminator.ts).
+    const terminatedByHidden = !!terminalPerformer && hidesStepPerformer(ctx.userRole, terminalType, userMap[terminalPerformer]?.role);
+    if (terminatedByHidden) terminalPerformer = null;
 
     const enrichedEvents = cycle.events.map(e => {
       const u = e.performedBy ? userMap[e.performedBy] : null;
@@ -913,7 +945,7 @@ export class FilterOperationsService {
           answer,
         }));
       }
-      return enriched;
+      return hidesStepPerformer(ctx.userRole, e.eventType, u?.role) ? withoutPerformer(enriched) : enriched;
     });
 
     // Resolve cleaning area name
@@ -945,6 +977,7 @@ export class FilterOperationsService {
       completedByName: terminalPerformer ? (userMap[terminalPerformer]?.fullName ?? null) : null,
       completedByUsername: terminalPerformer ? (userMap[terminalPerformer]?.username ?? null) : null,
       completedBy: terminalPerformer,
+      terminatedByHidden,
       lastStageByUsername: lastStagePerformer ? (userMap[lastStagePerformer]?.username ?? null) : null,
       lastStageBy: lastStagePerformer,
     };

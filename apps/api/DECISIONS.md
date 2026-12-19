@@ -513,6 +513,38 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 99. WAPT-37 follow-up: a Super Admin's "cycle terminated" step names no one for other roles (2026-12-19)
+
+**Operator 2026-12-19: "hide the Super Admin's name on cycle terminated"**, after being told (correcting what was said
+before #98) that a retirement or replacement of a filter with a running cycle writes a `CYCLE_TERMINATED` step on that
+cycle (since 2026-09-24), which named the Super Admin in the Cleaning Record, the cycle detail and the Lifecycle Report.
+
+- **The rule** (`filter-operations/hidden-terminator.ts`, ONE place): for a viewer who is not the Super Admin, a
+  `CYCLE_TERMINATED` step whose performer's account has the Super Admin role is sent with `performedBy`,
+  `performedByName`, `performedByUsername` and `ipAddress` all null and `performerHidden: true`; the cycle it ended has
+  `completedBy` / `completedByName` / `completedByUsername` null and `terminatedByHidden: true`. The user id goes too:
+  the web prints its first 8 characters when the name is missing. A missing viewer role hides it (fails closed).
+- **Applied in the three reads that send a step's performer:** `getCycles` (cycle list; also the Cleaning Record, the
+  Lifecycle Report and the tablet), `getCycleById`, `getEvents` (Filter Traceability, AHU dashboard). The terminal
+  step's type now comes from the same LIMIT 1 probe (a LATERAL; P-5 kept: on the one-year copy 3,000 cycles took
+  155-180 ms before, 156-198 ms after).
+- **Kept:** the step, its time and its remarks (the reason: the operator said "name"); every cycle field but the
+  performer. **Not covered** (the operator asked about "cycle terminated" only): a Super Admin's `CYCLE_COMPLETED`
+  (manual force-complete) and a Super Admin's stage steps, still named.
+- **Whose role:** the performer's CURRENT `users.role` (`filter_events` has no role column; #97 / #98 use the role
+  stored with the audit row). A performer whose account no longer exists is shown as before (id prefix).
+- **The web** never falls back for such a cycle: `cycleEndInfo` skips the retirement / replacement record when
+  `terminatedByHidden` is set. Without that, a later retirement by someone else would have been printed as "Terminated
+  by" (the new timeline test fails on the old helper with exactly that). Every page prints "-" / "—" when all
+  performer fields are empty.
+- **Other records of the same act:** the `CYCLE_TERMINATED` / `FILTER_RETIRED` / `FILTER_REPLACED` audit rows are
+  already hidden from other roles by the Audit Trail rule; a termination sends no notification.
+- **Dev database (read only):** 0 terminations by a Super Admin, so nothing changes there today.
+- **Guards:** `coverage-read-routes.e2e.test.ts` "#99" (a real Super Admin retirement of a filter with a running cycle,
+  a manual termination, an operator's termination, a Super Admin's force-complete, a caller with no role; the three
+  answers never contain the Super Admin's id or User ID; all 5 fail on the old code); web `cleaning-cycle-report.test.ts`
+  (no fallback when hidden) and `timeline-page.test.tsx` (no name, no id, the reason shown).
+
 ## 98. WAPT-37 follow-up: the Retirement List hides a Super Admin's retirement from other roles (2026-12-19)
 
 **Operator 2026-12-19: "a"** (hide those rows completely for other roles, as the Replacement list does), **then "1"**
@@ -540,7 +572,7 @@ leave out only the Super Admin's retirement line. Follows #97 ("dont show supera
   replacement that ends a running cycle writes a `CYCLE_TERMINATED` step on that cycle (performer + reason). The
   cleaning-cycle feeds read it, so the Cleaning Record, the cycle detail and the Lifecycle Report still show
   "Terminated by" the Super Admin (and the reason) for such a cycle. That was already so for a Super Admin's
-  replacements. Asked separately.
+  replacements. Asked separately: the operator chose to hide the name the same day, #99 (the reason stays).
 - **OQ:** the Retirement List steps (TS-02 10.x, TS-04 10.x, TS-06 12.x) use the role's own retirement; none needs a
   Super Admin row.
 - **Dev database (2026-12-19, read only):** 27 retired filters; the newest record of 7 is a Super Admin's, so an

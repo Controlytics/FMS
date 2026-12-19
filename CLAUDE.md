@@ -956,6 +956,9 @@ since 2026-12-19, WAPT-37, DECISIONS #97: a new raw-SQL reader of `audit_trail` 
 another role can open must use it). The Retirement List feed applies the actor rule to a filter's newest
 `FILTER_RETIRED` row (#98): another role gets the filter with `retirementRecordHidden: true` and no record fields,
 because the Lifecycle Report needs the filter and its cycles; the web reads it through `isHiddenRetirement`.
+A Super Admin's `CYCLE_TERMINATED` step names no one for other roles (#99, `filter-operations/hidden-terminator.ts`:
+performer id / names / IP null in `/cycles`, `/cycles/:id`, `/events`; `terminatedByHidden` stops the web's
+retire / replace fallback); its reason stays. A new read that sends a step's performer must apply it.
 Two rules, both applied to non-SUPER_ADMIN readers:
 1. **Actor** (pre-existing) - no rows authored by a SUPER_ADMIN.
 2. **Action** (2026-08-27) - no `MANUAL_RECORD_*` / `AUDIT_RECORD_*` rows,

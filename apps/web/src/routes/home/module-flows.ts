@@ -327,7 +327,7 @@ export const MODULE_FLOWS: ModuleFlow[] = [
     summary: 'Read-only unified report of cleaning cycles and manual filter-status changes, with a per-cycle timeline drill-down and PDF/Excel export.',
     steps: [
       { label: 'View Filter Cleaning Record (list, manual-updates tab, per-cycle timeline)', kind: 'system', gate: ['CYCLE_READ'],
-        description: 'GET /api/filters/cleaning-record merges cleaning cycles + manual status updates into one date-sorted, hierarchy/status/reason-filterable list; GET /api/filters/cycles/:id (row drill-down) and GET /api/filters/manual-status-changes (the Manual Status Updates tab) share the same CYCLE_READ gate — all three merged into one step.' },
+        description: 'GET /api/filters/cleaning-record merges cleaning cycles + manual status updates into one date-sorted, hierarchy/status/reason-filterable list; GET /api/filters/cycles/:id (row drill-down) and GET /api/filters/manual-status-changes (the Manual Status Updates tab) share the same CYCLE_READ gate — all three merged into one step. Roles other than the Super Admin see no name on a cycle the Super Admin terminated (the reason stays).' },
       { label: 'Export Cleaning Record (PDF / Excel)', kind: 'action', gate: ['REPORT_EXPORT', 'REPORT_GENERATE'],
         description: 'Client-side export of the currently loaded/filtered rows — no backend export route. The button is gated on useCan(\'cleaning_record.export\'), which ORs REPORT_EXPORT/REPORT_GENERATE (SUPER_ADMIN bypasses); a "Send for Review" affordance also exists on this page but is globally disabled in code (SEND_FOR_REVIEW_ENABLED = false) and renders nothing.' },
     ],
@@ -339,7 +339,7 @@ export const MODULE_FLOWS: ModuleFlow[] = [
     summary: 'Read-only per-filter cleaning lifecycle report — every cycle a filter has been through, cycle by cycle — with retirement/replacement context and PDF/Excel export.',
     steps: [
       { label: 'View Filter Lifecycle Report (per-filter cycle history + expand detail)', kind: 'system', gate: ['CYCLE_READ'],
-        description: 'GET /api/filters/cycles (list), GET /api/filters/cycles/:id (expand-row detail), and GET /api/filters/manual-status-changes all share CYCLE_READ — merged into one step.' },
+        description: 'GET /api/filters/cycles (list), GET /api/filters/cycles/:id (expand-row detail), and GET /api/filters/manual-status-changes all share CYCLE_READ — merged into one step. Roles other than the Super Admin see no name on a cycle the Super Admin terminated (the reason stays).' },
       { label: 'Load retirement / replacement context', kind: 'system', gate: ['ASSET_READ'],
         description: 'GET /api/filters/retirements and GET /api/filters/replacements supply the retired/replaced badges shown alongside a filter\'s cycle history; both gate on ASSET_READ (filter-operations/routes.ts), a different permission than the page\'s core CYCLE_READ — kept as a separate step rather than folded into an OR gate on the view step.' },
       { label: 'Export Filter Lifecycle Report (PDF / Excel)', kind: 'action', gate: ['REPORT_EXPORT', 'REPORT_GENERATE'],

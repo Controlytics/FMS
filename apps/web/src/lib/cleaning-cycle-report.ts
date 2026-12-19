@@ -516,7 +516,9 @@ export function cycleEndInfo(
   let by = ended
     ? who(summary.completedByUsername, summary.completedBy)
     : (who(summary.lastStageByUsername, summary.lastStageBy) ?? who(summary.completedByUsername, summary.completedBy));
-  if (!by && ended && fallback) {
+  // #99 (WAPT-37 follow-up): the server names no one for a Super Admin's termination when the viewer is not one.
+  // Never fall back then: the newest retirement / replacement record may be someone else's (a later retirement).
+  if (!by && ended && fallback && summary?.terminatedByHidden !== true) {
     if (eff === 'REPLACED') by = fallback.replacedBy ?? null;
     else if (eff === 'RETIRED') by = fallback.retiredBy ?? null;
   }

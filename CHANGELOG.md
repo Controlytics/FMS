@@ -6,6 +6,15 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-19 - A Super Admin's "cycle terminated" step names no one for other roles (WAPT-37 follow-up)
+
+- Fixed: a cycle the Super Admin terminated (by Terminate, or by retiring / replacing a filter during its cleaning)
+  showed other roles "Terminated by" the Super Admin in the Cleaning Record, the cycle detail, the Lifecycle Report,
+  Filter Traceability and on the tablet. For other roles the cycle list, the cycle detail and the step list now send
+  that step without its user id, names or IP address (`performerHidden`, `terminatedByHidden`); the step, its time
+  and its reason stay. The pages never put a retirement or replacement record's name in its place. A Super Admin's
+  "completed" step and stage steps are unchanged. DECISIONS #99.
+
 ### 2026-12-19 - The Retirement List hides a Super Admin's retirement from other roles (WAPT-37 follow-up)
 
 - Fixed: every role that can open the Retirement List saw the filters a Super Admin retired, with the Super Admin's
@@ -13,8 +22,8 @@ clean-machine install, Super Admin probe session and the performance / endurance
   (`retirementRecordHidden: true`, every record field null), decided on its newest retirement. The Retirement List
   leaves it out (list, tiles, export); the Filter Lifecycle Report keeps the filter and its cleaning cycles with no
   "Retired" line; the cycle detail names no one from it. A retirement keyed in by hand in Filter Data Management counts
-  as the Super Admin's, like hand-entered replacements. The Super Admin sees every row. Not changed: the cleaning
-  record of a cycle the retirement ended still names who ended it. DECISIONS #98.
+  as the Super Admin's, like hand-entered replacements. The Super Admin sees every row. The cleaning record of a
+  cycle the retirement ended: see the entry above (#99). DECISIONS #98.
 
 ### 2026-12-19 - The RFID Track Record hides the Super Admin's rows from other roles (WAPT-37)
 

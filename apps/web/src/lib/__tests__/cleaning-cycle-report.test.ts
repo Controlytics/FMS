@@ -192,6 +192,15 @@ describe('cycleEndInfo', () => {
     expect(cycleEndInfo({ status: 'TERMINATED', terminationReason: 'RETIRED' }, fmt, {}).by).toBeNull();
   });
 
+  // #99: the server names no one for a Super Admin's termination; the newest retirement / replacement record may be
+  // someone else's (a later retirement), so the page must not fall back to it.
+  it('a hidden terminator (terminatedByHidden) is never replaced by the retire / replace fallback', () => {
+    const fb = { replacedBy: 'repl-op', retiredBy: 'ret-op' };
+    for (const terminationReason of ['RETIRED', 'REPLACED', null]) {
+      expect(cycleEndInfo({ status: 'TERMINATED', terminationReason, terminatedByHidden: true }, fmt, fb).by).toBeNull();
+    }
+  });
+
   it('the fallback never overrides a recorded terminator', () => {
     const out = cycleEndInfo({ status: 'TERMINATED', terminationReason: 'REPLACED', completedByUsername: 'mgr' }, fmt, { replacedBy: 'x' });
     expect(out.by).toBe('mgr');

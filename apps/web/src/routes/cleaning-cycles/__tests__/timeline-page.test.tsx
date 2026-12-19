@@ -179,7 +179,7 @@ describe('Cycle detail page (timeline.tsx)', () => {
 
   // WAPT-37 follow-up (#98): another role gets a Super Admin's retirement without its record; the page never names
   // anyone from such a row (here it carries a name on purpose, to check the page's own rule).
-  it('a RETIRED cycle whose retirement record is hidden names no one', async () => {
+  it('a RETIRED cycle whose retirement record is hidden names no one (cycle with no termination step)', async () => {
     const api = open(role('QA', ['REPORT_EXPORT']), [
       { path: '/api/filters/cycles/cyc-1', body: { id: 'cyc-1', filterId: 'f1', filterName: 'FLT-001', status: 'TERMINATED', terminationReason: 'RETIRED', startedAt: ISO(8), completedAt: ISO(9), events: [] } },
       { path: '/api/filters/retirements', body: [{ id: 'f1', retiredBy: 'sa-leak', retirementRecordHidden: true }] },
@@ -190,6 +190,28 @@ describe('Cycle detail page (timeline.tsx)', () => {
     await waitFor(() => expect(api.calls('GET', '/api/filters/replacements')).toHaveLength(1));
     expect(screen.getByText('Terminated by').nextSibling).not.toHaveTextContent('sa-leak');
     expect(screen.queryByText(/sa-leak/)).toBeNull();
+  });
+
+  // #99: the server's answer for another role when a Super Admin terminated the cycle: no performer on the cycle or
+  // on its "terminated" step, the reason kept. A later retirement by someone else must not be named instead.
+  it('a cycle a Super Admin terminated: no one named, no id, the reason shown; no fallback to a later retirement', async () => {
+    const api = open(role('QA', ['REPORT_EXPORT']), [
+      { path: '/api/filters/cycles/cyc-1', body: {
+        id: 'cyc-1', filterId: 'f1', filterName: 'FLT-001', status: 'TERMINATED', terminationReason: 'RETIRED', startedAt: ISO(8), completedAt: ISO(9),
+        completedBy: null, completedByName: null, completedByUsername: null, terminatedByHidden: true,
+        events: [{ id: 'e-t', eventType: 'CYCLE_TERMINATED', performedAt: ISO(9), performedBy: null, performedByName: null, performedByUsername: null,
+          ipAddress: null, performerHidden: true, remarks: 'stopped for audit', attributes: { terminationReason: 'RETIRED', justification: 'stopped for audit' } }],
+      } },
+      { path: '/api/filters/retirements', body: [{ id: 'f1', retiredBy: 'opr-later', retirementRecordHidden: false }] },
+      { path: '/api/filters/replacements', body: [] },
+    ]);
+    await screen.findByRole('heading', { name: 'FLT-001' });
+    await waitFor(() => expect(api.calls('GET', '/api/filters/retirements')).toHaveLength(1));
+    await waitFor(() => expect(api.calls('GET', '/api/filters/replacements')).toHaveLength(1));
+    expect(screen.getByText('Terminated by').nextSibling).toHaveTextContent('—');
+    expect(screen.queryByText(/opr-later/)).toBeNull();
+    expect(screen.getAllByText(/stopped for audit/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/^by /)).toBeNull();
   });
 
   it('a REPLACED cycle names the replacer from the replacements list', async () => {

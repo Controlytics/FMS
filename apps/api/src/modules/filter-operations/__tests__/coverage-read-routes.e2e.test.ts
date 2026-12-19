@@ -879,3 +879,101 @@ describe('retirements feed: a Super Admin\'s retirement record is not shown to o
     expectHidden(JSON.parse(JSON.stringify(rows.find((x: any) => x.id === f))), f);
   });
 });
+
+// WAPT-37 follow-up (DECISIONS #99, operator 2026-12-19: "hide the Super Admin's name on cycle terminated"): for another
+// role a Super Admin's CYCLE_TERMINATED step names no one (no id, no name, no IP) in the cycle list, the cycle detail
+// and the step list; the step, its time and its remarks stay. A Super Admin's CYCLE_COMPLETED and stage steps are not
+// covered (operator asked about "cycle terminated" only).
+describe('a Super Admin\'s "cycle terminated" step names no one for other roles (#99)', () => {
+  const PERSON = ['performedBy', 'performedByName', 'performedByUsername', 'ipAddress'] as const;
+  const running = async (label: string) => {
+    const f = await fx.filter(label, AHU2, FP);
+    const c = await fx.rawCycle(f, CP, { status: 'IN_PROGRESS', completedAt: null });
+    await prisma.filterDetails.update({ where: { assetInstanceId: f }, data: { currentCycleId: c.id, currentLifecycleState: 'WASH_IN' } });
+    return { f, c: c.id };
+  };
+  const views = async (f: string, c: string, h: Record<string, string>) => {
+    const list = await get(`/api/filters/cycles?filterId=${f}&includeEvents=true`, h);
+    expect(list.statusCode, list.body).toBe(200);
+    const detail = await get(`/api/filters/cycles/${c}`, h);
+    expect(detail.statusCode, detail.body).toBe(200);
+    const events = await get(`/api/filters/events?filterId=${f}&limit=50`, h);
+    expect(events.statusCode, events.body).toBe(200);
+    const row = list.json().data.find((x: any) => x.id === c);
+    const term = (evs: any[]) => evs.find((e: any) => e.eventType === 'CYCLE_TERMINATED');
+    return {
+      row, detail: detail.json(),
+      steps: [term(row.events ?? []), term(detail.json().events), term(events.json().data)],
+      raw: [JSON.stringify(row), detail.body, events.body],
+    };
+  };
+  const expectHidden = (v: Awaited<ReturnType<typeof views>>, remark: string) => {
+    for (const c of [v.row, v.detail]) {
+      expect(c).toMatchObject({ completedBy: null, completedByName: null, completedByUsername: null, terminatedByHidden: true });
+    }
+    for (const st of v.steps) {
+      expect(st, 'the step itself stays').toBeTruthy();
+      for (const k of PERSON) expect(st[k], k).toBeNull();
+      expect(st).toMatchObject({ performerHidden: true, remarks: remark });
+    }
+    // Nowhere in the three answers: not the id (the web prints its first 8 characters), not the User ID.
+    for (const r of v.raw) { expect(r).not.toContain(sa.id); expect(r).not.toContain(sa.username); }
+  };
+
+  it('a Super Admin retires a filter with a running cycle: the termination names no one for another role', async () => {
+    const { f, c } = await running('T99SARET');
+    const r = await inject('POST', `/api/filters/${f}/retire`, saH, { remarks: 'retired by super admin', _currentPassword: fx.password });
+    expect(r.statusCode, r.body).toBe(200);
+    expectHidden(await views(f, c, viewerH), 'retired by super admin');
+    // The Super Admin sees who did it.
+    const own = await views(f, c, saH);
+    expect(own.row).toMatchObject({ completedBy: sa.id, completedByUsername: sa.username, terminatedByHidden: false });
+    expect(own.detail).toMatchObject({ completedBy: sa.id, completedByUsername: sa.username, terminatedByHidden: false });
+    for (const st of own.steps) expect(st).toMatchObject({ performedBy: sa.id, remarks: 'retired by super admin' });
+    for (const st of own.steps) expect(st.performerHidden).toBeUndefined();
+  });
+
+  it('any Super Admin termination step is hidden (a manual terminate), but the Super Admin\'s stage step stays named', async () => {
+    const f = await fx.filter('T99SATERM', AHU2, FP);
+    const c = (await fx.rawCycle(f, CP, { status: 'TERMINATED', terminationReason: 'MANUAL' })).id;
+    await fx.rawEvent({ filterId: f, cycleId: c, eventType: 'STATE_TRANSITION', toState: 'WASH_IN', performedBy: sa.id, performedAt: new Date(Date.now() - 60_000) });
+    await fx.rawEvent({ filterId: f, cycleId: c, eventType: 'CYCLE_TERMINATED', performedBy: sa.id, remarks: 'stopped by super admin' });
+    const v = await views(f, c, viewerH);
+    for (const cy of [v.row, v.detail]) expect(cy).toMatchObject({ completedBy: null, completedByUsername: null, terminatedByHidden: true });
+    for (const st of v.steps) { for (const k of PERSON) expect(st[k], k).toBeNull(); expect(st.remarks).toBe('stopped by super admin'); }
+    const stage = v.detail.events.find((e: any) => e.eventType === 'STATE_TRANSITION');
+    expect(stage).toMatchObject({ performedBy: sa.id, performedByName: sa.username });
+  });
+
+  it('another role\'s termination is named for everyone', async () => {
+    const { f, c } = await running('T99OPSRET');
+    const r = await inject('POST', `/api/filters/${f}/retire`, opsH, { remarks: 'retired by operator' });
+    expect(r.statusCode, r.body).toBe(200);
+    const v = await views(f, c, viewerH);
+    for (const cy of [v.row, v.detail]) expect(cy).toMatchObject({ completedBy: ops.id, completedByUsername: ops.username, terminatedByHidden: false });
+    for (const st of v.steps) expect(st).toMatchObject({ performedBy: ops.id, remarks: 'retired by operator' });
+  });
+
+  it('a Super Admin\'s force-complete (CYCLE_COMPLETED) is not covered: still named', async () => {
+    const f = await fx.filter('T99SADONE', AHU2, FP);
+    const c = (await fx.rawCycle(f, CP, { status: 'COMPLETED' })).id;
+    await fx.rawEvent({ filterId: f, cycleId: c, eventType: 'CYCLE_COMPLETED', performedBy: sa.id });
+    const list = (await get(`/api/filters/cycles?filterId=${f}`, viewerH)).json().data.find((x: any) => x.id === c);
+    expect(list).toMatchObject({ completedBy: sa.id, completedByUsername: sa.username, terminatedByHidden: false });
+    expect((await get(`/api/filters/cycles/${c}`, viewerH)).json()).toMatchObject({ completedBy: sa.id, terminatedByHidden: false });
+  });
+
+  it('a caller with no role is treated as another role (fails closed)', async () => {
+    const f = await fx.filter('T99NOROLE', AHU2, FP);
+    const c = (await fx.rawCycle(f, CP, { status: 'TERMINATED', terminationReason: 'MANUAL' })).id;
+    await fx.rawEvent({ filterId: f, cycleId: c, eventType: 'CYCLE_TERMINATED', performedBy: sa.id, remarks: 'no role reader' });
+    const svc = new FilterOperationsService();
+    const ctx = { userId: viewer.username, userSub: viewer.id } as any;
+    const detail: any = await svc.getCycleById(ctx, c);
+    expect(detail).toMatchObject({ completedBy: null, terminatedByHidden: true });
+    const listed: any = (await svc.getCycles(ctx, { filterId: f, includeEvents: 'true' })).data[0];
+    expect(listed).toMatchObject({ completedBy: null, terminatedByHidden: true });
+    const evs: any[] = (await svc.getEvents(ctx, { filterId: f })).data;
+    expect(evs.find((e) => e.eventType === 'CYCLE_TERMINATED')).toMatchObject({ performedBy: null, ipAddress: null, remarks: 'no role reader' });
+  });
+});
