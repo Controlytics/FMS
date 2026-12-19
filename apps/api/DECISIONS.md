@@ -528,8 +528,11 @@ a Super Admin assigned or removed, with the Super Admin's User ID and reason.
 - **Applied inside the shared part of the query** (`ev`), so the total, the page and the export agree. The role comes
   from the session (`req.user.role`); a missing role hides the rows (fails closed).
 - **A Super Admin still sees every row**, and the Super Admin's own edit of a track-record row is unchanged.
-- **Side effect (operator accepted with "A"):** a tag a Super Admin assigned has no Assigned row for other roles; the
-  tag itself still shows on the filter. A search by the Super Admin's User ID finds nothing for them.
+- **Side effect (explained with option A on 2026-12-17; the operator's answer above chose that behaviour):** a tag a
+  Super Admin assigned has no Assigned row for other roles; the tag itself still shows on the filter. A search by the
+  Super Admin's User ID finds nothing for them. At a site where the Super Admin assigned the tags, other roles may see
+  a short or empty page (and no "Export as PDF" button, which shows only when a record is listed) until a normal role
+  has assigned or removed a tag; the OQ report steps need such a tag first.
 - **OQ:** the approved steps (TS-02 13.x, TS-04 12.x, TS-05 9.x, TS-06 18.x, TS-08 9.x) open, filter and export the
   page as that role; none needs a Super Admin row. Their "all events shall be listed" now means all the events that
   role may see, as on the Audit Trail page.
