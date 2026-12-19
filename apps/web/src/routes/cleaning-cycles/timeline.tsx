@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { cycleEndFallback } from '@/lib/manual-record';
+import { cycleEndFallback, isHiddenRetirement } from '@/lib/manual-record';
 import { useParams, useNavigate } from 'react-router-dom';
 import useSWR from 'swr';
 import { useAuth } from '../../hooks/use-auth';
@@ -56,7 +56,8 @@ export function CleaningCycleTimelinePage() {
   // LOG-08: with the note when the record was keyed in or changed by hand.
   const fallback = useMemo(() => cycleEndFallback(
     (replacementsData ?? []).find((r) => r.oldFilterId === cycle?.filterId),
-    (retirementsData ?? []).find((r) => r.id === cycle?.filterId),
+    // WAPT-37 follow-up (#98): a Super Admin's retirement record is not shown to other roles.
+    (retirementsData ?? []).find((r) => r.id === cycle?.filterId && !isHiddenRetirement(r)),
   ), [replacementsData, retirementsData, cycle?.filterId]);
 
   if (isLoading) return (

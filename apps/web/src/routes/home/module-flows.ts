@@ -57,7 +57,8 @@ export const MODULE_FLOWS: ModuleFlow[] = [
     category: 'Operations',
     summary: 'Permanently retire a filter out of service; a single-step action with a mandatory reason, viewed on the retired-filter inventory list.',
     steps: [
-      { label: 'View Retirement List', kind: 'system', gate: ['RETIREMENT_LIST_VIEW'] },
+      { label: 'View Retirement List', kind: 'system', gate: ['RETIREMENT_LIST_VIEW'],
+        description: 'Roles other than the Super Admin do not see a filter whose latest retirement a Super Admin recorded (same rule as the Replacement List); the Filter Lifecycle Report still lists that filter and its cleaning cycles, without the retirement line.' },
       { label: 'Retire Filter (with remarks)', kind: 'action', gate: ['FILTER_RETIRE'],
         description: 'Requires reauth (RETIRE_FILTER); no review/approval step — retirement is immediate and permanent.' },
     ],

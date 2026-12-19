@@ -908,12 +908,18 @@ export default async function filterOperationsRoutes(app: FastifyInstance) {
               remarks: { type: 'string', nullable: true },
               retiredBy: { type: 'string', nullable: true, description: 'Username of the person who retired it' },
               retiredByName: { type: 'string', nullable: true, description: 'Full name of the person who retired it (username for a deleted user)' },
-              retiredAt: { type: 'string', format: 'date-time' },
+              // null only on a hidden record (retirementRecordHidden, #98).
+              retiredAt: { type: 'string', format: 'date-time', nullable: true },
               terminationReason: {
                 type: 'string', nullable: true,
                 description: 'RETIRED = retired; REPLACED = retired by a replacement; null = recorded before the field existed',
               },
               manualRecord: MANUAL_RECORD_PROPERTY,
+              retirementRecordHidden: {
+                type: 'boolean',
+                description: 'true = the newest retirement record was written by a Super Admin and the viewer is not one: '
+                  + 'the filter is listed for reports, without that record (WAPT-37, DECISIONS #98). The Retirement List leaves it out.',
+              },
             },
           },
         },

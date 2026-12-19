@@ -953,7 +953,10 @@ record is the filter's own `AssetInstance` (status `Retired`) joined to its
 one definition shared by `/api/audit` list + detail + hard-delete and by
 `/api/debug/traces`; its raw-SQL twin `auditVisibilitySql` by the RFID Track Record
 since 2026-12-19, WAPT-37, DECISIONS #97: a new raw-SQL reader of `audit_trail` that
-another role can open must use it). Two rules, both applied to non-SUPER_ADMIN readers:
+another role can open must use it). The Retirement List feed applies the actor rule to a filter's newest
+`FILTER_RETIRED` row (#98): another role gets the filter with `retirementRecordHidden: true` and no record fields,
+because the Lifecycle Report needs the filter and its cycles; the web reads it through `isHiddenRetirement`.
+Two rules, both applied to non-SUPER_ADMIN readers:
 1. **Actor** (pre-existing) - no rows authored by a SUPER_ADMIN.
 2. **Action** (2026-08-27) - no `MANUAL_RECORD_*` / `AUDIT_RECORD_*` rows,
    whoever wrote them.

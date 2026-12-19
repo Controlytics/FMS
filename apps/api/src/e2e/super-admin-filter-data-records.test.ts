@@ -898,15 +898,18 @@ describe('LOG-08: a real performer, and manual records say so in the lists', () 
     expect(await prisma.auditTrail.count({ where: { targetId: row!.id, action: 'AUDIT_RECORD_UPDATED' } })).toBe(0);
   });
 
-  it('the Retirement List feed marks a hand-entered row ENTERED and an edited workflow row CHANGED, for every reader', async () => {
+  it('the Retirement List feed marks a hand-entered row ENTERED (Super Admin only, #98) and an edited workflow row CHANGED, for every reader', async () => {
     const manual = await newFilter('L8-RMAN');
     await call('POST', '/api/super-admin/filter-data/retirements', { _changeReason: REASON, filterId: manual, performedBy: LOW });
     const wfId = await retiredFilter('L8-RWF');
     await auditLog({ userId: LOW, userName: LOW, userRole: LOW_ROLE, action: 'FILTER_RETIRED', targetType: 'filter', targetId: wfId, afterValue: { remarks: 'by the workflow' } });
 
+    // Keyed in by a Super Admin (whoever it names as performer), so other roles get the filter without the record
+    // and the Retirement List leaves it out (WAPT-37 follow-up, DECISIONS #98; same rule as getReplacements).
+    expect((await feed('retirements', saToken)).find((r) => r.id === manual)).toMatchObject({ retiredBy: LOW, manualRecord: 'ENTERED', retirementRecordHidden: false });
     let rows = await feed('retirements', lowToken);
-    expect(rows.find((r) => r.id === manual)).toMatchObject({ retiredBy: LOW, manualRecord: 'ENTERED' });
-    expect(rows.find((r) => r.id === wfId)).toMatchObject({ retiredBy: LOW, manualRecord: null });
+    expect(rows.find((r) => r.id === manual)).toMatchObject({ retiredBy: null, remarks: null, manualRecord: null, retirementRecordHidden: true });
+    expect(rows.find((r) => r.id === wfId)).toMatchObject({ retiredBy: LOW, manualRecord: null, retirementRecordHidden: false });
 
     expect((await call('PUT', `/api/super-admin/filter-data/retirements/${wfId}`, { _changeReason: REASON, remarks: 'corrected' })).statusCode).toBe(200);
     rows = await feed('retirements', lowToken);

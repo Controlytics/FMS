@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { withManualNote, cycleEndFallback as lifecycleFallback } from '@/lib/manual-record';
+import { withManualNote, cycleEndFallback as lifecycleFallback, isHiddenRetirement } from '@/lib/manual-record';
 import useSWR from 'swr';
 import { useCan } from '../../hooks/use-can';
 import { useDatetimeFormat } from '../../hooks/use-datetime-format';
@@ -514,7 +514,9 @@ export function FilterLifecycleReportPage() {
   const allAhus = ahusData?.data ?? [];
 
   // Retire/replace lookups.
-  const retireMap = useMemo(() => new Map<string, any>((retirementsData ?? []).map((r) => [r.id, r])), [retirementsData]);
+  // WAPT-37 follow-up (#98): a filter retired by a Super Admin stays in the filter list below (with its cycles) but,
+  // for other roles, has no "Retired" line: its record is not in this map.
+  const retireMap = useMemo(() => new Map<string, any>((retirementsData ?? []).filter((r) => !isHiddenRetirement(r)).map((r) => [r.id, r])), [retirementsData]);
   const replByOld = useMemo(() => new Map<string, any>((replacementsData ?? []).filter((r) => r.oldFilterId).map((r) => [r.oldFilterId, r])), [replacementsData]);
   const replByNew = useMemo(() => new Map<string, any>((replacementsData ?? []).filter((r) => r.newFilterId).map((r) => [r.newFilterId, r])), [replacementsData]);
 

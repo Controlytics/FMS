@@ -513,6 +513,42 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 98. WAPT-37 follow-up: the Retirement List hides a Super Admin's retirement from other roles (2026-12-19)
+
+**Operator 2026-12-19: "a"** (hide those rows completely for other roles, as the Replacement list does), **then "1"**
+after being told the same feed builds the Filter Lifecycle Report: keep the filter and its cleaning cycles there,
+leave out only the Super Admin's retirement line. Follows #97 ("dont show superadmin activities in other role users").
+
+- **One feed, three readers.** `GET /api/filters/retirements` lists every retired filter. The Retirement List shows
+  them, the Filter Lifecycle Report builds its list of retired filters (and so their cycles) from it, and the cycle
+  detail names who retired the filter for a cycle that a retirement ended with no step of its own. Dropping the row
+  from the feed would have removed the operators' cleaning cycles of that filter from other roles' Lifecycle Report.
+- **The rule** (`getRetirements`): decided on the filter's NEWEST `FILTER_RETIRED` row (the one the feed already uses).
+  When its `user_role` is `SUPER_ADMIN` and the viewer is not, the row keeps the filter (id, name, set, AHU, Block,
+  pre-retire parent) and sends `retirementRecordHidden: true` with `retiredBy`, `retiredByName`, `retiredAt`,
+  `remarks`, `terminationReason` and `manualRecord` all null: nothing of the Super Admin's record leaves the server.
+  A row with no role (system) stays shown; a filter retired again by another role after a Super Admin is shown with
+  that role's record; a missing viewer role hides it (fails closed). The Super Admin sees every row unchanged.
+- **The web** has ONE check, `isHiddenRetirement` (`apps/web/src/lib/manual-record.ts`): the Retirement List leaves
+  such a row out (list, tiles, PDF / Excel, record count); the Lifecycle Report keeps the filter and its cycles and
+  shows no "Retired" line (screen, PDF, Excel); the cycle detail names no one from it.
+- **A retirement keyed in by hand** in Filter Data Management is the Super Admin's work (its row carries the Super
+  Admin's role, whoever it names as performer), so it is hidden too, as hand-entered replacements already were. So the
+  LOG-08 "Entered manually" note (#78) on a retirement now reaches only the Super Admin. A workflow retirement the
+  Super Admin later EDITED keeps its original role and stays shown, with "Changed manually".
+- **Not changed (cleaning records stay as they are, operator's earlier choice):** since 2026-09-24 a retirement or
+  replacement that ends a running cycle writes a `CYCLE_TERMINATED` step on that cycle (performer + reason). The
+  cleaning-cycle feeds read it, so the Cleaning Record, the cycle detail and the Lifecycle Report still show
+  "Terminated by" the Super Admin (and the reason) for such a cycle. That was already so for a Super Admin's
+  replacements. Asked separately.
+- **OQ:** the Retirement List steps (TS-02 10.x, TS-04 10.x, TS-06 12.x) use the role's own retirement; none needs a
+  Super Admin row.
+- **Dev database (2026-12-19, read only):** 27 retired filters; the newest record of 7 is a Super Admin's, so an
+  operator's list shows 20 and those 7 reach the reports with no record field; the Super Admin sees 27.
+- **Guards:** `coverage-read-routes.e2e.test.ts` "#98" (6 tests, all fail on the old code); `super-admin-filter-data-
+  records.test.ts` LOG-08 (a hand-entered retirement); web `retirement-list-page`, `filter-lifecycle-page`,
+  `timeline-page` "#98" (the hidden row carries a name on purpose: the pages' own rule; 5 tests fail on the old pages).
+
 ## 97. WAPT-37: the RFID Track Record hides the Super Admin's rows from other roles (2026-12-19)
 
 **Operator 2026-12-19: "dont show superadmin activities in other role users".** Found in the WAPT review of 2026-12-15
@@ -537,7 +573,8 @@ a Super Admin assigned or removed, with the Super Admin's User ID and reason.
   page as that role; none needs a Super Admin row. Their "all events shall be listed" now means all the events that
   role may see, as on the Audit Trail page.
 - **Not changed here (asked separately):** other pages that still show a Super Admin's work to other roles, e.g. the
-  Retirement list (`retiredBy` from the `FILTER_RETIRED` row; the Replacement list already hides such rows).
+  Retirement list (`retiredBy` from the `FILTER_RETIRED` row; the Replacement list already hides such rows). The
+  Retirement list was done the same day: #98.
 - **Guards:** `identifiers-templates.e2e.test.ts` "WAPT-37" (Operator-like, RFID and Admin roles see exactly the Super
   Admin's list without the Super Admin's 8 rows; a system row stays; count and page agree; fails on the old code with
   12 rows instead of 4); `rfid-track-record-paging.test.ts` (the rule sits inside `ev`; paging holds for both views);

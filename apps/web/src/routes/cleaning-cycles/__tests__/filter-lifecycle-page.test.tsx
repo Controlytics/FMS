@@ -429,3 +429,45 @@ describe('Filter Lifecycle Report - LOG-08 manual note', () => {
     expect(within(ret).getByText(/Terminated by:/).parentElement).toHaveTextContent('qa3 (entered manually)');
   });
 });
+
+// WAPT-37 follow-up (DECISIONS #98): for another role the feed lists a filter the Super Admin retired WITHOUT its
+// record. The report keeps the filter and its cleaning cycles, and shows no "Retired" line and no performer.
+describe('Filter Lifecycle Report - a Super Admin\'s retirement (#98)', () => {
+  it('keeps the filter and its cycles; no "Retired" event, no one named for the cycle the retirement ended', async () => {
+    open(role('QA', ['REPORT_EXPORT']), [{ path: '/api/filters/retirements', body: [
+      { id: 'fR', name: 'FLT-RET', preRetireParentId: 'h2', retiredAt: d('09-25'), retiredBy: 'sa-leak', remarks: 'sa-remark',
+        manualRecord: null, terminationReason: 'RETIRED', retirementRecordHidden: true },
+    ] }]);
+    await pick(0, 'b2');
+    fireEvent.click(groupBtn('FLT-RET'));
+    // One cycle, no lifecycle event (it would read "1 cycle(s) · 1 event(s)").
+    expect(await screen.findByText('1 cycle(s)')).toBeInTheDocument();
+    const ret = groupBtn('FLT-RET').parentElement!;
+    // "Retired" once: the CYCLE's own status (the operators' record stays); no "Retired" event line.
+    expect(within(ret).getAllByText(/^Retired$/)).toHaveLength(1);
+    expect(within(ret).queryByText(/^by /)).toBeNull();
+    // The fixture cycle has no CYCLE_TERMINATED step (a cycle ended before 2026-09-24), so its only "Terminated by"
+    // source is the retirement record, which is hidden: no line, no name. (A newer cycle names the person from its
+    // own step, part of the cleaning record, which #98 leaves as it is.)
+    expect(within(ret).queryByText(/Terminated by/)).toBeNull();
+    expect(screen.queryByText(/sa-leak|sa-remark/)).toBeNull();
+  });
+
+  it('Excel: the cycle row stays, the "Retired" event row is not there', async () => {
+    const api = open(role('QA', ['REPORT_EXPORT']), [{ path: '/api/filters/retirements', body: [
+      { id: 'fR', name: 'FLT-RET', preRetireParentId: 'h2', retiredAt: d('09-25'), retiredBy: 'sa-leak', remarks: 'sa-remark',
+        manualRecord: null, terminationReason: 'RETIRED', retirementRecordHidden: true },
+    ] }]);
+    await pick(0, 'b2');
+    await exportVia('Excel');
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    expect(api.calls('POST', '/api/audit/report-export-log')).toHaveLength(1);
+    const rows = vi.mocked(exportToExcel).mock.calls[0][0].rows as string[][];
+    // Only the cycle row (S.No 1, status Retired = how the cycle ended); no event row (empty S.No, Cycle "Retired").
+    const ret = rows.filter((r) => r[0] === 'FLT-RET');
+    expect(ret).toHaveLength(1);
+    expect(ret[0].slice(1, 3)).toEqual(['1', '-']);
+    expect(ret[0][5]).toBe('-');
+    expect(JSON.stringify(rows)).not.toMatch(/sa-leak|sa-remark/);
+  });
+});

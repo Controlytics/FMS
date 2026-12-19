@@ -23,6 +23,8 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, internalErrors } from '../../../e2e/test-helper.js';
 import { prisma } from '../../../lib/prisma.js';
+import { auditLog } from '../../../lib/audit.js';
+import { FilterOperationsService } from '../filter-operations.service.js';
 import filterOperationsRoutes from '../routes.js';
 import filterEventsRoutes from '../events-routes.js';
 import { FoFixture } from './support/fo-fixtures.js';
@@ -797,5 +799,83 @@ describe('retirement / replacement lists over edge rows', () => {
     await prisma.assetInstance.delete({ where: { id: newId } });
     const row = (await get('/api/filters/replacements')).json().find((x: any) => x.newFilterId === newId);
     expect(row).toMatchObject({ oldFilterId: f, ahuId: AHU2, blockId: B1 });
+  });
+});
+
+// WAPT-37 follow-up (DECISIONS #98, operator 2026-12-19: "dont show superadmin activities in other role users", option 1):
+// every retired filter stays in the feed (the Lifecycle Report lists it with its cycles), but another role gets no
+// part of a retirement record a Super Admin wrote, and the Retirement List leaves such a filter out.
+describe('retirements feed: a Super Admin\'s retirement record is not shown to other roles (#98)', () => {
+  const RECORD_FIELDS = ['remarks', 'retiredBy', 'retiredByName', 'retiredAt', 'terminationReason', 'manualRecord'] as const;
+  const rowFor = async (id: string, h: Record<string, string>) =>
+    (await get('/api/filters/retirements', h)).json().find((x: any) => x.id === id);
+  const retire = async (id: string, h: Record<string, string>, remarks: string) => {
+    const r = await inject('POST', `/api/filters/${id}/retire`, h, { remarks, _currentPassword: fx.password });
+    expect(r.statusCode, r.body).toBe(200);
+  };
+  const restore = async (id: string, ahu: string) => {
+    await prisma.assetInstance.update({ where: { id }, data: { isActive: true, status: 'Active', parentId: ahu } });
+    await prisma.filterDetails.update({ where: { assetInstanceId: id }, data: { currentLifecycleState: null } });
+  };
+  const expectHidden = (row: any, id: string) => {
+    // The filter itself stays (reports need it and its cycles) ...
+    expect(row).toMatchObject({ id, preRetireParentId: AHU2, ahuId: AHU2, blockId: B1, retirementRecordHidden: true });
+    expect(typeof row.name).toBe('string');
+    // ... but nothing of the Super Admin's record.
+    for (const k of RECORD_FIELDS) expect(row[k], k).toBeNull();
+  };
+
+  it('a filter the Super Admin retired: listed for other roles without the record; the Super Admin sees it all', async () => {
+    const f = await fx.filter('SARET', AHU2, FP);
+    await retire(f, saH, 'super admin retired it');
+    for (const h of [viewerH, opsH]) expectHidden(await rowFor(f, h), f);
+    const own = await rowFor(f, saH);
+    expect(own).toMatchObject({ remarks: 'super admin retired it', retiredBy: sa.username, terminationReason: 'RETIRED', retirementRecordHidden: false });
+    expect(own.retiredAt).toEqual(expect.any(String));
+  });
+
+  it('a filter another role retired is shown to everyone with its record', async () => {
+    const f = await fx.filter('OPSRET', AHU2, FP);
+    await retire(f, opsH, 'operator retired it');
+    for (const h of [viewerH, opsH, saH]) {
+      expect(await rowFor(f, h)).toMatchObject({ remarks: 'operator retired it', retiredBy: ops.username, retirementRecordHidden: false });
+    }
+  });
+
+  it('the NEWEST retirement decides: operator then Super Admin = hidden; Super Admin then operator = shown', async () => {
+    const a = await fx.filter('OPSTHENSA', AHU2, FP);
+    await retire(a, opsH, 'first by operator');
+    await restore(a, AHU2);
+    await retire(a, saH, 'then by super admin');
+    expectHidden(await rowFor(a, viewerH), a);
+
+    const b = await fx.filter('SATHENOPS', AHU2, FP);
+    await retire(b, saH, 'first by super admin');
+    await restore(b, AHU2);
+    await retire(b, opsH, 'then by operator');
+    expect(await rowFor(b, viewerH)).toMatchObject({ remarks: 'then by operator', retiredBy: ops.username, retirementRecordHidden: false });
+  });
+
+  it('a filter the Super Admin REPLACED (its old filter is retired by the replacement) is hidden the same way', async () => {
+    const f = await fx.filter('SAREPL', AHU2, FP);
+    const r = await inject('POST', `/api/filters/${f}/replace`, saH, { remarks: 'super admin swap', _currentPassword: fx.password });
+    expect(r.statusCode, r.body).toBe(200);
+    extraFilterIds.push(r.json().newFilterId);
+    expectHidden(await rowFor(f, viewerH), f);
+    expect(await rowFor(f, saH)).toMatchObject({ terminationReason: 'REPLACED', retirementRecordHidden: false });
+  });
+
+  it('a retirement written by the system (no role) is shown to every role', async () => {
+    const f = await fx.filter('SYSRET', AHU2, FP);
+    await prisma.assetInstance.update({ where: { id: f }, data: { status: 'Retired', isActive: false, parentId: null, customAttributes: { _preRetireParentId: AHU2 } } });
+    await auditLog({ userId: 'SYSTEM', action: 'FILTER_RETIRED', targetType: 'filter', targetId: f, afterValue: { remarks: 'system retirement' } });
+    expect(await rowFor(f, viewerH)).toMatchObject({ remarks: 'system retirement', retiredBy: 'SYSTEM', retirementRecordHidden: false });
+  });
+
+  it('a caller with no role is treated as another role (fails closed)', async () => {
+    const f = await fx.filter('NOROLE', AHU2, FP);
+    await retire(f, saH, 'super admin, read with no role');
+    const rows = await new FilterOperationsService().getRetirements({ userId: viewer.id } as any);
+    expectHidden(JSON.parse(JSON.stringify(rows.find((x: any) => x.id === f))), f);
   });
 });

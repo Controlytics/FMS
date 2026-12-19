@@ -340,3 +340,33 @@ describe('Retirement List page - LOG-08 manual note', () => {
     expect(pdf.addTable.mock.calls[0][0].body.map((r: string[]) => r[5])).toEqual(['opr1 (entered manually)', 'opr1 (changed manually)', 'opr1']);
   });
 });
+
+// WAPT-37 follow-up (DECISIONS #98): for a role other than the Super Admin, the feed lists a filter a Super Admin
+// retired without its record (`retirementRecordHidden: true`). The Retirement List leaves it out everywhere.
+describe('Retirement List page: a Super Admin\'s retirement (#98)', () => {
+  const HIDDEN = { id: 'h1', name: 'FLT-SA', filterSet: 'SET_A', ahuName: 'AHU-1', ahuId: 'a1', blockName: 'Block A', blockId: 'b1',
+    updatedAt: now, retiredAt: null, retiredBy: null, retiredByName: null, remarks: null, terminationReason: null, manualRecord: null,
+    retirementRecordHidden: true };
+
+  it('is not listed, not counted in the tiles and not exported', async () => {
+    const api = setup([...ROWS, HIDDEN]);
+    vi.mocked(exportToExcel).mockImplementation(async () => {});
+    renderPage(<RetirementListPage />, { user: role('QA', ['RETIREMENT_LIST_VIEW', 'RETIREMENT_LIST_EXPORT']), api });
+    await screen.findByText('FLT-001');
+    expect(screen.queryByText('FLT-SA')).toBeNull();
+    expect(screen.getByText('Total Retired').closest('div')!.parentElement!).toHaveTextContent('3');
+    expect(screen.getByText('Today').closest('div')!.parentElement!).toHaveTextContent('1');
+    fireEvent.click(screen.getByRole('button', { name: /^Export$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalledTimes(1));
+    expect(api.calls('POST', '/api/audit/report-export-log')[0].json).toMatchObject({ recordCount: 3 });
+    expect(vi.mocked(exportToExcel).mock.calls[0][0].rows.map((r) => r[2])).toEqual(['FLT-001', 'FLT-002', '-']);
+  });
+
+  it('a feed of only such filters reads "No retired filters yet"', async () => {
+    const api = setup([HIDDEN]);
+    renderPage(<RetirementListPage />, { user: role('QA', ['RETIREMENT_LIST_VIEW']), api });
+    expect(await screen.findByText('No retired filters yet')).toBeInTheDocument();
+    expect(screen.queryByText('FLT-SA')).toBeNull();
+  });
+});

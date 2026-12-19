@@ -177,6 +177,21 @@ describe('Cycle detail page (timeline.tsx)', () => {
     expect(api.calls('GET', '/api/filters/replacements')).toHaveLength(1);
   });
 
+  // WAPT-37 follow-up (#98): another role gets a Super Admin's retirement without its record; the page never names
+  // anyone from such a row (here it carries a name on purpose, to check the page's own rule).
+  it('a RETIRED cycle whose retirement record is hidden names no one', async () => {
+    const api = open(role('QA', ['REPORT_EXPORT']), [
+      { path: '/api/filters/cycles/cyc-1', body: { id: 'cyc-1', filterId: 'f1', filterName: 'FLT-001', status: 'TERMINATED', terminationReason: 'RETIRED', startedAt: ISO(8), completedAt: ISO(9), events: [] } },
+      { path: '/api/filters/retirements', body: [{ id: 'f1', retiredBy: 'sa-leak', retirementRecordHidden: true }] },
+      { path: '/api/filters/replacements', body: [] },
+    ]);
+    await screen.findByRole('heading', { name: 'FLT-001' });
+    await waitFor(() => expect(api.calls('GET', '/api/filters/retirements')).toHaveLength(1));
+    await waitFor(() => expect(api.calls('GET', '/api/filters/replacements')).toHaveLength(1));
+    expect(screen.getByText('Terminated by').nextSibling).not.toHaveTextContent('sa-leak');
+    expect(screen.queryByText(/sa-leak/)).toBeNull();
+  });
+
   it('a REPLACED cycle names the replacer from the replacements list', async () => {
     open(SA, [
       { path: '/api/filters/cycles/cyc-1', body: { id: 'cyc-1', filterId: 'f1', filterName: 'FLT-001', status: 'TERMINATED', terminationReason: 'REPLACED', startedAt: ISO(8), completedAt: ISO(9), events: [] } },

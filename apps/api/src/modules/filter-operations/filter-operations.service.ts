@@ -1357,8 +1357,20 @@ export class FilterOperationsService {
 
   /**
    * Get all retired filters.
+   *
+   * WAPT-37 follow-up (DECISIONS #98, 2026-12-19, operator: "dont show
+   * superadmin activities in other role users", then option 1): every retired
+   * filter stays in the feed, because the Filter Lifecycle Report builds its
+   * list of retired filters (and their cleaning cycles) from it. For a viewer
+   * who is not the Super Admin, a filter whose NEWEST retirement record was
+   * written by a Super Admin carries `retirementRecordHidden: true` and none of
+   * that record (who, when, remarks, reason, manual note). The Retirement List
+   * leaves such a filter out; the Lifecycle Report and the cycle detail keep the
+   * filter and its cycles but show no "Retired" line. A retirement keyed in by
+   * hand in Filter Data Management is the Super Admin's work too (same rule as
+   * the Replacement list). A missing role hides it (fails closed).
    */
-  async getRetirements(_ctx: RequestContext) {
+  async getRetirements(ctx: RequestContext) {
     // filterSet moved to FilterDetails (Step 6) — include + flatten.
     const retirementsRaw = await prisma.assetInstance.findMany({
       where: { status: 'Retired', isActive: false },
@@ -1389,7 +1401,7 @@ export class FilterOperationsService {
     const retireAudits = retiredIds.length > 0
       ? await prisma.auditTrail.findMany({
           where: { action: 'FILTER_RETIRED', targetId: { in: retiredIds } },
-          select: { id: true, targetId: true, afterValue: true, timestamp: true, userName: true, userId: true },
+          select: { id: true, targetId: true, afterValue: true, timestamp: true, userName: true, userId: true, userRole: true },
           orderBy: { timestamp: 'desc' },
         })
       : [];
@@ -1397,6 +1409,7 @@ export class FilterOperationsService {
       auditId: string;
       remarks: string | null; retiredBy: string | null; retiredAt: Date;
       terminationReason: 'RETIRED' | 'REPLACED' | null;
+      writtenBySuperAdmin: boolean;
     }>();
     const shownRetireRows: Array<{ id: string; afterValue: unknown }> = [];
     for (const a of retireAudits) {
@@ -1412,8 +1425,11 @@ export class FilterOperationsService {
         // REPLACED when replace() retired it. The list hard-coded "Retired".
         // Rows that predate the field (or carry anything else) read as null.
         terminationReason: v.terminationReason === 'RETIRED' || v.terminationReason === 'REPLACED' ? v.terminationReason : null,
+        writtenBySuperAdmin: a.userRole === 'SUPER_ADMIN',
       });
     }
+    // WAPT-37 follow-up (#98): decided on the NEWEST record (the map holds only that one).
+    const viewerIsSuperAdmin = ctx.userRole === 'SUPER_ADMIN';
     // LOG-08 (2026-12-15): a retirement keyed in or changed by hand says so.
     const manualKinds = await manualRecordKinds(shownRetireRows);
     // The performer's FULL name (2026-12-01). The audit row's userId is the
@@ -1439,21 +1455,34 @@ export class FilterOperationsService {
 
     return retirements.map((r: any, i: number) => {
       const preRetireParentId = (r.customAttributes as any)?._preRetireParentId ?? null;
-      const audit = retireByFilter.get(r.id);
+      const found = retireByFilter.get(r.id);
       const scope = scopes[i];
-      return {
+      const identity = {
         id: r.id, name: r.name, updatedAt: r.updatedAt,
         attributes: r.attributes, filterSet: r.filterSet, parentId: r.parentId,
         preRetireParentId,
         ahuId: scope.ahuId, ahuName: scope.ahuName,
         blockId: scope.blockId, blockName: scope.blockName,
         preRetireParentName: preRetireParentId ? parentMap.get(preRetireParentId) ?? null : null,
+      };
+      if (found?.writtenBySuperAdmin && !viewerIsSuperAdmin) {
+        return {
+          ...identity,
+          remarks: null, retiredBy: null, retiredByName: null, retiredAt: null,
+          terminationReason: null, manualRecord: null,
+          retirementRecordHidden: true,
+        };
+      }
+      const audit = found;
+      return {
+        ...identity,
         remarks: audit?.remarks ?? null,
         retiredBy: audit?.retiredBy ?? null,
         retiredByName: audit?.retiredBy ? (performerNames.get(audit.retiredBy) ?? audit.retiredBy) : null,
         retiredAt: audit?.retiredAt ?? r.updatedAt,
         terminationReason: audit?.terminationReason ?? null,
         manualRecord: audit ? (manualKinds.get(audit.auditId) ?? null) : null,
+        retirementRecordHidden: false,
       };
     });
   }

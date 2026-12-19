@@ -16,7 +16,7 @@ import { requireExportReauth, isReauthCancelled } from '@/lib/report-export-log'
 import { useExportLimit } from '@/hooks/use-export-limit';
 import { useReportLabels } from '@/hooks/use-report-labels';
 import { downloadName } from '@/lib/download-name';
-import { manualRecordNote, withManualNote } from '@/lib/manual-record';
+import { manualRecordNote, withManualNote, isHiddenRetirement } from '@/lib/manual-record';
 import { ExportMenu } from '@/components/ExportMenu';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
@@ -100,9 +100,10 @@ export function RetirementListPage() {
     return password ? api.putWithReauth<any>(url, body, password) : api.put<any>(url, body);
   };
 
+  // WAPT-37 follow-up (#98): a filter the Super Admin retired comes without its record for other roles; not listed.
   const retirements = useMemo(() => {
     if (!Array.isArray(data)) return [];
-    return data;
+    return data.filter((r: any) => !isHiddenRetirement(r));
   }, [data]);
 
   // Rows within the selected Block / AHU. Drives BOTH the stat tiles and the

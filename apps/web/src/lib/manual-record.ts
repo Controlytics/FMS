@@ -29,6 +29,16 @@ export function withManualNote(performer: string | null | undefined, m: ManualRe
 }
 
 /**
+ * A retired filter listed WITHOUT its retirement record (WAPT-37 follow-up, DECISIONS #98): for a viewer who is not
+ * the Super Admin, `/api/filters/retirements` keeps a filter a Super Admin retired (the reports need the filter and
+ * its cleaning cycles) but sends `retirementRecordHidden: true` and no who / when / remarks. Such a row is never shown
+ * as a retirement: the Retirement List leaves it out, the Lifecycle Report and the cycle detail show no "Retired" line.
+ */
+export function isHiddenRetirement(r: { retirementRecordHidden?: boolean } | null | undefined): boolean {
+  return r?.retirementRecordHidden === true;
+}
+
+/**
  * The "by" fallback for a cycle ended by a replacement / retirement (those write
  * no CYCLE_TERMINATED event, so the performer comes from the two feeds), with the
  * note: used by the cycle detail page and the Filter Lifecycle Report.
