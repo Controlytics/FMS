@@ -14,7 +14,7 @@ import { getSmsConfig } from '../config-loader.js';
 import { hardenedFetch } from '../../../lib/ssrf.js';  // SAST-01
 import { getLogger } from '../../../lib/logger.js';
 import { testAdminRegex, adminPatternProblem, SMS_PATTERN_TIMEOUT_MS } from '../../../lib/admin-regex.js';
-import { readCappedBody, readCappedJson } from '../../../lib/read-capped.js';
+import { readCappedBody, readCappedJson, REPLY_MAX_BYTES } from '../../../lib/read-capped.js';
 import { fetchWithWholeReplyTimeout } from '../../../lib/whole-reply-timeout.js';
 
 const smsLog = getLogger('sms-channel', 'services');
@@ -42,7 +42,7 @@ function isValidPhone(phone: string): boolean {
  * WAPT-42 (2026-12-19, operator "B", DECISIONS #102): Twilio and Vonage are fixed public hosts (not admin-typed, so no
  * SSRF guard), but their calls had no time limit and read an unbounded reply. Now one limit for the whole reply
  * (`fetchWithWholeReplyTimeout`) and a capped read (`readCappedJson`). A send past the limit is a failed send (logged,
- * retried) like any other transport failure.
+ * retried) like any other transport failure, with one exception: Twilio below.
  */
 export const SMS_PROVIDER_TIMEOUT_MS = 10_000;
 
@@ -71,7 +71,19 @@ async function sendViaTwilio(config: SmsConfig, to: string, message: string): Pr
     signal,
   }), SMS_PROVIDER_TIMEOUT_MS);
 
-  const data = await readCappedJson<Record<string, unknown>>(res);
+  // Operator 2026-12-19 ("treat Twilio accepted as sent", DECISIONS #102): a 2xx means Twilio has queued the message.
+  // When the rest of that reply breaks off (the time limit, a dropped connection), the send is still a success, as for
+  // the SMS HTTP gateway: failing it would retry it and send a second SMS. Its id is taken from the part that arrived
+  // when it is there. A WHOLE reply is judged as before (not JSON, or over 64 KB, = a failure: a proxy's page, not
+  // Twilio's answer).
+  const { text, truncated, interrupted } = await readCappedBody(res, REPLY_MAX_BYTES, { keepPartialOnError: true });
+  if (interrupted && res.ok) {
+    smsLog.warn({ status: res.status }, 'Twilio accepted the message but its reply did not finish; counted as sent');
+    return { success: true, messageId: /"sid"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? '' };
+  }
+  if (interrupted) return { success: false, error: `Twilio error: ${res.status}` }; // refused; its reason did not arrive whole
+  if (truncated) throw new Error(`The reply was longer than ${REPLY_MAX_BYTES} bytes`);
+  const data = JSON.parse(text) as Record<string, unknown>;
   if (!res.ok) {
     return { success: false, error: String(data.message ?? `Twilio error: ${res.status}`) };
   }

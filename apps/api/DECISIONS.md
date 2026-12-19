@@ -540,7 +540,12 @@
   token: the one fixed sentence "OAuth2 token request failed: could not reach the token endpoint." (the cause is in the
   services log). OAuth2 callback page: the error sentence, nothing saved. Twilio / Vonage: "SMS request failed
   (twilio): The operation was aborted due to timeout" or "... The reply was longer than 65536 bytes".
-- **The one exception, the SMS HTTP gateway:** a 2xx reply whose body the limit cuts is judged on what arrived
+- **Twilio, operator 2026-12-19 ("treat Twilio accepted as sent"):** Twilio's 2xx means it has queued the message, so a
+  2xx whose body breaks off part-way (the limit, a dropped connection) is a SENT message, its id taken from the part
+  that arrived when it is there; failing it would retry it and send a second SMS. A refusal (non-2xx) cut part-way =
+  "Twilio error: <status>". A WHOLE reply is judged as before: not JSON, or over 64 KB, = a failure (a proxy's or a
+  Wi-Fi sign-in page, not Twilio's answer). Vonage is not changed: its accept/refuse is in the body.
+- **The SMS HTTP gateway too:** a 2xx reply whose body the limit cuts is judged on what arrived
   (`readCappedBody(…, { keepPartialOnError: true })`), like a too-long one (INJ-07). Its status line already said whether
   the gateway took the message, and failing an accepted SMS would retry it and send it twice. A failure text in the
   part that arrived, or a non-2xx status, still fails.
@@ -556,7 +561,8 @@
 - **Guards:** `lib/__tests__/whole-reply-timeout.test.ts` (real sockets: a stalled body, no headers, normal replies, the
   capped readers, `hardenedFetch` and the instrument fetch on this PC's LAN address); `ssrf.mutation.test.ts` (the
   headers alone do not stop the timer); `pinned-fetch.test.ts` (`TimeoutError`); `sms-channel.test.ts` (exactly 10 s:
-  not aborted at 9,999 ms, failed at 10,000; the cap; a cut reply; the gateway judged on its part); `email-channel.test.ts`; `notification-settings-routes.test.ts`
+  not aborted at 9,999 ms, failed at 10,000; the cap; a cut reply; Twilio's cut 2xx = sent; the gateway judged on
+  its part); `email-channel.test.ts`; `notification-settings-routes.test.ts`
   (the callback). Every new test fails on the old code; the old callback SAVED a 70 KB token reply.
 
 ## 101. WAPT-40: the instrument URL test takes the same time for every failure and returns only the asked keys (2026-12-19)

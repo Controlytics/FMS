@@ -12,8 +12,8 @@ clean-machine install, Super Admin probe session and the performance / endurance
   their 5-second limit as soon as the reply's first line arrived, so a server that then sent the rest slowly held the
   send for as long as it liked; Twilio and Vonage had no limit at all and read a reply of any size. Now the limit covers
   the whole reply (5 s as before; 10 s for Twilio and Vonage) and every reply is read up to 64 KB. A provider slower
-  or bigger than that is a failed delivery in the delivery log, retried like any other. The SMS gateway's accepted
-  reply cut by the limit still counts as sent (no double SMS). The live instrument reading now says "Timed out" (was
+  or bigger than that is a failed delivery in the delivery log, retried like any other. An "accepted" answer from the
+  SMS gateway or Twilio whose rest is cut off still counts as sent (no double SMS). The live instrument reading now says "Timed out" (was
   "Request failed") for an instrument that answers too slowly. DECISIONS #102.
 
 ### 2026-12-19 - "Get Latest Values" takes the same time for every failure and returns only the asked keys (WAPT-40)

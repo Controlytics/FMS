@@ -195,11 +195,26 @@ describe('Twilio / Vonage: time limit and capped reply (WAPT-42)', () => {
     await useSms({ provider: 'twilio', twilioAccountSid: 'AC1', twilioAuthToken: 't', twilioFromNumber: '+15550001111' });
     fetchMock.mockResolvedValueOnce(jsonRes({ sid: 'S1', pad: 'y'.repeat(REPLY_MAX_BYTES) }, 201));
     expect(await send('+919876543210')).toEqual({ success: false, error: `SMS request failed (twilio): The reply was longer than ${REPLY_MAX_BYTES} bytes` });
-    fetchMock.mockResolvedValueOnce(brokenRes('{"sid":"S1"', 201));
-    expect(await send('+919876543210')).toEqual({ success: false, error: 'SMS request failed (twilio): The operation was aborted due to timeout' });
     await useSms({ provider: 'vonage', vonageApiKey: 'k', vonageApiSecret: 's' });
     fetchMock.mockResolvedValueOnce(brokenRes('{"messages":[{"status":"0"'));
     expect(await send('+919876543210')).toEqual({ success: false, error: 'SMS request failed (vonage): The operation was aborted due to timeout' });
+  });
+});
+
+// Operator 2026-12-19 ("treat Twilio accepted as sent", DECISIONS #102): Twilio's 2xx means the message is queued.
+describe('Twilio: an accepted reply that breaks off part-way counts as sent (no second SMS)', () => {
+  it('2xx cut part-way = sent, with the id when it arrived; a refusal cut part-way, a whole non-JSON 2xx, a 2xx over 64 KB = failed', async () => {
+    await useSms({ provider: 'twilio', twilioAccountSid: 'AC1', twilioAuthToken: 't', twilioFromNumber: '+15550001111' });
+    fetchMock.mockResolvedValueOnce(brokenRes('{"account_sid":"AC1","sid": "SM9f2c","status":"queued"', 201));
+    expect(await send('+919876543210')).toEqual({ success: true, messageId: 'SM9f2c' });
+    fetchMock.mockResolvedValueOnce(brokenRes('{"account_sid":"AC1","bo', 201));
+    expect(await send('+919876543210')).toEqual({ success: true, messageId: '' });
+    fetchMock.mockResolvedValueOnce(brokenRes('{"code":21211,"message":"The \'To\' num', 400));
+    expect(await send('+919876543210')).toEqual({ success: false, error: 'Twilio error: 400' });
+    fetchMock.mockResolvedValueOnce(new Response('<html>Sign in to the Wi-Fi</html>', { status: 200 }));
+    expect(await send('+919876543210')).toMatchObject({ success: false, error: expect.stringMatching(/^SMS request failed \(twilio\): /) });
+    fetchMock.mockResolvedValueOnce(jsonRes({ sid: 'S1', pad: 'y'.repeat(REPLY_MAX_BYTES) }, 201));
+    expect((await send('+919876543210')).success).toBe(false);
   });
 });
 
