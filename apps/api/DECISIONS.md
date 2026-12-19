@@ -529,7 +529,8 @@
   request until the body has been read to the end (or the reader stops reading). At the limit it aborts the request
   AND errors the returned body with a `TimeoutError` ("The operation was aborted due to timeout", the wording of Node's
   own `AbortSignal.timeout`), so `text()` / `json()` / `readCappedBody` reject instead of waiting, whatever the
-  transport does with the abort. `hardenedFetch` uses it (5 s, unchanged); Twilio and Vonage use it with
+  transport does with the abort; a transport that ignores the abort and answers after the limit is refused at once
+  (its body cancelled). `hardenedFetch` uses it (5 s, unchanged); Twilio and Vonage use it with
   `SMS_PROVIDER_TIMEOUT_MS` = 10 s (the report's figure; fixed public hosts, so no SSRF guard, as its annex says).
 - **Every reply capped:** `lib/read-capped.ts` `REPLY_MAX_BYTES` = 64 KB and `readCappedJson` (a reply over the cap is
   refused, never parsed in part; not JSON = JSON.parse's own error, the sentence `res.json()` gave). The three token
@@ -554,8 +555,8 @@
   oversized e-mail token reply reads "could not reach the token endpoint" (the log has the exact cause).
 - **Guards:** `lib/__tests__/whole-reply-timeout.test.ts` (real sockets: a stalled body, no headers, normal replies, the
   capped readers, `hardenedFetch` and the instrument fetch on this PC's LAN address); `ssrf.mutation.test.ts` (the
-  headers alone do not stop the timer); `pinned-fetch.test.ts` (`TimeoutError`); `sms-channel.test.ts` (the 10 s signal,
-  the cap, a cut reply, the gateway judged on its part); `email-channel.test.ts`; `notification-settings-routes.test.ts`
+  headers alone do not stop the timer); `pinned-fetch.test.ts` (`TimeoutError`); `sms-channel.test.ts` (exactly 10 s:
+  not aborted at 9,999 ms, failed at 10,000; the cap; a cut reply; the gateway judged on its part); `email-channel.test.ts`; `notification-settings-routes.test.ts`
   (the callback). Every new test fails on the old code; the old callback SAVED a 70 KB token reply.
 
 ## 101. WAPT-40: the instrument URL test takes the same time for every failure and returns only the asked keys (2026-12-19)

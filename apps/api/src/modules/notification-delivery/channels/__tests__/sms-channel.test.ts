@@ -161,6 +161,36 @@ describe('Twilio / Vonage: time limit and capped reply (WAPT-42)', () => {
     expect(fetchMock.mock.calls[1][1].signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('the limit is exactly 10 s: not aborted at 9,999 ms, a failed send at 10,000 ms', async () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['twilio', { twilioAccountSid: 'AC1', twilioAuthToken: 't', twilioFromNumber: '+15550001111' }],
+      ['vonage', { vonageApiKey: 'k', vonageApiSecret: 's' }],
+    ];
+    for (const [provider, cfg] of cases) {
+      await useSms({ provider, ...cfg });
+      fetchMock.mockResolvedValueOnce(provider === 'twilio' ? jsonRes({ sid: 'S0' }, 201) : jsonRes({ messages: [{ status: '0', 'message-id': 'V0' }] }));
+      expect((await send('+919876543210')).success).toBe(true); // the settings are now cached: no database under fake time
+      let seen: AbortSignal | undefined;
+      fetchMock.mockImplementationOnce((_u: string, init: RequestInit) => new Promise((_res, rej) => {
+        seen = init.signal!;
+        seen.addEventListener('abort', () => rej(seen!.reason));
+      }));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = send('+919876543210');
+        for (let i = 0; i < 50 && !seen; i++) await Promise.resolve();
+        expect(seen).toBeDefined();
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(seen!.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(seen!.aborted).toBe(true);
+        expect(await pending).toEqual({ success: false, error: `SMS request failed (${provider}): The operation was aborted due to timeout` });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
   it('a reply over 64 KB, or one that breaks part-way, is a failed send (logged and retried), never read whole', async () => {
     await useSms({ provider: 'twilio', twilioAccountSid: 'AC1', twilioAuthToken: 't', twilioFromNumber: '+15550001111' });
     fetchMock.mockResolvedValueOnce(jsonRes({ sid: 'S1', pad: 'y'.repeat(REPLY_MAX_BYTES) }, 201));

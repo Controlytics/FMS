@@ -79,6 +79,18 @@ describe('fetchWithWholeReplyTimeout (WAPT-41/42)', () => {
     expect(await missing.text()).toBe('');
   });
 
+  it('a transport that ignores the abort and answers after the limit still fails at once (never a hung body)', async () => {
+    let cancelled = false;
+    const late = () => new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(new ReadableStream<Uint8Array>({
+      pull(c) { c.enqueue(new TextEncoder().encode('{"late":true}')); c.close(); },
+      cancel() { cancelled = true; },
+    }))), 300));
+    const r = await elapsed(async () => (await fetchWithWholeReplyTimeout(() => late(), 100)).text());
+    expect(r.error?.name).toBe('TimeoutError');
+    expect(r.ms).toBeLessThan(2_000);
+    expect(cancelled).toBe(true);
+  }, 5_000);
+
   it('a reply with no body is returned as it is', async () => {
     const res = await viaFetch('/empty204', 400);
     expect(res.status).toBe(204);

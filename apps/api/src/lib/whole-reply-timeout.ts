@@ -41,6 +41,11 @@ export async function fetchWithWholeReplyTimeout(
     clearTimeout(timer);
     throw err;
   }
+  if (controller.signal.aborted) {
+    // The limit passed while the transport was still answering, and it answered anyway: the reply is too late.
+    res.body?.cancel(wholeReplyTimeoutError()).catch(() => { /* nothing more to do */ });
+    throw wholeReplyTimeoutError();
+  }
   if (!res.body) {
     clearTimeout(timer);
     return res;
