@@ -13,6 +13,8 @@ clean-machine install, Super Admin probe session and the performance / endurance
   the restore checks and the JSON/BAK backup check now require the link to name an earlier `REAUTH_SUCCESS` by the same
   user (and session, when both rows hold one); otherwise `SIGNATURE_LINK_INVALID`, counted. A Super Admin's recorded
   edits and deletions are undone first. No checksum formula changes. ~3-5% longer walk. DECISIONS #105.
+- Changed: an audit row the signed-in user writes now records the request's session when the module left it off (PM
+  review / approval, retirement, equipment groups, filter create did), so the session part of the rule applies to them.
 
 ### 2026-12-19 - The tablet's batch scan takes at most 5,000 filters per request (WAPT-43)
 

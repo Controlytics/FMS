@@ -540,6 +540,11 @@ checksum still verifying, no key needed.
   walk finds it in the window it already holds or the one before; only a link across a window edge or out of the range
   is read by id. A join on every window cost ~150 ms each (+3-4 minutes on the one-year copy) and was dropped.
   Measured on 1,000,000 positions of the one-year copy: 44 s against 42-43 s before.
+- **New records carry their session (second commit, same day):** `auditLog()` puts the request's session on a row the
+  signed-in user writes without one (the auth hook stores `username` + `sessionId` in `lib/request-store.ts`). Only the
+  requester's OWN rows (a row under another name never takes it), never over a session the caller named, and nothing
+  outside a request (cron, start-up). Resolved once, before the checksum fields and the INSERT. Older rows keep their
+  NULL; the rule above skips the session check when either side has none. Guard: `e2e/wapt45-session-on-audit-rows.test.ts`.
 - **No change to any checksum formula**, so no stored row changes. Option C (the row id inside the checksum of new
   rows, a new formula version) was not taken: the swap already shows as a link to another user or a later signature.
 - **Measured before shipping, nothing falsely flagged:** dev 199 links, the test database 39,281 (the 114 performer

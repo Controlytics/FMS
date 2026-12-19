@@ -24,6 +24,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 export interface RequestStore {
   /** id of the REAUTH_SUCCESS audit row written by the re-auth gate for this request. */
   reauthAuditId?: string;
+  /**
+   * WAPT-45 (2026-12-19, DECISIONS #105): the signed-in user (username) and session of this request, set by the auth
+   * hook once the session and the account are checked. `auditLog()` puts the session on a row the same user writes
+   * without one, so Verify Chain can hold the row's link to its signature to the session too.
+   */
+  username?: string;
+  sessionId?: string;
 }
 
 const als = new AsyncLocalStorage<RequestStore>();

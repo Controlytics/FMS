@@ -193,6 +193,15 @@ export async function auditLog(entry: AuditEntry, tx?: AuditTx): Promise<string>
   if (Number.isNaN(timestamp.getTime())) {
     throw new Error(`audit.timestamp is not a valid date for action='${entry.action}'`);
   }
+  // WAPT-45 (2026-12-19, DECISIONS #105): a row the signed-in user writes in their own request records that request's
+  // session when the caller left it off (PM review / approval, retirement, equipment groups ... did), so the row's
+  // link to its signature can be held to the session as well. Only the requester's OWN rows (a row under another
+  // name never takes this session) and never over a session the caller named. Resolved here, once, before both the
+  // checksum fields and the INSERT read it.
+  if (entry.sessionId == null) {
+    const store = getRequestStore();
+    if (store?.sessionId && store.username && entry.userId === store.username) entry = { ...entry, sessionId: store.sessionId };
+  }
   const afterValueClean = entry.afterValue ? JSON.parse(JSON.stringify(entry.afterValue)) : undefined;
   const beforeValueClean = entry.beforeValue ? JSON.parse(JSON.stringify(entry.beforeValue)) : undefined;
   // Checksum field set (expanded 2026-07-04): cover EVERY persisted audit column so

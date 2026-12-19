@@ -1,5 +1,5 @@
 import fp from 'fastify-plugin';
-import { runWithRequestStore } from '../lib/request-store.js';
+import { getRequestStore, runWithRequestStore } from '../lib/request-store.js';
 import { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { verifyToken, type JwtPayload } from '../lib/jwt.js';
 import { prisma } from '../lib/prisma.js';
@@ -377,6 +377,9 @@ async function authPlugin(app: FastifyInstance) {
       role: user.role,
       username: user.username,
     };
+    // WAPT-45 (DECISIONS #105): who is signed in, and in which session, for the audit rows this request writes.
+    const requestStore = getRequestStore();
+    if (requestStore) { requestStore.username = user.username; requestStore.sessionId = payload.sessionId; }
 
     // Paths allowed when forcePasswordChange is true
     // Audit 2026-09-24 (api #12): exact method + path. The old prefix match on
