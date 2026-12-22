@@ -260,15 +260,14 @@ export const PERMISSION_TREE: SidebarGroup[] = [
         icon: 'slash', category: 'System', permissions: [],
         reauthAction: 'REDACT_AUDIT_RECORD', enforce: 'a',
         gate: [] },
-      // 2026-07-01: PHYSICAL hard-delete (grantable picker toggle). WARNING: unlike
-      // redact, deletion removes the row. Its record keeps a full copy; verify-chain
-      // accepts the gap against it only when a Super Admin deleted it (WAPT-10), and
-      // reports anyone else's as a broken chain. Grant-set includes AUDIT_READ (must
-      // see the page to delete). gate = the discriminating AUDIT_DELETE backend perm.
+      // Enforced-only, SUPER_ADMIN only (WAPT-47, operator 2026-12-22, DECISIONS #107;
+      // was a grantable picker toggle 2026-07-01 → 2026-12-22). PHYSICAL hard-delete:
+      // unlike redact it removes the row; its record keeps a full copy, which
+      // verify-chain checks the gap against (WAPT-10). The routes check the role.
       { id: 'audit.delete', label: 'Delete Audit Record (permanent)', sidebarId: 'audit', page: 'Audit', action: 'Delete',
-        icon: 'trash', category: 'System', permissions: ['AUDIT_DELETE', 'AUDIT_READ'],
+        icon: 'trash', category: 'System', permissions: [],
         reauthAction: 'DELETE_AUDIT_RECORD', enforce: 'a',
-        gate: ['AUDIT_DELETE'], configurable: true },
+        gate: [] },
       { id: 'audit.verify_chain', label: 'Verify Hash Chain', sidebarId: 'audit', page: 'Audit', action: 'Verify Chain',
         icon: 'shield', category: 'System', permissions: [], enforce: 'a',
         gate: [] },
@@ -963,7 +962,7 @@ export const PERMISSION_TREE: SidebarGroup[] = [
  */
 const CONFIGURABLE_PRIVILEGE_ORDER: readonly string[] = [
   'users.create', 'users.view', 'users.edit', 'users.delete', 'users.enable_disable', 'users.unlock', 'users.reset_password',
-  'config.view', 'config.edit', 'config.field_ids', 'roles.manage', 'notifications.view', 'notifications.delete', 'audit.view', 'audit.export', 'audit.delete', // notifications.manage removed from picker 2026-07-01; audit.delete added 2026-07-01
+  'config.view', 'config.edit', 'config.field_ids', 'roles.manage', 'notifications.view', 'notifications.delete', 'audit.view', 'audit.export', // notifications.manage removed from picker 2026-07-01; audit.delete added 2026-07-01, made Super Admin only (not configurable) 2026-12-22, WAPT-47
   'assets.view', // assets.create/edit/delete de-duplicated to enforced-only 2026-06-30 (not configurable)
   // assets.relationships.create/delete + assets.identifiers.create/delete de-duplicated to
   // enforced-only 2026-07-01 (RFID covered by filters.rfid_manage; relationships via edit gate).

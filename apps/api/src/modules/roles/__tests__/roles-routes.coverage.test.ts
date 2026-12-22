@@ -203,13 +203,13 @@ describe('roles routes', () => {
       expect(atLevel.statusCode).toBe(403);
       expect(atLevel.json().message).toMatch(/hierarchy level at or above your own/);
 
-      const six = ['AUDIT_DELETE', 'BACKUP_RESTORE', 'USER_DELETE', 'USER_UNLOCK', 'USER_RESET_PASSWORD', 'CONFIG_UPDATE'];
+      const six = ['AUDIT_EXPORT', 'BACKUP_RESTORE', 'USER_DELETE', 'USER_UNLOCK', 'USER_RESET_PASSWORD', 'CONFIG_UPDATE'];
       const escal = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: six }, PW);
       expect(escal.statusCode).toBe(403);
       expect(escal.json().message).toBe(`You cannot grant permissions your own role does not hold: ${six.slice(0, 5).join(', ')}, …`);
 
-      const one = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: ['AUDIT_DELETE'] }, PW);
-      expect(one.json().message).toBe('You cannot grant permissions your own role does not hold: AUDIT_DELETE');
+      const one = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: ['AUDIT_EXPORT'] }, PW);
+      expect(one.json().message).toBe('You cannot grant permissions your own role does not hold: AUDIT_EXPORT');
       expect(await prisma.role.findUnique({ where: { name: R_NEW2 } })).toBeNull();
 
       const allowed = await authPost(app, '/api/roles', mgrTok, { reason: ROLE_REASON, name: R_NEW2, displayName: 'Cov x', hierarchyLevel: 2, permissions: ['USER_READ'] }, PW);

@@ -40,7 +40,9 @@ describe('Phase 5E: derived maps === original snapshots', () => {
     }
   });
 
-  it('configurable node count is exactly 95', () => {
+  it('configurable node count is exactly 94', () => {
+    // 94 = 95 minus audit.delete (2026-12-22, WAPT-47, DECISIONS #107 — the permanent audit delete is Super Admin
+    // only, like redact; no role can be given it).
     // 95 = 93 + ahu_filter_set.view / .edit (2026-12-16, WAPT-02, DECISIONS #84 — the AHU Filter Set page's own
     // toggles; it took PM_UPDATE before).
     // 93 = 87 + ahu_state.view / .request / .approve + fcr.view / .request / .approve
@@ -58,15 +60,15 @@ describe('Phase 5E: derived maps === original snapshots', () => {
     // checklists.submit/toggle + cleaning_profiles.toggle; 92 = 96 minus RFID/relationship nodes;
     // 96 = 99 minus assets.create/edit/delete.
     const count = PERMISSION_TREE.flatMap(g => g.nodes).filter(n => n.configurable === true).length;
-    expect(count).toBe(95);
+    expect(count).toBe(94);
   });
 
-  it('FEATURE_PRIVILEGES has exactly 95 entries', () => {
-    expect(FEATURE_PRIVILEGES).toHaveLength(95);
+  it('FEATURE_PRIVILEGES has exactly 94 entries', () => {
+    expect(FEATURE_PRIVILEGES).toHaveLength(94);
   });
 
-  it('FEATURE_TO_PERMISSION_MAP has exactly 95 keys', () => {
-    expect(Object.keys(FEATURE_TO_PERMISSION_MAP)).toHaveLength(95);
+  it('FEATURE_TO_PERMISSION_MAP has exactly 94 keys', () => {
+    expect(Object.keys(FEATURE_TO_PERMISSION_MAP)).toHaveLength(94);
   });
 
   it('SIDEBAR_PRIVILEGE_MAP has exactly 27 sections', () => {

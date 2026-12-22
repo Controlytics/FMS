@@ -10,7 +10,8 @@ import { reauthActions, commonConfigRoutes } from '@/routes/users/__tests__/supp
 
 export const VIEWER = { role: 'QA', permissions: ['AUDIT_READ'] };
 export const EXPORTER = { role: 'QA', permissions: ['AUDIT_READ', 'AUDIT_EXPORT'] };
-export const DELETER = { role: 'ADMIN', permissions: ['AUDIT_READ', 'AUDIT_DELETE'] };
+/** An Admin whose role still holds AUDIT_DELETE from an older server: since WAPT-47 (2026-12-22) it grants nothing. */
+export const LEFTOVER_DELETER = { role: 'ADMIN', permissions: ['AUDIT_READ', 'AUDIT_DELETE'] };
 export const SA = { role: 'SUPER_ADMIN', permissions: [] as string[] };
 
 export const REC = (over: Record<string, any> = {}) => ({

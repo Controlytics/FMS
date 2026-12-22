@@ -6,6 +6,19 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-22 - Only the Super Admin can permanently delete audit records (WAPT-47)
+
+- Changed: `DELETE /api/audit/:id` and `POST /api/audit/bulk-delete` are SUPER_ADMIN only (`requireSuperAdmin()`), like
+  redact and the audit edit (operator: "audit row should not be there for any role except super admin", DECISIONS #107).
+  Every other role gets 403 before the password, even one whose role still holds the old permission.
+- Removed: the "Delete Audit Record (permanent)" toggle (`audit.delete`) from Roles & Access and the `AUDIT_DELETE`
+  permission (permissions 114 → 113, role toggles 95 → 94). The node stays enforced-only (gate `[]`), so the Audit Trail
+  page shows Delete Permanently to the Super Admin only. No role held it in the install baseline or on this PC.
+- No migration: an `AUDIT_DELETE` or `"audit.delete"` key left on an older server grants nothing.
+- Kept: a deletion record by another role already in a trail still reads as a broken chain (WAPT-10 rule), and the
+  nightly audit trail check reports it.
+- Changed: the delete dialog no longer says "a deletion by anyone else is reported as a broken chain".
+
 ### 2026-12-22 - The audit trail is checked every night; the Super Admin is warned when it is not intact (WAPT-46)
 
 - Added: a seventh background job, "Audit trail check" (`audit_chain_check`, daily at 02:30, Services page), walks the

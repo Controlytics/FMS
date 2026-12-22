@@ -547,11 +547,13 @@ GET    /api/audit/verify-chain    SUPER_ADMIN only. ?fromPosition&toPosition&max
 POST   /api/audit/:id/redact      SUPER_ADMIN only, Reauth always: REDACT_AUDIT_RECORD        Body: { reason }
 POST   /api/audit/bulk-redact     SUPER_ADMIN only, Reauth always: BULK_REDACT_AUDIT_RECORDS  Body: { ids, reason }
 PUT    /api/audit/:id             SUPER_ADMIN only, Reauth always: UPDATE_AUDIT_RECORD        Body: { reason, ...fields }  (verifies against its record)
-DELETE /api/audit/:id             AUDIT_DELETE,     Reauth always: DELETE_AUDIT_RECORD        Body: { reason }             (see below)
-POST   /api/audit/bulk-delete     AUDIT_DELETE,     Reauth always: BULK_DELETE_AUDIT_RECORDS  Body: { ids, reason }        (see below)
+DELETE /api/audit/:id             SUPER_ADMIN only, Reauth always: DELETE_AUDIT_RECORD        Body: { reason }             (see below)
+POST   /api/audit/bulk-delete     SUPER_ADMIN only, Reauth always: BULK_DELETE_AUDIT_RECORDS  Body: { ids, reason }        (see below)
+       Since 2026-12-22 (WAPT-47, DECISIONS #107) both are SUPER_ADMIN only (403 for every other role,
+       before the password, even one whose role still holds the removed AUDIT_DELETE).
        Since 2026-12-16 (WAPT-10, DECISIONS #87) a SUPER_ADMIN's edit or deletion verifies against its chained
-       record (the edit's old values, the deletion's whole copy) and leaves verify-chain intact; a deletion by
-       any other role holding AUDIT_DELETE still breaks the hash chain. PUT answers { success, chainBroken: false },
+       record (the edit's old values, the deletion's whole copy) and leaves verify-chain intact; a deletion record
+       by any other role (possible until 2026-12-22) still breaks the hash chain. PUT answers { success, chainBroken: false },
        409 REDACTED on a redacted row (before the password), 409 CONCURRENT_CHANGE when the row changed
        since it was read.
        The AUDIT_RECORD_DELETED / AUDIT_RECORDS_BULK_DELETED record keeps a FULL copy of each deleted row

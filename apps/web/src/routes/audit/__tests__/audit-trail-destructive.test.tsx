@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi, type MockInstance } fr
 import { screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { mockApi, renderPage } from '@/test-utils/page-harness';
 import { unlabeledControls, captureConsole, type ConsoleCapture } from '@/routes/users/__tests__/support/page-findings';
-import { DELETER, SA, REC, page, auditRoutes as routes, listCalls, lastList, myActionsLoaded, rowOf, ack, signWith, giveReason } from './audit-page-fixtures';
+import { LEFTOVER_DELETER, SA, REC, page, auditRoutes as routes, listCalls, lastList, myActionsLoaded, rowOf, ack, signWith, giveReason } from './audit-page-fixtures';
 import { expectAllControlsNamed } from '@/components/__tests__/support/a11y';
 import { AuditTrailPage } from '../index';
 
@@ -12,7 +12,7 @@ vi.setConfig({ testTimeout: 20_000 });
 
 /**
  * Audit Trail — the destructive and corrective actions: redact (chain-
- * preserving, SUPER_ADMIN only), hard delete (AUDIT_DELETE; a Super Admin's is checked against its record, WAPT-10)
+ * preserving, SUPER_ADMIN only), hard delete (SUPER_ADMIN only since WAPT-47; checked against its record, WAPT-10)
  * and the SUPER_ADMIN row edit. Real SWR / apiClient / useAuth / useCan /
  * useReauth; only fetch is stubbed. The reason is typed in the confirm dialog
  * (2026-10-24 — it was window.prompt, which dropped a short reason silently);
@@ -286,7 +286,7 @@ describe('Cancelling the password prompt is silent (D2, D-OPS-8 pattern)', () =>
 
   it('single hard delete', async () => {
     const api = mockApi(routes({ reauth: ['DELETE_AUDIT_RECORD'] }));
-    renderPage(<AuditTrailPage />, { user: DELETER, api });
+    renderPage(<AuditTrailPage />, { user: SA, api });
     await ready(api);
     fireEvent.click(within(rowOf(A2)).getByTitle(/^Delete permanently/));
     giveReason('Test data from OQ run');
@@ -299,7 +299,7 @@ describe('Cancelling the password prompt is silent (D2, D-OPS-8 pattern)', () =>
 
   it('bulk hard delete', async () => {
     const api = mockApi(routes({ reauth: ['BULK_DELETE_AUDIT_RECORDS'] }));
-    renderPage(<AuditTrailPage />, { user: DELETER, api });
+    renderPage(<AuditTrailPage />, { user: SA, api });
     await ready(api);
     fireEvent.click(box(1));
     fireEvent.click(screen.getByRole('button', { name: /Delete Permanently/ }));
@@ -313,17 +313,25 @@ describe('Cancelling the password prompt is silent (D2, D-OPS-8 pattern)', () =>
 });
 
 describe('Hard delete (permanent; the record keeps a full copy)', () => {
-  it('AUDIT_DELETE without SUPER_ADMIN: selection + Delete Permanently, but no redact and no edit', async () => {
+  it('WAPT-47: an Admin whose role still holds AUDIT_DELETE (older server) gets no selection and no Delete Permanently', async () => {
     const api = mockApi(routes());
-    renderPage(<AuditTrailPage />, { user: DELETER, api });
-    await ready(api);
-    expect(screen.getAllByTitle(/^Delete permanently/)).toHaveLength(5);
+    renderPage(<AuditTrailPage />, { user: LEFTOVER_DELETER, api });
+    await ready(api, 0);
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(screen.queryByTitle(/^Delete permanently/)).toBeNull();
     expect(screen.queryByTitle(/^Redact record/)).toBeNull();
     expect(screen.queryByTitle(/^Edit record/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Delete Permanently/ })).toBeNull();
+    expect(api.calls('GET', '/api/users')).toHaveLength(0);
+  });
+
+  it('the Super Admin gets Delete Permanently on every row and in the selection toolbar', async () => {
+    const api = mockApi(routes());
+    renderPage(<AuditTrailPage />, { user: SA, api });
+    await ready(api);
+    expect(screen.getAllByTitle(/^Delete permanently/)).toHaveLength(5);
     fireEvent.click(box(1));
     expect(screen.getByRole('button', { name: /Delete Permanently/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Redact Selected/ })).toBeNull();
-    expect(api.calls('GET', '/api/users')).toHaveLength(0);
   });
 
   it('deleting one row warns about the chain and sends DELETE with the reason; a short reason cannot be sent; a refusal is reported', async () => {
@@ -332,11 +340,11 @@ describe('Hard delete (permanent; the record keeps a full copy)', () => {
       { method: 'DELETE', path: '/api/audit/a2', body: { ok: true } },
       ...routes(),
     ]);
-    renderPage(<AuditTrailPage />, { user: DELETER, api });
+    renderPage(<AuditTrailPage />, { user: SA, api });
     await ready(api);
     fireEvent.click(within(rowOf(A2)).getByTitle(/^Delete permanently/));
     expect(screen.getByText('Delete Audit Record')).toBeInTheDocument();
-    expect(screen.getByText(/A deletion by anyone else is reported by Verify Chain as a broken audit chain/)).toBeInTheDocument();
+    expect(screen.getByText(/The record of the deletion keeps a full copy of each deleted record, and Verify Chain checks the gap against it/)).toBeInTheDocument();
     const confirm = () => screen.getByRole('button', { name: 'Delete 1 Record' });
 
     giveReason('tiny');
@@ -360,7 +368,7 @@ describe('Hard delete (permanent; the record keeps a full copy)', () => {
 
   it('DELETE_AUDIT_RECORD re-auth: the DELETE carries the password', async () => {
     const api = mockApi([{ method: 'DELETE', path: '/api/audit/a2', body: { ok: true } }, ...routes({ reauth: ['DELETE_AUDIT_RECORD'] })]);
-    renderPage(<AuditTrailPage />, { user: DELETER, api });
+    renderPage(<AuditTrailPage />, { user: SA, api });
     await ready(api);
     fireEvent.click(within(rowOf(A2)).getByTitle(/^Delete permanently/));
     giveReason('Test data from OQ run');
@@ -374,12 +382,12 @@ describe('Hard delete (permanent; the record keeps a full copy)', () => {
 
   it('bulk delete: the confirm dialog warns about the chain; with no reason nothing can be sent; then the ids + reason are POSTed', async () => {
     const api = mockApi([{ method: 'POST', path: '/api/audit/bulk-delete', body: { deleted: 1 } }, ...routes()]);
-    renderPage(<AuditTrailPage />, { user: DELETER, api });
+    renderPage(<AuditTrailPage />, { user: SA, api });
     await ready(api);
     fireEvent.click(box(2));
     fireEvent.click(screen.getByRole('button', { name: /Delete Permanently/ }));
     expect(screen.getByText('Delete Audit Record')).toBeInTheDocument();
-    expect(screen.getByText(/A deletion by anyone else is reported by Verify Chain as a broken audit chain/)).toBeInTheDocument();
+    expect(screen.getByText(/The record of the deletion keeps a full copy of each deleted record, and Verify Chain checks the gap against it/)).toBeInTheDocument();
 
     expect(screen.getByRole('button', { name: 'Delete 1 Record' })).toBeDisabled();
     expect(api.calls('POST', '/api/audit/bulk-delete')).toHaveLength(0);
@@ -397,7 +405,7 @@ describe('Hard delete (permanent; the record keeps a full copy)', () => {
       { method: 'POST', path: '/api/audit/bulk-delete', body: { deleted: 1 } },
       ...routes({ reauth: ['BULK_DELETE_AUDIT_RECORDS'] }),
     ]);
-    renderPage(<AuditTrailPage />, { user: DELETER, api });
+    renderPage(<AuditTrailPage />, { user: SA, api });
     await ready(api);
     fireEvent.click(box(1));
     fireEvent.click(screen.getByRole('button', { name: /Delete Permanently/ }));

@@ -391,7 +391,7 @@ beforeAll(async () => {
   installConfigOverrides({ 'pm-schedule-settings': { enabled: true } });
   h = await createHierarchy(`OD01-${SUF}`);
   userIds.push(await createUser(SA, 'SUPER_ADMIN', SA_PW));
-  await createRole(LOW_ROLE, ['ROLE_MANAGE', 'AUDIT_DELETE', 'AUDIT_READ', 'CONFIG_READ', 'ADMIN_REQUEST_APPROVE']);
+  await createRole(LOW_ROLE, ['ROLE_MANAGE', 'AUDIT_READ', 'CONFIG_READ', 'ADMIN_REQUEST_APPROVE']);
   // Above the level-1 roles it creates: a create refused for privilege (checked
   // before the signature since D03-09) would never reach the gate.
   await prisma.role.update({ where: { name: LOW_ROLE }, data: { hierarchyLevel: 5 } });
@@ -476,8 +476,9 @@ describe('OD-01: record-destroying, record-rewriting and rule-changing actions a
   });
 
   // Routes a non-SUPER_ADMIN can reach. The policy has never heard of LOW_ROLE,
-  // so under the old policy-driven gate every one of these went through unsigned.
-  for (const action of ['CREATE_ROLE', 'UPDATE_ROLE_CONFIG', 'DELETE_AUDIT_RECORD', 'APPROVE_ADMIN_REQUEST']) {
+  // so under the old policy-driven gate every one of these went through unsigned. (DELETE_AUDIT_RECORD left this list
+  // 2026-12-22: the audit delete is Super Admin only, WAPT-47, refused before the password.)
+  for (const action of ['CREATE_ROLE', 'UPDATE_ROLE_CONFIG', 'APPROVE_ADMIN_REQUEST']) {
     it(`${action}: a role absent from the policy is still asked for the password`, async () => {
       const c = CASES.find((x) => x.action === action)!;
       const { call, untouched } = await c.setup();

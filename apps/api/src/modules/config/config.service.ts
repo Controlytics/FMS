@@ -208,7 +208,7 @@ export const configService = {
     // feature toggles and had NONE of the guards `roleService.update` has —
     // no existence check, no own-role check, no hierarchy check, no
     // "cannot grant what you do not hold". A ROLE_MANAGE holder could grant
-    // its own role AUDIT_DELETE / BACKUP_RESTORE / ROLE_MANAGE, or rewrite
+    // its own role BACKUP_RESTORE / USER_DELETE / ROLE_MANAGE, or rewrite
     // SUPER_ADMIN's row. Same guard as PUT /api/roles/:name, applied to the
     // EXPANDED permission set (computed below) before anything is written.
     const targetRole = await prisma.role.findFirst({ where: { name: role }, select: { name: true, hierarchyLevel: true, permissions: true } });

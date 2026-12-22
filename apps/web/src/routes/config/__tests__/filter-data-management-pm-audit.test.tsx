@@ -397,7 +397,7 @@ describe('Audit Trail tab', () => {
   it('Delete: chain-break warning, DELETE with { reason } (DELETE_AUDIT_RECORD), failure reported', async () => {
     const api = renderFdm([
       ...routes(),
-      { method: 'DELETE', path: `${AUDIT}/a3`, status: 403, times: 1, body: { error: 'FORBIDDEN', message: 'AUDIT_DELETE permission required' } },
+      { method: 'DELETE', path: `${AUDIT}/a3`, status: 403, times: 1, body: { error: 'FORBIDDEN', message: 'Super Admin access required' } },
       { method: 'DELETE', path: `${AUDIT}/a3`, body: {} },
     ], { reauth: ['DELETE_AUDIT_RECORD'] });
     await openTab('Audit Trail');
@@ -408,7 +408,7 @@ describe('Audit Trail tab', () => {
     typeReason(dlg, 'Test data');
     await click(within(dlg).getByRole('button', { name: 'Delete permanently' }));
     await signReauth('pw-x');
-    expect(await ackMessage('Failed')).toContain('AUDIT_DELETE permission required');
+    expect(await ackMessage('Failed')).toContain('Super Admin access required');
     dlg = modal('Delete audit record');
     await click(within(dlg).getByRole('button', { name: 'Delete permanently' }));
     await signReauth('pw-y');

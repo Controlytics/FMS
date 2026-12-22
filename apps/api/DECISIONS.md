@@ -513,6 +513,43 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 107. WAPT-47: the permanent delete of audit records is Super Admin only; no role can be given it (2026-12-22)
+
+**Operator 2026-12-22:** "audit row should not be there for any role except super admin", read as the "Delete Audit
+Record (permanent)" row of Roles & Access (the WAPT-47 finding being discussed). It supersedes the 2026-07-01 decision
+that made the delete a grantable toggle. Viewing and exporting the Audit Trail are unchanged.
+
+**Before:** `DELETE /api/audit/:id` and `POST /api/audit/bulk-delete` took `AUDIT_DELETE`, granted by the `audit.delete`
+toggle. Only a Super Admin could give it to a role (a role manager cannot grant what it does not hold), and the install
+baseline gave it to no role; digilog_db had no role or user holding it and no deletion record. But a site could tick it, and
+then another role could destroy audit rows. Since WAPT-10 (#87) such a deletion reads as a broken chain, and its record is
+SUPER_ADMIN-only to read, so the deleter could not see what it did.
+
+- **Both routes check the ROLE** (`requireSuperAdmin()`, like redact and the audit edit), not a permission. So an
+  `AUDIT_DELETE` left in a role's permissions on an older server grants nothing. `updateRoleConfig` never revokes a
+  permission no toggle maps, so a permission check would have left such a grant working.
+- **`audit.delete` stays in the tree, enforced-only** (gate `[]`, grant set `[]`, `DELETE_AUDIT_RECORD` always-on as
+  before). The web's `can('audit.delete')` is therefore true for the Super Admin only. It left `CONFIGURABLE_PRIVILEGE_ORDER`
+  and the frozen snapshot (94 role toggles). The `AUDIT_DELETE` constant is removed (113), so the Roles page no longer
+  offers it.
+- **No migration.** Role and user saves ignore a privilege key they do not know, so the `"audit.delete": false` keys
+  already in `role_configs` break nothing; an `AUDIT_DELETE` string left in `roles.permissions` is inert. The install
+  baseline lost its six `"audit.delete": false` keys (the exporter drops unknown keys too).
+- **The visibility scope on the delete lookups is gone:** it existed only for a non-SA holder; the Super Admin reads
+  every row.
+- **Kept:** a deletion record written by another role (possible from 2026-07-01 to 2026-12-22) still does not vouch for
+  its gap (`RECORDED_CHANGE_ROLES` unchanged); the nightly audit trail check (#106) reports it as a problem.
+- **The delete dialog** no longer says "a deletion by anyone else is reported as a broken chain" (nobody else can delete).
+- **Not done:** the annex's other suggestions (a second person's approval; a notice to every Super Admin on each delete).
+
+**Approved OQ documents (#72):** none mentions the toggle or the delete. TS-02, TS-04, TS-05 and TS-06 say audit records
+are read-only for Supervisor, Manager, QA and Shift Officer ("no Edit, Redact or Delete buttons"), which stays true.
+
+**Guards:** `wapt10-recorded-changes.test.ts` (another role, its role still holding `AUDIT_DELETE`: 403 single and bulk,
+nothing deleted; a planted deletion record by another role: broken chain), `audit-routes.coverage.test.ts` (the Super
+Admin deletes; the leftover grant is refused before the signature), `audit-trail-destructive.test.tsx` (that Admin sees no
+selection and no Delete Permanently), `legacy-maps-derived.test.ts` (94).
+
 ## 106. WAPT-46: the audit trail is checked every night, and the Super Admin is told when it is not intact (2026-12-22)
 
 **Operator 2026-12-22: "A"** (of A nightly whole-trail check / B nightly new records + weekly whole trail / C accept and

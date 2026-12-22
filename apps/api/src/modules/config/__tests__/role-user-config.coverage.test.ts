@@ -180,10 +180,10 @@ describe('PUT /api/config/roles/:role — refusals', () => {
     const before = await rolePerms(TARGET_ROLE);
     const auditBefore = await prisma.auditTrail.count({ where: { action: 'CONFIG_CHANGED', targetType: 'role_config', targetId: TARGET_ROLE } });
     const res = await authPut(app, `/api/config/roles/${TARGET_ROLE}`, callerToken,
-      { permissions: { 'audit.delete': true }, reason: REASON }, PW);
+      { permissions: { 'backup.restore': true }, reason: REASON }, PW);
     expect(res.statusCode).toBe(403);
     expect(res.json().message).toContain('You cannot grant permissions your own role does not hold');
-    expect(res.json().message).toContain('AUDIT_DELETE');
+    expect(res.json().message).toContain('BACKUP_RESTORE');
     expect(await rolePerms(TARGET_ROLE)).toEqual(before);
     const leftover = await prisma.roleConfig.findUnique({ where: { role: TARGET_ROLE } });
     expect(leftover).toBeNull();

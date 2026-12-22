@@ -15,8 +15,8 @@ interface AuditDeleteDialogProps {
    */
   onConfirm: (reason: string) => void;
   // 'redact' preserves the hash chain (masks payload); 'delete' physically removes
-  // the row: a Super Admin's deletion is checked against the whole copy its record
-  // keeps (WAPT-10), anyone else's reads as a broken chain. Defaults to 'redact'.
+  // the row, and the deletion is checked against the whole copy its record keeps
+  // (WAPT-10). Both are Super Admin only (WAPT-47). Defaults to 'redact'.
   mode?: 'redact' | 'delete';
   /** Redact mode: selected rows left out because they cannot be redacted (already redacted, or the record of a redaction). */
   excludedCount?: number;
@@ -40,7 +40,7 @@ export function AuditDeleteDialog({
   const plural = selectedCount === 1 ? '' : 's';
   const title = isDelete ? `Delete Audit Record${plural}` : `Redact Audit Record${plural}`;
   const warning = isDelete
-    ? 'Warning: permanent deletion removes the record from the audit trail. This cannot be undone. A Super Admin\'s deletion keeps a full copy of each record in the record of the deletion, and Verify Chain checks the gap against it. A deletion by anyone else is reported by Verify Chain as a broken audit chain.'
+    ? 'Warning: permanent deletion removes the record from the audit trail. This cannot be undone. The record of the deletion keeps a full copy of each deleted record, and Verify Chain checks the gap against it.'
     : 'Redaction masks the record contents (before/after values) but preserves the tamper-evident hash chain and a skeleton record of the action. This cannot be undone.';
   const btnLabel = deleting
     ? (isDelete ? 'Deleting...' : 'Redacting...')

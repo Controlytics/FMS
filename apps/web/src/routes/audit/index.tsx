@@ -55,8 +55,9 @@ export function AuditTrailPage() {
   const canExport = can('audit.export');
   // Destructive affordances. Redact (audit.redact) preserves the hash chain and is
   // SUPER_ADMIN-only (gate []). Hard-delete (audit.delete) physically removes the row
-  // — a grantable picker toggle (gate ['AUDIT_DELETE']); only a Super Admin's deletion
-  // is accepted by Verify Chain against its record (WAPT-10). Either
+  // and is SUPER_ADMIN-only too since 2026-12-22 (gate [], WAPT-47, DECISIONS #107;
+  // it was a grantable toggle); Verify Chain checks the deletion against its record
+  // (WAPT-10). Either
   // one unlocks the SELECTION column + the destructive row buttons. Reading a record
   // (the Details column + detail dialog) is NOT gated on these — the route already
   // requires AUDIT_READ, and gating reads on destroy rights locked inspectors out.
@@ -259,9 +260,9 @@ export function AuditTrailPage() {
     );
   };
 
-  // PHYSICAL hard-delete (audit.delete). Unlike redact, this removes the row. Its
-  // record keeps a full copy: verify-chain accepts the gap against it when a Super
-  // Admin deleted it (WAPT-10) and reports a broken chain otherwise.
+  // PHYSICAL hard-delete (audit.delete, Super Admin only, WAPT-47). Unlike redact,
+  // this removes the row. Its record keeps a full copy: verify-chain accepts the gap
+  // against it (WAPT-10).
   // Requires a reason (>= 5 chars, typed in AuditDeleteDialog) + reauth (DELETE_AUDIT_RECORD).
   const hardDeleteSingleAudit = (id: string, reason: string) => {
     setSingleBusy(true);
@@ -513,8 +514,8 @@ export function AuditTrailPage() {
       />
 
       {/* Destructive Selection Toolbar. Redact (audit.redact, SA-only) preserves the
-          hash chain; Delete Permanently (audit.delete) physically removes rows + breaks
-          the chain. Shown when the user can do EITHER. */}
+          hash chain; Delete Permanently (audit.delete, SA-only since WAPT-47) physically
+          removes rows, checked against its record. Shown when the user can do EITHER. */}
       {canDestroy && isSomeSelected && (
         <div className="bg-white rounded-xl border border-red-200 shadow-xs p-4 flex items-center justify-between">
           <div className="flex items-center gap-3">

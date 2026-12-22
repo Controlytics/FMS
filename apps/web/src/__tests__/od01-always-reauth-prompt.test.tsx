@@ -17,7 +17,7 @@ import { RoleAccessPage } from '@/routes/config/role-access';
 import { AuditTrailPage } from '@/routes/audit';
 import { UserListPage } from '@/routes/users/list';
 import { commonRoutes, reauthRequired, resetEnv } from '@/routes/config/__tests__/config-test-helpers';
-import { auditRoutes, DELETER, SA as AUDIT_SA } from '@/routes/audit/__tests__/audit-page-fixtures';
+import { auditRoutes, SA as AUDIT_SA } from '@/routes/audit/__tests__/audit-page-fixtures';
 import { commonConfigRoutes, reauthActions } from '@/routes/users/__tests__/support/page-findings';
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -123,7 +123,8 @@ describe('Role & Access — rule changes (role permissions, re-auth policy)', ()
 });
 
 describe('Audit Trail — permanent delete', () => {
-  for (const user of [AUDIT_SA, DELETER] as TestUser[]) {
+  // The Super Admin only: since WAPT-47 (2026-12-22) no other role can delete audit records.
+  for (const user of [AUDIT_SA] as TestUser[]) {
     it(`${user.role}: the server's demand opens the prompt; cancel sends nothing more`, async () => {
       const api = mockApi(auditRoutes({ reauth: [], extra: [reauthRequired('DELETE', '/api/audit/a2')] }));
       renderPage(<AuditTrailPage />, { user, api });

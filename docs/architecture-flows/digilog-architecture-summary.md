@@ -73,7 +73,7 @@ flowchart LR
 ```
 
 - Trigger `audit_trail_no_delete` blocks physical deletes; delete endpoints disable it per-tx.
-- `GET /api/audit`, `GET /verify-chain` (SA), `POST /:id/redact`, `DELETE /:id` (AUDIT_DELETE).
+- `GET /api/audit`, `GET /verify-chain` (SA), `POST /:id/redact`, `DELETE /:id` (SUPER_ADMIN only since 2026-12-22, WAPT-47).
 
 ---
 

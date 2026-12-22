@@ -2,7 +2,8 @@
  * WAPT-10 (operator 2026-12-16, DECISIONS #87: "dont consider superadmin to part 11"), end to end through the real
  * routes and the real Verify Chain walk on digilog_test_db:
  *   - a Super Admin's audit-record edit and permanent delete (single and bulk) are notes, the chain stays intact;
- *   - the same delete by another role holding AUDIT_DELETE still reads as a broken chain;
+ *   - another role can no longer delete (WAPT-47, 403 even with AUDIT_DELETE left in its role), and a deletion
+ *     record by another role (written while that was allowed) still reads as a broken chain;
  *   - a change made in the database, with no record, still reads as tampering;
  *   - GET /api/audit/verify-chain sends the new fields (its response schema would otherwise drop them).
  *
@@ -12,15 +13,16 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../lib/prisma.js';
-import { auditLog } from '../lib/audit.js';
+import { auditLog, lockAuditChain } from '../lib/audit.js';
 import { verifyAuditChain } from '../lib/audit-verify.js';
+import { deletedRowCopy, type RawAuditRow } from '../lib/audit-redaction.js';
 import { buildApp, authGet, authPost, authPut, authDelete } from './test-helper.js';
 import { runSuffix, createRole, createUser, deleteUsers, deleteRoles, login } from './support/owned-fixtures.js';
 
 const SFX = runSuffix();
 const PW = 'W10@Chain2026x';
 const MARK = `w10_mark_${SFX}`.toLowerCase();
-const R_DEL = `W10DEL${SFX}`.slice(0, 20); // AUDIT_READ + AUDIT_DELETE, not a Super Admin
+const R_DEL = `W10DEL${SFX}`.slice(0, 20); // AUDIT_READ + the removed AUDIT_DELETE (an older server's grant), not a Super Admin
 
 let app: FastifyInstance;
 let saTok = '';
@@ -32,11 +34,32 @@ const positionOf = async (id: string) => Number((await prisma.auditTrail.findUni
 /** The walk over rows i..j of this file (inclusive), by their positions taken before any change. */
 const walk = (i: number, j: number) => verifyAuditChain({ fromPosition: rows[i].pos, toPosition: rows[j].pos });
 const kinds = (r: Awaited<ReturnType<typeof walk>>) => r.anomalies.map((a) => [a.kind, a.informational ?? false]);
+const DEL_USER = `w10_del_${SFX}`.toLowerCase();
+
+/**
+ * What DELETE /api/audit/:id wrote while AUDIT_DELETE could be granted to another role (2026-07-01 → 2026-12-22,
+ * WAPT-47): the record of the deletion by THAT role, keeping the whole row, then the row deleted. The route no longer
+ * lets another role do it, but such records can sit in an older trail and must not vouch for their gap.
+ */
+async function plantDeletionBy(role: string, id: string) {
+  await prisma.$transaction(async (tx) => {
+    await lockAuditChain(tx);
+    const locked = (await tx.$queryRaw<RawAuditRow[]>`SELECT * FROM audit_trail WHERE id = ${id}::uuid FOR UPDATE`)[0];
+    await auditLog({
+      userId: DEL_USER, userRole: role, action: 'AUDIT_RECORD_DELETED', targetType: 'audit_trail', targetId: id,
+      beforeValue: deletedRowCopy(locked), reason: 'Deleted by a non Super Admin',
+      signatureMeaning: `Audit record ${id} PERMANENTLY DELETED; this record keeps it whole`,
+    } as never, tx);
+    await tx.$executeRawUnsafe('ALTER TABLE "audit_trail" DISABLE TRIGGER "audit_trail_no_delete"');
+    await tx.auditTrail.delete({ where: { id } });
+    await tx.$executeRawUnsafe('ALTER TABLE "audit_trail" ENABLE TRIGGER "audit_trail_no_delete"');
+  });
+}
 
 beforeAll(async () => {
   await createRole(R_DEL, ['AUDIT_READ', 'AUDIT_DELETE']);
   const sa = `w10_sa_${SFX}`.toLowerCase();
-  const del = `w10_del_${SFX}`.toLowerCase();
+  const del = DEL_USER;
   userIds.push(await createUser(sa, 'SUPER_ADMIN', PW), await createUser(del, R_DEL, PW));
   app = await buildApp();
   saTok = await login(app, sa, PW);
@@ -90,9 +113,18 @@ describe('a Super Admin change with its record is a note, not a break', () => {
 });
 
 describe('everything else still reads as broken', () => {
-  it('the same delete by another role holding AUDIT_DELETE: a broken chain', async () => {
-    const res = await authDelete(app, `/api/audit/${rows[8].id}`, delTok, PW, { reason: 'Deleted by a non Super Admin' });
-    expect(res.statusCode).toBe(200);
+  it('WAPT-47: another role, even one still holding AUDIT_DELETE, is refused (403) and deletes nothing', async () => {
+    const one = await authDelete(app, `/api/audit/${rows[8].id}`, delTok, PW, { reason: 'Deleted by a non Super Admin' });
+    expect(one.statusCode).toBe(403);
+    const bulk = await authPost(app, '/api/audit/bulk-delete', delTok, { ids: [rows[8].id], reason: 'Deleted by a non Super Admin' }, PW);
+    expect(bulk.statusCode).toBe(403);
+    expect(await prisma.auditTrail.count({ where: { id: rows[8].id } })).toBe(1);
+    expect(await prisma.auditTrail.count({ where: { userId: DEL_USER, action: { in: ['AUDIT_RECORD_DELETED', 'AUDIT_RECORDS_BULK_DELETED'] } } })).toBe(0);
+    expect((await walk(7, 9)).intact).toBe(true);
+  });
+
+  it('a deletion record written by another role (an older server allowed it): a broken chain', async () => {
+    await plantDeletionBy(R_DEL, rows[8].id);
     const w = await walk(7, 9);
     expect(w.intact).toBe(false);
     expect(w.anomalies.some((a) => (a.kind === 'CHAIN_LINK_MISMATCH' || a.kind === 'CHAIN_POSITION_GAP') && !a.informational)).toBe(true);

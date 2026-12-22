@@ -19,7 +19,8 @@
  * A change record is trusted only when it is in the chain (a chain position), unredacted, and its own checksum covers
  * every column (EXPANDED; keyed v3 on an install). An edit or deletion record must also have been written by the Super
  * Admin - the operator's exemption is the Super Admin's - or by the system for the one-time purge the operator decided
- * (DECISIONS #48): AUDIT_DELETE can be granted to another role, and that role's deletions still read as broken. A
+ * (DECISIONS #48). Another role's deletion record (AUDIT_DELETE could be granted until 2026-12-22, WAPT-47) still
+ * reads as broken. A
  * deletion record also vouches for the change records it deleted, through their copies. Redaction evidence stays in `audit-redaction.ts`; this index carries it too, so one read of
  * the change records serves every check.
  *

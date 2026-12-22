@@ -22,7 +22,7 @@ const roleChangeReason = (reason: unknown): string => requireChangeReason({ reas
 /**
  * Guards role create/update against privilege escalation by a non-SUPER_ADMIN
  * caller. Any ROLE_MANAGE holder (ADMIN holds it by default) could otherwise:
- *   - grant its OWN system role permissions it doesn't hold (AUDIT_DELETE,
+ *   - grant its OWN system role permissions it doesn't hold (USER_DELETE,
  *     BACKUP_RESTORE, USER_RESET_PASSWORD, …) and re-login with them,
  *   - create/raise a role at or above its own hierarchy level, or
  *   - edit a higher-privilege role.

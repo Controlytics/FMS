@@ -8,7 +8,7 @@ import { auditDateFormatter } from '../../audit-helpers';
  *
  * The Details column (the only way to open a record) used to render behind the
  * same flag as the destructive selection column, which was fed
- * `audit.redact || audit.delete`. An inspector holding AUDIT_READ — who the
+ * `audit.redact || audit.delete` (both Super Admin only since WAPT-47). An inspector holding AUDIT_READ — who the
  * backend happily serves GET /api/audit/:id — had no way to open a row.
  * Reading must depend on read rights; only DESTROYING depends on destroy rights.
  */

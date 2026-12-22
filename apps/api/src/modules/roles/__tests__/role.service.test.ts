@@ -281,15 +281,15 @@ describe('roleService', () => {
     const ADMIN_ROLE = { name: 'ADMIN', hierarchyLevel: 5, isSystem: true, permissions: ['USER_READ', 'USER_CREATE', 'ROLE_MANAGE'] };
     const byName: Record<string, any> = {
       ADMIN: ADMIN_ROLE,
-      SUPER_ADMIN: { name: 'SUPER_ADMIN', hierarchyLevel: 6, isSystem: true, permissions: ['AUDIT_DELETE'] },
+      SUPER_ADMIN: { name: 'SUPER_ADMIN', hierarchyLevel: 6, isSystem: true, permissions: ['BACKUP_RESTORE'] },
       OPERATOR: { name: 'OPERATOR', hierarchyLevel: 1, isSystem: true, permissions: ['USER_READ', 'AUDIT_READ'] },
     };
 
     it('ADMIN cannot self-grant a permission its own role does not hold', async () => {
       mockRoleRepo.findByName.mockImplementation((n: string) => Promise.resolve(byName[n] ?? null));
       // Editing its own ADMIN role is blocked first (own role), so target a lower role
-      // and try to grant AUDIT_DELETE which ADMIN does not hold.
-      await expect(roleService.update('OPERATOR', { permissions: ['USER_READ', 'AUDIT_DELETE'] }, adminCtx, R))
+      // and try to grant BACKUP_RESTORE which ADMIN does not hold.
+      await expect(roleService.update('OPERATOR', { permissions: ['USER_READ', 'BACKUP_RESTORE'] }, adminCtx, R))
         .rejects.toThrow(/cannot grant permissions/i);
       expect(mockRoleRepo.update).not.toHaveBeenCalled();
     });

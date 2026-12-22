@@ -426,7 +426,7 @@ flowchart TB
 flowchart LR
   RD["GET /api/audit\nlist · integrityValid per row · read-side enrichment"] -->|verifyAuditChecksum| VC["GET /verify-chain (SA)\nPER_ROW_MISMATCH · CHAIN_LINK_MISMATCH · CHAIN_POSITION_GAP"]
   RX["POST /:id/redact (SA)\nNULL before/after · keep checksum+link+position\nchain STAYS valid · stamped [REDACTED]"]
-  DX["DELETE /:id (AUDIT_DELETE)\nmeta-row FIRST · disable no_delete trigger · physical delete · re-enable"] --> DW["verify-chain reports downstream INVALID (permanent, loud)"]
+  DX["DELETE /:id (SUPER_ADMIN only since 2026-12-22, WAPT-47)\nmeta-row FIRST · disable no_delete trigger · physical delete · re-enable"] --> DW["verify-chain reports downstream INVALID (permanent, loud)"]
 ```
 
 | Method · Path | Gate | Reauth | Purpose |
@@ -436,8 +436,8 @@ flowchart LR
 | `GET /api/audit/verify-chain` | SUPER_ADMIN | — | walk chain, report anomalies (**API-only, no UI**) |
 | `POST /api/audit/:id/redact` | SUPER_ADMIN | REDACT_AUDIT_RECORD | chain-preserving redaction; 409 if already redacted |
 | `POST /api/audit/bulk-redact` | SUPER_ADMIN | BULK_REDACT_AUDIT_RECORDS | 1–1000 rows |
-| `DELETE /api/audit/:id` | `AUDIT_DELETE` | DELETE_AUDIT_RECORD | physical delete (breaks chain) |
-| `POST /api/audit/bulk-delete` | `AUDIT_DELETE` · 5/min | BULK_DELETE_AUDIT_RECORDS | physical bulk delete |
+| `DELETE /api/audit/:id` | SUPER_ADMIN only (WAPT-47, 2026-12-22; was `AUDIT_DELETE`) | DELETE_AUDIT_RECORD | physical delete (breaks chain) |
+| `POST /api/audit/bulk-delete` | SUPER_ADMIN only (WAPT-47, 2026-12-22; was `AUDIT_DELETE`) | BULK_DELETE_AUDIT_RECORDS | physical bulk delete |
 | `POST /api/audit/report-export-log` | authenticated | — | fail-closed `REPORT_GENERATED` row before any client export |
 
 **Immutability & semantics:**

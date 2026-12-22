@@ -1062,7 +1062,7 @@ export default async function auditRoutes(app: FastifyInstance) {
   });
 
   // ─────────────────────────────────────────────────────────────────────────
-  // PHYSICAL HARD-DELETE (AUDIT_DELETE) — re-added 2026-07-01 at explicit
+  // PHYSICAL HARD-DELETE (Super Admin only since 2026-12-22, WAPT-47) — re-added 2026-07-01 at explicit
   // operator request. This is the endpoint that was REMOVED in 2026-05 (see
   // the redact block above) precisely because physical deletion BREAKS the
   // tamper-evident hash chain: it leaves a chain_position gap and orphans the
@@ -1077,8 +1077,13 @@ export default async function auditRoutes(app: FastifyInstance) {
   // superadmin to part 11", DECISIONS #87): a SUPER ADMIN's deletion is now
   // accepted by verify-chain and the backup check when its record's copies
   // verify and fit the gap exactly (lib/audit-recorded-changes.ts), reported as
-  // a note. Anyone else's deletion (AUDIT_DELETE can be granted) still reads as
-  // broken, and so does any gap with no such record.
+  // a note. Any other deletion record (written while AUDIT_DELETE could still be
+  // granted) still reads as broken, and so does any gap with no such record.
+  //
+  // WAPT-47 (operator 2026-12-22, DECISIONS #107): the delete is SUPER ADMIN ONLY,
+  // like redact and edit. The `audit.delete` role toggle and the AUDIT_DELETE
+  // permission are gone; the routes check the ROLE, so an AUDIT_DELETE left in a
+  // role's permissions on an older server grants nothing.
   // ─────────────────────────────────────────────────────────────────────────
 
   // PUT /api/audit/:id — edit an audit record IN PLACE (2026-08-27).
@@ -1220,13 +1225,13 @@ export default async function auditRoutes(app: FastifyInstance) {
     return { success: true, chainBroken: false };
   });
 
-  // DELETE /api/audit/:id — physically delete a single audit record (AUDIT_DELETE).
+  // DELETE /api/audit/:id — physically delete a single audit record (Super Admin only, WAPT-47).
   app.delete('/:id', {
-    preHandler: [app.requirePermission('AUDIT_DELETE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Audit'],
       summary: 'Permanently delete an audit record',
-      description: 'PHYSICALLY delete a single audit trail record. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORD_DELETED record keeps a full copy of the deleted row. A Super Admin\'s deletion is accepted by verify-chain and the backup check against that copy (WAPT-10); anyone else\'s reads as a broken chain. Prefer POST /:id/redact.',
+      description: 'PHYSICALLY delete a single audit trail record. SUPER_ADMIN only (WAPT-47, no other role can be given it) + reauth + reason. The AUDIT_RECORD_DELETED record keeps a full copy of the deleted row, and verify-chain + the backup check accept the deletion against that copy (WAPT-10). Prefer POST /:id/redact.',
       params: {
         type: 'object',
         required: ['id'],
@@ -1249,17 +1254,9 @@ export default async function auditRoutes(app: FastifyInstance) {
     // trimmed, at least 5 characters (2026-12-01; five spaces used to pass).
     const reason = auditChangeReason((req.body as { reason?: unknown }).reason);
 
-    // Scope the lookup exactly like the list/detail reads: a non-SUPER_ADMIN must
-    // not be able to destroy accountability records it isn't even allowed to SEE.
-    // Unscoped, an ADMIN granted `audit.delete` could permanently erase
-    // SUPER_ADMIN audit rows — and the meta-audit row written first would echo
-    // the hidden row's contents straight back to them in beforeValue.
-    const record = await prisma.auditTrail.findFirst({
-      where: {
-        id,
-        ...(auditVisibilityScope(req.user.role) ?? {}),
-      },
-    });
+    // Super Admin only (WAPT-47): it reads every row, so the lookup needs no
+    // visibility scope (that scope existed for a non-SA holding AUDIT_DELETE).
+    const record = await prisma.auditTrail.findFirst({ where: { id } });
     if (!record) return reply.code(404).send({ error: 'Audit record not found' });
     const { ok } = await enforceReauthAlways('DELETE_AUDIT_RECORD', req, reply);
     if (!ok) return;
@@ -1299,13 +1296,13 @@ export default async function auditRoutes(app: FastifyInstance) {
     return { success: true };
   });
 
-  // POST /api/audit/bulk-delete — physically delete multiple audit records (AUDIT_DELETE).
+  // POST /api/audit/bulk-delete — physically delete multiple audit records (Super Admin only, WAPT-47).
   app.post('/bulk-delete', {
-    preHandler: [app.requirePermission('AUDIT_DELETE')],
+    preHandler: [app.requireSuperAdmin()],
     schema: {
       tags: ['Audit'],
       summary: 'Permanently delete selected audit records',
-      description: 'PHYSICALLY delete multiple audit trail records by ID. Requires AUDIT_DELETE (SUPER_ADMIN bypasses) + reauth. The AUDIT_RECORDS_BULK_DELETED record keeps a full copy of every deleted row (beforeValue.records). A Super Admin\'s deletion is accepted by verify-chain and the backup check against those copies (WAPT-10); anyone else\'s reads as a broken chain. Prefer POST /bulk-redact.',
+      description: 'PHYSICALLY delete multiple audit trail records by ID. SUPER_ADMIN only (WAPT-47, no other role can be given it) + reauth + reason. The AUDIT_RECORDS_BULK_DELETED record keeps a full copy of every deleted row (beforeValue.records), and verify-chain + the backup check accept the deletion against those copies (WAPT-10). Prefer POST /bulk-redact.',
       body: {
         type: 'object',
         required: ['ids', 'reason'],
@@ -1326,14 +1323,8 @@ export default async function auditRoutes(app: FastifyInstance) {
     // trimmed, at least 5 characters (2026-12-01; five spaces used to pass).
     const reason = auditChangeReason((req.body as { reason?: unknown }).reason);
 
-    // Same role scoping as the single delete above — ids the caller may not read
-    // simply don't match, so they are neither deleted nor echoed back.
-    const records = await prisma.auditTrail.findMany({
-      where: {
-        id: { in: ids },
-        ...(auditVisibilityScope(req.user.role) ?? {}),
-      },
-    });
+    // Super Admin only (WAPT-47): every row is readable, no visibility scope.
+    const records = await prisma.auditTrail.findMany({ where: { id: { in: ids } } });
     if (records.length === 0) return reply.code(404).send({ error: 'NO_MATCHING_RECORDS', message: 'No matching audit records' });
     const { ok } = await enforceReauthAlways('BULK_DELETE_AUDIT_RECORDS', req, reply);
     if (!ok) return;

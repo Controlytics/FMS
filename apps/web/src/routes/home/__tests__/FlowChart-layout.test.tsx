@@ -18,7 +18,7 @@ const ROLES: RoleAccess[] = [
 const STEPS: FlowStep[] = [
   { label: 'Start', gate: ['FILTER_OPERATE'], kind: 'action', description: 'Pick a reason' },
   { label: 'Check', gate: ['FILTER_OPERATE'], kind: 'decision', branch: { label: 'Bypass', gate: ['FILTER_BYPASS'] } },
-  { label: 'Close', gate: ['AUDIT_DELETE'], kind: 'system' },
+  { label: 'Close', gate: ['BACKUP_RESTORE'], kind: 'system' },
 ];
 
 // Layout metrics for the scroll container (`.overflow-x-auto`); 0 elsewhere.
@@ -62,7 +62,7 @@ describe('FlowChart — actions layout (default)', () => {
   });
 
   it('a step nobody can perform reads "no role configured"', () => {
-    render(<FlowChart steps={[{ label: 'Orphan', gate: ['AUDIT_DELETE'], kind: 'system' }]} moduleId="dashboard" roles={ROLES.slice(1)} />);
+    render(<FlowChart steps={[{ label: 'Orphan', gate: ['BACKUP_RESTORE'], kind: 'system' }]} moduleId="dashboard" roles={ROLES.slice(1)} />);
     expect(screen.getByText('no role configured')).toBeInTheDocument();
   });
 

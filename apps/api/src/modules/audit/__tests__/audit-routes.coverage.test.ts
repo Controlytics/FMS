@@ -31,7 +31,7 @@ import {
 const SFX = runSuffix();
 const PW = 'Cvp@Audit123';
 const MARK = `cvp_ad_mark_${SFX}`.toLowerCase();         // principal of every fixture row
-const R_READER = `CVPAR${SFX}`.slice(0, 20);                // AUDIT_READ + AUDIT_DELETE + AUDIT_EXPORT
+const R_READER = `CVPAR${SFX}`.slice(0, 20);                // AUDIT_READ + AUDIT_EXPORT + the removed AUDIT_DELETE (an older server's grant, WAPT-47)
 const R_NONE = `CVPA0${SFX}`.slice(0, 20);                  // nothing
 
 let app: FastifyInstance;
@@ -510,14 +510,14 @@ describe('PUT /api/audit/:id (edit in place)', () => {
 });
 
 // ─── DELETE /api/audit/:id, POST /bulk-delete ────────────────────────────
-describe('hard delete (AUDIT_DELETE)', () => {
-  it('a non-SUPER_ADMIN holder deletes a row it can see; the meta row is written first and chained', async () => {
-    const res = await authDelete(app, `/api/audit/${R.del1}`, rdTok, PW, { reason: 'Duplicate test entry' });
+describe('hard delete (Super Admin only, WAPT-47)', () => {
+  it('the Super Admin deletes a row; the meta row is written first and chained', async () => {
+    const res = await authDelete(app, `/api/audit/${R.del1}`, saTok, PW, { reason: 'Duplicate test entry' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ success: true });
     expect(await prisma.auditTrail.findUnique({ where: { id: R.del1 } })).toBeNull();
-    const meta = await latestMeta('AUDIT_RECORD_DELETED', rdUser.username, R.del1);
-    expect(meta).toMatchObject({ targetType: 'audit_trail', reason: 'Duplicate test entry', userRole: R_READER });
+    const meta = await latestMeta('AUDIT_RECORD_DELETED', saUser.username, R.del1);
+    expect(meta).toMatchObject({ targetType: 'audit_trail', reason: 'Duplicate test entry', userRole: 'SUPER_ADMIN' });
     expect(meta?.beforeValue).toMatchObject({ id: R.del1, action: 'CVP_FIXTURE_DEL1', userId: MARK });
     await expectChained(meta!.id);
     // The trigger is back on after the endpoint's transaction.
@@ -525,33 +525,37 @@ describe('hard delete (AUDIT_DELETE)', () => {
     for (const t of trig) expect(t.tgenabled).not.toBe('D');
   });
 
-  it('cannot delete what it cannot see: a SUPER_ADMIN-authored row is a 404 and survives', async () => {
-    const res = await authDelete(app, `/api/audit/${R.bySa}`, rdTok, PW, { reason: 'Reach a hidden row' });
-    expect(res.statusCode).toBe(404);
-    expect(await prisma.auditTrail.findUnique({ where: { id: R.bySa } })).not.toBeNull();
+  it('WAPT-47: a role still holding AUDIT_DELETE (an older server\'s grant) is refused, single and bulk, before the signature; nothing deleted, no record', async () => {
+    const one = await authDelete(app, `/api/audit/${R.bySa}`, rdTok, PW, { reason: 'Reach a hidden row' });
+    expect(one.statusCode).toBe(403);
+    const bulk = await authPost(app, '/api/audit/bulk-delete', rdTok, { ids: [R.delBulk1, R.bySa], reason: 'Bulk test cleanup' }, PW);
+    expect(bulk.statusCode).toBe(403);
+    expect(await prisma.auditTrail.count({ where: { id: { in: [R.bySa, R.delBulk1] } } })).toBe(2);
+    expect(await latestMeta('AUDIT_RECORD_DELETED', rdUser.username)).toBeNull();
+    expect(await latestMeta('AUDIT_RECORDS_BULK_DELETED', rdUser.username)).toBeNull();
   });
 
-  it('is refused to a role without AUDIT_DELETE', async () => {
+  it('is refused to a role without it', async () => {
     const res = await authDelete(app, `/api/audit/${R.delGated}`, noneTok, PW, { reason: 'No permission here' });
     expect(res.statusCode).toBe(403);
   });
 
-  // OD-01 (2026-10-22): the delete ALWAYS takes the password — no policy row is
-  // added here, and the policy has never heard of this file's role.
+  // OD-01 (2026-10-22): the delete ALWAYS takes the password - no policy row is
+  // added here; the Super Admin is asked too.
   it('a delete without the password writes nothing, whatever the re-auth policy says', async () => {
-    const one = await authDelete(app, `/api/audit/${R.delGated}`, rdTok, undefined, { reason: 'Needs a signature' });
+    const one = await authDelete(app, `/api/audit/${R.delGated}`, saTok, undefined, { reason: 'Needs a signature' });
     expect(one.statusCode).toBe(401);
     expect(one.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'DELETE_AUDIT_RECORD' });
-    const bulk = await authPost(app, '/api/audit/bulk-delete', rdTok, { ids: [R.delGated], reason: 'Needs a signature' });
+    const bulk = await authPost(app, '/api/audit/bulk-delete', saTok, { ids: [R.delGated], reason: 'Needs a signature' });
     expect(bulk.statusCode).toBe(401);
     expect(bulk.json()).toMatchObject({ error: 'REAUTH_REQUIRED', action: 'BULK_DELETE_AUDIT_RECORDS' });
     expect(await prisma.auditTrail.findUnique({ where: { id: R.delGated } })).not.toBeNull();
-    expect(await latestMeta('AUDIT_RECORD_DELETED', rdUser.username, R.delGated)).toBeNull();
+    expect(await latestMeta('AUDIT_RECORD_DELETED', saUser.username, R.delGated)).toBeNull();
 
-    const signed = await authDelete(app, `/api/audit/${R.delGated}`, rdTok, PW, { reason: 'Signed deletion' });
+    const signed = await authDelete(app, `/api/audit/${R.delGated}`, saTok, PW, { reason: 'Signed deletion' });
     expect(signed.statusCode).toBe(200);
-    const meta = await latestMeta('AUDIT_RECORD_DELETED', rdUser.username, R.delGated);
-    const sig = await latestMeta('REAUTH_SUCCESS', rdUser.username);
+    const meta = await latestMeta('AUDIT_RECORD_DELETED', saUser.username, R.delGated);
+    const sig = await latestMeta('REAUTH_SUCCESS', saUser.username);
     expect(meta?.signatureAuditId).toBe(sig?.id);
   });
 
@@ -560,13 +564,12 @@ describe('hard delete (AUDIT_DELETE)', () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it('bulk-deletes only the visible ids and records them in one meta row', async () => {
-    const res = await authPost(app, '/api/audit/bulk-delete', rdTok, { ids: [R.delBulk1, R.delBulk2, R.bySa], reason: 'Bulk test cleanup' }, PW);
+  it('bulk-deletes the ids that exist (an unknown one is skipped) and records them in one meta row', async () => {
+    const res = await authPost(app, '/api/audit/bulk-delete', saTok, { ids: [R.delBulk1, R.delBulk2, randomUUID()], reason: 'Bulk test cleanup' }, PW);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ success: true, count: 2 });
     expect(await prisma.auditTrail.count({ where: { id: { in: [R.delBulk1, R.delBulk2] } } })).toBe(0);
-    expect(await prisma.auditTrail.findUnique({ where: { id: R.bySa } })).not.toBeNull();
-    const meta = await latestMeta('AUDIT_RECORDS_BULK_DELETED', rdUser.username);
+    const meta = await latestMeta('AUDIT_RECORDS_BULK_DELETED', saUser.username);
     expect((meta?.beforeValue as any).recordCount).toBe(2);
     expect((meta?.beforeValue as any).records.map((r: any) => r.id).sort()).toEqual([R.delBulk1, R.delBulk2].sort());
     await expectChained(meta!.id);
@@ -632,8 +635,8 @@ describe('hard delete (AUDIT_DELETE)', () => {
     expect((secondRecord!.beforeValue as any).beforeValue).toMatchObject({ id: R.delNested, action: 'CVP_FIXTURE_DELNESTED', reason: 'fixture reason delNested' });
   });
 
-  it('bulk-delete 404s when no id is visible to the caller', async () => {
-    const res = await authPost(app, '/api/audit/bulk-delete', rdTok, { ids: [R.bySa, randomUUID()], reason: 'Only hidden ids' }, PW);
+  it('bulk-delete 404s when no id exists', async () => {
+    const res = await authPost(app, '/api/audit/bulk-delete', saTok, { ids: [randomUUID(), randomUUID()], reason: 'Only unknown ids' }, PW);
     expect(res.statusCode).toBe(404);
     expect(res.json().error).toBe('NO_MATCHING_RECORDS');
   });

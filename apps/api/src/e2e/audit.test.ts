@@ -124,7 +124,7 @@ describe('Audit Trail endpoints', () => {
   });
 
   // ── Delete single audit record ───────────────────────────────────────
-  // Physical hard-delete (AUDIT_DELETE), re-added 2026-07-01. The endpoint
+  // Physical hard-delete (Super Admin only since 2026-12-22, WAPT-47), re-added 2026-07-01. The endpoint
   // itself disables the audit_trail_no_delete immutability trigger for the
   // scope of its transaction (query pg_trigger → DISABLE → delete → ENABLE),
   // so a DB with the trigger present (baseline/test) still deletes cleanly.

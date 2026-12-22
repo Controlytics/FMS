@@ -92,7 +92,7 @@ describe('WAPT-36: Roles & Access save checks the role and the privileges before
   it('granting a privilege the caller does not hold is 403 with no signature, and the role is unchanged', async () => {
     const before = await prisma.role.findUnique({ where: { name: LOW_ROLE }, select: { permissions: true } });
     await refusedUnsigned(RM, rmToken, RM_PW, `/api/config/roles/${LOW_ROLE}`,
-      { permissions: { 'audit.delete': true }, reason: REASON }, 403, 'FORBIDDEN');
+      { permissions: { 'backup.restore': true }, reason: REASON }, 403, 'FORBIDDEN');
     expect(await prisma.role.findUnique({ where: { name: LOW_ROLE }, select: { permissions: true } })).toEqual(before);
     expect(await prisma.roleConfig.findUnique({ where: { role: LOW_ROLE } })).toBeNull();
   });
