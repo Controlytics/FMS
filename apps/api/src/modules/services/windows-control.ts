@@ -31,7 +31,7 @@ export const FMS_TASKS = {
     label: 'Nightly database backup',
     // {folder} = BACKUP_DIR (taskDescription): C:\ProgramData\DigiLog\backups, 14 days (approved OQ TS-01 12.12,
     // DECISIONS #72; D:\FMS-backups and 7 days 2026-12-08..14).
-    description: 'Backs the database up to {folder} every night and keeps the backups of the newest 14 days (the oldest day is deleted when the 15th is made). The result of the last run is in {folder}\\LAST-BACKUP-STATUS.txt.',
+    description: 'Backs the database up to {folder} every night and keeps the backups of the newest 14 days (the oldest day is deleted when the 15th is made). The result of the last run is in {folder}\\LAST-BACKUP-STATUS.txt. When a second backup folder is set (Configuration > Second Backup Copy), each backup is also copied there and checked.',
     stopWarning: 'While stopped, NO automatic backup is taken. Records added from now on cannot be restored if the server fails.',
   },
   'certificate-check': {

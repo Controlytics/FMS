@@ -47,7 +47,7 @@ cd apps/web && npx vitest run src/routes/version-history/__tests__/diff.test.ts
 ## Key Paths
 - Source: `apps/web/src/`
 - Entry: `apps/web/src/main.tsx`
-- Routes: `apps/web/src/routes/` (23 route folders/files; ~84 pages; **79 `<Route>` definitions** in `main.tsx` (2026-12-03: −`/guest-request`, the guest filter cleaning request was removed; 2026-12-02: +1 pathless `PageErrorBoundary` layout route inside `AppLayout`, resets on navigation; 2026-12-01: +`/ahu-state`, +`/fcr`))
+- Routes: `apps/web/src/routes/` (23 route folders/files; ~84 pages; **81 `<Route>` definitions** in `main.tsx` (2026-12-22: +`/config/backup-copy`, WAPT-48; 2026-12-04: +`/services`; 2026-12-03: −`/guest-request`, the guest filter cleaning request was removed; 2026-12-02: +1 pathless `PageErrorBoundary` layout route inside `AppLayout`, resets on navigation; 2026-12-01: +`/ahu-state`, +`/fcr`))
 - Hooks: `apps/web/src/hooks/` (auth, branding, datetime, pagination, reauth, session, single-tab, toast, field-labels)
 - Components: `apps/web/src/components/` (layout, UI primitives, dialogs)
 - API Client: `apps/web/src/lib/api-client.ts`
@@ -74,7 +74,7 @@ cd apps/web && npx vitest run src/routes/version-history/__tests__/diff.test.ts
 - Force login (`force: true`) to terminate existing sessions
 
 ## Key Features
-- 34 config pages (auto-discovered from registry)
+- 35 config pages (auto-discovered from registry; 2026-12-22: +`backup-copy.tsx`, Second Backup Copy, a Super Admin card, WAPT-48)
 - Entity tree with drag-and-drop hierarchy
 - Cleaning-profile pipeline editor (STAGE / CHECKLIST nodes on a custom canvas)
 - Notification system (email/SMS/Telegram/Slack)

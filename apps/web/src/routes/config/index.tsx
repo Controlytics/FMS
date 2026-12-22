@@ -276,6 +276,21 @@ const superAdminCards = [
     gradient: 'from-slate-700 to-slate-900',
     shadowColor: 'shadow-slate-500/25',
   },
+  {
+    // WAPT-48 (operator 2026-12-22, DECISIONS #108): the folder (another drive or a network share) that receives a
+    // copy of every nightly backup. SUPER_ADMIN only, page and API; every save asks the password.
+    title: 'Second Backup Copy',
+    description: 'Copy every nightly backup to another drive or a network share',
+    href: '/config/backup-copy',
+    reauth: true,
+    icon: (
+      <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" />
+      </svg>
+    ),
+    gradient: 'from-emerald-500 to-emerald-600',
+    shadowColor: 'shadow-emerald-500/25',
+  },
 ];
 
 export function ConfigIndexPage() {

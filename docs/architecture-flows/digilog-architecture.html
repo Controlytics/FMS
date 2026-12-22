@@ -852,6 +852,8 @@
           <tr><td><span class="method get">GET</span> <span class="mono">/api/backup/export?format=</span></td><td><code>BACKUP_EXPORT</code></td><td>EXPORT_BACKUP</td><td>Generate + stream (json/bak/sql/csv)</td></tr>
           <tr><td><span class="method post">POST</span> <span class="mono">/api/backup/validate</span></td><td><code>BACKUP_EXPORT</code> &#8744; <code>RESTORE</code></td><td>&#8212;</td><td>Dry-run: parse, counts, checksum</td></tr>
           <tr><td><span class="method post">POST</span> <span class="mono">/api/backup/restore</span></td><td><code>BACKUP_RESTORE</code></td><td>RESTORE_BACKUP</td><td>Overwrite entire DB (100 MB cap)</td></tr>
+          <tr><td><span class="method get">GET</span> <span class="mono">/api/backup/copy-folder</span></td><td>SUPER_ADMIN</td><td>—</td><td>Second backup folder + last nightly run (WAPT-48)</td></tr>
+          <tr><td><span class="method put">PUT</span> <span class="mono">/api/backup/copy-folder</span></td><td>SUPER_ADMIN</td><td>UPDATE_BACKUP_COPY_FOLDER (always)</td><td>Set / remove the second backup folder</td></tr>
         </tbody>
       </table></div>
 

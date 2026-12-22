@@ -46,6 +46,7 @@ beforeAll(async () => {
   await app.register(multipart, { limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
   app.decorate('requirePermission', () => async () => {});
   app.decorate('requireAnyPermission', () => async () => {});
+  app.decorate('requireSuperAdmin', () => async () => {}); // copy-folder.routes.ts (WAPT-48)
   app.decorateRequest('user', null as any);
   app.addHook('onRequest', async (req) => { (req as any).user = { username: 'cov', role: 'SUPER_ADMIN', sub: 's', sessionId: 't' }; });
   await app.register(backupRoutes, { prefix: '/api/backup' });

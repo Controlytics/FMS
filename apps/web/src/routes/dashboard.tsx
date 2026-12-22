@@ -12,6 +12,7 @@ import { formatListTotal } from '@/components/ui/pagination';
 import { CertificateExpiryBanner } from '@/components/certificate-expiry-banner';
 import { HistoryReferenceBanner } from '@/components/history-reference-banner';
 import { AuditChainBanner } from '@/components/audit-chain-banner';
+import { NightlyBackupBanner } from '@/components/nightly-backup-banner';
 import { ConfigSecretsBanner } from '@/components/config-secrets-banner';
 import { TlsCheckBanner } from '@/components/tls-check-banner';
 
@@ -72,6 +73,8 @@ export function DashboardPage() {
       <CertificateExpiryBanner />
       {/* Super Admin only, and only when the nightly audit trail check found the trail not intact or changed (WAPT-46). */}
       <AuditChainBanner />
+      {/* Super Admin only, and only when the nightly backup or its second copy failed or is old (WAPT-48). */}
+      <NightlyBackupBanner />
       {/* Super Admin only, and only when the daily history link check found something (DB-12). */}
       <HistoryReferenceBanner />
       {/* Super Admin only, and only when a stored e-mail / SMS / directory password cannot be read here (DB-10). */}

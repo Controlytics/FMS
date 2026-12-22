@@ -62,10 +62,12 @@ describe('Config index (System Configuration)', () => {
       ['Filter Data Management', '/config/filter-data-management'],
       ['AHU Cleaning Completion Process', '/config/dynamic/ahu-completion-process'],
       ['Offline Cache & Lockout', '/config/offline-cache'],
+      ['Second Backup Copy', '/config/backup-copy'],
     ] as const) expect(link(title)).toHaveAttribute('href', href);
     // Re-auth badges: General & Password (general) and Date/Time (Super Admin) only.
     expect(within(link('General & Password Settings')).getByText('Re-auth')).toBeInTheDocument();
     expect(within(link('Date/Time Format')).getByText('Re-auth')).toBeInTheDocument();
+    expect(within(link('Second Backup Copy')).getByText('Re-auth')).toBeInTheDocument();
     expect(within(link('Backup & Restore')).queryByText('Re-auth')).toBeNull();
     expect(within(link('Role Assignments')).queryByText('Re-auth')).toBeNull();
     // The Super Admin API kill-switch card is part of the section.
@@ -121,6 +123,7 @@ describe('Config index (System Configuration)', () => {
     expect(screen.queryByRole('heading', { name: 'User ID Format' })).toBeNull();
     expect(screen.queryByRole('heading', { name: /Super Admin Settings/ })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Role Assignments' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Second Backup Copy' })).toBeNull();
     // Additional Modules are SUPER_ADMIN only even when granted.
     expect(screen.queryByRole('heading', { name: 'Additional Modules' })).toBeNull();
     // The interlock warning and its feed are SUPER_ADMIN only too.

@@ -665,6 +665,8 @@ flowchart TB
 | `GET /api/backup/export?format=` | `BACKUP_EXPORT` | EXPORT_BACKUP | generate + stream (json/bak/sql/csv) |
 | `POST /api/backup/validate` | `BACKUP_EXPORT` ∨ `BACKUP_RESTORE` | — | dry-run: metadata, per-table counts, checksum state |
 | `POST /api/backup/restore` | `BACKUP_RESTORE` | RESTORE_BACKUP | overwrite entire DB |
+| `GET /api/backup/copy-folder` | SUPER_ADMIN | — | the second backup folder + the last nightly run (WAPT-48, 2026-12-22) |
+| `PUT /api/backup/copy-folder` | SUPER_ADMIN | UPDATE_BACKUP_COPY_FOLDER (always) | set / remove the second backup folder; text checked before the password, the folder after it |
 
 - `BACKUP_RESTORE` is **not** implied by `BACKUP_MANAGE` (the `_RESTORE` suffix is excluded from the expansion map) —
   it must be granted explicitly. SUPER_ADMIN + ADMIN seed it.

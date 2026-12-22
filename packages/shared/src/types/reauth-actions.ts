@@ -72,6 +72,9 @@ export const REAUTH_ACTIONS = {
   // Backup
   EXPORT_BACKUP: { label: 'Export Backup', category: 'Backup' },
   RESTORE_BACKUP: { label: 'Restore Backup', category: 'Backup' },
+  // WAPT-48 (operator 2026-12-22, DECISIONS #108): the folder (another disk or a network share) that receives a copy of
+  // every nightly backup, the whole database. Where the records go, so always-on (Super Admin included).
+  UPDATE_BACKUP_COPY_FOLDER: { label: 'Change Second Backup Folder', category: 'Backup' },
 
   // Asset Management
   CREATE_ASSET: { label: 'Create Asset', category: 'Asset Management' },
@@ -364,6 +367,7 @@ export const ALWAYS_REAUTH_ACTIONS: ReadonlySet<ReauthAction> = new Set<ReauthAc
   'UPDATE_LDAP_CONFIG', // the LDAP group -> role mapping
   'UPDATE_REAUTH_CONFIG',
   'UPDATE_AHU_FILTER_SET', // WAPT-02 (2026-12-16, #84): which filters count toward PM completion, or PM duty off
+  'UPDATE_BACKUP_COPY_FOLDER', // WAPT-48 (2026-12-22, #108): where a copy of every nightly backup (the whole database) goes
   // Services page (2026-12-04): changes what runs on the server.
   'RESTART_SERVICE',
   'STOP_SCHEDULED_JOB',

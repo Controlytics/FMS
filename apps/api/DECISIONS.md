@@ -513,6 +513,71 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 108. WAPT-48: a second copy of every nightly backup, in a folder the Super Admin sets in the app (2026-12-22)
+
+**Finding (WAPT-48):** the backups are on the same disk as the database, unsigned or unencrypted plain SQL, and an
+uninstall leaves them. A failure of that disk loses the database and every backup together.
+
+**Operator 2026-12-22:** option "A" of three (A: an optional second backup folder, a nightly copy and a dashboard warning;
+B: A + encryption; C: a written procedure only), then "give that file path selection in application in superadmin
+configurations": the folder is chosen on a Super Admin Configuration page, not in a Start menu tool. I had advised
+against the in-app page (a Super Admin sign-in could point every backup, password hashes included, at any network
+address); it is built with the limits below.
+
+- **Configuration -> Second Backup Copy** (`/config/backup-copy`, `routes/config/backup-copy.tsx`, a Super Admin card).
+  `GET`/`PUT /api/backup/copy-folder` (`backup/copy-folder.routes.ts`): SUPER_ADMIN only, read and save. The setting is
+  `system_config` `backup-copy-folder` = `{ folder, setAt }`; an empty folder removes it (signed and recorded too).
+- **The path is typed.** A browser cannot browse the server's folders. The page lists the rules beside the box.
+- **Checked in two steps.** The TEXT before the password (`copyFolderFormProblem`, `backup/backup-copy-folder.ts`): a full
+  path (`X:\...` or `\\host\share\...`), at most 200 characters, no `.` / `..` part, no device path, stream or forbidden
+  character, not the backups' drive letter or share, not a share on this server (localhost, 127.x, ::1, its name). A
+  refusal is 400 `VALIDATION_ERROR` with no signature row (D03-09). The FOLDER after the password (`probeCopyFolder`):
+  a share's name must resolve only to private addresses (10/8, 172.16/12, 192.168/16, fc00::/7) other than this server's;
+  the folder must exist, not be a link and take a test file written, read back and removed; 20 s limit. 400
+  `BACKUP_COPY_FOLDER_UNUSABLE`. **Deliberately after the signature:** looking at a share connects to it with the server's
+  computer account (an SMB sign-in), so an unsigned request must never make the server reach out. The folder is never
+  created (it would inherit the drive's permissions, like `REPORT_COPY_DIR`).
+- **Always-on password** `UPDATE_BACKUP_COPY_FOLDER` ("Change Second Backup Folder", category Backup; 143 actions, the
+  always-on set 41). The change and its `CONFIG_CHANGED` record (`system_config` / `backup-copy-folder`, before / after
+  folder) commit together, behind a two-key advisory lock (never the audit chain's one-key lock), audit row last.
+- **The nightly task copies** (`scripts/backup-copy.ps1`, dot-sourced by `backup-db.ps1`, staged by
+  `build-installer.ps1`): after the backup, it reads the folder from the database (psql, hex so any letter survives),
+  repeats the text check (`Get-DigilogCopyFolderProblem`, held equal to the app's by `backup-copy-script.test.ts`; a value
+  put into the database another way is not trusted), copies to `<name>.partial`, compares SHA-256, renames, keeps the
+  newest 14 days of `nightly-*.sql` there (the same rule as the backups folder) and removes its own `.partial` files older
+  than 12 h. Nothing else in that folder is touched.
+- **A failed copy never fails the backup.** `Result` stays the backup's (the approved OQ script TS-01 12.12 checks it);
+  the status file gains `Copy` (OK / FAILED / NOT SET / NOT TRIED), `Copy to` and `Copy note` lines, `backup.log` a
+  `copy=` field, and the exit code is unchanged.
+- **The Super Admin is told** (`GET /api/system-health/nightly-backup`, `backup/nightly-backup-status.ts`, dashboard
+  `NightlyBackupBanner`), most serious first: the last backup failed (red); its copy failed, for a run after the folder
+  was last set (red); the last backup is more than 36 h old (amber); a folder set more than 36 h ago has no good copy
+  since (amber). Nothing on a server with no status file and no folder. The page shows the last run, grey with a note when
+  it was made before the setting last changed.
+- **The status file and `backup.log` are written UTF-8 without a byte order mark** (were ASCII): an accented folder name
+  read "?". Plain English text is byte for byte what it was.
+- **Accepted limits (told to the operator):** a share must give the SERVER's computer account (`DOMAIN\NAME$`) write
+  access, the task runs as SYSTEM, and a mapped drive letter does not exist for it; two partitions of one physical disk
+  have different letters and pass the check; a restore brings back the folder the backup held; the copies are not
+  encrypted (B declined); an uninstall still keeps the backups (by design).
+- **Found while building, fixed:** `@(Select-DigilogStaleNightlyBackups ...)` nests the list the rule returns with the
+  unary comma (one item holding every name), so the copy folder's clean-up deleted nothing; called bare, as `backup-db.ps1`
+  does. No other caller of a comma-returning helper wraps it.
+- **Checked for real** on throwaway copies (a database clone, a `subst` drive for the backups, an API on :3911 with its
+  own web build): the page refuses the backups' drive before the password, saves an accented folder after it (one
+  `REAUTH_SUCCESS`, one linked `CONFIG_CHANGED`); the real `backup-db.ps1` copied the backup (same SHA-256), and a missing
+  folder, the backups' drive and a `..` path written straight into the database each gave Copy FAILED with Result OK and
+  exit 0, creating nothing; the dashboard showed the red warning after a real failed copy, its link opened the page; an
+  Admin got no card, "Access Denied" and 403 from both routes. No console errors, no unexpected HTTP errors.
+
+**Approved OQ documents (#72):** TS-01 12.12 (one `nightly-*.sql` per day for 14 days in `C:\ProgramData\DigiLog\backups`,
+`LAST-BACKUP-STATUS.txt` showing Result OK and the Timestamp) stays true: the backups folder, its retention and those two
+lines are unchanged.
+
+**Guards:** `backup-copy-folder.test.ts`, `nightly-backup-status.test.ts`, `backup-copy-script.test.ts` (the real
+PowerShell), `wapt48-backup-copy-folder.test.ts`, `windows-scripts.test.ts` (staging list), `always-reauth-actions.test.ts`,
+web `backup-copy.test.tsx`, `nightly-backup-banner.test.tsx`, `config-index-page.test.tsx`.
+
 ## 107. WAPT-47: the permanent delete of audit records is Super Admin only; no role can be given it (2026-12-22)
 
 **Operator 2026-12-22:** "audit row should not be there for any role except super admin", read as the "Delete Audit

@@ -6,6 +6,24 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-22 - A second copy of every nightly backup, set by the Super Admin (WAPT-48)
+
+- Added: Configuration -> **Second Backup Copy** (`/config/backup-copy`, Super Admin only). The Super Admin types a folder
+  on another drive or a network share; every nightly backup is then copied there, checked (SHA-256) and kept for 14 days.
+  `GET`/`PUT /api/backup/copy-folder`; the save always asks the password (`UPDATE_BACKUP_COPY_FOLDER`, always-on, 143
+  re-auth actions, 41 always-on) and writes a `CONFIG_CHANGED` record. The path is checked before the password (full
+  path, not the backups' drive, not a share on this server) and the folder after it (exists, not a link, writable; a share
+  on a private address only). The folder is never created (operator, DECISIONS #108).
+- Added: `scripts/backup-copy.ps1`, called by the nightly backup after the dump; `LAST-BACKUP-STATUS.txt` gains `Copy`,
+  `Copy to` and `Copy note` lines. A failed copy never turns `Result` to FAIL (approved OQ TS-01 12.12 unchanged).
+- Added: `GET /api/system-health/nightly-backup` and a Super Admin dashboard warning: the last backup failed or its copy
+  failed (red); the last backup is more than 36 hours old, or a second folder set 36 hours ago has no copy yet (amber).
+- Changed: the status file and `backup.log` are written UTF-8 without a byte order mark (were ASCII), so an accented
+  folder name no longer reads "?"; plain English text is unchanged byte for byte.
+- Services page: the nightly backup's description names the second copy.
+- Accepted: a network share must give the server's computer account write access; the copies are not encrypted; a
+  restore brings back the folder the backup held. Needs a new Setup to reach an installed server.
+
 ### 2026-12-22 - Only the Super Admin can permanently delete audit records (WAPT-47)
 
 - Changed: `DELETE /api/audit/:id` and `POST /api/audit/bulk-delete` are SUPER_ADMIN only (`requireSuperAdmin()`), like

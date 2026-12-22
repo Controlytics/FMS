@@ -13,6 +13,7 @@ import { unreadableConfigSecrets } from '../../lib/config-secrets.js';
 import { loosenedTlsChecks } from '../../lib/tls-check-status.js';
 import { getEmailConfig } from '../notification-delivery/config-loader.js';
 import { ldapService } from '../ldap/ldap.service.js';
+import { nightlyBackupView, nightlyBackupViewSchema } from '../backup/nightly-backup-status.js';
 
 const log = getLogger('system-health', 'services');
 
@@ -400,6 +401,23 @@ const systemHealthRoutes: FastifyPluginAsync = async (app) => {
         },
       };
     },
+  );
+
+  // GET /api/system-health/nightly-backup — what the last nightly backup and its copy to the second backup folder did
+  // (WAPT-48, DECISIONS #108), from the task's status file, and the one warning the Super Admin dashboard shows:
+  // the backup or the copy failed (red), or the last backup / copy is more than 36 hours old (amber). SUPER_ADMIN only.
+  app.get(
+    '/nightly-backup',
+    {
+      preHandler: [app.requireRole('SUPER_ADMIN')],
+      schema: {
+        tags: ['System Health'],
+        summary: 'Last nightly backup and its second copy',
+        description: 'Read from <BACKUP_DIR>\\LAST-BACKUP-STATUS.txt and the second backup folder setting. `warning` is null when there is nothing to warn about. SUPER_ADMIN only.',
+        response: { 200: nightlyBackupViewSchema, ...errorResponses },
+      },
+    },
+    async () => nightlyBackupView(),
   );
 
   // GET /api/system-health/config-secrets — the stored e-mail / SMS / directory passwords this server cannot read

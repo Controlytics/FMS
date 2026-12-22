@@ -639,6 +639,16 @@ POST   /api/backup/large-uploads/:id/restore     { reason (5+), force? } Reauth 
 GET    /api/backup/large-restores/:id            progress / result { state, step, message, ... } (BACKUP_RESTORE)
 GET    /api/backup/restore-outcome/:id           NO sign-in (every session ends with a restore): { state, finishedAt }
                                                   state queued|running|succeeded|failed|rolled-back
+
+# Second backup copy (2026-12-22, WAPT-48, DECISIONS #108) - SUPER_ADMIN only
+GET    /api/backup/copy-folder                   { backupFolder, copyFolder, copyFolderSetAt, lastRun, warning }
+                                                  (the same view as GET /api/system-health/nightly-backup)
+PUT    /api/backup/copy-folder                   { folder }  ('' removes it) Reauth always: UPDATE_BACKUP_COPY_FOLDER
+  Text checked BEFORE the password: 400 VALIDATION_ERROR (not a full path, the backups' drive or share, a share on
+  this server, . / .. parts, forbidden characters, > 200 characters). The folder checked AFTER it: 400
+  BACKUP_COPY_FOLDER_UNUSABLE (not found - never created -, a link, not writable, a share not on a private address,
+  no answer in 20 s). Writes CONFIG_CHANGED (system_config / backup-copy-folder, before / after folder).
+  The nightly task (scripts/backup-copy.ps1) copies each backup there; a failed copy never fails the backup.
 ```
 
 ---
@@ -673,6 +683,14 @@ Response: { state: NOT_CHECKED | INTACT | PROBLEMS | CHANGED_SINCE_CHECK, warnin
             - the kept result of the nightly audit trail check (02:30, Services page "Audit trail check"; at start
               when due). CHANGED_SINCE_CHECK = the newest record it verified has changed or is gone since (a restore):
               the old verdict is not repeated. warning drives the dashboard banner.
+
+GET  /api/system-health/nightly-backup   (2026-12-22, WAPT-48, DECISIONS #108)
+Role: SUPER_ADMIN
+Response: { backupFolder, copyFolder, copyFolderSetAt,
+            lastRun: { result: OK|FAIL|null, at, file, detail, copy: { state: OK|FAILED|NOT_SET|NOT_TRIED|UNKNOWN, to, note } } | null,
+            warning: { kind: BACKUP_FAILED | COPY_FAILED | BACKUP_STALE | COPY_MISSING, hours? } | null }
+            - read from <BACKUP_DIR>\LAST-BACKUP-STATUS.txt and the second backup folder setting. COPY_FAILED only for
+            a run after the folder was last set; BACKUP_STALE / COPY_MISSING after 36 h (dashboard banner).
 
 GET  /api/system-health/config-secrets   (2026-12-12, DB-10)
 Role: SUPER_ADMIN

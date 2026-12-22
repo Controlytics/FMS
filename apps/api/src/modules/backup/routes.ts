@@ -6,6 +6,7 @@ import { buildContext } from '../../lib/build-context.js';
 import { requireRemark } from '../../lib/remarks.js';
 import * as backupService from './backup.service.js';
 import largeBackupRoutes from './large-backup.routes.js';
+import copyFolderRoutes from './copy-folder.routes.js';
 
 // The backup upload limit (restore + validate), larger than MAX_FILE_SIZE on
 // purpose: a whole-database backup is not a photo. One constant for the limit
@@ -17,6 +18,8 @@ export default async function backupRoutes(app: FastifyInstance) {
   // A backup over 100 MB (DECISIONS #91): upload in pieces, the server's check, the restore request. Encapsulated, so
   // its raw-bytes parser and 16 MB body limit stay on its own piece route.
   await app.register(largeBackupRoutes);
+  // The second backup folder (WAPT-48, DECISIONS #108): Configuration -> Second Backup Copy, SUPER_ADMIN only.
+  await app.register(copyFolderRoutes);
 
   // GET /api/backup/export — Generate and download backup.
   // Permission gate (2026-05-14): BACKUP_EXPORT is implicitly granted to

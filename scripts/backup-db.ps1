@@ -35,6 +35,15 @@
   back (data-folders.ps1). No BACKUP_DIR = <DataRoot>\backups. upgrade.ps1 and
   restore-database.ps1 read the same key.
 
+  SECOND COPY (WAPT-48, operator 2026-12-22, DECISIONS #108): when the Super Admin has
+  set a second backup folder in the app (Configuration > Second Backup Copy, another
+  drive or a network share), every good backup is also copied there, checked
+  (SHA-256) and kept for the same RetainDays days (backup-copy.ps1). The folder is
+  read from the database at every run. The status file says what the copy did on
+  its own lines (Copy / Copy to / Copy note); a failed copy never changes Result,
+  which is the BACKUP's result (approved OQ TS-01 12.12), and never the exit code.
+  The Super Admin dashboard warns when the backup or its copy failed or is old.
+
   RETENTION: keeps the backups of the newest RetainDays (14) DAYS THAT HAVE A BACKUP
   (approved OQ TS-01 12.12: one file for each of the last 14 days; the count of
   backup days is the operator's rule of 2026-12-08, then with 7).
@@ -73,6 +82,11 @@ if (Test-Path $envFile) {
 }
 $statusFile = Join-Path $backupDir 'LAST-BACKUP-STATUS.txt'
 
+# What the second copy did (backup-copy.ps1). Until a backup is made there is nothing to copy.
+$script:copyState = 'NOT TRIED'
+$script:copyTo = '-'
+$script:copyNote = 'no backup was made'
+
 # Every exit path goes through Finish so the status file is ALWAYS current -
 # including the early credential/binary failures, which are exactly the ones a
 # silent job would hide.
@@ -87,16 +101,29 @@ FMS database backup
   File      : $file
   Size      : $([int]($bytes/1KB)) KB
   Detail    : $detail
+  Copy      : $($script:copyState)
+  Copy to   : $($script:copyTo)
+  Copy note : $($script:copyNote)
 
 If Result is FAIL, or Timestamp is not from last night, the nightly backup is
-NOT protecting your records. Check FMS > Services (Nightly database backup) or
+NOT protecting your records. If Copy is FAILED, the backup is on this server only
+(see Copy note); the second backup folder is set in FMS > Configuration > Second
+Backup Copy. Check FMS > Services (Nightly database backup) or
 Task Scheduler -> "DigiLog Nightly Backup", and $logFile; then run this script by
 hand to see the error.
 "@
   if (-not $DryRun) {
     New-Item -ItemType Directory -Force -Path $backupDir, $logDir | Out-Null
-    Set-Content -Path $statusFile -Value $body -Encoding ascii
-    Add-Content -Path $logFile -Value "$now  $verdict  $file  $([int]($bytes/1KB))KB  $detail" -Encoding ascii
+    # UTF-8 without a byte order mark (2026-12-22, WAPT-48): for plain English text the same bytes as the ASCII file
+    # this wrote before; a folder name with an accented letter (the second backup folder, or
+    # BACKUP_DIR) is no longer written as "?". Set-Content / Add-Content -Encoding UTF8 would put a mark at the start (PS 5.1).
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    try {
+      [System.IO.File]::WriteAllText($statusFile, $body + "`r`n", $utf8)
+      [System.IO.File]::AppendAllText($logFile, "$now  $verdict  $file  $([int]($bytes/1KB))KB  $detail  copy=$($script:copyState) $($script:copyNote)`r`n", $utf8)
+    } catch {
+      Write-Host "    could not write the status file: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
   }
   if ($ok) {
     Write-Host "Backup OK -> $file ($([int]($bytes/1KB)) KB)" -ForegroundColor Green
@@ -129,6 +156,7 @@ $backupFile = Join-Path $backupDir "nightly-$dbName-$stamp.sql"
 if ($DryRun) {
   Write-Host "[dry-run] pg_dump $dbName -> $backupFile" -ForegroundColor Yellow
   Write-Host "[dry-run] keep the nightly-*.sql backups of the newest $RetainDays day(s) in $backupDir, delete older ones" -ForegroundColor Yellow
+  Write-Host "[dry-run] copy the backup to the second backup folder, if one is set (read from the database at run time)" -ForegroundColor Yellow
   exit 0
 }
 
@@ -178,5 +206,43 @@ foreach ($n in $stale) {
   if (Test-Path -LiteralPath (Join-Path $backupDir $n)) { Write-Host "    could not delete $n" -ForegroundColor Yellow }
   else { $pruned++; Write-Host "    pruned $n" -ForegroundColor DarkGray }
 }
+
+# The second copy (WAPT-48, DECISIONS #108). The folder is read from the database at every run, hex-encoded so a
+# name in any language survives the console's code page. Any failure here is a FAILED copy, never a failed backup.
+. (Join-Path $PSScriptRoot 'backup-copy.ps1')
+$psql = Join-Path $pgBin 'psql.exe'
+$copyFolder = $null
+$settingProblem = $null
+if (-not (Test-Path $psql)) {
+  $settingProblem = "could not read the second backup folder setting: psql.exe not found at $psql"
+} else {
+  $env:PGPASSWORD = $dbPass
+  $hex = & $psql -h $dbHost -p $dbPort -U $dbUser -d $dbName -w -X -q -A -t -c "SELECT encode(convert_to(COALESCE(config_value->>'folder', ''), 'UTF8'), 'hex') FROM system_config WHERE config_key = 'backup-copy-folder'" 2>$null
+  $psqlCode = $LASTEXITCODE
+  $env:PGPASSWORD = $null
+  if ($psqlCode -ne 0) {
+    $settingProblem = "could not read the second backup folder setting (psql exited $psqlCode)"
+  } else {
+    $hex = (@($hex) -join '').Trim()
+    if ($hex -and $hex -match '^([0-9a-fA-F]{2})+$') {
+      $bytes = New-Object byte[] ($hex.Length / 2)
+      for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
+      $copyFolder = [Text.Encoding]::UTF8.GetString($bytes).Trim()
+    } elseif ($hex) {
+      $settingProblem = 'could not read the second backup folder setting (unexpected answer from the database)'
+    }
+  }
+}
+if ($settingProblem) {
+  $script:copyState = 'FAILED'; $script:copyTo = '-'; $script:copyNote = $settingProblem
+} elseif (-not $copyFolder) {
+  $script:copyState = 'NOT SET'; $script:copyTo = '-'; $script:copyNote = 'no second backup folder is set'
+} else {
+  Write-Host "==> Copying to the second backup folder $copyFolder" -ForegroundColor Cyan
+  $copy = Copy-DigilogNightlyBackup -File $backupFile -CopyDir $copyFolder -BackupDir $backupDir -KeepDays $RetainDays
+  $script:copyState = $copy.State; $script:copyTo = $copy.To; $script:copyNote = $copy.Note
+}
+if ($script:copyState -eq 'FAILED') { Write-Host "    SECOND COPY FAILED: $($script:copyNote)" -ForegroundColor Red }
+else { Write-Host "    second copy: $($script:copyState) - $($script:copyNote)" -ForegroundColor DarkGray }
 
 Finish $true "pg_dump OK, $signNote; kept the backups of the newest $RetainDays day(s), deleted $pruned older file(s)" $backupFile $size

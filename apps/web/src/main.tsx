@@ -99,6 +99,7 @@ const ReplacementListPage = lazy(() => import("./routes/filter-management/replac
 const VersionHistoryPage = lazy(() => import("./routes/version-history/index").then(m => ({ default: m.VersionHistoryPage })));
 const FilterDataManagementPage = lazy(() => import("./routes/config/filter-data-management").then(m => ({ default: m.FilterDataManagementPage })));
 const TabletAccessConfigPage = lazy(() => import("./routes/config/tablet-access").then(m => ({ default: m.TabletAccessConfigPage })));
+const BackupCopyPage = lazy(() => import('./routes/config/backup-copy').then(m => ({ default: m.BackupCopyPage })));
 
 // Wave 3 (asset-removal) — read-only preview of the new typed-table hierarchy
 // endpoints (Wave 2: /api/hierarchy/tree). Dev-only; reach it by URL.
@@ -266,6 +267,8 @@ createRoot(document.getElementById('root')!).render(
                 everyone except SUPER_ADMIN, which bypasses above. */}
             <Route path="/config/filter-data-management" element={<RequireRole roles={[]}><Suspense fallback={<LazyFallback />}><FilterDataManagementPage /></Suspense></RequireRole>} />
             <Route path="/config/tablet-access" element={<RequireRole roles={['SUPER_ADMIN']}><Suspense fallback={<LazyFallback />}><TabletAccessConfigPage /></Suspense></RequireRole>} />
+            {/* Second Backup Copy (WAPT-48, 2026-12-22) — SUPER_ADMIN only: roles={[]} denies every other role. */}
+            <Route path="/config/backup-copy" element={<RequireRole roles={[]}><Suspense fallback={<LazyFallback />}><BackupCopyPage /></Suspense></RequireRole>} />
             <Route path="/filters" element={<RequireRole permissions={[PERMISSIONS.FILTER_OPERATE, PERMISSIONS.ASSET_READ]}><FilterOperationsPage /></RequireRole>} />
             <Route path="/filters/stage/:stageKey" element={<RequireRole permissions={[PERMISSIONS.FILTER_OPERATE, PERMISSIONS.ASSET_READ]}><FilterOperationsPage /></RequireRole>} />
             <Route path="/checklists" element={<RequireRole permissions={[PERMISSIONS.FCP_READ, PERMISSIONS.CHECKLIST_TOGGLE, PERMISSIONS.CHECKLIST_CREATE, PERMISSIONS.CHECKLIST_EDIT, PERMISSIONS.CHECKLIST_DELETE, PERMISSIONS.VERSION_HISTORY_VIEW]}><Suspense fallback={<LazyFallback />}><ChecklistProfileListPage /></Suspense></RequireRole>} />
