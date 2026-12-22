@@ -77,6 +77,17 @@ describe('Role & Access — Permissions tab', { timeout: 30000 }, () => {
     expect(api.unmatched).toEqual([]);
   });
 
+  // WAPT-47 (2026-12-22): "Delete Audit Record (permanent)" is no longer a role toggle, but a site that had ticked it
+  // still stores `"audit.delete": true`. It is neither shown nor counted (the card counted every stored value).
+  it('a stored key that is no longer a toggle (audit.delete from an older server) is not shown and not counted', async () => {
+    setup({ adminPerms: { permissions: { 'debug.view': true, 'users.view': true, 'audit.delete': true } } });
+    await openTab();
+    expect(statText('Enabled')).toContain(`2 / ${TOTAL}`);
+    expect(statText('Access Level')).toContain(`${Math.round((2 / TOTAL) * 100)}%`);
+    expect(screen.queryByText(/Delete Audit Record/)).toBeNull();
+    expect(screen.queryByText('Other Permissions')).toBeNull();
+  });
+
   it('a change needs a reason: Save is disabled without one (no toast-only check); with one it PUTs permissions + reason', async () => {
     const api = setup({ extra: [{ method: 'PUT', path: PUT, body: { ok: true } }] });
     await openTab();

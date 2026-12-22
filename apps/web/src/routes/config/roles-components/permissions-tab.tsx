@@ -135,7 +135,10 @@ export const PermissionsTab = forwardRef<PermissionsTabHandle, PermissionsTabPro
     );
 
     // ── Stats ─────────────────────────────────────────────────────────────
-    const enabledCount = Object.values(permissions).filter(Boolean).length;
+    // Count the role toggles only. A stored map can hold a key that is no longer a toggle (`audit.delete`,
+    // removed 2026-12-22 by WAPT-47, still `true` where a site had ticked it); counting every stored value
+    // put it in "Enabled" and could pass the total.
+    const enabledCount = FEATURE_PRIVILEGES.filter(p => permissions[p.id]).length;
     const enabledPercentage = Math.round((enabledCount / FEATURE_PRIVILEGES.length) * 100);
 
     // ─────────────────────────────────────────────────────────────────────

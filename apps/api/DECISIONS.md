@@ -541,6 +541,15 @@ SUPER_ADMIN-only to read, so the deleter could not see what it did.
   its gap (`RECORDED_CHANGE_ROLES` unchanged); the nightly audit trail check (#106) reports it as a problem.
 - **The delete dialog** no longer says "a deletion by anyone else is reported as a broken chain" (nobody else can delete).
 - **Not done:** the annex's other suggestions (a second person's approval; a notice to every Super Admin on each delete).
+- **Found in the browser check, fixed:** the Roles & Access "Enabled" card counted every `true` value in the stored map,
+  so a role whose map still holds `"audit.delete": true` read one too many (17 / 94 for 16). It counts the role toggles
+  only now (`permissions-tab.tsx`; `role-access-permissions.test.tsx` fails on the old count). No such key on this PC.
+- **Also:** the role matrix generator's snapshot (`tasks/role-privileges-baseline/2026-12-07/maps.json`) lost `audit.delete`,
+  so a rerun no longer puts the key back into the install baseline (rerun on a copy: no `audit.delete`).
+- **Checked on a copy of the demo database** with the grant planted back on ADMIN (`AUDIT_DELETE` + `"audit.delete": true`):
+  no toggle row; the Admin sees no selection, Delete Permanently or Redact, and both delete calls answer 403 with no
+  signature row and nothing deleted; the Super Admin still deletes; a signed save of ADMIN through the page succeeds (the
+  inert leftovers stay stored). No customer document (SOP, signed DS, Test Case 7, Role privileges) names the toggle.
 
 **Approved OQ documents (#72):** none mentions the toggle or the delete. TS-02, TS-04, TS-05 and TS-06 say audit records
 are read-only for Supervisor, Manager, QA and Shift Officer ("no Edit, Redact or Delete buttons"), which stays true.

@@ -95,7 +95,7 @@ All paginated endpoints (no max limit on any of them): `GET /api/users/`, `GET /
 | POST | `/api/users/bulk-delete` | SUPER_ADMIN only | BULK_DELETE_USERS | `modules/users/routes.ts:81` |
 | POST | `/api/audit/report-export-log` | authenticated (any role) + in-handler role logic | — | `modules/audit/routes.ts:467` |
 | POST | `/api/audit/bulk-redact` | SUPER_ADMIN only | BULK_REDACT_AUDIT_RECORDS | `modules/audit/routes.ts:599` |
-| POST | `/api/audit/bulk-delete` | AUDIT_DELETE | BULK_DELETE_AUDIT_RECORDS | `modules/audit/routes.ts:879` |
+| POST | `/api/audit/bulk-delete` | SUPER_ADMIN only (WAPT-47, 2026-12-22; was AUDIT_DELETE) | BULK_DELETE_AUDIT_RECORDS | `modules/audit/routes.ts:879` |
 | GET | `/api/audit/verify-chain` | SUPER_ADMIN only | — | `modules/audit/routes.ts:952` |
 | POST | `/api/uploads/photo` | authenticated (any role) | — | `modules/uploads/routes.ts:33` |
 | POST | `/api/notifications/bulk-delete` | NOTIFICATION_DELETE | BULK_DELETE_NOTIFICATIONS | `modules/notifications/routes.ts:161` |
@@ -248,13 +248,13 @@ Source: `apps/api/src/modules/audit/routes.ts`
 | Method | Path | Auth gate | Re-auth | Audited write? | Result size | Load-test class | Line |
 |---|---|---|---|---|---|---|---|
 | GET | `/api/audit/` | AUDIT_READ | — | no | paginated (page,limit), no max limit | POLL | 38 |
-| POST | `/api/audit/bulk-delete` | AUDIT_DELETE | BULK_DELETE_AUDIT_RECORDS | yes | n/a (write) | HEAVY | 879 |
+| POST | `/api/audit/bulk-delete` | SUPER_ADMIN only (WAPT-47; was AUDIT_DELETE) | BULK_DELETE_AUDIT_RECORDS | yes | n/a (write) | HEAVY | 879 |
 | POST | `/api/audit/bulk-redact` | SUPER_ADMIN only | BULK_REDACT_AUDIT_RECORDS | yes | n/a (write) | HEAVY | 599 |
 | POST | `/api/audit/report-export-log` | authenticated (any role) + in-handler role logic | — | yes | n/a (write) | HEAVY | 467 |
 | GET | `/api/audit/verify-chain` | SUPER_ADMIN only | — | no | single record (result) — walks whole audit_trail | HEAVY | 952 |
 | GET | `/api/audit/{id}` | AUDIT_READ | — | no | single record | READ | 381 |
 | PUT | `/api/audit/{id}` | role: SUPER_ADMIN | UPDATE_AUDIT_RECORD | yes | n/a (write) | SA-ONLY | 702 |
-| DELETE | `/api/audit/{id}` | AUDIT_DELETE | DELETE_AUDIT_RECORD | yes | n/a (write) | ADMIN-WRITE | 811 |
+| DELETE | `/api/audit/{id}` | SUPER_ADMIN only (WAPT-47; was AUDIT_DELETE) | DELETE_AUDIT_RECORD | yes | n/a (write) | ADMIN-WRITE | 811 |
 | POST | `/api/audit/{id}/redact` | SUPER_ADMIN only | REDACT_AUDIT_RECORD | yes | n/a (write) | SA-ONLY | 534 |
 
 ### auth (10)

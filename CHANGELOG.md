@@ -18,6 +18,9 @@ clean-machine install, Super Admin probe session and the performance / endurance
 - Kept: a deletion record by another role already in a trail still reads as a broken chain (WAPT-10 rule), and the
   nightly audit trail check reports it.
 - Changed: the delete dialog no longer says "a deletion by anyone else is reported as a broken chain".
+- Fixed: the Roles & Access "Enabled" card counts the role toggles only; a stored key that is no longer a toggle (a
+  ticked `audit.delete` from an older server) made it read one too many.
+- Changed: the role matrix generator's snapshot (`maps.json`) no longer lists `audit.delete`.
 
 ### 2026-12-22 - The audit trail is checked every night; the Super Admin is warned when it is not intact (WAPT-46)
 
