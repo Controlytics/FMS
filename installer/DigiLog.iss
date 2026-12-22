@@ -94,8 +94,12 @@ Type: filesandordirs; Name: "{commonprograms}\DigiLog"
 Type: files; Name: "{commondesktop}\DigiLog.lnk"
 
 [Dirs]
-; Data root - survives upgrades + uninstall. Created here so ACLs are set early.
-Name: "{commonappdata}\DigiLog"; Permissions: service-modify
+; Data root - survives upgrades + uninstall. No Permissions here (WAPT-49, 2026-12-22,
+; DECISIONS #110): "service-modify" let every Windows service change it, and nothing FMS
+; runs needs it (the database, the API and the scheduled tasks run as SYSTEM). install.ps1
+; locks the data root itself (SYSTEM + Administrators; Users may list it) on a first install,
+; upgrade.ps1 on every upgrade (scripts\secure-paths.ps1, Protect-DigilogDataRoot).
+Name: "{commonappdata}\DigiLog"
 Name: "{commonappdata}\DigiLog\db"
 Name: "{commonappdata}\DigiLog\uploads"
 Name: "{commonappdata}\DigiLog\logs"

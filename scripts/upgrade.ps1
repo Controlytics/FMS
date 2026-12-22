@@ -123,7 +123,11 @@ $dbUser = [uri]::UnescapeDataString($Matches[1]); $dbPass = [uri]::UnescapeDataS
 #     INF-08 (security audit 2026-12-10): logs\ and uploads\ too (every local user read the
 #     logs and could drop a file into uploads\, which the server served). The API service
 #     and the scheduled tasks run as SYSTEM.
-if ($DryRun) { Write-Host "[dry-run] lock $configDir, certs\*.key, $dbDir, logs, uploads and (outside Program Files) $InstallDir" -ForegroundColor Yellow }
+#     WAPT-49 (2026-12-22, DECISIONS #110): the data root ITSELF too (Protect-DigilogDataRoot):
+#     every local user could create files in it (C:\ProgramData's entries) and every service
+#     could change it (Setup's former service-modify). Only the folder itself changes; the
+#     folders above keep their own locks, and nothing in it is deleted or taken over.
+if ($DryRun) { Write-Host "[dry-run] lock $configDir, certs\*.key, $dbDir, logs, uploads, the data root itself ($DataRoot) and (outside Program Files) $InstallDir" -ForegroundColor Yellow }
 else {
   $problems = @()
   foreach ($p in @(@{ Path = $configDir; Folder = $true }, @{ Path = (Join-Path (Join-Path $DataRoot 'certs') 'server.key'); Folder = $false },
@@ -131,9 +135,10 @@ else {
                    @{ Path = (Join-Path $DataRoot 'logs'); Folder = $true }, @{ Path = (Join-Path $DataRoot 'uploads'); Folder = $true })) {
     if (-not (Protect-DigilogPath -Path $p.Path -Folder:$p.Folder)) { $problems += $script:DigilogLockProblem }
   }
+  if (-not (Protect-DigilogDataRoot -Path $DataRoot)) { $problems += $script:DigilogLockProblem }
   if (-not (Protect-DigilogProgramFolder $InstallDir)) { $problems += $script:DigilogLockProblem }
-  if ($problems.Count -eq 0) { Write-Host "==> $configDir, the certificate keys, $dbDir, logs and uploads locked to SYSTEM + Administrators" -ForegroundColor Cyan }
-  else { foreach ($m in $problems) { Write-Host "WARN: not locked to SYSTEM + Administrators, every local user may still read it: $m" -ForegroundColor Yellow } }
+  if ($problems.Count -eq 0) { Write-Host "==> $configDir, the certificate keys, $dbDir, logs, uploads and the data root itself locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+  else { foreach ($m in $problems) { Write-Host "WARN: not locked to SYSTEM + Administrators, every local user may still read it (or, for the data root, add files to it): $m" -ForegroundColor Yellow } }
 }
 
 # 1a2. The backups and report-copy folders (operator 2026-12-08). An install from

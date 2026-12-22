@@ -6,6 +6,16 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-22 - The FMS data folder is locked against creating files; a first install looks at all of it (WAPT-49, DECISIONS #110)
+
+- Fixed: every Windows user could create files in `C:\ProgramData\DigiLog` (inherited from `C:\ProgramData`), and
+  every Windows service could change it (Setup's `service-modify`), before and after an install. Now SYSTEM and
+  Administrators change it; other users may only list it. Folders with their own lock are unchanged.
+- A first install now refuses anything in the WHOLE data folder that Setup did not make (was: files in 4 folders), and
+  anything owned by another Windows account; it looks once, locks the data folder itself, then looks again, so a file
+  put in at the last moment is caught. Report copies already in `D:\FMS-reports` are kept, with a warning.
+- Every upgrade locks the data folder itself too (Granules: with its next Setup).
+
 ### 2026-12-22 - The password expiry count restarts only when the period is lowered (DECISIONS #109)
 
 - Fixed: every save of General & Password Settings (another field, or the same period again) gave every user a fresh

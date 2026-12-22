@@ -232,11 +232,17 @@ if (-not (Test-Path $envFile)) {
 #     settings planted there would be used as FMS's own. So, before anything is
 #     written:
 #       - no junction / symbolic link anywhere in the data root;
-#       - no file in config\, db\, certs\ or custom-cert\ (Setup makes them empty;
-#         logs\ already holds Setup's own log, uploads\ only photos);
-#       - Administrators become the owner of the data root and everything in it, and
-#         the permissions set by hand inside it are removed (the data root is set back
-#         to what Setup gives it: C:\ProgramData's own, plus service-modify);
+#       - nothing in it that Setup did not make (WAPT-49, DECISIONS #110,
+#         Find-DigilogForeignItem in secure-paths.ps1): no file but Setup's own log, and
+#         nothing owned by another Windows account (until 2026-12-22: no file in config\,
+#         db\, certs\ or custom-cert\ only, looked for once, before any lock);
+#       - the data root ITSELF is locked (SYSTEM + Administrators; Users may list it), so
+#         from then on no other Windows user can add anything to it or to a folder that
+#         inherits from it; then it is looked at again, for what appeared between the
+#         first look and the lock (until 2026-12-22 it was set back to C:\ProgramData's
+#         own entries, where every user may create, plus Setup's service-modify);
+#       - Administrators become the owner of everything in it, and the permissions set
+#         by hand inside it are removed (it all inherits the locked data root's);
 #       - a program folder outside Program Files is locked (INF-02).
 #     A kept digilog.env (Setup run again over a kept data root) skips this: that
 #     data root is FMS's own, and upgrade.ps1 locks what it holds.
@@ -248,12 +254,8 @@ if (-not (Test-Path $envFile) -and -not $DryRun) {
     Write-Host "FATAL: $planted is a junction or symbolic link. A first FMS install does not use a data folder that points somewhere else. Nothing was changed." -ForegroundColor Red
     exit 1
   }
-  try {
-    $found = @(foreach ($sub in @('config', 'db', 'certs', 'custom-cert')) {
-      $d = Join-Path $DataRoot $sub
-      if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction Stop | Select-Object -First 3 -ExpandProperty FullName }
-    })
-  } catch { Write-Host "FATAL: $DataRoot could not be read ($($_.Exception.Message)). Nothing was changed." -ForegroundColor Red; exit 1 }
+  try { $found = @(Find-DigilogForeignItem -DataRoot $DataRoot) }
+  catch { Write-Host "FATAL: $DataRoot could not be read ($($_.Exception.Message)). Nothing was changed." -ForegroundColor Red; exit 1 }
   if ($found.Count -gt 0) {
     Write-Host "FATAL: this is a first FMS install, but $DataRoot already holds files FMS did not make:" -ForegroundColor Red
     foreach ($f in $found) { Write-Host "         $f" -ForegroundColor Red }
@@ -261,15 +263,29 @@ if (-not (Test-Path $envFile) -and -not $DryRun) {
     exit 1
   }
   if (Test-Path -LiteralPath $DataRoot) {
-    $null = & icacls.exe $DataRoot '/setowner' '*S-1-5-32-544' '/T' '/Q' 2>&1
-    $ok = ($LASTEXITCODE -eq 0)
-    if ($ok -and (Get-ChildItem -LiteralPath $DataRoot -Force | Select-Object -First 1)) { $null = & icacls.exe (Join-Path $DataRoot '*') '/reset' '/T' '/Q' 2>&1; $ok = ($LASTEXITCODE -eq 0) }
-    # Back to what Setup gives the data root ([Dirs] in DigiLog.iss): C:\ProgramData's
-    # own entries plus service-modify (S-1-5-6 = SERVICE, Modify).
-    if ($ok) { $null = & icacls.exe $DataRoot '/reset' '/Q' 2>&1; $ok = ($LASTEXITCODE -eq 0) }
-    if ($ok) { $null = & icacls.exe $DataRoot '/grant' '*S-1-5-6:(OI)(CI)M' 2>&1; $ok = ($LASTEXITCODE -eq 0) }
-    if (-not $ok) { Write-Host "FATAL: Administrators could not be made the owner of $DataRoot and what it holds (icacls exit $LASTEXITCODE). Nothing was installed." -ForegroundColor Red; exit 1 }
-    Write-Host "==> $DataRoot owned by Administrators; permissions set by hand inside it removed" -ForegroundColor Cyan
+    # The data root itself first, alone: from here no other Windows user can add anything to it.
+    if (-not (Protect-DigilogDataRoot -Path $DataRoot)) {
+      Write-Host "FATAL: $DataRoot could not be locked: $script:DigilogLockProblem Nothing was installed." -ForegroundColor Red
+      exit 1
+    }
+    # Looked at again: what appeared between the first look and the lock (nothing can appear after it).
+    $late = @()
+    try {
+      $link = Find-DigilogReparsePoint $DataRoot
+      if ($link) { $late += "$link (a junction or symbolic link)" }
+      $late += @(Find-DigilogForeignItem -DataRoot $DataRoot)
+    } catch { Write-Host "FATAL: $DataRoot could not be read ($($_.Exception.Message)). Nothing was installed." -ForegroundColor Red; exit 1 }
+    if ($late.Count -gt 0) {
+      Write-Host "FATAL: something was put into $DataRoot while Setup was running:" -ForegroundColor Red
+      foreach ($f in $late) { Write-Host "         $f" -ForegroundColor Red }
+      Write-Host "       Another Windows user may be signed in to this server. FMS never uses keys, settings or a database it did not create. Make sure no one else is signed in, delete the folder $DataRoot and run Setup again. Nothing was installed." -ForegroundColor Red
+      exit 1
+    }
+    if (-not (Protect-DigilogDataRoot -Path $DataRoot -Contents)) {
+      Write-Host "FATAL: Administrators could not be made the owner of what $DataRoot holds, or it could not be locked: $script:DigilogLockProblem Nothing was installed." -ForegroundColor Red
+      exit 1
+    }
+    Write-Host "==> $DataRoot locked: only SYSTEM and Administrators can change it (other users may list it); Administrators own all it holds" -ForegroundColor Cyan
   }
   if (-not (Protect-DigilogProgramFolder $InstallDir)) {
     Write-Host "FATAL: the program folder $InstallDir is outside Program Files and could not be locked: $script:DigilogLockProblem Every Windows user could change the programs FMS runs as SYSTEM. Choose a folder under Program Files, or fix the cause, and run Setup again." -ForegroundColor Red
@@ -306,6 +322,18 @@ else {
 if (-not (Test-Path $envFile)) {
   $null = Initialize-DigilogDataFolder -Path $BackupDir -What 'Database backups' -DryRun:$DryRun -Required
   $null = Initialize-DigilogDataFolder -Path $ReportDir -What 'Report copies' -DryRun:$DryRun -Required
+  # WAPT-49 (DECISIONS #110): a folder OUTSIDE the data root may already hold files from before this
+  # install (D:\FMS-reports keeps the report copies of an earlier FMS install, which are never deleted).
+  # They are kept, owned by Administrators and locked now; the operator is told how many. Inside the
+  # data root, step 0e refused any file Setup did not make.
+  if (-not $DryRun) {
+    $rootPrefix = [IO.Path]::GetFullPath($DataRoot).TrimEnd('\') + '\'
+    foreach ($f in @(@{ Path = $BackupDir; What = 'database backups' }, @{ Path = $ReportDir; What = 'report copies' })) {
+      if (([IO.Path]::GetFullPath($f.Path).TrimEnd('\') + '\').StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+      $n = @(Get-ChildItem -LiteralPath $f.Path -Recurse -Force -File -ErrorAction SilentlyContinue).Count
+      if ($n -gt 0) { Write-Host "WARN: $($f.Path) ($($f.What)) already held $n file(s) before this install; FMS did not make them. They are kept (copies from an earlier FMS install are never deleted), and only Administrators can change them now. Check what they are." -ForegroundColor Yellow }
+    }
+  }
 }
 
 # 1a. First install on an empty data root: mark it unfinished until the database

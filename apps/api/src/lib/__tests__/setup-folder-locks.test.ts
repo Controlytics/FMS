@@ -54,9 +54,11 @@ describe('INF-01/02/03: the scripts (static)', () => {
   const aclFn = helper.slice(helper.indexOf('function Set-DigilogLockedAcl'), helper.indexOf('function Protect-DigilogPath'));
   const lockFn = helper.slice(helper.indexOf('function Protect-DigilogPath'), helper.indexOf('function Protect-DigilogProgramFolder'));
   const progFn = helper.slice(helper.indexOf('function Protect-DigilogProgramFolder'), helper.indexOf('$script:DigilogInstallRecordKey ='));
+  const rootFn = helper.slice(helper.indexOf('function Protect-DigilogDataRoot'), helper.indexOf('function Find-DigilogForeignItem'));
 
   it('the lock looks for links, then changes the owner, then replaces EVERY permission (hand-set ones too)', () => {
-    for (const fn of [lockFn, progFn]) {
+    expect(rootFn.length, 'Protect-DigilogDataRoot').toBeGreaterThan(100);
+    for (const fn of [lockFn, progFn, rootFn]) {
       const link = fn.indexOf('Find-DigilogReparsePoint $Path');
       const owner = fn.indexOf("'/setowner' '*S-1-5-32-544'") >= 0 ? fn.indexOf("'/setowner' '*S-1-5-32-544'") : fn.indexOf("'/setowner', '*S-1-5-32-544'");
       const acl = fn.indexOf('Set-DigilogLockedAcl -Path $Path');
@@ -98,9 +100,30 @@ describe('INF-01/02/03: the scripts (static)', () => {
     expect(firstWrite).toBeGreaterThan(step);
     const block = install.slice(step, firstWrite);
     expect(block).toContain('Find-DigilogReparsePoint $DataRoot');
-    expect(block).toMatch(/foreach \(\$sub in @\('config', 'db', 'certs', 'custom-cert'\)\)/);
-    expect(block).toContain("icacls.exe $DataRoot '/setowner' '*S-1-5-32-544' '/T' '/Q'");
-    expect(block).toContain("'*S-1-5-6:(OI)(CI)M'");
+    // WAPT-49: the WHOLE data root is looked at (was config, db, certs, custom-cert), then the
+    // data root itself is locked, looked at again, and only then is what it holds taken over.
+    expect(block).not.toMatch(/foreach \(\$sub in @\('config'/);
+    const look1 = block.indexOf('$found = @(Find-DigilogForeignItem -DataRoot $DataRoot)');
+    const lockRoot = block.indexOf('if (-not (Protect-DigilogDataRoot -Path $DataRoot)) {');
+    const look2 = block.indexOf('$late += @(Find-DigilogForeignItem -DataRoot $DataRoot)');
+    const takeOver = block.indexOf('if (-not (Protect-DigilogDataRoot -Path $DataRoot -Contents)) {');
+    expect(look1, 'first look').toBeGreaterThan(block.indexOf('Find-DigilogReparsePoint $DataRoot'));
+    expect(lockRoot, 'the data root itself, after the first look').toBeGreaterThan(look1);
+    expect(look2, 'looked at again after that lock').toBeGreaterThan(lockRoot);
+    expect(block.slice(lockRoot, look2), 'links again too').toContain('Find-DigilogReparsePoint $DataRoot');
+    expect(takeOver, 'what it holds only after the second look').toBeGreaterThan(look2);
+    for (const at of [look1, look2]) expect(block.slice(at, at + 900), 'refused').toMatch(/exit 1/);
+    // Setup's former "service-modify" (every Windows service) and the plain icacls take-over are gone.
+    expect(block).not.toContain('S-1-5-6');
+    expect(block).not.toContain("'/setowner'");
+    expect(read('installer/DigiLog.iss')).toMatch(/^Name: "\{commonappdata\}\\DigiLog"\r?$/m);
+    expect(read('installer/DigiLog.iss')).not.toMatch(/^[^;]*service-modify/m);
+    // The data root keeps Users "list" (no inheritance, no create), like certs\.
+    expect(helper).toContain("$script:DigilogDataRootGrants = @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(RX)')");
+    expect(rootFn).toMatch(/if \(\$Contents\) \{ \$ownArgs \+= '\/T' \}/);
+    expect(rootFn).toContain('Set-DigilogLockedAcl -Path $Path -Grants $script:DigilogDataRootGrants -Folder:$Contents');
+    // A folder OUTSIDE the data root that already holds files is kept, and the operator is told.
+    expect(install).toMatch(/StartsWith\(\$rootPrefix[\s\S]{0,300}WARN: \$\(\$f\.Path\) \(\$\(\$f\.What\)\) already held \$n file\(s\) before this install/);
     expect(block).toMatch(/if \(-not \(Protect-DigilogProgramFolder \$InstallDir\)\)[\s\S]{0,400}exit 1/);
     // Its config\ lock and its two D:\ folders are required, not warnings.
     expect(install).toMatch(/elseif \(-not \(Test-Path \$envFile\)\) \{[\s\S]{0,300}FATAL: \$configDir could not be locked[\s\S]{0,120}exit 1/);
@@ -123,6 +146,9 @@ describe('INF-01/02/03: the scripts (static)', () => {
     const upgrade = withoutComments(read('scripts/upgrade.ps1'));
     expect(upgrade).toContain('@{ Path = $dbDir; Folder = $true }');
     expect(upgrade).toContain('Protect-DigilogProgramFolder $InstallDir');
+    // WAPT-49: every upgrade locks the data root itself, and never resets or takes over what it holds.
+    expect(upgrade).toContain('if (-not (Protect-DigilogDataRoot -Path $DataRoot)) { $problems += $script:DigilogLockProblem }');
+    expect(upgrade).not.toMatch(/Protect-DigilogDataRoot[^\r\n]*-Contents/);
   });
 
   it('the certificate tool locks custom-cert itself and names its work folder unpredictably', () => {
@@ -337,7 +363,85 @@ describe.skipIf(process.platform !== 'win32')('INF-01: the real scripts', () => 
     const r = await firstInstall('clean', () => {});
     expect(r.code, r.out).toBe(1);
     expect(r.out).not.toMatch(/already holds files|junction or symbolic link/);
-    expect(r.out).toMatch(/Administrators could not be made the owner of .*data and what it holds/);
+    expect(r.out).toMatch(/FATAL: .*\\data could not be locked: Administrators could not be made the owner of .*\\data \(icacls exit/);
     expect(existsSync(join(r.dataRoot, 'config'))).toBe(false);
   }, 180_000);
+
+  it('WAPT-49: a first install looks at the WHOLE data root: a planted photo, backup or log is refused, Setup\'s own log is not', async () => {
+    const own = join('logs', 'install-20261222-101010.log');
+    const r = await firstInstall('planted-anywhere', (d) => {
+      for (const sub of ['uploads', 'backups', join('logs', 'app')]) mkdirSync(join(d, sub), { recursive: true });
+      writeFileSync(join(d, own), 'Setup\'s own log');
+      writeFileSync(join(d, 'uploads', 'photo.png'), 'planted');
+      writeFileSync(join(d, 'backups', 'nightly-dfms-20261201-013000.sql'), 'planted');
+      writeFileSync(join(d, 'logs', 'app', 'x.log'), 'planted');
+    });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/already holds files FMS did not make/);
+    for (const f of [join('uploads', 'photo.png'), join('backups', 'nightly-dfms-20261201-013000.sql'), join('logs', 'app', 'x.log')]) {
+      expect(r.out, f).toContain(f);
+    }
+    expect(r.out, 'Setup\'s own log is FMS\'s').not.toContain('install-20261222-101010.log');
+    expect(existsSync(join(r.dataRoot, 'config'))).toBe(false);
+    expect(existsSync(join(r.root, 'reports'))).toBe(false);
+
+    // With only Setup's own log there, it goes on to the data root's lock (not elevated: it stops there).
+    const clean = await firstInstall('own-log-only', (d) => {
+      mkdirSync(join(d, 'logs'), { recursive: true });
+      writeFileSync(join(d, own), 'Setup\'s own log');
+    });
+    expect(clean.out).not.toMatch(/already holds files/);
+    expect(clean.out).toMatch(/could not be locked: Administrators could not be made the owner/);
+  }, 360_000);
+
+  it('WAPT-49: Find-DigilogForeignItem names what another Windows account owns, and only Setup\'s own log is allowed', async () => {
+    const r = await ps(`
+      $ErrorActionPreference = 'Stop'
+      . ${q(join(SCRIPTS, 'secure-paths.ps1'))}
+      $d = Join-Path ${q(base)} 'foreign'; New-Item -ItemType Directory -Path (Join-Path $d 'logs'), (Join-Path $d 'db') | Out-Null
+      Set-Content (Join-Path $d 'logs\\install-20261222-101010.log') 'setup'
+      "CLEAN=[" + (@(Find-DigilogForeignItem -DataRoot $d) -join ';') + "]"
+      "COUNT0=" + @(Find-DigilogForeignItem -DataRoot (Join-Path $d 'missing')).Count
+      Set-Content (Join-Path $d 'logs\\install-2026.log') 'a look-alike name'
+      Set-Content (Join-Path $d 'db\\install-20261222-101010.log') 'not in logs'
+      "FILES=[" + (@(Find-DigilogForeignItem -DataRoot $d) -join ';') + "]"
+      # This run's account owns everything here; told it is not allowed, the data root itself is named.
+      "OWNER=[" + (@(Find-DigilogForeignItem -DataRoot $d -AllowedOwners @('S-1-5-18', 'S-1-5-32-544')) -join ';') + "]"
+    `);
+    expect(r.out).toContain('CLEAN=[]');
+    expect(r.out).toContain('COUNT0=0');
+    expect(r.out).toMatch(/FILES=\[[^\]]*logs\\install-2026\.log/);
+    expect(r.out).toMatch(/FILES=\[[^\]]*db\\install-20261222-101010\.log/);
+    expect(r.out).toMatch(/OWNER=\[[^;\]]*\\foreign \(made by another Windows account\)\]/);
+  }, 120_000);
+
+  it('WAPT-49: locking the data root itself takes the open "create" away from what inherits, and leaves a locked folder as it is', async () => {
+    const r = await ps(`
+      $ErrorActionPreference = 'Stop'
+      . ${q(join(SCRIPTS, 'secure-paths.ps1'))}
+      # A stand-in for C:\\ProgramData: every user may create files and folders in what it holds.
+      $pd = Join-Path ${q(base)} 'programdata'; New-Item -ItemType Directory -Path $pd | Out-Null
+      $null = & icacls.exe $pd /grant '*S-1-5-32-545:(OI)(CI)(WD,AD)' '*S-1-5-6:(OI)(CI)M'
+      $root = Join-Path $pd 'DigiLog'; $open = Join-Path $root 'custom-cert'; $locked = Join-Path $root 'config'
+      New-Item -ItemType Directory -Path $open, $locked | Out-Null
+      Set-Content (Join-Path $open 'a.pem') 'x'
+      $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      $p = Set-DigilogLockedAcl -Path $locked -Grants @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*\${me}:(OI)(CI)F") -Folder
+      $lockedBefore = (Get-Acl $locked).Sddl
+      function Rights($x, $sid) { @((Get-Acl $x).Access | Where-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $sid } | ForEach-Object { "$($_.FileSystemRights)/$($_.InheritanceFlags)" }) -join '+' }
+      "BEFORE users=" + (Rights $open 'S-1-5-32-545') + " service=" + (Rights $open 'S-1-5-6')
+      # Protect-DigilogDataRoot without -Contents, as an upgrade does, minus the owner change (not elevated here).
+      $p = Set-DigilogLockedAcl -Path $root -Grants ($script:DigilogDataRootGrants + "*\${me}:(OI)(CI)F")
+      "PROBLEM=[" + $p + "]"
+      "ROOT users=" + (Rights $root 'S-1-5-32-545') + " service=" + (Rights $root 'S-1-5-6') + " protected=" + (Get-Acl $root).AreAccessRulesProtected
+      "OPEN users=[" + (Rights $open 'S-1-5-32-545') + "] service=[" + (Rights $open 'S-1-5-6') + "] file=[" + (Rights (Join-Path $open 'a.pem') 'S-1-5-32-545') + "]"
+      "LOCKED unchanged=" + ($lockedBefore -eq (Get-Acl $locked).Sddl)
+    `);
+    expect(r.out, 'the stand-in really was open').toMatch(/BEFORE users=[^\r\n]*CreateFiles[^\r\n]* service=[^\r\n]*Modify/);
+    expect(r.out).toContain('PROBLEM=[]');
+    // Users may list the data root itself, nothing inherits it; services lose their entry.
+    expect(r.out).toMatch(/ROOT users=ReadAndExecute, Synchronize\/None service= protected=True/);
+    expect(r.out).toContain('OPEN users=[] service=[] file=[]');
+    expect(r.out).toContain('LOCKED unchanged=True');
+  }, 120_000);
 });

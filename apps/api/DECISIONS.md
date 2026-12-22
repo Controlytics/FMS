@@ -513,6 +513,46 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 110. WAPT-49: the data folder itself is locked; a first install looks at all of it, twice (2026-12-22)
+
+**Operator 2026-12-22:** "yes build the data folder lock fix" (option A: lock the data folder against creating files,
+check the whole folder on a first install, apply the lock at upgrade; option B, the WAPT-27 procedure alone, declined).
+
+**Before:** the data root (`C:\ProgramData\DigiLog`) kept `C:\ProgramData`'s own entries, where every local user may
+create files and folders, plus Setup's `Permissions: service-modify` (every Windows service may change it): before and
+after an install, anyone on the server could add files to it and to every folder in it without a lock of its own. A
+first install looked for files only in `config\`, `db\`, `certs\`, `custom-cert\`, once, before any lock; a file
+planted elsewhere (a "backup", a photo, a log) or just after that look stayed, owned by Administrators after the
+take-over like FMS's own files. It is the planting step of WAPT-27 and WAPT-28.
+
+- **The data root itself** (`Protect-DigilogDataRoot`, `scripts/secure-paths.ps1`): SYSTEM + Administrators full
+  control, inherited; Users may LIST the folder itself only (`(RX)`, no inheritance, no create), like `certs\`. Nothing
+  FMS runs needs more: the database, the API and every scheduled task run as SYSTEM, Setup and the Start-menu tools as
+  Administrator. The folders with a lock of their own (`config\`, `db\`, `logs\`, `uploads\`, `backups\`, `certs\`,
+  `custom-cert\` once used) keep it; a folder that inherits loses the open entries with the data root's (tested: a
+  locked child is byte-for-byte unchanged).
+- **Setup** (`installer/DigiLog.iss` `[Dirs]`): no `Permissions:` on the data root any more.
+- **A first install** (`install.ps1` step 0e): (1) links refused; (2) `Find-DigilogForeignItem`: nothing in the
+  WHOLE data root but what Setup made (its empty folders and its own `logs\install-<yyyymmdd>-<hhnnss>.log`), and
+  nothing owned by another Windows account (only Administrators, SYSTEM or the account running Setup); (3) the data root
+  ITSELF is locked (owner + entries, nothing inside touched); (4) links + (2) again: what appeared between the first
+  look and the lock, after which no other user can add anything ("something was put into … while Setup was running …
+  Make sure no one else is signed in"); (5) only then Administrators own everything in it and it all inherits the
+  locked data root (`-Contents`: `setowner /T`, contents `/reset /T`). The owner test matters: a folder another user made
+  stays theirs after any lock, and its owner can give itself access again and put a link in it before a `/T` follows one.
+- **A folder OUTSIDE the data root** that already holds files on a first install (`D:\FMS-reports` keeps the report
+  copies of an earlier install, never deleted) is not refused: kept, locked, and Setup WARNs how many files it held.
+- **Every upgrade** locks the data root itself (no `-Contents`: nothing in it is reset, taken over or deleted). The
+  Granules server gets it with its next Setup. Files someone put into the open parts before that upgrade stay
+  (owned by whoever made them); none is used by FMS.
+- **Not covered:** a file handle opened before the lock (it keeps the access it was opened with). The WAPT-27 rule stays (no other Windows user signed in during a first install). The race itself (a user
+  polling during Setup) needs a test machine: this PC runs the tests without administrator rights, so they exercise
+  everything up to the owner change for real (refusals, Setup's own log allowed, the check of another account's
+  items, the permissions a locked data root leaves on what inherits) and the order of the steps by reading the scripts.
+
+**Guards:** `lib/__tests__/setup-folder-locks.test.ts` (3 new tests + the static order; they fail with Users create
+put back on the data root or any `.log` allowed).
+
 ## 109. The password expiry count restarts only when the period is LOWERED (2026-12-22)
 
 **Operator 2026-12-22:** asked why a 1-day expiry set at Granules the day before had not expired yet; told how the count

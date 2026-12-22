@@ -219,6 +219,93 @@ function Protect-DigilogCertFolder([string]$Path) {
 }
 
 <#
+  The data root itself (WAPT-49, operator 2026-12-22, DECISIONS #110). Windows lets every
+  local user create files and folders under C:\ProgramData, and the data root inherited
+  that, plus Setup's own "service-modify" (every Windows service): anyone on the server
+  could add files to it, and to every folder in it without a lock of its own, before and
+  after FMS was installed. Nothing FMS runs needs it: the database, the API and every
+  scheduled task run as SYSTEM, Setup and the Start-menu tools as Administrator.
+  Now SYSTEM + Administrators have full control, inherited by what it holds; Users may only
+  list the folder itself (no inheritance, no create), as for certs\. The folders with a
+  lock of their own (config\, db\, logs\, uploads\, backups\, certs\) keep it: theirs does
+  not inherit. Without -Contents (an upgrade) only the folder itself changes: its owner and
+  its own entries; what inherits from it loses the open entries with them. -Contents (a
+  first install, after Find-DigilogForeignItem): links refused, Administrators the owner of
+  everything in it, and what it holds back to inheriting only from it.
+  $true when done or the folder does not exist; else $script:DigilogLockProblem says why.
+#>
+$script:DigilogDataRootGrants = @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(RX)')
+function Protect-DigilogDataRoot {
+  param(
+    [Parameter(Mandatory)] [string]$Path,
+    [switch]$Contents
+  )
+  $ErrorActionPreference = 'Continue'
+  $script:DigilogLockProblem = $null
+  if (-not (Test-Path -LiteralPath $Path)) { return $true }
+  try {
+    if ($Contents) { $link = Find-DigilogReparsePoint $Path }
+    elseif ((Get-Item -LiteralPath $Path -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint) { $link = $Path }
+    else { $link = $null }
+  }
+  catch { $script:DigilogLockProblem = "$Path could not be checked for links ($($_.Exception.Message))."; return $false }
+  if ($link) { $script:DigilogLockProblem = "$link is a junction or symbolic link (it points to another place). FMS does not lock or use such a folder."; return $false }
+  $ownArgs = @($Path, '/setowner', '*S-1-5-32-544', '/Q')
+  if ($Contents) { $ownArgs += '/T' }
+  $null = & icacls.exe @ownArgs 2>&1
+  if ($LASTEXITCODE -ne 0) {
+    $what = if ($Contents) { "$Path or of something in it" } else { $Path }
+    $script:DigilogLockProblem = "Administrators could not be made the owner of $what (icacls exit $LASTEXITCODE)."
+    return $false
+  }
+  $script:DigilogLockProblem = Set-DigilogLockedAcl -Path $Path -Grants $script:DigilogDataRootGrants -Folder:$Contents
+  return (-not $script:DigilogLockProblem)
+}
+
+<#
+  A FIRST install: what in the data root Setup did not make (WAPT-49, DECISIONS #110). Setup
+  makes only its empty folders ([Dirs] in DigiLog.iss) and its own log,
+  logs\install-<yyyymmdd>-<hhnnss>.log (run-setup-script.iss), all as Administrator. So
+  this names, at most $First of them:
+    - every file but that log (until 2026-12-22 only files in config\, db\, certs\ and
+      custom-cert\ were looked for, so a "backup", a photo or a log planted elsewhere
+      stayed, owned by Administrators after the take-over like FMS's own files);
+    - every folder or file whose owner is not Administrators, SYSTEM or the account
+      running Setup ($AllowedOwners): another Windows user made it, and its owner can
+      always give itself access again, even after a lock, and add a link into it.
+  Walks the folder itself and never descends into a link. Throws when something cannot
+  be read: what it holds was not checked. Call it as @(Find-DigilogForeignItem ...).
+#>
+function Find-DigilogForeignItem {
+  param(
+    [Parameter(Mandatory)] [string]$DataRoot,
+    [int]$First = 3,
+    [string[]]$AllowedOwners = @('S-1-5-32-544', 'S-1-5-18', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+  )
+  $found = New-Object System.Collections.Generic.List[string]
+  $root = New-Object IO.DirectoryInfo ([IO.Path]::GetFullPath($DataRoot))
+  if (-not $root.Exists) { return }
+  $setupLogs = Join-Path $root.FullName 'logs'
+  $sidType = [Security.Principal.SecurityIdentifier]
+  $ownerOnly = [Security.AccessControl.AccessControlSections]::Owner
+  $todo = New-Object 'System.Collections.Generic.Queue[IO.FileSystemInfo]'
+  $todo.Enqueue($root)
+  while ($todo.Count -gt 0 -and $found.Count -lt $First) {
+    $e = $todo.Dequeue()
+    $owner = $e.GetAccessControl($ownerOnly).GetOwner($sidType).Value
+    if ($AllowedOwners -notcontains $owner) { $found.Add("$($e.FullName) (made by another Windows account)"); continue }
+    if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { $found.Add("$($e.FullName) (a junction or symbolic link)"); continue }
+    if (-not ($e.Attributes -band [IO.FileAttributes]::Directory)) {
+      $ownLog = ($e.DirectoryName -eq $setupLogs) -and ($e.Name -match '^install-\d{8}-\d{6}\.log$')
+      if (-not $ownLog) { $found.Add($e.FullName) }
+      continue
+    }
+    foreach ($c in $e.EnumerateFileSystemInfos()) { $todo.Enqueue($c) }
+  }
+  return $found.ToArray()
+}
+
+<#
   Windows' record that FMS was installed on this computer, kept where only an
   Administrator can write (INF-01(c), security assessment 2026-12-10):
   HKLM\SOFTWARE\Controlytics\FMS, value DataRoot, in the 64-bit registry view.
