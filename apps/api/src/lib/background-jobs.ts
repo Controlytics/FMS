@@ -30,7 +30,8 @@ export type BackgroundJobId =
   | 'pm_overdue_check'
   | 'log_retention'
   | 'photo_orphan_sweep'
-  | 'history_reference_check';
+  | 'history_reference_check'
+  | 'audit_chain_check';
 
 export type StartupStepId = 'notification_retry_recovery' | 'stage_approval_orphans' | 'removed_guest_audit_purge' | 'config_secret_scramble' | 'typed_text_restore';
 
@@ -102,6 +103,16 @@ export const BACKGROUND_JOB_DEFS: readonly BackgroundJobDef[] = [
     scheduleText: 'Daily at 00:15, and when the API starts',
     alsoAtStart: true,
     stopWarning: 'While stopped, history that points to a missing record is not looked for. After the API restarts, the dashboard shows no warning until the job runs again.',
+  },
+  {
+    // WAPT-46 (WAPT review 2026-12-15, operator 2026-12-22 "A", DECISIONS #106): lib/nightly-chain-check.ts.
+    id: 'audit_chain_check',
+    label: 'Audit trail check',
+    description: 'Checks the whole audit trail the way Verify Chain does (each record\'s seal, its link to the record before it, and the signature it points to) and warns the Super Admin on the dashboard, with a notification, when the trail is not intact. Changes no record.',
+    schedule: '30 2 * * *',
+    scheduleText: 'Daily at 02:30, and when the API starts if the last check is more than a day old or the audit trail changed since',
+    alsoAtStart: true,
+    stopWarning: 'While stopped, nobody is told when a record in the audit trail is changed or removed outside the application. The dashboard keeps showing the last result.',
   },
 ];
 

@@ -513,6 +513,55 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 106. WAPT-46: the audit trail is checked every night, and the Super Admin is told when it is not intact (2026-12-22)
+
+**Operator 2026-12-22: "A"** (of A nightly whole-trail check / B nightly new records + weekly whole trail / C accept and
+check by procedure). Re-verified first: nothing checked the live audit trail. `GET /api/audit/verify-chain` has callers
+only in the .dump restore check, the large-backup check and the restore tool, and **no button in the web app** (the
+"Verify Chain" an operator would click does not exist; the API docs page is off on a customer server). So C was not
+possible as a procedure, and a record changed or removed at database level stayed unseen until something walked the
+trail. (I told the operator on 2026-12-22 that a Super Admin "clicks Verify Chain"; that was wrong and was corrected
+before the build.)
+
+- **The job** `audit_chain_check` ("Audit trail check", `lib/nightly-chain-check.ts`): daily at 02:30 (after the 01:30
+  nightly backup, before the 03:00 PM check), on the Services page with Stop / Start / Run now like the other six. It
+  walks the WHOLE trail through the one shared walk (`checkWholeChain`), read-only. Measured: ~15 s for the 256,174 rows
+  of the test database, 0.2 s for the 1,451 rows of dev. NOT measured on the one-year copy: estimated 5-6 minutes for its
+  7.4 M rows, from WAPT-45's 44 s per million positions.
+- **Intact = the Verify Chain rule exactly** (`chainCheckIntact`): no counted anomaly AND no row without a chain
+  position. `checkWholeChain`'s own `intact` leaves unchained rows out (the restore tool counts them itself), so the job
+  adds them; the test compares the job's verdict with `GET /api/audit/verify-chain` on the same trail. Notes (a Super
+  Admin's recorded edit / deletion, LEGACY_*, a partially verified redaction) never warn.
+- **The result is kept** in system_config `audit-chain-check` (counts per kind, the first 20 problem positions, the
+  newest record checked: position, id, checksum). It is shown only while that newest record is still the same; if it
+  changed or is gone (a restore by any path, or a change to that record) the state is `CHANGED_SINCE_CHECK` and the old
+  verdict is not repeated. The row travels in backups; this rule keeps a restored copy honest without a hook in every
+  restore path. A failed run keeps the last result.
+- **Restores:** both in-app restores (`restore`, `restoreDump`) run inside `whileAuditTrailIsReplaced`; a check that
+  starts during one is refused (`RESTORE_RUNNING`) and one that overlapped one is thrown away (`RESTORE_DURING_CHECK`).
+  The server restore tool runs with the API stopped, so it cannot overlap.
+- **At start** it runs only when due (no result, `CHANGED_SINCE_CHECK`, or older than 24 h): a server off at 02:30, and
+  the API start after the server restore tool. Not at every start: minutes of reading at a year of data.
+- **Who is told:** `GET /api/system-health/audit-chain` (SUPER_ADMIN only, every field in the response schema) feeds a
+  dashboard banner (`components/audit-chain-banner.tsx`): red for `PROBLEMS` (counts by kind in plain words, the first
+  positions), amber for `CHANGED_SINCE_CHECK`, nothing for `INTACT` / `NOT_CHECKED`. The banner warns for as long as
+  the trail is not intact (operator not asked separately: the default offered; "only new breaks" was the other option).
+  One in-app notification to the Super Admins (type `SYSTEM_ERROR`: no new enum value, no migration) when a NEW set of
+  problems appears (`isNewBreak`, a fingerprint of the problems), not every night for the same break. An error line in
+  the security log on every run that is not intact.
+- **It changes no record**: it writes only its own result row (no audit row; like the history link check, a check is
+  not a change). No permission, re-auth or audit-action count changes. No OQ step uses Verify Chain or the Services
+  page (approved documents searched: "Integrity" appears only in TS-01 12.6, the backup file check, and TS-05).
+- **This PC:** the dev trail is not intact (`CHAIN_START_MISSING`: the trail was wiped on 2026-10-07, positions before
+  18233 gone), so the red banner shows here, truthfully. Granules' trail is not on this PC: after the next upgrade the
+  start-up run gives the first result there.
+- **Not done:** nothing is kept outside the database (WAPT-11, operator-accepted 2026-12-16, no change). Someone with
+  database write access can edit the kept result row; the next night's check overwrites it with what it finds. Rows
+  removed from the END of the trail with `audit_chain_head` set back are still not seen as a problem (WAPT-11).
+- **Guards:** `e2e/wapt46-nightly-chain-check.test.ts` (the report's retest: a record of the test changed in the
+  database is reported, one notice, the banner state; the same verdict as Verify Chain; `CHANGED_SINCE_CHECK`; due at
+  start; restores), `components/__tests__/audit-chain-banner.test.tsx`, the Services job list.
+
 ## 105. WAPT-45: Verify Chain checks that every signed record points to its own electronic signature (2026-12-19)
 
 **Operator 2026-12-19: "check the signature link in Verify Chain" (option B).** Re-verified on today's code: every

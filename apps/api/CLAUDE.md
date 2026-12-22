@@ -78,6 +78,9 @@ admin-requests, ahu-state, assets, audit, auth, backup, block-change-requests, c
   `verifyAuditChain` and `verifyBackupAuditChain`.
 - `whole-chain-check.ts` — (2026-12-17) the whole audit chain through `verifyAuditChain` in windows; ONE walk for the
   server restore tool (helper `verify-chain`) and the app's check of a large backup upload.
+- `nightly-chain-check.ts` — (2026-12-22, WAPT-46, DECISIONS #106) the nightly "Audit trail check" job: that walk +
+  the Verify Chain rule (unchained rows count), the kept result (`system_config` `audit-chain-check`, valid only while
+  the newest checked record is unchanged), the Super Admin banner / notice, `whileAuditTrailIsReplaced` around restores.
 - `config-discovery.ts` — Auto-discover config definitions at startup
 - `config-registry.ts` — Self-registering config module pattern
 - `jwt.ts` — JWT token management

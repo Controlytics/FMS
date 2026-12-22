@@ -7,6 +7,8 @@ import { UPLOADS_ROOT } from '../../lib/uploads-dir.js';
 import { getLogger } from '../../lib/logger.js';
 import { servedCertificateInfo, CERTIFICATE_WARN_DAYS } from '../../lib/served-certificate.js';
 import { lastHistoryReferenceCheck } from '../../lib/history-reference-check.js';
+import { chainCheckStatus, chainProblemLabel } from '../../lib/nightly-chain-check.js';
+import { isJobRunning } from '../../lib/background-jobs.js';
 import { unreadableConfigSecrets } from '../../lib/config-secrets.js';
 import { loosenedTlsChecks } from '../../lib/tls-check-status.js';
 import { getEmailConfig } from '../notification-delivery/config-loader.js';
@@ -324,6 +326,79 @@ const systemHealthRoutes: FastifyPluginAsync = async (app) => {
     async () => {
       const result = lastHistoryReferenceCheck();
       return { result, warning: Boolean(result && result.total > 0) };
+    },
+  );
+
+  // GET /api/system-health/audit-chain — the kept result of the nightly audit trail check (WAPT-46, WAPT review
+  // 2026-12-15, operator 2026-12-22 "A", DECISIONS #106; lib/nightly-chain-check.ts). SUPER_ADMIN only, like the
+  // dashboard banner that reads it. `state`: NOT_CHECKED (never run here), INTACT, PROBLEMS, or CHANGED_SINCE_CHECK
+  // (the newest record the check verified has changed or is gone since: a restore, or a change to that record).
+  // Every field is declared: Fastify drops what the schema does not name.
+  const kindCount = {
+    type: 'object',
+    properties: { kind: { type: 'string' }, label: { type: 'string' }, count: { type: 'integer' } },
+  } as const;
+  app.get(
+    '/audit-chain',
+    {
+      preHandler: [app.requireRole('SUPER_ADMIN')],
+      schema: {
+        tags: ['System Health'],
+        summary: 'Last result of the nightly audit trail check',
+        description: 'The whole audit trail checked by the Verify Chain rule, daily at 02:30 (Services page: "Audit trail check"). `warning` is true when the trail was not intact, or has changed since the check. SUPER_ADMIN only.',
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              state: { type: 'string', enum: ['NOT_CHECKED', 'INTACT', 'PROBLEMS', 'CHANGED_SINCE_CHECK'] },
+              warning: { type: 'boolean' },
+              running: { type: 'boolean' },
+              result: {
+                type: 'object',
+                nullable: true,
+                properties: {
+                  checkedAt: { type: 'string' },
+                  durationSeconds: { type: 'number' },
+                  intact: { type: 'boolean' },
+                  problemCount: { type: 'integer' },
+                  totalRows: { type: 'integer' },
+                  highestPosition: { type: 'integer', nullable: true },
+                  problems: { type: 'array', items: kindCount },
+                  notes: { type: 'array', items: kindCount },
+                  firstProblems: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: { position: { type: 'integer', nullable: true }, kind: { type: 'string' }, label: { type: 'string' } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          ...errorResponses,
+        },
+      },
+    },
+    async () => {
+      const { state, warning, result } = await chainCheckStatus();
+      const label = <T extends { kind: string }>(x: T) => ({ ...x, label: chainProblemLabel(x.kind) });
+      return {
+        state,
+        warning,
+        running: isJobRunning('audit_chain_check'),
+        result: result && {
+          checkedAt: result.checkedAt,
+          durationSeconds: result.durationSeconds,
+          intact: result.intact,
+          problemCount: result.problemCount,
+          totalRows: result.totalRows,
+          highestPosition: result.highestPosition,
+          problems: result.problems.map(label),
+          notes: result.notes.map(label),
+          firstProblems: result.firstProblems.map(label),
+        },
+      };
     },
   );
 

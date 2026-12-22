@@ -662,6 +662,16 @@ Role: SUPER_ADMIN
 Response: { result: { checkedAt, total, broken: [{ id, label, count }] } | null, warning }
             - the last daily history link check (00:15 and at start); changes nothing (dashboard banner).
 
+GET  /api/system-health/audit-chain   (2026-12-22, WAPT-46, DECISIONS #106)
+Role: SUPER_ADMIN
+Response: { state: NOT_CHECKED | INTACT | PROBLEMS | CHANGED_SINCE_CHECK, warning, running,
+            result: { checkedAt, durationSeconds, intact, problemCount, totalRows, highestPosition,
+                      problems: [{ kind, label, count }], notes: [{ kind, label, count }],
+                      firstProblems: [{ position, kind, label }] } | null }
+            - the kept result of the nightly audit trail check (02:30, Services page "Audit trail check"; at start
+              when due). CHANGED_SINCE_CHECK = the newest record it verified has changed or is gone since (a restore):
+              the old verdict is not repeated. warning drives the dashboard banner.
+
 GET  /api/system-health/config-secrets   (2026-12-12, DB-10)
 Role: SUPER_ADMIN
 Response: { keyed, warning, unreadable: [{ configKey, field, label, page }] }

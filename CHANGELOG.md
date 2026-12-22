@@ -6,6 +6,16 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-22 - The audit trail is checked every night; the Super Admin is warned when it is not intact (WAPT-46)
+
+- Added: a seventh background job, "Audit trail check" (`audit_chain_check`, daily at 02:30, Services page), walks the
+  whole audit trail by the Verify Chain rule and keeps the result. Nothing checked the live trail before: Verify Chain
+  had no button in the web app. The Super Admin dashboard shows a red banner while the trail is not intact (what was
+  found, in plain words) and an amber one when the trail changed since the check (for example after a restore); one
+  in-app notification goes to the Super Admins when a new break appears. It also runs at start when its last result is
+  missing, out of date or more than a day old. Read-only; no new permission, re-auth or audit action; no migration.
+  `GET /api/system-health/audit-chain` (Super Admin only). DECISIONS #106.
+
 ### 2026-12-19 - Verify Chain checks that every signed record points to its own signature (WAPT-45)
 
 - Fixed: a signed audit record's link to its electronic signature (`signature_audit_id`) was never checked, and a

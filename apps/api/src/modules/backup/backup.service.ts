@@ -80,6 +80,7 @@ import { reapplySchemaGuards } from './schema-guards.js';
 import { readSchemaGuards, assertRestoreKeepsGuards } from './required-schema.js';
 import { clearAuthCaches } from '../../plugins/auth.js';
 import { scrambleStoredSecrets } from '../../lib/config-secrets.js';
+import { whileAuditTrailIsReplaced } from '../../lib/nightly-chain-check.js';
 
 const backupLog = getModuleLogger('backup');
 
@@ -866,10 +867,22 @@ export function assertDumpRestoreAllowed(fileBuffer: Buffer, role: string): void
   }
 }
 
+/**
+ * WAPT-46 (DECISIONS #106): both in-app restores run inside `whileAuditTrailIsReplaced`, so the nightly audit trail
+ * check never keeps a result read across a restore (lib/nightly-chain-check.ts).
+ */
 export async function restoreDump(
   fileBuffer: Buffer,
   ctx: RequestContext,
   opts: { reason?: string; force?: boolean } = {},
+): Promise<{ success: boolean; message: string; backupTimestamp: string; backupVersion: string }> {
+  return whileAuditTrailIsReplaced(() => restoreDumpUnguarded(fileBuffer, ctx, opts));
+}
+
+async function restoreDumpUnguarded(
+  fileBuffer: Buffer,
+  ctx: RequestContext,
+  opts: { reason?: string; force?: boolean },
 ): Promise<{ success: boolean; message: string; backupTimestamp: string; backupVersion: string }> {
   // 2026-12-01: a restore carries a typed reason (>= 5), checked before anything
   // destructive and recorded on the BACKUP_RESTORED row.
@@ -1416,10 +1429,24 @@ function assertRestoreAllowedForCaller(ctx: RequestContext, backup: BackupData):
   }
 }
 
+/** WAPT-46 (DECISIONS #106): see `restoreDump`. */
 export async function restore(
   fileBuffer: Buffer,
   ctx: RequestContext,
   opts: { force?: boolean; reason?: string } = {},
+): Promise<{
+  success: boolean;
+  message: string;
+  backupTimestamp: string;
+  backupVersion: string;
+}> {
+  return whileAuditTrailIsReplaced(() => restoreUnguarded(fileBuffer, ctx, opts));
+}
+
+async function restoreUnguarded(
+  fileBuffer: Buffer,
+  ctx: RequestContext,
+  opts: { force?: boolean; reason?: string },
 ): Promise<{
   success: boolean;
   message: string;

@@ -70,6 +70,7 @@ import notificationRulesRoutes from './modules/notification-rules/routes.js';
 // app is the Windows Scheduled Task the installer registers for DB backups.
 import { registerJob, runJob, scheduleBackgroundJobs, stopBackgroundJobSchedules } from './lib/background-jobs.js';
 import { runHistoryReferenceCheck } from './lib/history-reference-check.js';
+import { runNightlyChainCheck, chainCheckDueAtStart } from './lib/nightly-chain-check.js';
 import { sweepOverdueDeviations } from './modules/pm-schedules/pm-deviations.js';
 import { sweepExpiredSessions } from './modules/auth/session-sweep.js';
 import { sweepPasswordExpiryNotifications } from './modules/auth/password-expiry-sweep.js';
@@ -662,6 +663,8 @@ try {
     registerJob('photo_orphan_sweep', async () => ({ photos: await sweepOrphanPhotos(), largeBackupUploads: await sweepLargeUploads() }));
     // DB-12 (security audit 2026-12-10): counts history rows that point to a missing record; changes nothing.
     registerJob('history_reference_check', runHistoryReferenceCheck);
+    // WAPT-46 (DECISIONS #106): the whole audit trail, the Verify Chain rule; the Super Admin dashboard warns.
+    registerJob('audit_chain_check', runNightlyChainCheck);
     registerJob('notification_retry_recovery', failStrandedRetries);
     registerJob('stage_approval_orphans', supersedeExistingOrphans);
     registerJob('removed_guest_audit_purge', purgeRemovedGuestAuditRecords);
@@ -691,7 +694,8 @@ try {
     await runJob('typed_text_restore', 'start-up');
 
     // session_sweep */5 min, password_expiry_check 00:00, pm_overdue_check 03:00,
-    // log_retention 00:05, photo_orphan_sweep 00:10, history_reference_check 00:15 (BACKGROUND_JOB_DEFS).
+    // log_retention 00:05, photo_orphan_sweep 00:10, history_reference_check 00:15, audit_chain_check 02:30
+    // (BACKGROUND_JOB_DEFS).
     scheduleBackgroundJobs();
     // F-25 (2026-12-02): password_expiry_check and pm_overdue_check also run once at
     // BOOT, like log_retention - on a PC that is off at 00:00 / 03:00 they otherwise
@@ -707,10 +711,17 @@ try {
     for (const id of ['password_expiry_check', 'pm_overdue_check', 'history_reference_check'] as const) {
       runJob(id, 'start-up').catch((e) => servicesLog.error({ job: id, err: e }, `${id} boot run FAILED`));
     }
+    // WAPT-46 (DECISIONS #106): the audit trail check walks the whole trail (minutes at a year of data), so at boot it
+    // runs only when its kept result is missing, more than a day old, or no longer about this trail (a restore by the
+    // server tool, which runs with the API stopped). Not awaited, like the runs above; a STOPPED job is skipped.
+    chainCheckDueAtStart()
+      .catch(() => true) // cannot read the last result: check
+      .then((due) => (due ? runJob('audit_chain_check', 'start-up') : undefined))
+      .catch((e) => servicesLog.error({ job: 'audit_chain_check', err: e }, 'audit_chain_check boot run FAILED'));
 
     jobRunnerStatus = 'running';
     servicesLog.info(
-      { jobs: ['session_sweep (*/5m)', 'password_expiry_check (00:00 + boot)', 'pm_overdue_check (03:00 + boot)', 'log_retention (00:05 + boot)', 'photo_orphan_sweep (00:10)', 'history_reference_check (00:15 + boot)'] },
+      { jobs: ['session_sweep (*/5m)', 'password_expiry_check (00:00 + boot)', 'pm_overdue_check (03:00 + boot)', 'log_retention (00:05 + boot)', 'photo_orphan_sweep (00:10)', 'history_reference_check (00:15 + boot)', 'audit_chain_check (02:30 + boot when due)'] },
       'in-process node-cron scheduler started',
     );
   } catch (runnerErr) {
