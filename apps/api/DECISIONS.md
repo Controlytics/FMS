@@ -526,8 +526,12 @@ before the build.)
 - **The job** `audit_chain_check` ("Audit trail check", `lib/nightly-chain-check.ts`): daily at 02:30 (after the 01:30
   nightly backup, before the 03:00 PM check), on the Services page with Stop / Start / Run now like the other six. It
   walks the WHOLE trail through the one shared walk (`checkWholeChain`), read-only. Measured: ~15 s for the 256,174 rows
-  of the test database, 0.2 s for the 1,451 rows of dev. NOT measured on the one-year copy: estimated 5-6 minutes for its
-  7.4 M rows, from WAPT-45's 44 s per million positions.
+  of the test database, 0.2 s for the 1,451 rows of dev, 340 s for the 7,407,660 rows of the one-year copy (the WAPT-45
+  walk of its whole trail, 2026-12-19, in explicit ranges: that copy predates `audit_chain_head`).
+  While it walks, the API keeps answering: the walk runs in the API process, and each 5,000-record batch it checks holds
+  other requests briefly. Measured on the test database (normal query limits on): longest hold 0.33 s, 99% under 0.18 s,
+  2 holds over 0.2 s in 14.5 s. It depends on the batch, not on the trail's size, so a one-year trail sees the same short
+  holds for about 6 minutes. Not changed (a pause inside `verifyAuditChain`'s loop would shorten them).
 - **Intact = the Verify Chain rule exactly** (`chainCheckIntact`): no counted anomaly AND no row without a chain
   position. `checkWholeChain`'s own `intact` leaves unchained rows out (the restore tool counts them itself), so the job
   adds them; the test compares the job's verdict with `GET /api/audit/verify-chain` on the same trail. Notes (a Super
