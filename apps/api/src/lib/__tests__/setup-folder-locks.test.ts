@@ -143,6 +143,21 @@ describe('INF-01/02/03: the scripts (static)', () => {
     expect(lock, 'after provisioning (the cluster runs as this account then)').toBeGreaterThan(provision);
     expect(lock, 'after the stray-cluster stop, which needs the files').toBeGreaterThan(stillUp);
     expect(register, 'the service (SYSTEM) starts it after the lock').toBeGreaterThan(lock);
+    // INF-08 / WAPT-49: initdb and pg_ctl drop Administrators from their token, so db\ and logs\
+    // (pg_ctl's postgres.log) let THIS account in, by name, from step 1's locks until step 3b.
+    const step1 = install.indexOf('foreach ($d in @($logDir, $uploadDir)) {');
+    const open = install.indexOf('foreach ($d in @($dbDir, $logDir)) {');
+    expect(open, 'opened after step 1 locked logs\\').toBeGreaterThan(step1);
+    expect(step1).toBeGreaterThan(0);
+    expect(install.slice(open, open + 300)).toMatch(/\$p = Open-DigilogFolderForProvisioning \$d[\s\S]*exit 1/);
+    expect(open, 'opened before the database is made').toBeLessThan(provision);
+    const relockLogs = install.indexOf('Protect-DigilogPath -Path $logDir -Folder');
+    expect(relockLogs, 'logs\\ locked again after it').toBeGreaterThan(provision);
+    expect(relockLogs).toBeLessThan(register);
+    const fn = helper.slice(helper.indexOf('function Open-DigilogFolderForProvisioning'), helper.indexOf('$script:DigilogInstallRecordKey ='));
+    expect(fn).toContain('Find-DigilogReparsePoint $Path');
+    expect(fn).toContain(`Set-DigilogLockedAcl -Path $Path -Grants @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*\${me}:(OI)(CI)F") -Folder`);
+    expect(fn, 'never Users / Everyone / Authenticated Users').not.toMatch(/S-1-5-32-545|S-1-1-0|S-1-5-11/);
     const upgrade = withoutComments(read('scripts/upgrade.ps1'));
     expect(upgrade).toContain('@{ Path = $dbDir; Folder = $true }');
     expect(upgrade).toContain('Protect-DigilogProgramFolder $InstallDir');
@@ -424,6 +439,8 @@ describe.skipIf(process.platform !== 'win32')('INF-01: the real scripts', () => 
       $null = & icacls.exe $pd /grant '*S-1-5-32-545:(OI)(CI)(WD,AD)' '*S-1-5-6:(OI)(CI)M'
       $root = Join-Path $pd 'DigiLog'; $open = Join-Path $root 'custom-cert'; $locked = Join-Path $root 'config'
       New-Item -ItemType Directory -Path $open, $locked | Out-Null
+      # What Setup's [Dirs] "service-modify" put ON the data root itself until 2026-12-22 (Granules has it).
+      $null = & icacls.exe $root /grant '*S-1-5-6:(OI)(CI)M'
       Set-Content (Join-Path $open 'a.pem') 'x'
       $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
       $p = Set-DigilogLockedAcl -Path $locked -Grants @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*\${me}:(OI)(CI)F") -Folder
@@ -444,4 +461,37 @@ describe.skipIf(process.platform !== 'win32')('INF-01: the real scripts', () => 
     expect(r.out).toContain('OPEN users=[] service=[] file=[]');
     expect(r.out).toContain('LOCKED unchanged=True');
   }, 120_000);
+
+  it('INF-08 / WAPT-49: the database is made by this account with Administrators switched off: db\\ and logs\\ let it in by name, and nobody else', async (ctx) => {
+    const r = await ps(`
+      $ErrorActionPreference = 'Continue'
+      . ${q(join(SCRIPTS, 'secure-paths.ps1'))}
+      $id = [Security.Principal.WindowsIdentity]::GetCurrent(); $me = $id.User.Value
+      "ELEVATED=" + ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+      $initdb = @(Get-ChildItem 'C:\\Program Files\\PostgreSQL\\*\\bin\\initdb.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName)
+      "INITDB=" + [bool]$initdb
+      # db\\ and logs\\ as a first install leaves them before step 3: SYSTEM + Administrators. An elevated
+      # Setup still LOOKS inside (Administrators); initdb / pg_ctl, with Administrators switched off, cannot
+      # write. This account (not elevated) gets "list" only, to play both parts.
+      $root = Join-Path ${q(base)} 'provision'; $db = Join-Path $root 'db'; $logs = Join-Path $root 'logs'
+      New-Item -ItemType Directory -Path $db, $logs | Out-Null
+      $p = foreach ($d in $db, $logs) { Set-DigilogLockedAcl -Path $d -Grants @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*\${me}:(OI)(CI)RX") -Folder }
+      "SETUP=[" + ($p -join '') + "]"
+      function Try-Write($dir) { try { Set-Content -LiteralPath (Join-Path $dir 'postgres.log') 'x' -ErrorAction Stop; 'ok' } catch { 'denied' } }
+      function Try-Initdb($dir) { if (-not $initdb) { return 'none' }; $null = & $initdb[0] -D $dir -U postgres --auth=trust -E UTF8 2>&1; if (Test-Path (Join-Path $dir 'PG_VERSION')) { 'ok' } else { 'failed' } }
+      "BEFORE logs=" + (Try-Write $logs) + " initdb=" + (Try-Initdb $db)
+      "OPEN=[" + (Open-DigilogFolderForProvisioning $db) + (Open-DigilogFolderForProvisioning $logs) + "]"
+      "AFTER logs=" + (Try-Write $logs) + " initdb=" + (Try-Initdb $db)
+      $others = foreach ($d in $db, $logs) { (Get-Acl $d).Access | Where-Object { @('S-1-5-32-545', 'S-1-1-0', 'S-1-5-11') -contains $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } }
+      "OTHERS=" + @($others).Count
+    `);
+    if (/ELEVATED=True/.test(r.out)) ctx.skip(); // an elevated run keeps Administrators; the refusal below needs it switched off
+    expect(r.out).toContain('SETUP=[]');
+    // As locked until now: pg_ctl could not open postgres.log, initdb could not write the cluster.
+    expect(r.out).toMatch(/BEFORE logs=denied initdb=(failed|none)/);
+    expect(r.out).toContain('OPEN=[]');
+    expect(r.out).toMatch(/AFTER logs=ok initdb=(ok|none)/);
+    expect(r.out).toContain('OTHERS=0');
+    if (/INITDB=True/.test(r.out)) expect(r.out).toMatch(/BEFORE logs=denied initdb=failed[\s\S]*AFTER logs=ok initdb=ok/);
+  }, 180_000);
 });

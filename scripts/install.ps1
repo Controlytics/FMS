@@ -561,8 +561,16 @@ if ($dbAlreadyInit) {
     # service must start its own. (Fixed 2026-08-19; the old default left it up.)
     StopWhenDone = $true
   }
-  if ($DryRun) { Write-Host "[dry-run] provision-db.ps1 (DataDir=$dbDir Port=$PgPort ApiDir=$apiDir)" -ForegroundColor Yellow }
+  if ($DryRun) { Write-Host "[dry-run] open $dbDir and $logDir to this account while the database is made; provision-db.ps1 (DataDir=$dbDir Port=$PgPort ApiDir=$apiDir)" -ForegroundColor Yellow }
   else {
+    # initdb and pg_ctl drop Administrators from their own token: db\ (the cluster) and
+    # logs\ (pg_ctl's postgres.log) let THIS account in, by name, until step 3b locks
+    # them again (secure-paths.ps1 Open-DigilogFolderForProvisioning says why; the data
+    # root itself is locked, so no one else gets in meanwhile).
+    foreach ($d in @($dbDir, $logDir)) {
+      $p = Open-DigilogFolderForProvisioning $d
+      if ($p) { Write-Host "FATAL: the database cannot be created in $d`: $p Nothing was installed." -ForegroundColor Red; exit 1 }
+    }
     & (Join-Path $scriptsDir 'provision-db.ps1') @provArgs
     if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: provisioning" -ForegroundColor Red; exit 1 }
     # Prove the cluster really stopped before we register the service over the same
@@ -600,10 +608,15 @@ if ($dbAlreadyInit) {
 #     user could read them: the password hashes, the whole audit trail, every record.
 #     After provisioning, which runs the cluster as this (restricted) account, and
 #     before the service, which runs it as SYSTEM. A warning, never a stop: the
-#     database is complete by now, and upgrade.ps1 tries again.
+#     database is complete by now, and upgrade.ps1 tries again. logs\ too: the entry
+#     step 3 gave this account for pg_ctl's postgres.log goes (INF-08).
 if (-not $DryRun -and (Test-Path (Join-Path $dbDir 'PG_VERSION'))) {
   if (Protect-DigilogPath -Path $dbDir -Folder) { Write-Host "==> $dbDir (database files + server log) locked to SYSTEM + Administrators" -ForegroundColor Cyan }
   else { Write-Host "WARN: could not restrict access to $dbDir ($script:DigilogLockProblem). Every local user may read the database files; run Setup again, or restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
+}
+if (-not $DryRun) {
+  if (Protect-DigilogPath -Path $logDir -Folder) { Write-Host "==> $logDir locked to SYSTEM + Administrators" -ForegroundColor Cyan }
+  else { Write-Host "WARN: could not restrict access to $logDir ($script:DigilogLockProblem); run Setup again, or restrict the folder to SYSTEM + Administrators by hand." -ForegroundColor Yellow }
 }
 
 # 4. Register the Windows services (DB + API), auto-start.

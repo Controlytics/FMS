@@ -553,6 +553,20 @@ take-over like FMS's own files. It is the planting step of WAPT-27 and WAPT-28.
 **Guards:** `lib/__tests__/setup-folder-locks.test.ts` (3 new tests + the static order; they fail with Users create
 put back on the data root or any `.log` allowed).
 
+**Follow-up, same day: a first install creates its database again.** PostgreSQL's `initdb` and `pg_ctl` run as the
+account running Setup and drop the Administrators group from their own token before they touch a file. Measured with
+the PostgreSQL 18 tools on this PC: with `logs\` locked to SYSTEM + Administrators, `pg_ctl` "could not start server"
+(it writes its start log `logs\postgres.log` there); with `db\` inheriting the locked data root, `initdb` "Permission
+denied". Both work when the folder also names the account. The `logs\` half was not new: INF-08 (2026-12-12, #61) locks
+`logs\` in step 1, before provisioning, so **every first install from 2026-12-12 to this fix stopped at "start
+cluster"** (none ran: Granules was installed 2026-12-08 and only upgraded; upgrades create no database). The `db\`
+half came with this decision. Fix: `Open-DigilogFolderForProvisioning` (`secure-paths.ps1`) gives `db\` and `logs\`
+SYSTEM, Administrators and THE SETUP ACCOUNT's own entry (never Users; links refused) right before
+`provision-db.ps1`; step 3b locks `db\` as before and now `logs\` again, which removes that entry. The data root itself
+is locked meanwhile, so no one else gets in. Test: real `initdb` refused in a folder as locked before, the database made
+after (when PostgreSQL is on the machine; a file write into `logs\` otherwise), no Users / Everyone entry; the static
+order step 1 lock → open → provisioning → 3b lock.
+
 ## 109. The password expiry count restarts only when the period is LOWERED (2026-12-22)
 
 **Operator 2026-12-22:** asked why a 1-day expiry set at Granules the day before had not expired yet; told how the count

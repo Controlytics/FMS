@@ -306,6 +306,27 @@ function Find-DigilogForeignItem {
 }
 
 <#
+  A first install creates its database as the account running Setup (provision-db.ps1),
+  and PostgreSQL's initdb and pg_ctl drop the Administrators group from their own token
+  before they touch a file: db\ (the cluster) and logs\ (pg_ctl's start log,
+  postgres.log) must let that ACCOUNT in, by name. Locked to SYSTEM + Administrators only,
+  initdb answered "Permission denied" (db\, since the data root itself is locked,
+  WAPT-49, DECISIONS #110) and pg_ctl "could not start server" (logs\, locked before the
+  database since 2026-12-12, INF-08): a first install stopped at "start cluster".
+  Upgrades never create a database. Only that one account is added (never Users), and
+  only between the locks of step 1 and step 3b of install.ps1, which remove it again
+  (Set-DigilogLockedAcl removes every entry it was not given). Returns $null when done,
+  or the problem.
+#>
+function Open-DigilogFolderForProvisioning([string]$Path) {
+  # Never through a link (INF-01): the grant would land on the place it points to.
+  try { $link = Find-DigilogReparsePoint $Path } catch { return "$Path could not be checked for links ($($_.Exception.Message))." }
+  if ($link) { return "$link is a junction or symbolic link (it points to another place). FMS does not use such a folder." }
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  return (Set-DigilogLockedAcl -Path $Path -Grants @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*${me}:(OI)(CI)F") -Folder)
+}
+
+<#
   Windows' record that FMS was installed on this computer, kept where only an
   Administrator can write (INF-01(c), security assessment 2026-12-10):
   HKLM\SOFTWARE\Controlytics\FMS, value DataRoot, in the 64-bit registry view.

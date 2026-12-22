@@ -500,7 +500,9 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
     first; a first install refuses anything in the WHOLE data root Setup did not make or another account owns, looks
     again after locking the data root ITSELF (SYSTEM + Administrators, Users list only; WAPT-49, DECISIONS #110: was
     open to every user's create + Setup's `service-modify`; every upgrade locks it too, `Protect-DigilogDataRoot`); `db\` and a program
-    folder outside Program Files are locked. Every permission lock goes through `Set-DigilogLockedAcl`: lock the path FIRST,
+    folder outside Program Files are locked. 🔴 `initdb` / `pg_ctl` drop Administrators from their token: from step 3 to
+    3b `db\` + `logs\` name the Setup account (`Open-DigilogFolderForProvisioning`); a lock before provisioning without
+    it = no database (INF-08 broke every first install 2026-12-12..22). Every permission lock goes through `Set-DigilogLockedAcl`: lock the path FIRST,
     then remove every other entry on it, then `/reset /T` its CONTENTS (`/inheritance:r /grant:r` alone kept a
     hand-set entry). 🔴 Never `/reset` the path itself: it reopens a locked secret to its parent's entries. A kept `digilog.env` is FMS's own
     ONLY with Windows' install record (`HKLM\SOFTWARE\Controlytics\FMS` `DataRoot`, or Setup's uninstall entry for

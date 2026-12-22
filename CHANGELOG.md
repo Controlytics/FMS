@@ -15,6 +15,10 @@ clean-machine install, Super Admin probe session and the performance / endurance
   anything owned by another Windows account; it looks once, locks the data folder itself, then looks again, so a file
   put in at the last moment is caught. Report copies already in `D:\FMS-reports` are kept, with a warning.
 - Every upgrade locks the data folder itself too (Granules: with its next Setup).
+- Fixed: a FIRST install could not create its database since 2026-12-12 (INF-08 locked `logs\` before it; PostgreSQL
+  writes its start log there with Administrators switched off: "could not start server"), and this change would also
+  have refused `initdb` in `db\`. Both folders now let the account running Setup in while the database is made, and are
+  locked again right after. Upgrades were never affected (they create no database).
 
 ### 2026-12-22 - The password expiry count restarts only when the period is lowered (DECISIONS #109)
 
