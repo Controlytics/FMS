@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { isPasswordExpired, daysUntilPasswordExpiry } from '../password-expiry.js';
+import {
+  isPasswordExpired, daysUntilPasswordExpiry, expiryClockStartedAt, passwordExpiryFloor, expiryClockAfterSave,
+} from '../password-expiry.js';
 
 const day = 86_400_000;
 const daysAgo = (n: number) => new Date(Date.now() - n * day);
@@ -102,5 +104,70 @@ describe('daysUntilPasswordExpiry', () => {
     expect(daysUntilPasswordExpiry(daysAgo(84), daysAgo(84), 90, null)).toBeGreaterThan(notifDays);
     // Future-dated createdAt sanity (defensive): still non-null.
     expect(daysUntilPasswordExpiry(daysFromNow(1), daysFromNow(1), 90, null)).not.toBeNull();
+  });
+});
+
+// DECISIONS #109 (operator 2026-12-22): the expiry count restarts ONLY when the period is lowered.
+describe('the expiry clock (DECISIONS #109)', () => {
+  const now = new Date('2026-12-22T10:00:00.000Z');
+  const savedBefore = new Date('2026-12-01T08:00:00.000Z');
+  const clockAt = '2026-11-20T06:00:00.000Z';
+  const policy = (passwordExpiryDays: number, extra: Record<string, unknown> = {}) => ({ passwordExpiryDays, ...extra });
+  const save = (before: number | null, after: Record<string, unknown>, clockValue: unknown = { startedAt: clockAt }) =>
+    expiryClockAfterSave({
+      previous: before === null ? null : { value: policy(before), updatedAt: savedBefore },
+      clockValue, newValue: after, now,
+    });
+
+  it('reads a stored start time, and nothing from a missing or malformed one', () => {
+    expect(expiryClockStartedAt({ startedAt: clockAt })?.toISOString()).toBe(clockAt);
+    for (const bad of [null, undefined, 'x', [], {}, { startedAt: 5 }, { startedAt: 'not a date' }]) {
+      expect(expiryClockStartedAt(bad)).toBeNull();
+    }
+  });
+
+  it('the floor is the clock row; without one, the policy save time (servers from before the change)', () => {
+    expect(passwordExpiryFloor(savedBefore, { startedAt: clockAt })?.toISOString()).toBe(clockAt);
+    expect(passwordExpiryFloor(savedBefore, null)).toEqual(savedBefore);
+    expect(passwordExpiryFloor(null, null)).toBeNull();
+  });
+
+  it('LOWERING the period restarts the count at the save (the 2026-05-25 grace)', () => {
+    expect(save(90, policy(30))).toEqual({ startedAt: now.toISOString() });
+    expect(save(120, policy(1))).toEqual({ startedAt: now.toISOString() });
+  });
+
+  it('turning expiry ON counts as lowering: 0 -> 1 (OQ TS-01 10.20 from a site with expiry off) restarts', () => {
+    expect(save(0, policy(1))).toEqual({ startedAt: now.toISOString() });
+    expect(save(null, policy(90))).toEqual({ startedAt: now.toISOString() });
+  });
+
+  it('raising it, turning it off, the same value again or another setting moves NO ONE', () => {
+    expect(save(30, policy(90))).toBeNull();
+    expect(save(90, policy(0))).toBeNull();
+    expect(save(1, policy(1))).toBeNull();
+    expect(save(90, policy(90, { minLength: 12 }))).toBeNull();
+  });
+
+  it('a server with no clock row yet: a save that does not lower writes down the floor in force until now', () => {
+    expect(save(90, policy(90, { minLength: 12 }), null)).toEqual({ startedAt: savedBefore.toISOString() });
+    expect(save(30, policy(90), { startedAt: 'garbage' })).toEqual({ startedAt: savedBefore.toISOString() });
+    // ... and a lowering still restarts it.
+    expect(save(90, policy(30), null)).toEqual({ startedAt: now.toISOString() });
+  });
+
+  it('a stored policy without the field counts as the page default (90)', () => {
+    expect(expiryClockAfterSave({ previous: { value: {}, updatedAt: savedBefore }, clockValue: { startedAt: clockAt }, newValue: policy(60), now }))
+      .toEqual({ startedAt: now.toISOString() });
+    expect(expiryClockAfterSave({ previous: { value: {}, updatedAt: savedBefore }, clockValue: { startedAt: clockAt }, newValue: {}, now }))
+      .toBeNull();
+  });
+
+  it("the reported weakness: re-saving the page no longer postpones a password that is due", () => {
+    // Expiry 1 day, the count restarted 2 days ago; a password changed 3 days ago is expired.
+    const floor = passwordExpiryFloor(daysAgo(0.5), { startedAt: daysAgo(2).toISOString() });
+    expect(isPasswordExpired(daysAgo(3), daysAgo(3), 1, floor)).toBe(true);
+    // Before #109 the floor was the policy row's save time (half a day ago after a re-save): not expired.
+    expect(isPasswordExpired(daysAgo(3), daysAgo(3), 1, daysAgo(0.5))).toBe(false);
   });
 });

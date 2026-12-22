@@ -9,7 +9,8 @@ import {
   OFFLINE_REPLAY_TOKEN_HEADER,
   LEGACY_OFFLINE_REPLAY_HEADER,
 } from '../lib/offline-replay-token.js';
-import { isPasswordExpired } from '../lib/password-expiry.js';
+import { isPasswordExpired, passwordExpiryFloor } from '../lib/password-expiry.js';
+import { readPasswordExpiryClock } from '../lib/password-expiry-clock.js';
 import { isSuperAdminApiEnabled } from '../lib/super-admin-lock.js';
 import { isApiDocsEnabled } from '../lib/swagger.js';
 import { getSessionDurationHours } from '../lib/session-length.js';
@@ -27,11 +28,12 @@ declare module 'fastify' {
 
 // Password-policy cache (1-min TTL). Read on every authenticated request
 // to derive password expiry from the LIVE policy + each user's
-// passwordChangedAt + the policy's own updatedAt (grace floor).
+// passwordChangedAt + the expiry floor (lib/password-expiry.ts passwordExpiryFloor:
+// the clock row, else the policy's own updatedAt; DECISIONS #109).
 // invalidatePasswordPolicyCache() is called from config.service.ts when
 // the admin saves a new password policy so the new window applies
 // immediately instead of after up to 60s of TTL lag.
-type CachedPasswordPolicy = { passwordExpiryDays: number; policyUpdatedAt: Date | null };
+type CachedPasswordPolicy = { passwordExpiryDays: number; expiryFloor: Date | null };
 let passwordPolicyCache: { policy: CachedPasswordPolicy; cachedAt: number } | null = null;
 const PASSWORD_POLICY_CACHE_TTL = 60_000;
 
@@ -43,7 +45,7 @@ async function getPasswordPolicy(): Promise<CachedPasswordPolicy> {
   const config = await prisma.systemConfig.findUnique({ where: { configKey: 'password-policy' } });
   const policy: CachedPasswordPolicy = {
     passwordExpiryDays: ((config?.configValue as { passwordExpiryDays?: number })?.passwordExpiryDays) ?? 90,
-    policyUpdatedAt: config?.updatedAt ?? null,
+    expiryFloor: passwordExpiryFloor(config?.updatedAt ?? null, await readPasswordExpiryClock()),
   };
   passwordPolicyCache = { policy, cachedAt: now };
   return policy;
@@ -422,7 +424,7 @@ async function authPlugin(app: FastifyInstance) {
         user.passwordChangedAt,
         user.createdAt,
         policy.passwordExpiryDays,
-        policy.policyUpdatedAt,
+        policy.expiryFloor,
       );
     }
 

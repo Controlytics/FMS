@@ -4,13 +4,16 @@
  * users + policy config, exercises the actual Prisma queries + the new
  * NotificationType enum inserts, then cleans up.
  *
- * The policy row's updated_at is aged 300 days so the grace floor
- * (policyUpdatedAt) does not reset the seeded users' expiry windows — matching a
- * steady-state install where the policy hasn't been edited recently.
+ * The expiry floor (the `password-expiry-clock` row, DECISIONS #109; without it the
+ * policy row's updated_at) is set 300 days back so it does not reset the seeded users'
+ * expiry windows — matching a steady-state install where the period hasn't been
+ * lowered recently. Both rows are put back afterwards.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { prisma } from '../lib/prisma.js';
 import { sweepPasswordExpiryNotifications } from '../modules/auth/password-expiry-sweep.js';
+import { PASSWORD_EXPIRY_CLOCK_KEY } from '../lib/password-expiry.js';
+import { snapshotConfig, restoreConfig, type ConfigSnapshot } from '../modules/notification-delivery/__tests__/cov-fixtures.js';
 
 const day = 86_400_000;
 const daysAgo = (n: number) => new Date(Date.now() - n * day);
@@ -20,6 +23,7 @@ let warnU: string;
 let expU: string;
 let clearU: string;
 let savedConfigValue: unknown;
+let clockSnap: ConfigSnapshot;
 
 async function mkUser(suffix: string, changedDaysAgo: number): Promise<string> {
   const username = `${TAG}_${suffix}`;
@@ -43,8 +47,15 @@ describe('password-expiry sweep (real DB)', () => {
       update: { configValue: { ...base, passwordExpiryDays: 90, expiryNotificationDays: 5 } },
       create: { configKey: 'password-policy', configValue: { passwordExpiryDays: 90, expiryNotificationDays: 5 }, configType: 'security' },
     });
-    // Age the policy so the grace floor doesn't reset the seeded users' windows.
+    // Age the policy AND the clock so the grace floor doesn't reset the seeded users' windows.
     await prisma.$executeRawUnsafe(`UPDATE system_config SET updated_at = now() - interval '300 days' WHERE config_key = 'password-policy'`);
+    clockSnap = await snapshotConfig(PASSWORD_EXPIRY_CLOCK_KEY);
+    const startedAt = { startedAt: daysAgo(300).toISOString() };
+    await prisma.systemConfig.upsert({
+      where: { configKey: PASSWORD_EXPIRY_CLOCK_KEY },
+      update: { configValue: startedAt },
+      create: { configKey: PASSWORD_EXPIRY_CLOCK_KEY, configValue: startedAt, configType: 'security' },
+    });
 
     warnU = await mkUser('warn', 88);   // ~2 days left  → warning
     expU = await mkUser('exp', 120);    // long expired  → expired notice
@@ -61,6 +72,7 @@ describe('password-expiry sweep (real DB)', () => {
     if (savedConfigValue !== null) {
       await prisma.systemConfig.update({ where: { configKey: 'password-policy' }, data: { configValue: savedConfigValue as any } });
     }
+    if (clockSnap) await restoreConfig(clockSnap);
   });
 
   it('warns the in-window user, notices the expired user, and skips the clear user', async () => {

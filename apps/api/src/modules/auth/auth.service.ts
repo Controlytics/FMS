@@ -3,7 +3,7 @@ import { prisma } from "../../lib/prisma.js";
 import type { RequestContext } from '../../types/context.js';
 import { auditLog } from '../../lib/audit.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
-import { isPasswordExpired } from '../../lib/password-expiry.js';
+import { isPasswordExpired, passwordExpiryFloor } from '../../lib/password-expiry.js';
 import { ldapService } from '../ldap/ldap.service.js';
 import { signToken, verifyToken } from '../../lib/jwt.js';
 import { AppError, NotFoundError, ValidationError, ConflictError } from '../../lib/errors.js';
@@ -373,7 +373,7 @@ export const authService = {
     const directorySignIn = check.ok && check.via === 'directory';
 
     // Check password expiry (derived from passwordChangedAt + live policy,
-    // floored at policy save time). SUPER_ADMIN is exempt — same posture as
+    // floored at the expiry clock: DECISIONS #109, lib/password-expiry.ts). SUPER_ADMIN is exempt — same posture as
     // the auto-unlock / auto-recover / lockout-exempt branches above. This
     // weakens 21 CFR Part 11 §11.10(g) for privileged accounts; documented
     // trade-off per user request 2026-05-25. The legacy `passwordExpiresAt`
@@ -383,7 +383,8 @@ export const authService = {
       : await authRepository.getPasswordPolicyRow();
     const expiryDays = (policyRow?.configValue as { passwordExpiryDays?: number } | null)?.passwordExpiryDays;
     if (user.role !== 'SUPER_ADMIN' && !directorySignIn
-        && isPasswordExpired(user.passwordChangedAt, user.createdAt, expiryDays, policyRow?.updatedAt ?? null)
+        && isPasswordExpired(user.passwordChangedAt, user.createdAt, expiryDays,
+          passwordExpiryFloor(policyRow?.updatedAt ?? null, policyRow?.expiryClock))
         && !user.forcePasswordChange) {
       // Its own transaction, not the session's: the flag (with its row) stands
       // even when this sign-in is then refused (tablet access, session conflict).

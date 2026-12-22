@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { storedUsername } from '../../lib/username.js';
+import { readPasswordExpiryClock } from '../../lib/password-expiry-clock.js';
 import { invalidateUserAuthCache, invalidateSessionAuthCache } from '../../plugins/auth.js';
 import { createHash } from 'node:crypto';
 
@@ -195,12 +196,13 @@ export const authRepository = {
     }) as Record<string, unknown>;
   },
 
-  /** Returns the full SystemConfig row for password-policy so callers can
-   * read `updatedAt` alongside `configValue` — required by the expiry gate
-   * (lib/password-expiry.ts) which floors the per-user anchor at the
-   * policy's save time. */
+  /** Returns the full SystemConfig row for password-policy, plus the stored
+   * expiry clock (`expiryClock`), so the sign-in check can compute the expiry
+   * floor with `passwordExpiryFloor(row.updatedAt, row.expiryClock)`
+   * (lib/password-expiry.ts, DECISIONS #109). */
   async getPasswordPolicyRow() {
-    return prisma.systemConfig.findUnique({ where: { configKey: 'password-policy' } });
+    const row = await prisma.systemConfig.findUnique({ where: { configKey: 'password-policy' } });
+    return row ? { ...row, expiryClock: await readPasswordExpiryClock() } : null;
   },
 
   async getPasswordHistory(userId: string, count: number) {

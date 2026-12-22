@@ -320,6 +320,7 @@ export function PasswordPolicyPage() {
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">days</span>
                   </div>
                   <p className="text-xs text-slate-500">Users must change their password after this many days. Set to 0 to disable password expiry. (0–365, default: 90)</p>
+                  <p className="text-xs text-slate-500">Lowering the period (or turning it on) gives every user the new number of days from the moment you save. Raising it, or saving other settings, does not restart anyone's count.</p>
                 </div>
                 <div className="space-y-2">
                   <label htmlFor="pp-expiryNotificationDays" className="text-sm font-medium text-slate-600">Expiry Notification</label>

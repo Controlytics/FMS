@@ -32,7 +32,8 @@
  */
 import { prisma } from '../../lib/prisma.js';
 import { notifyAfterCommit } from '../../lib/notify-after-commit.js';
-import { isPasswordExpired, daysUntilPasswordExpiry } from '../../lib/password-expiry.js';
+import { isPasswordExpired, daysUntilPasswordExpiry, passwordExpiryFloor } from '../../lib/password-expiry.js';
+import { readPasswordExpiryClock } from '../../lib/password-expiry-clock.js';
 import { ldapService } from '../ldap/ldap.service.js';
 import { isDirectoryManaged } from './password-check.js';
 
@@ -43,7 +44,7 @@ export async function sweepPasswordExpiryNotifications(): Promise<{ warned: numb
   const notifDays = Number(cfg.expiryNotificationDays ?? 0);
   // Feature off unless BOTH an expiry period and a notification window are set.
   if (!(expiryDays > 0) || !(notifDays > 0)) return { warned: 0, expired: 0 };
-  const policyUpdatedAt = policyRow?.updatedAt ?? null;
+  const expiryFloor = passwordExpiryFloor(policyRow?.updatedAt ?? null, await readPasswordExpiryClock());
 
   // A directory account (2026-12-02, password-check.ts isDirectoryManaged) is
   // left out: its password belongs to the company directory, the app neither
@@ -70,7 +71,7 @@ export async function sweepPasswordExpiryNotifications(): Promise<{ warned: numb
     // expired user is blocked at login and can't otherwise see it). Each side is
     // deduped independently since the last password change: the user notice by
     // forUserId, the admin notice by (forRole=ADMIN, targetUserId).
-    if (isPasswordExpired(u.passwordChangedAt, u.createdAt, expiryDays, policyUpdatedAt)) {
+    if (isPasswordExpired(u.passwordChangedAt, u.createdAt, expiryDays, expiryFloor)) {
       const since = u.passwordChangedAt ?? u.createdAt;
       const [userNoticed, adminNoticed] = await Promise.all([
         prisma.notification.findFirst({
@@ -111,7 +112,7 @@ export async function sweepPasswordExpiryNotifications(): Promise<{ warned: numb
     }
 
     // ── Within the warning window → one warning per user per day ────────────
-    const daysLeft = daysUntilPasswordExpiry(u.passwordChangedAt, u.createdAt, expiryDays, policyUpdatedAt);
+    const daysLeft = daysUntilPasswordExpiry(u.passwordChangedAt, u.createdAt, expiryDays, expiryFloor);
     if (daysLeft === null || daysLeft < 1 || daysLeft > notifDays) continue;
 
     const warnedToday = await prisma.notification.findFirst({

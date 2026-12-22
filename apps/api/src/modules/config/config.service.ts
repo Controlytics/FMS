@@ -13,6 +13,7 @@ import { assertRoleWithinCallerPrivilege } from '../roles/role.service.js';
 import { assertCanManageTarget, hiddenAccountRoles } from '../users/user.service.js';
 import { invalidatePasswordPolicyCache } from '../../plugins/auth.js';
 import { invalidateSessionLengthCache } from '../../lib/session-length.js';
+import { recordExpiryClockOnPolicySave } from '../../lib/password-expiry-clock.js';
 import { sanitizeAuditValue } from '../../lib/audit-diff.js';
 import { configRegistry } from '../../lib/config-registry.js';
 import { getLogger } from '../../lib/logger.js';
@@ -147,6 +148,9 @@ export const configService = {
     // The change and its audit row commit together or not at all (2026-12-03).
     try {
       await prisma.$transaction(async (tx) => {
+        // DECISIONS #109: only a LOWERED expiry period restarts every user's count. Decided under the
+        // policy row's lock, against the value in force, BEFORE the row is written.
+        if (key === 'password-policy') await recordExpiryClockOnPolicySave(tx, parsed.data, ctx.userId);
         await configRepository.upsertSystemConfig(key, parsed.data, configType, requiresReauth, ctx.userId, tx);
         await auditLog({
           userId: ctx.userId, userRole: ctx.userRole, action: 'CONFIG_CHANGED',

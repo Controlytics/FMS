@@ -459,6 +459,12 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   backup older than 36 h / folder set 36 h+ with no copy = amber). The status file and `backup.log` are UTF-8 without a
   mark since then (identical bytes for plain English). Not encrypted (option B declined); a restore brings back the
   setting the backup held.
+- 🔴 **The password expiry count restarts ONLY when the period is lowered (operator 2026-12-22, DECISIONS #109).** Every
+  expiry check (sign-in, every request, the nightly notices) floors a user's count at `passwordExpiryFloor` (the
+  `system_config` `password-expiry-clock` row; a server not saved since then: the policy row's save time). Only the
+  policy save writes that row (`lib/password-expiry-clock.ts`, under the policy row's lock): lowered / turned on =
+  restart at the save; raised, off, same value, another field = no change. Never floor at the policy row's
+  `updated_at` again (any save moved it, so re-saving the page postponed expiry for ever).
 - **Rate limiters must use `rateLimitKeyGenerator`** (`apps/api/src/lib/rate-limit-key.ts`).
   Keying on `req.ip` alone lets an IPv6 attacker rotate the host portion of their
   /64 for an unlimited budget. (DEP-5, 2026-08-18.)

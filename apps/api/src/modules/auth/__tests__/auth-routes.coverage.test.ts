@@ -16,6 +16,8 @@ import { buildApp, authGet, authPost, authPut, internalErrors } from '../../../e
 import { prisma } from '../../../lib/prisma.js';
 import { ldapService } from '../../ldap/ldap.service.js';
 import { hashPassword, verifyPassword } from '../../../lib/password.js';
+import { passwordExpiryFloor } from '../../../lib/password-expiry.js';
+import { readPasswordExpiryClock } from '../../../lib/password-expiry-clock.js';
 import { cleanupAll, runSuffix, createUser, deleteUsers, deleteRoles, addReauth, removeReauth, type ReauthGrant } from '../../../e2e/support/owned-fixtures.js';
 import { makeRole, auditFor, expectChained } from '../../users/__tests__/support/cva-fixtures.js';
 
@@ -30,7 +32,7 @@ const R_ADM = `CVA_AK_${S}`;
 let app: FastifyInstance;
 const users: Record<string, string> = {};           // username -> id
 let policy: Record<string, any> = {};
-let policyUpdatedAt: Date | null = null;
+let expiryFloor: Date | null = null;
 let maxAttempts = 5;
 let reauthAdded: ReauthGrant = [];
 
@@ -62,7 +64,7 @@ describe('auth routes', () => {
     await makeRole(R_ADM, 5, ['USER_READ', 'USER_UNLOCK']);
     const row = await prisma.systemConfig.findUnique({ where: { configKey: 'password-policy' } });
     policy = (row?.configValue as Record<string, any>) ?? {};
-    policyUpdatedAt = row?.updatedAt ?? null;
+    expiryFloor = passwordExpiryFloor(row?.updatedAt ?? null, await readPasswordExpiryClock());
     maxAttempts = Number(policy.maxFailedAttempts ?? 5);
     reauthAdded = await addReauth([['UPDATE_PROFILE', R_RAU]]);
     app = await buildApp();
@@ -246,8 +248,8 @@ describe('auth routes', () => {
       const u = await mk('aged', R_USER, { passwordChangedAt: old, createdAt: old });
       const res = await loginReq(u);
       expect(res.statusCode).toBe(200);
-      // The policy's own save time floors the anchor (lib/password-expiry.ts).
-      const anchor = policyUpdatedAt && policyUpdatedAt > old ? policyUpdatedAt : old;
+      // The expiry floor (the clock row, else the policy's save time) floors the anchor (lib/password-expiry.ts).
+      const anchor = expiryFloor && expiryFloor > old ? expiryFloor : old;
       const expected = days > 0 && anchor.getTime() + days * 86_400_000 < Date.now();
       expect(res.json().user.forcePasswordChange).toBe(expected);
       expect((await userRow(u))?.forcePasswordChange).toBe(expected);

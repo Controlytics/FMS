@@ -76,11 +76,16 @@ export default async function setup(): Promise<void> {
     // checklist-submission.test.ts (and any other test that needs a
     // non-admin actor) logs in as RB0001 / Test@1234 to verify operator
     // RBAC paths. Upsert idempotently with the OPERATOR role.
+    // passwordChangedAt = now: the password IS set again here, and since DECISIONS #109
+    // (2026-12-22) a policy save no longer restarts every user's expiry count, so an
+    // old date would expire this account 90 days after the test DB's last lowering.
     const operatorPassword = await hashPassword('Test@1234');
+    const passwordSetAt = new Date();
     await prisma.user.upsert({
       where: { username: 'RB0001' },
       update: {
         passwordHash: operatorPassword,
+        passwordChangedAt: passwordSetAt,
         role: 'OPERATOR',
         status: 'ENABLED',
         forcePasswordChange: false,
@@ -96,9 +101,21 @@ export default async function setup(): Promise<void> {
         role: 'OPERATOR',
         status: 'ENABLED',
         passwordHash: operatorPassword,
+        passwordChangedAt: passwordSetAt,
         forcePasswordChange: false,
         isTemporaryPassword: false,
       },
+    });
+
+    // The password-expiry floor (DECISIONS #109) starts at this run, as the policy
+    // row's save time used to (every run saved the policy through the route, which
+    // moved it). Since #109 only a LOWERED period moves the floor, so without this the
+    // test DB's floor would freeze and, 90 days on, expire every older non-Super-Admin
+    // test account. Tests that need another floor set it and put it back themselves.
+    await prisma.systemConfig.upsert({
+      where: { configKey: 'password-expiry-clock' },
+      update: { configValue: { startedAt: passwordSetAt.toISOString() } },
+      create: { configKey: 'password-expiry-clock', configValue: { startedAt: passwordSetAt.toISOString() }, configType: 'security' },
     });
   } finally {
     await prisma.$disconnect();

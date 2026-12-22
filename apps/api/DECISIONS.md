@@ -513,6 +513,59 @@
 
 **Found, then fixed (operator: "Check it, then fix if real", 2026-12-14):** a filter created through the generic POST had its field values checked only against the template's attribute rules, and the FILTER template has none, so every value was stored as sent. Tested on the test database: micron size "BOGUS-99", AHU type "not-a-type" and cleaning date "2026-02-31" were all stored, 201. Now `instanceService.assertCanCreate` (new; the create checks, run by the route BEFORE the signature, D03-09, and again by `create()`) applies `validateAndBuildFilterAttributes` to a FILTER's attributes, the same rule as `POST /api/hierarchy/filters`: off-list values are refused (400 "One or more filter fields are invalid", per field), and only the fields that rule knows are stored. The create checks (template, duplicate name, attributes, parent, workflow upload role) used to run only after the password was taken; they now run before it. Guard: `instances.e2e.test.ts` "a filter's fields follow the Filters page rule" (old code: 401, then 201 with the values stored).
 
+## 109. The password expiry count restarts only when the period is LOWERED (2026-12-22)
+
+**Operator 2026-12-22:** asked why a 1-day expiry set at Granules the day before had not expired yet; told how the count
+works and that ANY save of General & Password Settings restarted it; answered "yes build the fix" (restart only when the
+period is lowered).
+
+**Before:** every expiry check floored each user's count at the password-policy row's own `updated_at` (the 2026-05-25
+grace: lowering 120 -> 1 had expired everyone, Super Admin included, at once). But `updated_at` moves on EVERY save of the
+page, so saving another field (minimum length, idle timeout) or the same period again gave every user a fresh full
+period: re-saving the page kept passwords from ever expiring (21 CFR 11.300(b), periodic revision).
+
+- **The floor lives in its own settings row**, `system_config` `password-expiry-clock` = `{ startedAt }`
+  (`PASSWORD_EXPIRY_CLOCK_KEY`, `lib/password-expiry.ts`). One rule, `passwordExpiryFloor(policy.updatedAt, clock)`,
+  for the three checks: sign-in (`auth.service`, through `authRepository.getPasswordPolicyRow` which now carries
+  `expiryClock`), every request (`plugins/auth.ts`, its 60 s cache) and the nightly notices (`password-expiry-sweep.ts`).
+- **Written only by the policy save** (`config.service.updateConfig` -> `lib/password-expiry-clock.ts`
+  `recordExpiryClockOnPolicySave`), in its transaction, BEFORE the policy row and the audit row, under a `FOR UPDATE`
+  lock on the policy row (two saves at once are decided one after the other). Rule `expiryClockAfterSave`:
+  - the period is LOWERED, or expiry turned ON (from 0, or no policy at all): the count restarts at the save;
+  - otherwise, with no clock row yet (a server saved before this change): the previous save time is written down,
+    so this save moves no one;
+  - otherwise nothing (raised, turned off, same value, another setting).
+  A stored policy without `passwordExpiryDays` counts as the page default, 90.
+- **Nothing a client sends reaches it:** the policy schema drops unknown keys, no page or dynamic route serves the
+  row (404), it is not on the install-baseline allowlist. The CONFIG_CHANGED record of the save is unchanged: a restart
+  is exactly a save whose before / after shows the period lowered.
+- **Upgrade:** a server with no clock row keeps the policy row's save time until its first save, which writes that
+  time down (unless it lowers the period). Nobody expires or is postponed by the upgrade. A restore brings back the row
+  the backup held; a backup from before this change has none (same as an upgrade).
+- **Considered, not done:** restarting only below the period in force at the LAST restart.
+  It would close "91 -> 90" but not "lower, then raise back", and it would take the grace away from a real lowering after
+  a raise (30 -> 90, then 90 -> 60 would expire at once a password changed 70 days ago). Any grace on lowering can be
+  used to postpone expiry; every use is a recorded lowering of the period.
+- **Page:** a second help line under Password Expiry Period: "Lowering the period (or turning it on) gives every user
+  the new number of days from the moment you save. Raising it, or saving other settings, does not restart anyone's
+  count."
+- **Test setup** (`vitest.global-setup.ts`): the shared test operator RB0001 gets `passwordChangedAt = now`, and the
+  clock row `startedAt = now`, at every run: the test DB's saves no longer push the floor forward, so a frozen floor
+  would expire older test accounts 90 days on.
+- **Checked on a throwaway copy in a browser:** another field saved -> the clock row written with the previous save
+  time (2026-10-23), the same again -> unchanged, 360 -> 30 -> restarted at the save, 30 -> 60 and -> 360 -> unchanged;
+  each save's 401 was the designed REAUTH_REQUIRED step; layout aligned.
+
+**Approved OQ documents (#72):** TS-01 10.20 says "Make no other save on General & Password Settings until the original
+values are restored (each save restarts the expiry period)". The bracketed reason now describes the old behaviour; the
+instruction stays harmless and every expected result of 10.20-10.23 stays true (the 1-day setting is a lowering, or
+0 -> 1, so it restarts the count; 10.23 raises it back without a restart, and a stored forced change is kept). Told to
+the operator before commit.
+
+**Guards:** `lib/__tests__/password-expiry.test.ts` (the rule), `e2e/password-expiry-clock.test.ts` (the real save
+route, sign-in and per-request checks; fails with the old floor), `e2e/password-expiry-sweep.test.ts`,
+`auth-routes.coverage.test.ts`.
+
 ## 108. WAPT-48: a second copy of every nightly backup, in a folder the Super Admin sets in the app (2026-12-22)
 
 **Finding (WAPT-48):** the backups are on the same disk as the database, unsigned or unencrypted plain SQL, and an

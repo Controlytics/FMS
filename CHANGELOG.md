@@ -6,6 +6,18 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-22 - The password expiry count restarts only when the period is lowered (DECISIONS #109)
+
+- Fixed: every save of General & Password Settings (another field, or the same period again) gave every user a fresh
+  full expiry period, so re-saving the page kept passwords from ever expiring. The count now restarts only when the
+  period is LOWERED or expiry is turned on (the 2026-05-25 grace); raising it or saving other settings moves no one.
+- The start time is kept in its own settings row, `password-expiry-clock` (written only by the policy save, under a lock,
+  with the save's audit row); the sign-in check, the per-request check and the nightly notices read it through one rule
+  (`passwordExpiryFloor`). A server not yet saved since the upgrade keeps its last save time: nobody expires at upgrade.
+- The page explains it under Password Expiry Period.
+- The approved OQ step TS-01 10.20 still passes; its bracketed reason "(each save restarts the expiry period)" now
+  describes the old behaviour (told to the operator).
+
 ### 2026-12-22 - A second copy of every nightly backup, set by the Super Admin (WAPT-48)
 
 - Added: Configuration -> **Second Backup Copy** (`/config/backup-copy`, Super Admin only). The Super Admin types a folder
