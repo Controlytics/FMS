@@ -58,6 +58,8 @@ function routes(opts: { cards?: Record<string, string[]>; stats?: unknown; brand
     { path: '/api/system-health/config-secrets', body: { keyed: true, warning: false, unreadable: [] } },
     // SUPER_ADMIN's switched-off server checks banner (components/tls-check-banner.tsx, S10): none off.
     { path: '/api/system-health/tls-checks', body: { warning: false, off: [] } },
+    // SUPER_ADMIN's nightly backup banner (components/nightly-backup-banner.tsx, WAPT-48): last night's backup OK, no second folder set.
+    { path: '/api/system-health/nightly-backup', body: { backupFolder: 'C:\\ProgramData\\DigiLog\\backups', copyFolder: null, copyFolderSetAt: null, lastRun: { result: 'OK', at: '2026-12-22T01:30:05.000Z', file: 'x', detail: 'pg_dump OK', copy: { state: 'NOT_SET', to: null, note: 'no second backup folder is set' } }, warning: null } },
     { path: '/api/hierarchy/filters', body: { data: FILTERS, total: FILTERS.length } },
     { path: '/api/hierarchy/ahus', body: { data: AHUS, total: AHUS.length } },
     // Role display names for the welcome banner (A2, 2026-12-03).
