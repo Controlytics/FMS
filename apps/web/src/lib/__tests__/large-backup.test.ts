@@ -73,7 +73,7 @@ describe('uploadLargeBackup', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await uploadLargeBackup(fileOf('abcd'), () => undefined);
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(3);
-  });
+  }, 30_000); // waits out the real 1 s + 2 s before the two retries
 
   it('a refusal that is not retryable stops the upload with the server\'s message', async () => {
     serve((c) => {
