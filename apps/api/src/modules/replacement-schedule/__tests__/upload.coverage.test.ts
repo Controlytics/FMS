@@ -485,6 +485,80 @@ describe('POST / — create (all-or-nothing, workflow, re-auth, audit, QNN)', ()
 
 });
 
+describe('New Schedule — one row without a file (GET /new-entry-options, POST /entries)', () => {
+  const DAY = addDays(FUTURE, 200);
+  const add = (token: string, body: Record<string, unknown> = {}, pw?: string) => app.inject({
+    method: 'POST', url: '/api/replacement-schedules/entries', headers: { authorization: `Bearer ${token}` },
+    payload: { ahuId: hier!.ahuId, filterMicron: '10', scheduleDate: DAY, toleranceDays: 3, reason: 'one replacement due', ...body, ...(pw ? { _currentPassword: pw } : {}) },
+  });
+  const rowsOn = (day: string) => prisma.replacementScheduleEntry.findMany({ where: { ahuId: hier!.ahuId, scheduleDate: new Date(`${day}T00:00:00Z`) } });
+  beforeAll(() => setApproval({ workflowEnabled: true, uploadRole: [ROLE_UP], reviewRole: '', approvalRole: '' }));
+  afterAll(async () => {
+    const own = await prisma.replacementSchedule.findMany({ where: { fileName: null, entries: { some: { ahuId: hier!.ahuId } } }, select: { id: true } });
+    const own_ = own.map((x) => x.id);
+    await prisma.notification.deleteMany({ where: { type: 'PM_SCHEDULE_QNN', OR: own_.map((id) => ({ metadata: { path: ['scheduleId'], equals: id } })) } });
+    await prisma.qualityNotification.deleteMany({ where: { scheduleId: { in: own_ } } });
+    await prisma.replacementSchedule.deleteMany({ where: { id: { in: own_ } } });
+  });
+
+  it('offers each AHU with the microns of its approved filters, their number and dimensions; upload permission only', async () => {
+    const get = (t: string) => app.inject({ method: 'GET', url: '/api/replacement-schedules/new-entry-options', headers: { authorization: `Bearer ${t}` } });
+    const mine = (await get(tok.up)).json().data.find((a: any) => a.id === hier!.ahuId);
+    expect(mine).toEqual({ id: hier!.ahuId, name: AHU, microns: [
+      { micron: '5', qty: 1, dimensions: '300*300*50' },
+      { micron: '10', qty: 3, dimensions: '610 X 610 x 150, 610x610x150' },
+    ] });
+    expect((await get(tok.view)).statusCode).toBe(403);
+  });
+
+  it('refuses before the password: no permission, wrong upload role, unknown AHU / micron, past date, no reason; nothing is written', async () => {
+    const answers = async (t: string, body = {}) => { const x = await add(t, body); return [x.statusCode, x.json().error]; };
+    expect((await add(tok.view)).statusCode).toBe(403);
+    expect(await answers(tok.up2)).toEqual([403, 'FORBIDDEN_ROLE']);
+    expect(await answers(tok.up, { ahuId: '00000000-0000-4000-8000-000000000000' })).toEqual([404, 'NOT_FOUND']);
+    const micron = await add(tok.up, { filterMicron: '99' });
+    expect([micron.statusCode, micron.json().message]).toEqual([400, `Micron "99" not found in AHU "${AHU}"`]);
+    const empty = await add(tok.up, { ahuId: ahu2Id });
+    expect(empty.json().message).toContain('has no approved filters to replace');
+    expect((await add(tok.up, { scheduleDate: '2020-01-01' })).json().message).toBe('Schedule Date cannot be in the past');
+    expect(await answers(tok.up, { reason: ' x ' })).toEqual([400, 'REMARKS_REQUIRED']);
+    expect(await answers(tok.up)).toEqual([401, 'REAUTH_REQUIRED']);
+    expect(await rowsOn(DAY)).toHaveLength(0);
+  });
+
+  it('adds one row awaiting review with the AHU\'s Qty, one signed CREATED audit row and one QNN; the same row again is 409', async () => {
+    const res = await add(tok.up, {}, PW);
+    expect(res.statusCode, res.body).toBe(201);
+    const [row, ...rest] = await rowsOn(DAY);
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ id: res.json().entry.id, ahuName: AHU, filterMicron: '10', filterSize: '610 X 610 x 150, 610x610x150', qty: 3,
+      toleranceDays: 3, approvalStatus: 'PENDING_REVIEW', status: 'PENDING', submittedBy: ids.up, submittedByName: U.up });
+    expect([row.windowStart, row.windowEnd].map((d) => d.toISOString().slice(0, 10))).toEqual([addDays(DAY, -3), addDays(DAY, 3)]);
+    const audit = await prisma.auditTrail.findMany({ where: { targetId: row.id } });
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ action: 'CREATED', targetType: 'replacement_schedule_entry', reason: 'one replacement due', userId: U.up });
+    expect(audit[0].signatureAuditId).toBeTruthy();
+    expect(await prisma.auditTrail.count({ where: { action: 'REPLACEMENT_SCHEDULE_UPLOADED', targetId: row.scheduleId } })).toBe(0);
+    const qnn = await prisma.qualityNotification.findMany({ where: { scheduleId: row.scheduleId } });
+    expect(qnn).toHaveLength(1);
+
+    const again = await add(tok.up, { filterMicron: ' 10 ' }); // no password: refused before the signature
+    expect([again.statusCode, again.json().error]).toEqual([409, 'REPLACEMENT_ROW_EXISTS']);
+    expect(await rowsOn(DAY)).toHaveLength(1);
+  });
+
+  it('a Super Admin\'s own row is approved at once and says so; two identical requests at the same moment add ONE row', async () => {
+    const day = addDays(DAY, 40);
+    const both = await Promise.all([add(tok.sa, { scheduleDate: day }, PW), add(tok.sa, { scheduleDate: day }, PW)]);
+    expect(both.map((x) => x.statusCode).sort()).toEqual([201, 409]);
+    const rows = await rowsOn(day);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].approvalStatus).toBe('APPROVED');
+    const audit = await prisma.auditTrail.findFirstOrThrow({ where: { targetId: rows[0].id } });
+    expect((audit.afterValue as any).superAdminExemptGates).toEqual(['REPLACEMENT_REVIEW']);
+  });
+});
+
 describe('GET / and GET /export.xlsx', () => {
   it('the list returns this file\'s schedules with each entry\'s computed status', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/replacement-schedules', headers: { authorization: `Bearer ${tok.view}` } });

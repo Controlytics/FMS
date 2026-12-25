@@ -28,6 +28,7 @@ import { usePageSize } from '@/hooks/use-pagination-config';
 import { RemarksField, isRemarkValid } from '@/components/ui/remarks-field';
 import { useApprovedRecordEditMode, canEditApprovedRecord, ApprovedRecordEditConfirm, EditedAfterApprovalNote } from '@/components/approved-record-edit';
 import { LoadError, loadFailure } from '@/components/ui/load-error';
+import { NewReplacementDialog } from './components/new-replacement-dialog';
 
 // Show "NA" when a value wasn't entered (null/empty/whitespace) or was a stray
 // "[object Object]" from a non-text spreadsheet cell.
@@ -219,6 +220,8 @@ export function ReplacementSchedulePage() {
   const [rsTolerance, setRsTolerance] = useState('');
   const [rsQty, setRsQty] = useState('');
   const [rsReason, setRsReason] = useState('');
+  // New Schedule (2026-12-25): one row without a file.
+  const [newOpen, setNewOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageSize();
@@ -540,6 +543,13 @@ export function ReplacementSchedulePage() {
               Upload Schedule
             </button>
           )}
+          {canUpload && (
+            <button onClick={() => setNewOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-white bg-brand-600 hover:bg-brand-700 rounded-lg text-xs font-semibold shadow-xs transition-colors">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
+              New Schedule
+            </button>
+          )}
         </>}
       />
 
@@ -579,7 +589,7 @@ export function ReplacementSchedulePage() {
           )}
           <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/60 flex items-center justify-between">
             <div className="text-sm font-semibold text-slate-700">Replacement Schedule <span className="text-slate-400 font-normal">· {allEntries.length} entr{allEntries.length === 1 ? 'y' : 'ies'}</span></div>
-            {schedules[0] && <div className="text-[11px] text-slate-400">last upload by {schedules[0].uploadedByName ?? '—'} · {formatDate(schedules[0].createdAt)}</div>}
+            {schedules[0] && <div className="text-[11px] text-slate-400">{schedules[0].entries?.length === 1 && schedules[0].fileName === null ? 'last row added by' : 'last upload by'} {schedules[0].uploadedByName ?? '—'} · {formatDate(schedules[0].createdAt)}</div>}
           </div>
           <div className="overflow-auto max-h-[calc(100vh-22rem)]">
             <table className="w-full border-collapse">
@@ -893,6 +903,11 @@ export function ReplacementSchedulePage() {
           </div>
         );
       })()}
+
+      {newOpen && (
+        <NewReplacementDialog reauth={reauth} onClose={() => setNewOpen(false)}
+          onAdded={(message) => { setNewOpen(false); done('Replacement added', message); }} />
+      )}
 
       <ReauthDialog open={reauth.isOpen} password={reauth.password} error={reauth.error} isVerifying={reauth.isVerifying}
         onPasswordChange={reauth.setPassword}

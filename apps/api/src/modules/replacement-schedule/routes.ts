@@ -7,7 +7,7 @@ import { requireRemark, remarkSchemaProp } from '../../lib/remarks.js';
 import { AppError } from '../../lib/errors.js';
 import { MAX_UPLOAD_FILE_SIZE, uploadFormLimitError } from '../../lib/upload-limits.js';
 import { buildReplacementScheduleTemplate } from './template.service.js';
-import { processUpload, listSchedules, listDueEntries, listTaskEntries, executeReplacement, assertCanExecuteReplacement, blockedFilterIdsForCleaning } from './service.js';
+import { processUpload, addEntry, assertCanAddEntry, newEntryOptions, type AddEntryInput, listSchedules, listDueEntries, listTaskEntries, executeReplacement, assertCanExecuteReplacement, blockedFilterIdsForCleaning } from './service.js';
 import * as wf from './workflow.js';
 import { exportEntriesXlsx } from './export.js';
 import { assertAhusNotRunning } from '../ahu-state/ahu-running-gate.js';
@@ -128,6 +128,44 @@ export default async function replacementScheduleRoutes(app: FastifyInstance) {
     if (!reauthOk) return;
     const result = await processUpload(buffer, fileName, buildContext(req), { validateOnly: false, reason });
     return { success: result.failed === 0, ...result };
+  });
+
+  // New Schedule (2026-12-25): add ONE row without a file. Same permission, upload
+  // role, signature and approval workflow as the upload.
+  app.get('/new-entry-options', {
+    preHandler: [app.requirePermission('REPLACEMENT_SCHEDULE_UPLOAD')],
+    schema: {
+      tags: ['Replacement Schedule'], summary: 'AHUs and microns a new schedule row can be for',
+      response: { 200: { type: 'object', properties: { data: { type: 'array', items: { type: 'object', additionalProperties: true } } } }, ...errorResponses },
+    },
+  }, async () => ({ data: await newEntryOptions() }));
+
+  app.post('/entries', {
+    preHandler: [app.requirePermission('REPLACEMENT_SCHEDULE_UPLOAD')],
+    schema: {
+      tags: ['Replacement Schedule'], summary: 'Add one row to the replacement schedule',
+      description: 'One row = AHU + Filter Micron + Schedule Date, checked and approved exactly like an uploaded row. Qty and dimensions are read '
+        + 'from the AHU\'s approved filters of that micron. 409 `REPLACEMENT_ROW_EXISTS` when that AHU, micron and date are already scheduled. '
+        + '`reason` is required (400 REMARKS_REQUIRED before the re-auth gate) and recorded as the audit row\'s reason.',
+      body: {
+        type: 'object', required: ['ahuId', 'filterMicron', 'scheduleDate'],
+        properties: {
+          ahuId: { type: 'string', format: 'uuid' },
+          filterMicron: { type: 'string', minLength: 1, maxLength: 100 },
+          scheduleDate: { type: 'string', format: 'date' },
+          toleranceDays: { type: 'integer', minimum: 0, maximum: 365 },
+          reason: REASON_PROP,
+        },
+      },
+      response: { 201: { type: 'object', additionalProperties: true }, ...errorResponses },
+    },
+  }, async (req, reply) => {
+    const ctx = buildContext(req);
+    const body = req.body as AddEntryInput;
+    await assertCanAddEntry(ctx, body); // every refusal before the signature
+    const { ok } = await enforceReauth('UPLOAD_REPLACEMENT_SCHEDULE', req, reply);
+    if (!ok) return;
+    return reply.code(201).send(await addEntry(ctx, body));
   });
 
   // List uploaded schedules + entries (with computed status).

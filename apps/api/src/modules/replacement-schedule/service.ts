@@ -6,6 +6,7 @@
 // ReplacementSchedule batch + ReplacementScheduleEntry rows. Also exposes list
 // + due-entry reads. Mirrors bulk-upload-filter.service.ts conventions.
 import { loadUploadedWorkbook } from '../../lib/xlsx-guard.js';
+import type { Prisma, ReplacementScheduleEntry } from '@prisma/client';
 import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
 import { auditLog } from '../../lib/audit.js';
@@ -17,7 +18,7 @@ import { FilterOperationsService } from '../filter-operations/filter-operations.
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { loadFilterSlots, settleMembers, type SlotFilter } from '../assets/filter-slots.js';
 import { getReplacementWorkflowConfig, assertPmRole, generateQnn } from '../pm-schedules/pm-workflow.js';
-import { qnnCount, qnnNextStep } from '../pm-schedules/qnn-message.js';
+import { qnnCount, qnnDay, qnnNextStep } from '../pm-schedules/qnn-message.js';
 import { isSuperAdminOwnWork, superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
 import { getDatetimeConfig, formatDateTimeWith } from '../../lib/format-datetime.js';
 
@@ -31,6 +32,8 @@ export interface UploadOutcome {
   skipped?: number;
   rows?: Array<Record<string, string>>;
   scheduleId?: string;
+  /** New Schedule only: the row it added. */
+  entry?: ReplacementScheduleEntry;
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -51,6 +54,8 @@ interface ParsedRow {
   rowNumber: number;
   slNo: string; ahuName: string; filterMicron: string; filterSize: string;
   qty: string; scheduleDate: string; toleranceDays: string;
+  /** New Schedule only (`addEntry`): the AHU was picked from a list (its name need not be unique) and the Qty is the AHU's. */
+  picked?: { ahuId: string };
 }
 
 function cellToString(v: unknown): string {
@@ -141,7 +146,7 @@ function rowCoversMicron(rowMicron: string | null | undefined, filterMicron: str
   return !m || m === filterMicron;
 }
 
-type CountedFilter = SlotFilter & { micron: string };
+type CountedFilter = SlotFilter & { micron: string; micronLabel: string; size: string };
 
 /**
  * The approved, live filters under each AHU (COUNTED_FILTER_WHERE — the same
@@ -159,7 +164,8 @@ async function countedFiltersByAhu(ahuIds?: string[]): Promise<Map<string, Count
   for (const r of rows) {
     if (!r.parentId) continue;
     const list = byAhu.get(r.parentId) ?? [];
-    list.push({ id: r.id, parentId: r.parentId, createdAt: r.createdAt, approvedAt: r.approvedAt, inServiceSince: r.inServiceSince, micron: normMicron((r.attributes as any)?.micronSize) });
+    list.push({ id: r.id, parentId: r.parentId, createdAt: r.createdAt, approvedAt: r.approvedAt, inServiceSince: r.inServiceSince, micron: normMicron((r.attributes as any)?.micronSize),
+      micronLabel: typedText(String((r.attributes as any)?.micronSize ?? '')).trim(), size: typedText(String((r.attributes as any)?.filterSize ?? '')).trim() });
     byAhu.set(r.parentId, list);
   }
   return byAhu;
@@ -192,7 +198,44 @@ export async function processUpload(
   const rows = parsed.rows;
   if (rows.length === 0) return { results: [{ row: 1, status: 'error', error: 'No data rows found' }], created: 0, failed: 1 };
   if (rows.length > 500) return { results: [{ row: 1, status: 'error', error: 'Maximum 500 rows per upload' }], created: 0, failed: 1 };
+  return processRows(rows, fileName, ctx, wf, opts);
+}
 
+type RowKeyed = { ahuId: string; filterMicron: string | null; scheduleDate: string };
+const rowKey = (ahuId: string, micron: string, date: string) => `${ahuId}|${normMicron(micron)}|${date}`;
+
+/** Every row on an ACTIVE schedule from `today` on, keyed AHU + micron + date, with its approval status. */
+async function scheduledRowKeys(db: Pick<Prisma.TransactionClient, 'replacementScheduleEntry'>, today: string, ahuIds?: string[]): Promise<Map<string, string>> {
+  const rows = await db.replacementScheduleEntry.findMany({
+    where: { schedule: { status: 'ACTIVE' }, scheduleDate: { gte: new Date(`${today}T00:00:00Z`) }, ...(ahuIds ? { ahuId: { in: ahuIds } } : {}) },
+    select: { ahuId: true, filterMicron: true, scheduleDate: true, approvalStatus: true },
+  });
+  return new Map(rows.map((e) => [rowKey(e.ahuId, e.filterMicron ?? '', e.scheduleDate.toISOString().slice(0, 10)), e.approvalStatus]));
+}
+
+/**
+ * The duplicate check again, inside the write: two people adding the same row at
+ * the same moment both passed the check above. The AHU rows are locked first (in
+ * id order; before the audit chain, the repo's lock order), so the second waits
+ * and then sees the first one's row.
+ */
+async function assertRowsStillNew(tx: Prisma.TransactionClient, rows: RowKeyed[], today: string) {
+  const ahuIds = [...new Set(rows.map((x) => x.ahuId))].sort();
+  await tx.$queryRaw`SELECT id FROM ahus WHERE id = ANY(${ahuIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+  const now = await scheduledRowKeys(tx, today, ahuIds);
+  if (rows.some((x) => now.has(rowKey(x.ahuId, x.filterMicron ?? '', x.scheduleDate)))) {
+    throw new AppError(409, 'REPLACEMENT_ROW_EXISTS', 'Someone else just added the same AHU, micron and date to the schedule. Refresh the page and try again.');
+  }
+}
+
+/** The row rules and the write, shared by the upload and by New Schedule (one row, `addEntry`). */
+async function processRows(
+  rows: ParsedRow[],
+  fileName: string | undefined,
+  ctx: RequestContext,
+  wf: Awaited<ReturnType<typeof getReplacementWorkflowConfig>>,
+  opts: { validateOnly?: boolean; reason?: unknown },
+): Promise<UploadOutcome> {
   const ahuMap = await buildAhuNameMap();
   const ahuFilters = await countedFiltersByAhu();
   const today = todayLocalDateOnly();
@@ -204,14 +247,7 @@ export async function processUpload(
   // identical replacement tasks. Only dates from today on can be uploaded, so
   // only those are read. A rejected row counts too: it is corrected with
   // Resubmit on that row, not by adding another one.
-  const rowKey = (ahuId: string, micron: string, date: string) => `${ahuId}|${normMicron(micron)}|${date}`;
-  const existing = new Map<string, string>();
-  for (const e of await prisma.replacementScheduleEntry.findMany({
-    where: { schedule: { status: 'ACTIVE' }, scheduleDate: { gte: new Date(`${today}T00:00:00Z`) } },
-    select: { ahuId: true, filterMicron: true, scheduleDate: true, approvalStatus: true },
-  })) {
-    existing.set(rowKey(e.ahuId, e.filterMicron ?? '', e.scheduleDate.toISOString().slice(0, 10)), e.approvalStatus);
-  }
+  const existing = await scheduledRowKeys(prisma, today);
   const firstRowOfKey = new Map<string, number>();
   let skipped = 0;
 
@@ -230,7 +266,8 @@ export async function processUpload(
 
     // AHU resolution
     let ahuId = '';
-    if (!ahuNameRaw) rowErrs.push({ row: r.rowNumber, column: 'AHU Name', value: '', error: 'AHU Name is required' });
+    if (r.picked) ahuId = r.picked.ahuId;
+    else if (!ahuNameRaw) rowErrs.push({ row: r.rowNumber, column: 'AHU Name', value: '', error: 'AHU Name is required' });
     else {
       const ids = ahuMap.get(ahuNameRaw.toLowerCase());
       if (!ids || ids.length === 0) rowErrs.push({ row: r.rowNumber, column: 'AHU Name', value: ahuNameRaw, error: `No AHU named "${ahuNameRaw}"` });
@@ -238,9 +275,12 @@ export async function processUpload(
       else ahuId = ids[0];
     }
 
-    // Qty
-    const qtyN = Number(r.qty);
-    if (!r.qty.trim()) rowErrs.push({ row: r.rowNumber, column: 'Qty', value: '', error: 'Qty is required' });
+    // Qty. A picked row has none typed: it is the AHU's approved filters of the
+    // micron (a micron with none is refused by the cascade check below).
+    const inAhu = (ahuFilters.get(ahuId) ?? []).filter((f) => rowCoversMicron(micron, f.micron));
+    const qtyN = r.picked ? Math.max(1, inAhu.length) : Number(r.qty);
+    if (r.picked) { /* nothing typed to check */ }
+    else if (!r.qty.trim()) rowErrs.push({ row: r.rowNumber, column: 'Qty', value: '', error: 'Qty is required' });
     else if (!Number.isInteger(qtyN) || qtyN < 1) rowErrs.push({ row: r.rowNumber, column: 'Qty', value: r.qty, error: 'Qty must be a whole number >= 1' });
 
     // Schedule date — YYYY-MM-DD, valid calendar day, not in the past
@@ -275,7 +315,7 @@ export async function processUpload(
     // are present (otherwise the field-level errors above already fire).
     if (ahuId && micron && Number.isInteger(qtyN) && qtyN >= 1) {
       const filters = ahuFilters.get(ahuId) ?? [];
-      const avail = filters.filter((f) => rowCoversMicron(micron, f.micron)).length;
+      const avail = inAhu.length;
       if (filters.length === 0) {
         rowErrs.push({ row: r.rowNumber, column: 'AHU Name', value: ahuNameRaw, error: `AHU "${ahuNameRaw}" has no approved filters to replace` });
       } else if (avail === 0) {
@@ -347,7 +387,9 @@ export async function processUpload(
   const reviewSkipped = wf.workflowEnabled && isSuperAdminOwnWork(ctx);
   const approvalStatus = wf.workflowEnabled && !reviewSkipped ? 'PENDING_REVIEW' as const : 'APPROVED' as const;
 
-  const schedule = await prisma.$transaction(async (tx) => {
+  const single = rows[0].picked ? toCreate[0] : null;
+  const { schedule, entry } = await prisma.$transaction(async (tx) => {
+    await assertRowsStillNew(tx, toCreate, today);
     // Append (2026-06-15, user request): a new upload ADDS to the existing
     // replacement schedule(s) rather than superseding them. Each upload creates
     // its own schedule row (preserving fileName / uploadedBy / date per batch);
@@ -371,6 +413,22 @@ export async function processUpload(
         submittedBy: ctx.userSub, submittedByName: ctx.userId,
       })),
     });
+    if (single) {
+      const added = await tx.replacementScheduleEntry.findFirstOrThrow({ where: { scheduleId: sch.id } });
+      await auditLog({
+        userId: ctx.userId, userRole: ctx.userRole,
+        action: 'CREATED', targetType: 'replacement_schedule_entry', targetId: added.id,
+        afterValue: {
+          name: `${single.ahuName} ${single.filterMicron}µ ${single.scheduleDate}`, ahuName: single.ahuName, ahuId: single.ahuId, scheduleId: sch.id,
+          filterMicron: single.filterMicron, filterSize: single.filterSize, qty: single.qty,
+          scheduleDate: single.scheduleDate, toleranceDays: single.toleranceDays, approvalStatus,
+          ...superAdminExemptionFields(reviewSkipped ? ['REPLACEMENT_REVIEW'] : []),
+        },
+        reason,
+        ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
+      }, tx);
+      return { schedule: sch, entry: added };
+    }
     // The audit row joins the upload's transaction (2026-12-03): it was written
     // after the commit, so a failed audit write left an uploaded schedule with
     // no §11 record. The QNN below still follows the commit.
@@ -390,7 +448,7 @@ export async function processUpload(
       reason: `${reason} — Uploaded replacement schedule with ${toCreate.length} entr${toCreate.length === 1 ? 'y' : 'ies'}`,
       ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, sessionId: ctx.sessionId,
     }, tx);
-    return sch;
+    return { schedule: sch, entry: undefined };
   });
 
   // One QNN per upload action (surfaced in the Notifications center).
@@ -399,12 +457,84 @@ export async function processUpload(
     subject: 'Replacement Schedule',
     route: { reviewRole: wf.reviewRole, approvalRole: wf.approvalRole }, // the replacement workflow's roles, not PM's (2026-10-24)
     // Plain language (qnn-message.ts); the real status: a Super Admin's own upload is approved at once (2026-10-24).
-    message: `Replacement schedule uploaded with ${qnnCount(toCreate.length, 'row')}.${qnnNextStep(approvalStatus, ctx.userRole)}`,
+    ...(single && entry ? { pmScheduleEntryId: entry.id, ahuName: single.ahuName } : {}),
+    message: `${single ? `Replacement for ${single.ahuName}, micron ${single.filterMicron}, on ${await qnnDay(single.scheduleDate)} added.` : `Replacement schedule uploaded with ${qnnCount(toCreate.length, 'row')}.`}${qnnNextStep(approvalStatus, ctx.userRole)}`,
   }, ctx);
 
   for (const c of toCreate) results.push({ row: c.rowNumber, status: 'success', ahuName: c.ahuName });
   results.sort((a, b) => a.row - b.row);
-  return { results, created: toCreate.length, failed: 0, skipped, scheduleId: schedule.id };
+  return { results, created: toCreate.length, failed: 0, skipped, scheduleId: schedule.id, entry };
+}
+
+// ─── New Schedule: ONE row, without a file (operator 2026-12-25) ───────────
+
+export interface AddEntryInput {
+  ahuId: string;
+  filterMicron: string;
+  /** `YYYY-MM-DD` (route schema `format: date`). */
+  scheduleDate: string;
+  toleranceDays?: number;
+  /** Why the row is added: required, the audit row's `reason`. */
+  reason?: unknown;
+}
+
+/** What New Schedule offers: every active AHU with the microns of its approved filters, how many of each, and their dimensions. */
+export async function newEntryOptions() {
+  const ahus = await prisma.ahu.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
+  const byAhu = await countedFiltersByAhu();
+  return ahus.map((a) => {
+    const microns = new Map<string, { micron: string; qty: number; dimensions: Set<string> }>();
+    for (const f of byAhu.get(a.id) ?? []) {
+      if (!f.micron) continue; // a filter with no micron cannot be scheduled by micron
+      const m = microns.get(f.micron) ?? { micron: f.micronLabel, qty: 0, dimensions: new Set<string>() };
+      m.qty++;
+      if (f.size) m.dimensions.add(f.size);
+      microns.set(f.micron, m);
+    }
+    return {
+      id: a.id, name: a.name,
+      microns: [...microns.values()]
+        .map((m) => ({ micron: m.micron, qty: m.qty, dimensions: [...m.dimensions].sort().join(', ') }))
+        .sort((x, y) => x.micron.localeCompare(y.micron, undefined, { numeric: true })),
+    };
+  });
+}
+
+async function pickedRow(ctx: RequestContext, data: AddEntryInput) {
+  const wf = await getReplacementWorkflowConfig();
+  assertPmRole(ctx.userRole, wf.uploadRole, 'upload', 'replacement schedules');
+  const ahu = (await newEntryOptions()).find((a) => a.id === data.ahuId);
+  if (!ahu) throw new AppError(404, 'NOT_FOUND', 'AHU not found or not active');
+  const dimensions = ahu.microns.find((m) => normMicron(m.micron) === normMicron(data.filterMicron))?.dimensions ?? '';
+  const row: ParsedRow = {
+    rowNumber: 1, slNo: '', ahuName: ahu.name, filterMicron: data.filterMicron, qty: '',
+    filterSize: dimensions.length <= 100 ? dimensions : '', // information only; the column holds 100 characters
+    scheduleDate: data.scheduleDate, toleranceDays: String(data.toleranceDays ?? 0), picked: { ahuId: ahu.id },
+  };
+  return { wf, row, ahuName: ahu.name };
+}
+
+/** Every refusal of `addEntry`: the route runs it BEFORE the signature, the write runs the same rules again. */
+export async function assertCanAddEntry(ctx: RequestContext, data: AddEntryInput) {
+  const { wf, row, ahuName } = await pickedRow(ctx, data);
+  const refused = (await processRows([row], undefined, ctx, wf, { validateOnly: true })).results[0];
+  if (refused.status === 'error') throw new AppError(400, 'VALIDATION', refused.error!);
+  if (refused.status === 'skipped') {
+    const shown = await qnnDay(data.scheduleDate);
+    throw new AppError(409, 'REPLACEMENT_ROW_EXISTS',
+      `${ahuName} already has a replacement row for micron ${data.filterMicron.trim()} on ${shown}. Change that row instead.`);
+  }
+  requireRemark(data.reason, { label: 'A reason' });
+  return { wf, row };
+}
+
+/** Add one row: the upload's rules, workflow and exemptions; one CREATED audit row and one QNN. */
+export async function addEntry(ctx: RequestContext, data: AddEntryInput) {
+  const { wf, row } = await assertCanAddEntry(ctx, data);
+  const res = await processRows([row], undefined, ctx, wf, { reason: data.reason });
+  // Refused between the check above and here (someone else's identical row).
+  if (!res.entry) throw new AppError(409, 'REPLACEMENT_ROW_EXISTS', res.results[0]?.error ?? 'The row was not added. Refresh the page and try again.');
+  return { scheduleId: res.scheduleId, entry: res.entry };
 }
 
 /** The execution fields the list page and the export show: who replaced which filter, when, and why. */
