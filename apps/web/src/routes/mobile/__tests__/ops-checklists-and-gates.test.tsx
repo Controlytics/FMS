@@ -632,10 +632,11 @@ describe('AHU completion pre-flight (POPUP / INTERLOCK)', () => {
     // Storage Out leads to END through a checklist, so the "completing advance"
     // pre-flight stays out of the way and the CHECKLIST gate is the one that asks.
     const T = { STORAGE_OUT: { leadsToEnd: true, nextStages: [], pendingChecklistProfileIds: ['cl1'] } };
+    const st = state('STORAGE_OUT', [submitChecklist('STORAGE_OUT')], { stageLookup: T });
     const { api } = await renderOps({
       stage: 'STORAGE_OUT', ahuMode: 'POPUP',
-      states: { f1: state('STORAGE_OUT', [submitChecklist('STORAGE_OUT')], { stageLookup: T }) },
-      routes: [{ path: '/api/filters/f1/current-state', body: { currentState: 'STORAGE_OUT', stageLookup: T } }, ...ahuRoutes().slice(1)],
+      states: { f1: st },
+      routes: [{ path: '/api/filters/f1/current-state', body: st }, ...ahuRoutes().slice(1)],
     });
     await scanTag('E1'); await inQueue('F-001');
     fireEvent.click(submitButton());

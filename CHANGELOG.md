@@ -12,7 +12,8 @@ clean-machine install, Super Admin probe session and the performance / endurance
   AHU's own block, which is empty there. It now takes the area's block; the Requests list shows it too.
 - Changed: a filter rejected at Wash Out starts again from WASH IN. It used to wait AT Wash In, so its next scan was
   Wash Out and the wash could be sent for approval again without being done. A rejection at Dry Out still goes back to
-  Dry In with the dryer cleared. The tablet names the filter's real position when it had not yet heard of the rejection.
+  Dry In with the dryer cleared. A tablet that had not yet heard of the rejection (its saved states refresh every 5
+  minutes) reads the filter live when it is scanned for a stage its saved state does not offer, so the re-wash / re-dry is taken.
   Filters already rejected before the upgrade keep the old next step (Wash Out).
 - Added: Replacement Schedule, "New Schedule": one row (AHU, micron, date, tolerance, reason) without a file, with the
   upload's rules, permission, signature and approval. Qty and dimensions come from the AHU's approved filters.

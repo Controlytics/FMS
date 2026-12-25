@@ -1245,6 +1245,41 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, initialR
     const cachedFilterById = new Map<string, any>(
       (allCachedFilters ?? []).map((f: any) => [f.id, f]),
     );
+    // Moved on elsewhere (2026-12-25): the saved states refresh every 5 minutes,
+    // so a filter scanned out AND rejected on other tablets was still "at Wash In,
+    // next Wash Out" here, and its re-wash was refused. Online, a running filter
+    // whose saved next steps do not offer this station is read live BEFORE the
+    // readings question and the gate below judge it.
+    if (online) {
+      const unsynced = await filterIdsWithUnsyncedWork(); // the server is behind this tablet for these
+      const stale: typeof batchQueue = [];
+      for (const q of batchQueue) {
+        if (unsynced.has(q.filterId)) continue;
+        const row = await getCache<any>(`filter-state-${q.filterId}`).catch(() => null);
+        const running = row?.currentCycle?.id || cachedFilterById.get(q.filterId)?.currentCycleId;
+        const offered = (row?.actions ?? []).some((a: any) => a.params?.targetState === activeStage.key);
+        if (running && !offered) stale.push(q);
+      }
+      const { updateFilterStateLocally, clearOfflineCycleId } = await import('@/lib/offline-store');
+      const reread = async (q: (typeof batchQueue)[number]) => {
+        let fresh: any;
+        try {
+          fresh = await apiClient.get<any>(`/api/filters/${q.filterId}/current-state${selectedBlock?.id ? `?cleaningAreaId=${encodeURIComponent(selectedBlock.id)}` : ''}`);
+        } catch (err) {
+          console.warn(`[submit] ${q.filterName}: live state not readable, judged by the saved one`, err);
+          return;
+        }
+        // Awaiting approval: the gate below names the approver.
+        if (!fresh || blockingInterlock(fresh)) return;
+        await cacheServerStateResponse(q.filterId, fresh);
+        const stage: string | null = fresh.currentState ?? null;
+        const cycleId: string | null = fresh.currentCycle?.id ?? null;
+        cachedFilterById.set(q.filterId, { ...cachedFilterById.get(q.filterId), id: q.filterId, currentLifecycleState: stage, currentCycleId: cycleId });
+        if (cycleId) await updateFilterStateLocally(q.filterId, stage);
+        else await clearOfflineCycleId(q.filterId);
+      };
+      for (let i = 0; i < stale.length; i += 6) await Promise.all(stale.slice(i, i + 6).map(reread));
+    }
     // Task 5: the cached blocked-filter set (AHU replacement overdue). Loaded
     // once per batch submit; the gate below only uses it on the !cycleInProgress
     // (START) branch.
@@ -1347,7 +1382,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, initialR
             if (cs) { await cacheServerStateResponse(item.filterId, cs); cachedState = cs; }
           } catch { /* transient read failure — fall through with what is cached */ }
         }
-        let currentLifecycle: string | null = cached?.currentLifecycleState || cachedState.currentState || null;
+        const currentLifecycle = cached?.currentLifecycleState || cachedState.currentState || null;
         const cycleInProgress = !!(cachedState.currentCycle?.id || cached?.currentCycleId);
         if (cycleInProgress) {
           const cycleKey = cachedState.currentCycle?.id ?? cached?.currentCycleId ?? item.filterId;
@@ -1429,10 +1464,6 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, initialR
             if (fresh) {
               await cacheServerStateResponse(item.filterId, fresh);
               cachedState = fresh;
-              // The stage too (2026-12-25): a rejected filter has left the gate; the
-              // refusal line and the saved row named the stage it was at before.
-              currentLifecycle = fresh.currentState ?? null;
-              await (await import('@/lib/offline-store')).updateFilterStateLocally(item.filterId, currentLifecycle);
               itemActions = await getCurrentActions(item.filterId, cachedState.actions);
               gate = runGate();
             }

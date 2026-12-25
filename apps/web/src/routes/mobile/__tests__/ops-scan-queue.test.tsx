@@ -298,7 +298,7 @@ describe('submitting the queue — online (one /bulk-operate)', () => {
   });
 
   // 2026-12-25: rejected on another device; this tablet still holds the stage from before the rejection.
-  const staleList = (stage: string) => ({ path: '/api/assets/instances', body: { data: OPS_INSTANCES.map((i: any) => (i.id === 'f1' ? { ...F1, currentLifecycleState: stage } : i)) } });
+  const staleList = (stage: string | null) => ({ path: '/api/assets/instances', body: { data: OPS_INSTANCES.map((i: any) => (i.id === 'f1' ? { ...F1, currentLifecycleState: stage } : i)) } });
   it.each([
     ['WASH_OUT', 'WASH_IN', null],
     ['DRY_OUT', 'DRY_IN', 'DRY_IN'],
@@ -317,6 +317,46 @@ describe('submitting the queue — online (one /bulk-operate)', () => {
     await scanTag('E1'); await inQueue('F-001');
     fireEvent.click(submitButton());
     await waitFor(() => expect(bulkItems(api).map((i: any) => i.payload.targetState)).toEqual([redo]));
+  });
+
+  // The out-scan and the rejection happened on other tablets: this one still holds its own last scan.
+  it.each([
+    ['WASH_IN', 'its own last scan', 'WASH_IN'],
+    ['WASH_IN', 'a refreshed list', null],
+    ['DRY_IN', 'its own last scan', 'DRY_IN'],
+  ])('the %s tablet, still holding %s, takes the rejected filter again', async (stage, _what, listed) => {
+    const dry = stage === 'DRY_IN';
+    const mine = state(stage, [adv(dry ? 'DRY_OUT' : 'WASH_OUT')], dry
+      ? { cycle: { dryerStartedAt: new Date(Date.now() - 3_600_000).toISOString(), dryerDurationMinutes: 30, dryerReadingsSubmitted: true } } : {});
+    const live = state(stage, [dry ? setDryer() : adv('WASH_IN')]);
+    const { api } = await renderOps({
+      stage,
+      states: { f1: mine },
+      routes: [
+        staleList(listed),
+        { path: '/api/filters/f1/current-state', body: dry ? live : { ...live, currentState: null } },
+        { method: 'POST', path: '/api/filters/bulk-operate', body: bulkOk() },
+      ],
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'North' }));
+    await scanTag('E1'); await inQueue('F-001');
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(bulkItems(api).map((i: any) => i.payload.targetState)).toEqual([stage]));
+  });
+
+  it('a filter with work not yet sent from this tablet is judged by the tablet, which is ahead of the server', async () => {
+    const { api } = await renderOps({
+      stage: 'WASH_IN',
+      states: { f1: state('WASH_IN', [adv('WASH_OUT')]) },
+      routes: [{ path: '/api/filters/f1/current-state', body: { ...state('WASH_IN', [adv('WASH_IN')]), currentState: null } }],
+    });
+    const { queueOperation } = await import('@/lib/offline-store');
+    await queueOperation({ type: 'advance', filterId: 'f1', url: '/api/filters/f1/advance', method: 'POST', payload: {} } as any);
+    fireEvent.click(await screen.findByRole('button', { name: 'North' }));
+    await scanTag('E1'); await inQueue('F-001');
+    fireEvent.click(submitButton());
+    expect(await message(/is at WASH IN — next allowed WASH OUT/)).toBeInTheDocument();
+    expect(api.calls('GET', '/api/filters/f1/current-state')).toHaveLength(0);
   });
 
   it.each([
