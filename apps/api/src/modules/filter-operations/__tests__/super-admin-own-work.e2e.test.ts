@@ -194,7 +194,8 @@ describe('a Super Admin\'s own entry into a gated stage', () => {
     expect((await advance(f, { targetState: 'WASH_OUT' }, opH)).statusCode).toBe(200);
     const [row] = await approvals(f);
     expect((await signed(`/api/stage-approvals/${row.id}/reject`, apr1H, { remarks: 'not clean' })).statusCode).toBe(200);
-    expect(await lifecycle(f)).toBe('WASH_IN');
+    expect(await lifecycle(f)).toBeNull(); // waits for Wash In again (2026-12-25)
+    expect((await advance(f, { targetState: 'WASH_IN' }, saH)).statusCode).toBe(200);
     expect((await advance(f, { targetState: 'WASH_OUT' }, saH)).statusCode).toBe(200);
     expect((await approvals(f)).map((a) => a.status)).toEqual(['REJECTED']);
     expect((await advance(f, { targetState: 'DRY_IN', dryerAction: 'SET_DURATION', dryerDurationMinutes: 2 }, saH)).statusCode).toBe(200);

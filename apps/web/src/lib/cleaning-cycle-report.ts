@@ -75,8 +75,9 @@ const isManual = (e: FilterEvent) => !!(e.attributes as any)?.manual;
  * A rejection's rewind row (WASH_OUT -> WASH_IN) opens the new attempt but is the
  * approver's decision, not stage work, so it is never the row shown
  * (isInterlockDecision). When the rewind is all the new attempt holds, the stage
- * was not entered again (the filter stays in Wash In and is washed again), so the
- * operator's last transition into it still counts.
+ * was not entered again yet (since 2026-12-25 the next scan is Wash In; records
+ * rejected before that went straight to Wash Out), so the operator's last
+ * transition into it still counts.
  *
  * Within the attempt: the readings-bearing row, then a manual Edit-Filter-Status
  * change (no readings, flagged), then the entry itself. DRY_IN is special: its

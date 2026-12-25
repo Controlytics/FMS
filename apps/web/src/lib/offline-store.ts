@@ -644,7 +644,7 @@ export async function getCachedFilters(): Promise<CachedFilter[]> {
 }
 
 // Update a single filter's state locally (optimistic update for offline)
-export async function updateFilterStateLocally(filterId: string, newState: string, markCycleActive?: boolean): Promise<void> {
+export async function updateFilterStateLocally(filterId: string, newState: string | null, markCycleActive?: boolean): Promise<void> {
   const db = await openDB();
   const tx = db.transaction('filters', 'readwrite');
   const store = tx.objectStore('filters');

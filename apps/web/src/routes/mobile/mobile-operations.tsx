@@ -1347,7 +1347,7 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, initialR
             if (cs) { await cacheServerStateResponse(item.filterId, cs); cachedState = cs; }
           } catch { /* transient read failure — fall through with what is cached */ }
         }
-        const currentLifecycle = cached?.currentLifecycleState || cachedState.currentState || null;
+        let currentLifecycle: string | null = cached?.currentLifecycleState || cachedState.currentState || null;
         const cycleInProgress = !!(cachedState.currentCycle?.id || cached?.currentCycleId);
         if (cycleInProgress) {
           const cycleKey = cachedState.currentCycle?.id ?? cached?.currentCycleId ?? item.filterId;
@@ -1429,6 +1429,10 @@ export function MobileOperationsPage({ initialStageKey, initialBlockId, initialR
             if (fresh) {
               await cacheServerStateResponse(item.filterId, fresh);
               cachedState = fresh;
+              // The stage too (2026-12-25): a rejected filter has left the gate; the
+              // refusal line and the saved row named the stage it was at before.
+              currentLifecycle = fresh.currentState ?? null;
+              await (await import('@/lib/offline-store')).updateFilterStateLocally(item.filterId, currentLifecycle);
               itemActions = await getCurrentActions(item.filterId, cachedState.actions);
               gate = runGate();
             }

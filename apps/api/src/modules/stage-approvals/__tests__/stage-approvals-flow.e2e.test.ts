@@ -385,6 +385,78 @@ describe('reject: sends the filter back; a Dry Out reject clears the dryer', () 
   });
 });
 
+describe('reject at Wash Out: the wash is done again from Wash In (operator 2026-12-25)', () => {
+  const lifecycle = async (f: string) => (await prisma.filterDetails.findUniqueOrThrow({ where: { assetInstanceId: f } })).currentLifecycleState;
+  const targets = (s: any) => s.actions.filter((a: any) => a.type === 'ADVANCE_TO_STAGE' || a.type === 'SET_DRYER_DURATION').map((a: any) => a.params.targetState);
+  const reject = async (id: string) => expect((await signed(`/api/stage-approvals/${id}/reject`, apr1H, { remarks: 'still dusty' })).statusCode).toBe(200);
+  const into = (f: string, toState: string) => prisma.filterEvent.findMany({ where: { filterId: f, toState }, orderBy: { performedAt: 'asc' } });
+
+  it('the next scan is Wash In, not Wash Out; the second Wash Out raises a second approval', async () => {
+    const { f, cycleId, approvalId } = await atWashOut('REWASH');
+    await reject(approvalId);
+    expect(await lifecycle(f)).toBeNull();
+    const s = await state(f);
+    expect([s.currentCycle.id, s.currentState, targets(s)]).toEqual([cycleId, null, ['WASH_IN']]);
+    // The rejection row still names the stage it sends the filter back to.
+    expect((await into(f, 'WASH_IN')).map((e) => e.fromState)).toEqual([null, 'WASH_OUT']);
+
+    const skip = await advance(f, { targetState: 'WASH_OUT' });
+    expect(skip.statusCode, skip.body).toBe(400);
+    expect(await approvals(f)).toHaveLength(1);
+
+    expect((await advance(f, { targetState: 'WASH_IN' })).statusCode).toBe(200);
+    expect((await advance(f, { targetState: 'WASH_OUT' })).statusCode).toBe(200);
+    expect((await approvals(f)).map((a) => [a.attemptSeq, a.status])).toEqual([[1, 'REJECTED'], [2, 'PENDING']]);
+    // Rejected a second time: the same again, in the same cycle.
+    await reject((await approvals(f))[1].id);
+    expect([await lifecycle(f), targets(await state(f))]).toEqual([null, ['WASH_IN']]);
+    expect((await prisma.cleaningCycle.findUniqueOrThrow({ where: { id: cycleId } })).status).toBe('IN_PROGRESS');
+  });
+
+  it('a tablet that had not heard of the rejection cannot skip the wash when its queue is sent', async () => {
+    const { f, approvalId } = await atWashOut('REWOFF');
+    await reject(approvalId);
+    expect((await replay(f, 'advance', { targetState: 'WASH_OUT' })).statusCode).toBe(400);
+    expect((await replay(f, 'advance', { targetState: 'WASH_IN' })).statusCode).toBe(200);
+    expect(await lifecycle(f)).toBe('WASH_IN');
+  });
+
+  it('the checklists before and after Wash In: the first is not asked again, the one after the new wash is', async () => {
+    const first = await fx.checklist('RWS', [{ question: 'Fit to wash?' }]);
+    const after = await fx.checklist('RWA', [{ question: 'Washed?' }]);
+    const { filterProfileId } = await fx.pipeline({ name: 'IREW', stages: ['WASH_IN', 'WASH_OUT', 'DRY_IN'], extraNodes: [{ nodeType: 'CHECKLIST', configuration: { checklistProfileId: first.id } }], checklistAfter: { 0: after.id } }, sa.id);
+    const f = await fx.filter('REWCL', await fx.node('AHU', 'AHU-REWCL', B1), filterProfileId);
+    const answer = async (q: string) => signed(`/api/filters/${f}/submit-checklist`, opH, { answers: { [q]: 'YES' }, tapeVersion: (await state(f)).tapeVersion });
+    await start(f);
+    expect((await answer(first.questionIds[0])).statusCode).toBe(200);
+    expect((await advance(f, { targetState: 'WASH_IN' })).statusCode).toBe(200);
+    expect((await answer(after.questionIds[0])).statusCode).toBe(200);
+    expect((await advance(f, { targetState: 'WASH_OUT' })).statusCode).toBe(200);
+    await reject((await approvals(f))[0].id);
+    expect(targets(await state(f))).toEqual(['WASH_IN']);
+    expect((await advance(f, { targetState: 'WASH_IN' })).statusCode).toBe(200);
+    expect((await advance(f, { targetState: 'WASH_OUT' })).json().error).toBe('CHECKLIST_PENDING');
+    expect((await answer(after.questionIds[0])).statusCode).toBe(200);
+    expect((await advance(f, { targetState: 'WASH_OUT' })).statusCode).toBe(200);
+  });
+
+  it('Wash In in the middle of a pipeline: the filter waits at the stage before it', async () => {
+    const { filterProfileId } = await fx.pipeline({ name: 'IMID', stages: ['STORAGE_IN', 'WASH_IN', 'WASH_OUT', 'DRY_IN'] }, sa.id);
+    const f = await fx.filter('REWMID', await fx.node('AHU', 'AHU-REWMID', B1), filterProfileId);
+    await start(f);
+    for (const targetState of ['STORAGE_IN', 'WASH_IN', 'WASH_OUT']) expect((await advance(f, { targetState })).statusCode, targetState).toBe(200);
+    await reject((await approvals(f))[0].id);
+    expect([await lifecycle(f), targets(await state(f))]).toEqual(['STORAGE_IN', ['WASH_IN']]);
+  });
+
+  it('a Wash In recorded from a stage that does not lead to it (a manual edit) is not where the filter waits', async () => {
+    const { f, approvalId } = await atWashOut('REWEDIT');
+    await prisma.filterEvent.updateMany({ where: { filterId: f, toState: 'WASH_IN' }, data: { fromState: 'STORAGE_IN' } });
+    await reject(approvalId);
+    expect([await lifecycle(f), targets(await state(f))]).toEqual([null, ['WASH_IN']]);
+  });
+});
+
 describe('orphans: a filter that moved past the gate offline', () => {
   let ctx: Awaited<ReturnType<typeof atWashOut>>;
   beforeAll(async () => {
@@ -467,7 +539,7 @@ describe('bulk-decide', () => {
     ]);
     const rej = await signed('/api/stage-approvals/bulk-decide', apr1H, { ids: [b.approvalId], action: 'reject', remarks: 'rewash needed' });
     expect(rej.json().results).toEqual([{ id: b.approvalId, status: 'ok' }]);
-    expect((await prisma.filterDetails.findUnique({ where: { assetInstanceId: b.f } }))!.currentLifecycleState).toBe('WASH_IN');
+    expect((await prisma.filterDetails.findUnique({ where: { assetInstanceId: b.f } }))!.currentLifecycleState).toBeNull();
   });
 });
 

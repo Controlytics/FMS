@@ -297,6 +297,44 @@ describe('submitting the queue — online (one /bulk-operate)', () => {
     expect(await screen.findByText('Shift Officer must verify and approve before this filter can continue.')).toBeInTheDocument();
   });
 
+  // 2026-12-25: rejected on another device; this tablet still holds the stage from before the rejection.
+  const staleList = (stage: string) => ({ path: '/api/assets/instances', body: { data: OPS_INSTANCES.map((i: any) => (i.id === 'f1' ? { ...F1, currentLifecycleState: stage } : i)) } });
+  it.each([
+    ['WASH_OUT', 'WASH_IN', null],
+    ['DRY_OUT', 'DRY_IN', 'DRY_IN'],
+  ])('a filter rejected at %s is taken at %s though the tablet has not heard of the rejection', async (gated, redo, now) => {
+    const held = state(gated, [adv(gated === 'WASH_OUT' ? 'DRY_IN' : 'STORAGE_IN')], { stageLookup: { [gated]: { interlockGated: true } } });
+    const { api } = await renderOps({
+      stage: redo,
+      states: { f1: held },
+      routes: [
+        staleList(gated),
+        { path: '/api/filters/f1/current-state', body: { ...held, currentState: now, actions: [redo === 'DRY_IN' ? setDryer() : adv(redo)] } },
+        { method: 'POST', path: '/api/filters/bulk-operate', body: bulkOk() },
+      ],
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'North' }));
+    await scanTag('E1'); await inQueue('F-001');
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(bulkItems(api).map((i: any) => i.payload.targetState)).toEqual([redo]));
+  });
+
+  it.each([
+    ['WASH_OUT', null, adv('WASH_IN'), 'is at START — next allowed WASH IN'],
+    ['DRY_OUT', 'DRY_IN', setDryer(), 'set the dryer duration before leaving Dry In'],
+  ])('a filter rejected at %s and scanned at another station: the refusal names where it is now', async (gated, now, action, reason) => {
+    const held = state(gated, [adv('STORAGE_IN')], { stageLookup: { [gated]: { interlockGated: true } } });
+    const { api } = await renderOps({
+      stage: 'WASH_OUT',
+      states: { f1: held },
+      routes: [staleList(gated), { path: '/api/filters/f1/current-state', body: { ...held, currentState: now, actions: [action] } }],
+    });
+    await scanTag('E1'); await inQueue('F-001');
+    fireEvent.click(submitButton());
+    expect(await message(new RegExp(reason))).toBeInTheDocument();
+    expect(api.calls('POST', '/api/filters/bulk-operate')).toHaveLength(0);
+  });
+
   it('an interlock refusal whose live state can no longer be read still lists the reason', async () => {
     await renderOps({
       stage: 'DRY_OUT',

@@ -8,11 +8,12 @@
  *               When the gated stage is the LAST one and no enabled checklist
  *               follows it, the approval is the stage's completing act and it
  *               completes the cycle in the same transaction (2026-10-22).
- *   - REJECT  → the filter's currentLifecycleState moves back (WASH_OUT→WASH_IN,
- *               DRY_OUT→DRY_IN); a deviation FilterEvent is logged; for a DRY_OUT
- *               reject the cycle's dryer fields are cleared so the operator must
- *               actually re-dry. The operator re-cleans and a fresh PENDING is
- *               raised when they re-reach the gated stage.
+ *   - REJECT  → the stage is done again from Wash In / Dry In; a deviation
+ *               FilterEvent is logged. Wash Out: the filter waits BEFORE Wash In,
+ *               so its next scan is Wash In (stateAfterReject, 2026-12-25). Dry Out:
+ *               it goes back to Dry In with the dryer cleared, so the operator must
+ *               actually re-dry. A fresh PENDING is raised when they re-reach the
+ *               gated stage.
  *
  * Guards (per locked decisions 2026-06-12):
  *   - role match: decider's role === the approval's frozen approverRole (SUPER_ADMIN
@@ -34,6 +35,7 @@ import { requireDecisionRemarks } from '../../lib/decision-remarks.js';
 import { requireRemark } from '../../lib/remarks.js';
 import * as executor from '@digilog/shared';
 import { computeChecksum, activeChecklistIdsAfterStage } from '../filter-operations/helpers.js';
+import { getProfilePipeline } from '../filter-operations/filter-resolver.js';
 import { completeCycleTx } from '../filter-operations/cycle-write/complete-cycle.js';
 import { loadLocalContext } from '../filter-operations/local-context.js';
 import { readFilterSetChoice } from '../filter-operations/cycle-write/stage-entry.js';
@@ -65,6 +67,38 @@ const SUMMARY_SELECT = {
   decidedAt: true,
   decisionRemarks: true,
 } as const;
+
+/**
+ * Where a rejected filter waits. Dry Out: AT Dry In, with the dryer cleared (its
+ * work is the dryer run, done again in place). Wash Out: at the position BEFORE
+ * Wash In (operator 2026-12-25: "it should start from wash in again"). Left AT
+ * Wash In, as before, the next scan the pipeline allowed was Wash Out: a rejected
+ * wash went back for approval without anyone washing it.
+ *
+ * That position is the stage the cycle last really entered Wash In from; null is
+ * START, a cycle whose first stage is still to come. Only a position the pipeline
+ * leads from into Wash In counts (a manual status edit can record any stage); with
+ * none, the filter stays at Wash In as it did.
+ */
+async function stateAfterReject(row: { cycleId: string | null; stageKey: string; rejectToStateKey: string }): Promise<string | null> {
+  const target = row.rejectToStateKey;
+  if (target === 'DRY_IN' || !row.cycleId) return target;
+  const cycle = await prisma.cleaningCycle.findUnique({ where: { id: row.cycleId }, select: { profileId: true } });
+  const cp = cycle?.profileId ? await getProfilePipeline(cycle.profileId, false) : null;
+  if (!cp) return target;
+  const entries = await prisma.filterEvent.findMany({
+    where: { cycleId: row.cycleId, toState: target, eventType: { in: ['STATE_TRANSITION', 'BYPASS_DEVIATION'] } },
+    orderBy: { performedAt: 'desc' },
+    select: { fromState: true, attributes: true },
+  });
+  const from = entries.filter((e) => !executor.isInterlockDecision(e)).map((e) => e.fromState);
+  for (const position of [...from, null]) {
+    if (position === row.stageKey) continue;
+    const node = cp.stages.find((s) => (position === null ? s.nodeType === 'START' : s.stateKey === position));
+    if (node && executor.findReachable(node.id, cp.stages as any, cp.connections).reachableStages.includes(target)) return position;
+  }
+  return target;
+}
 
 /** Decider must hold the approval's frozen role (or be SUPER_ADMIN). */
 async function assertRoleAllowed(ctx: RequestContext, approverRole: string) {
@@ -587,6 +621,8 @@ export const stageApprovalService = {
     // operator must actually re-dry (half-time + readings gates re-fire). Per the
     // offline-anchor rule, the redo restamps dryer_started_at fresh.
     const clearsDryer = row.rejectToStateKey === 'DRY_IN';
+    // Read before the lock: nothing about it can change while the filter stays at the gate (re-checked below).
+    const waitsAt = await stateAfterReject(row);
 
     const updated = await prisma.$transaction(async (tx) => {
       // Audit 2026-09-24 (F14): take the same FOR UPDATE row lock every cycle
@@ -661,7 +697,7 @@ export const stageApprovalService = {
       // Move the filter back so the operator re-cleans.
       await tx.filterDetails.update({
         where: { assetInstanceId: row.filterId },
-        data: { currentLifecycleState: row.rejectToStateKey },
+        data: { currentLifecycleState: waitsAt },
       });
 
       if (clearsDryer) {
