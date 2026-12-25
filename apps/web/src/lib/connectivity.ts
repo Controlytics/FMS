@@ -74,6 +74,35 @@ async function probeServer(): Promise<boolean> {
   }
 }
 
+/**
+ * The device says "no network": ask OUR server before showing offline (2026-12-25).
+ * The plugin's `connected` means Android has confirmed INTERNET access
+ * (NET_CAPABILITY_VALIDATED), so on a plant Wi-Fi without internet it is false on
+ * every event, and plugging in the RFID reader pauses / resumes the app, which
+ * sends one. The app went offline for up to a poll while its server answered.
+ * With the network really gone the probe fails at once and offline shows at once.
+ */
+let checkingDown = false;
+let checkDownAgain = false;
+async function onDeviceSaysDown(): Promise<void> {
+  if (checkingDown) { checkDownAgain = true; return; }
+  checkingDown = true;
+  try {
+    do {
+      checkDownAgain = false;
+      const ups = upSignals;
+      const reachable = await probeServer();
+      if (reachable) notify(true);
+      else if (ups === upSignals) notify(false); // nothing said "up" while we asked
+    } while (checkDownAgain);
+  } finally {
+    checkingDown = false;
+  }
+}
+/** Counts every "up" signal (device or probe), so a late failed probe cannot undo a newer one. */
+let upSignals = 0;
+function deviceSaysUp() { upSignals += 1; notify(true); }
+
 let started = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let visListener: (() => void) | null = null;
@@ -94,9 +123,9 @@ export async function startConnectivityEngine(): Promise<void> {
   try {
     const mod = await import('@capacitor/network');
     const status = await mod.Network.getStatus();
-    notify(!!status.connected);
+    if (status.connected) deviceSaysUp(); else await onDeviceSaysDown();
     const handler = await mod.Network.addListener('networkStatusChange', (s) => {
-      notify(!!s.connected);
+      if (s.connected) deviceSaysUp(); else void onDeviceSaysDown();
     });
     capUnsub = () => { try { (handler as any)?.remove?.(); } catch { /* ignore */ } };
   } catch {
@@ -105,8 +134,8 @@ export async function startConnectivityEngine(): Promise<void> {
 
   // 2. Browser online/offline events — works on web; benign on Capacitor too
   if (typeof window !== 'undefined') {
-    onlineListener = () => notify(true);
-    offlineListener = () => notify(false);
+    onlineListener = deviceSaysUp;
+    offlineListener = () => { void onDeviceSaysDown(); };
     window.addEventListener('online', onlineListener);
     window.addEventListener('offline', offlineListener);
   }
@@ -127,7 +156,7 @@ export async function startConnectivityEngine(): Promise<void> {
     if (reachable) {
       consecutiveProbeFailures = 0;
       resetDiscoveryBackoff();
-      notify(true);
+      deviceSaysUp();
     } else {
       consecutiveProbeFailures += 1;
       if (consecutiveProbeFailures >= PROBE_FAILURES_BEFORE_OFFLINE) notify(false);

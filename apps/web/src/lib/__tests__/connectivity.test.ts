@@ -162,7 +162,7 @@ describe('startConnectivityEngine', () => {
 
   it('Capacitor Network plugin: OS status and change events drive isOnline, and notify dedupes', async () => {
     h.status = { connected: false };
-    fetchPlan = down; // one failed probe must NOT override the plugin's verdict
+    fetchPlan = down;
     const c = await load();
     const seen: boolean[] = [];
     c.onConnectivityChange((o) => seen.push(o));
@@ -184,11 +184,68 @@ describe('startConnectivityEngine', () => {
     c.onConnectivityChange((o) => seen.push(o));
     await c.startConnectivityEngine();
     await settle();
+    fetchPlan = down;
     window.dispatchEvent(new Event('offline'));
+    await settle();
     expect(c.isOnline()).toBe(false);
     window.dispatchEvent(new Event('online'));
     expect(c.isOnline()).toBe(true);
     expect(seen).toEqual([false, true]);
+  });
+
+  // Operator 2026-12-25: "when reader is connected through cable app is going to offline for few seconds".
+  it('the device says "not connected" while the server answers (Wi-Fi without internet): never shown offline', async () => {
+    h.status = { connected: false };
+    const c = await load();
+    const seen: boolean[] = [];
+    c.onConnectivityChange((o) => seen.push(o));
+    await c.startConnectivityEngine();
+    await settle();
+    h.netHandler!({ connected: false }); // reader plugged in: the app pauses, resumes, and the plugin reports again
+    h.netHandler!({ connected: false });
+    window.dispatchEvent(new Event('offline'));
+    await settle();
+    expect(c.isOnline()).toBe(true);
+    expect(seen).toEqual([]);
+  });
+
+  it('the network really gone: offline at once, without waiting for the poll', async () => {
+    const c = await load();
+    await c.startConnectivityEngine();
+    await settle();
+    fetchPlan = down;
+    h.netHandler!({ connected: false });
+    await settle();
+    expect(c.isOnline()).toBe(false);
+  });
+
+  it('a network lost while the check of an earlier event is under way is checked again', async () => {
+    const c = await load();
+    await c.startConnectivityEngine();
+    await settle();
+    let answer!: (r: Response) => void;
+    fetchPlan = () => new Promise((res) => { answer = res; });
+    h.netHandler!({ connected: false });
+    await settle();
+    fetchPlan = down;
+    h.netHandler!({ connected: false });
+    answer(new Response('{}', { status: 200 }));
+    await settle();
+    expect(c.isOnline()).toBe(false);
+  });
+
+  it('a slow failed check does not undo a newer "connected"', async () => {
+    const c = await load();
+    await c.startConnectivityEngine();
+    await settle();
+    let fail!: (e: Error) => void;
+    fetchPlan = () => new Promise((_r, rej) => { fail = rej; });
+    h.netHandler!({ connected: false });
+    await settle();
+    h.netHandler!({ connected: true });
+    fail(new TypeError('Failed to fetch'));
+    await settle();
+    expect(c.isOnline()).toBe(true);
   });
 
   it('debounces the OFFLINE flip: one failed probe keeps online, the second flips offline, a success restores at once', async () => {

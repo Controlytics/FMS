@@ -21,6 +21,9 @@ clean-machine install, Super Admin probe session and the performance / endurance
 - Fixed: My Tasks, Clean, "Show all filters" showed nothing: Filter Operations had no filter list in its Cleaning view,
   and the button also dropped the FCR reason, so the cleaning no longer completed the request. The page now lists the
   task's filters (name, AHU, current stage); "Show all filters" lists every filter and keeps the task.
+- Fixed (tablet app): the app showed "offline" for some seconds when the reader was plugged in (and on other pauses).
+  Android's "connected" means it has confirmed INTERNET access, which a plant Wi-Fi may not have. The app now asks the
+  FMS server first and shows offline only when that fails. Found in the code, not yet tried on the tablet.
 - Added (tablet app): with a USB RFID reader connected Android hides the on-screen keyboard. Tapping a field now says so
   and opens the tablet's keyboard setting. NOT yet tried on a real tablet.
 
