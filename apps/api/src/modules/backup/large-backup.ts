@@ -18,7 +18,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, open, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,7 @@ import { AppError } from '../../lib/errors.js';
 import { getAuditChainKey } from '../../lib/hash-chain.js';
 import { checkBackupFileSignature, readFileSignature, type FileSignatureState } from '../../lib/backup-file-signature.js';
 import { getModuleLogger } from '../../lib/logger.js';
+import { replaceFile } from '../../lib/replace-file.js';
 import { checkWholeChain } from '../../lib/whole-chain-check.js';
 import { prisma } from '../../lib/prisma.js';
 import { parsePgRestoreList, resolvePgBinary } from './pg-tools.js';
@@ -114,9 +115,7 @@ async function withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
 
 async function saveMeta(m: LargeUpload): Promise<void> {
   m.updatedAt = new Date().toISOString();
-  const tmp = `${metaPath(m.id)}.tmp`;
-  await writeFile(tmp, JSON.stringify(m), 'utf8');
-  await rename(tmp, metaPath(m.id));
+  await replaceFile(metaPath(m.id), JSON.stringify(m));
 }
 
 export async function readLargeUpload(id: string): Promise<LargeUpload | null> {

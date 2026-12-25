@@ -6,6 +6,21 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-25 - Restore of a large backup could stop at "The file could not be checked" (found by the sandbox test of Setup)
+
+- Fixed: Restore from Backup for a file over 100 MB (or a pg_dump script) could refuse a good backup. The server swaps
+  the upload's status record into place, and Windows refuses the swap (EPERM) while the page is reading that record.
+  The swap is now tried again for about 3 seconds (`lib/replace-file.ts`, used for the upload record and the restore
+  status) and in `restore-database.ps1`. No data was changed by the failure: the restore had not started. Guard:
+  `lib/__tests__/replace-file.test.ts`. Setup f67a2c01 still has the fault.
+
+### 2026-12-25 - Uninstall left the FMS database running (found by the sandbox test of Setup)
+
+- Fixed: uninstall asked the API service to stop and, without waiting, the database service. Windows refuses to stop
+  the database while the API still depends on it, so PostgreSQL kept running until the next restart of Windows, with
+  its program files deleted. The records were not touched. `scripts/unregister-services.ps1` now waits for each service
+  to stop (90 s at most, then a WARN). Guard: `windows-scripts.test.ts`. Setup f67a2c01 and older still have the fault.
+
 ### 2026-12-25 - Four operator requests: FCR block list, re-wash after a rejection, on-screen keyboard, single replacement (DECISIONS #111)
 
 - Fixed: FCR page, the Block list stayed empty (or short) for AHUs that sit under an AREA: the server read only the

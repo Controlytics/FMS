@@ -581,7 +581,11 @@ function Write-RestoreStatusFile([string]$restoreId, $fields) {
     foreach ($k in $fields.Keys) { $s[$k] = $fields[$k] }
     if ($s.state -in @('succeeded', 'failed', 'rolled-back')) { $s.finishedAt = (Get-Date).ToUniversalTime().ToString('o') }
     [System.IO.File]::WriteAllText("$f.tmp", ($s | ConvertTo-Json -Depth 4), $utf8)
-    Move-Item -LiteralPath "$f.tmp" -Destination $f -Force
+    # Windows refuses the swap while the page's poll or an antivirus has the file open for a moment: try again (2026-12-25).
+    foreach ($try in 1..30) {
+      try { Move-Item -LiteralPath "$f.tmp" -Destination $f -Force -ErrorAction Stop; break }
+      catch { if ($try -eq 30) { throw }; Start-Sleep -Milliseconds 100 }
+    }
   } catch { LogFileOnly "  (could not write the restore status file: $($_.Exception.Message))" }
 }
 

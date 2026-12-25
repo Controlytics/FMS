@@ -112,6 +112,18 @@ describe('Windows scripts', () => {
     }
   });
 
+  // 2026-12-25 (sandbox test of Setup): `sc stop` returns before the service has stopped, and Windows refuses to stop
+  // the database while the API that depends on it still runs. Uninstall left the database running, its files deleted.
+  it('uninstall waits for the API to stop before it stops the database, and for the database before it unregisters it', () => {
+    const src = withoutComments(read('scripts/unregister-services.ps1'));
+    const steps = [
+      `'sc.exe' @('stop', $ApiService)`, 'Wait-ServiceStopped $ApiService',
+      `'sc.exe' @('stop', $DbService)`, 'Wait-ServiceStopped $DbService', `$pgctl @('unregister'`,
+    ].map((step) => src.indexOf(step));
+    expect(steps.every((at) => at >= 0), `a step is missing: ${steps.join(', ')}`).toBe(true);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+  });
+
   // 2026-12-04: the Services page reads and controls these tasks BY NAME. A
   // renamed task would read "not installed" on every server, silently.
   it('the Services page names exactly the tasks the scripts register', () => {

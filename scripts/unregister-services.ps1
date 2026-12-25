@@ -32,9 +32,25 @@ function Do-Cmd($desc, $exe, [string[]]$argList, [switch]$IgnoreFail) {
   if ($LASTEXITCODE -ne 0 -and -not $IgnoreFail) { Write-Host "WARN: $desc (exit $LASTEXITCODE)" -ForegroundColor Yellow }
 }
 
-# Stop both first (ignore failures - they may already be stopped).
+# "sc stop" only ASKS a service to stop and returns at once. Wait for it (2026-12-25, found by the
+# sandbox test of Setup): the API depends on the database, so Windows refuses to stop the database
+# while the API is still stopping. The database then kept running after its program files were
+# deleted, and a new install before the next restart of Windows could not register it.
+function Wait-ServiceStopped([string]$Name, [int]$Seconds = 90) {
+  if ($DryRun) { return }
+  foreach ($i in 1..$Seconds) {
+    $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -eq 'Stopped') { return }
+    Start-Sleep -Seconds 1
+  }
+  Write-Host "WARN: $Name did not stop within $Seconds seconds. Restart Windows before installing FMS again." -ForegroundColor Yellow
+}
+
+# Stop both first, the API before the database it depends on (ignore failures - they may already be stopped).
 Do-Cmd "stop $ApiService" 'sc.exe' @('stop', $ApiService) -IgnoreFail
+Wait-ServiceStopped $ApiService
 Do-Cmd "stop $DbService"  'sc.exe' @('stop', $DbService)  -IgnoreFail
+Wait-ServiceStopped $DbService
 
 # Remove the API service via WinSW, then the DB service via pg_ctl.
 if (Test-Path $apiExe) {

@@ -15,13 +15,14 @@
  * start leaves no "requested" row behind; the task waits a few seconds before it stops the API, so the row commits first.
  */
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AppError } from '../../lib/errors.js';
 import { auditLog } from '../../lib/audit.js';
 import { getRequestStore } from '../../lib/request-store.js';
 import { getModuleLogger } from '../../lib/logger.js';
 import { prisma } from '../../lib/prisma.js';
+import { replaceFile } from '../../lib/replace-file.js';
 import type { RequestContext } from '../../types/context.js';
 import { FMS_RESTORE_TASK, queryWindows, runScheduledTask, taskState } from '../services/windows-control.js';
 import { backupDataDir, largeUploadDataPath, preChainPath, type LargeBackupCheck, type LargeUpload } from './large-backup.js';
@@ -117,9 +118,7 @@ export async function readRestoreStatus(restoreId: string): Promise<RestoreStatu
 
 async function writeStatus(s: RestoreStatusFile): Promise<void> {
   await mkdir(restoreStatusDir(), { recursive: true });
-  const tmp = `${statusPath(s.restoreId)}.tmp`;
-  await writeFile(tmp, JSON.stringify(s), 'utf8');
-  await rename(tmp, statusPath(s.restoreId));
+  await replaceFile(statusPath(s.restoreId), JSON.stringify(s));
 }
 
 /** A restore not yet finished (a request waiting, or one the tool is running). */
