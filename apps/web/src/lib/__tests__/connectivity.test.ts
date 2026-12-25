@@ -18,8 +18,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  */
 
 const h = vi.hoisted(() => ({
-  status: { connected: true } as { connected: boolean } | Error,
-  netHandler: null as null | ((s: { connected: boolean }) => void),
+  status: { connected: true } as { connected: boolean; connectionType?: string } | Error,
+  netHandler: null as null | ((s: { connected: boolean; connectionType?: string }) => void),
   remove: vi.fn(),
   maybeDiscoverServer: vi.fn(async (_n: number): Promise<string | null> => null),
   rememberServerId: vi.fn(),
@@ -207,6 +207,34 @@ describe('startConnectivityEngine', () => {
     await settle();
     expect(c.isOnline()).toBe(true);
     expect(seen).toEqual([]);
+  });
+
+  it('Wi-Fi without internet: a slow or failed check on plugging in does not flash offline; two failed polls still do', async () => {
+    const c = await load();
+    const seen: boolean[] = [];
+    c.onConnectivityChange((o) => seen.push(o));
+    await c.startConnectivityEngine();
+    await settle();
+    fetchPlan = down;
+    for (let i = 0; i < 5; i++) h.netHandler!({ connected: false, connectionType: 'wifi' });
+    await settle();
+    expect(seen).toEqual([]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(seen).toEqual([false]);
+  });
+
+  it('Wi-Fi lost, then back without internet: online again at once, not at the next poll', async () => {
+    const c = await load();
+    await c.startConnectivityEngine();
+    await settle();
+    fetchPlan = down;
+    h.netHandler!({ connected: false, connectionType: 'none' });
+    await settle();
+    expect(c.isOnline()).toBe(false);
+    fetchPlan = ok();
+    h.netHandler!({ connected: false, connectionType: 'wifi' });
+    await settle();
+    expect(c.isOnline()).toBe(true);
   });
 
   it('the network really gone: offline at once, without waiting for the poll', async () => {

@@ -2557,7 +2557,8 @@ export function FilterOperationsPage() {
         <TaskFilterList
           key={showAllFilters ? 'all' : 'task'}
           filters={allFilters}
-          loading={!typedFiltersResp && !typedFiltersError}
+          loading={isLoading}
+          failed={!!typedFiltersError}
           ahuNameOf={(id) => (ahusResp?.data ?? []).find((a: any) => a.id === id)?.name}
           stageLabelOf={(k) => CLEANING_STAGES.find((s) => s.key === k)?.label ?? k.replace(/_/g, ' ')}
         />

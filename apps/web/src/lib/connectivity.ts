@@ -80,7 +80,8 @@ async function probeServer(): Promise<boolean> {
  * (NET_CAPABILITY_VALIDATED), so on a plant Wi-Fi without internet it is false on
  * every event, and plugging in the RFID reader pauses / resumes the app, which
  * sends one. The app went offline for up to a poll while its server answered.
- * With the network really gone the probe fails at once and offline shows at once.
+ * With the network really gone (`connectionType: 'none'`, or the browser's
+ * `offline`) the probe fails at once and offline shows at once.
  */
 let checkingDown = false;
 let checkDownAgain = false;
@@ -103,6 +104,28 @@ async function onDeviceSaysDown(): Promise<void> {
 let upSignals = 0;
 function deviceSaysUp() { upSignals += 1; notify(true); }
 
+/**
+ * On a network, but Android has not confirmed internet: the plant Wi-Fi's normal
+ * state, never a reason to go offline (one slow probe would flash it); the poll's
+ * two failures decide that. While offline it is a reason to look again at once.
+ */
+let checkingLan = false;
+async function deviceSaysOnLan(): Promise<void> {
+  upSignals += 1; // the network is back: a failed check of an earlier loss is out of date
+  if (cachedOnline || checkingLan) return;
+  checkingLan = true;
+  try {
+    if (await probeServer()) deviceSaysUp();
+  } finally {
+    checkingLan = false;
+  }
+}
+
+function onNetworkStatus(s: { connected: boolean; connectionType?: string }): Promise<void> {
+  if (s.connected) { deviceSaysUp(); return Promise.resolve(); }
+  return s.connectionType && s.connectionType !== 'none' ? deviceSaysOnLan() : onDeviceSaysDown();
+}
+
 let started = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let visListener: (() => void) | null = null;
@@ -122,10 +145,9 @@ export async function startConnectivityEngine(): Promise<void> {
   // bundle still works on plain web builds where the plugin doesn't exist.
   try {
     const mod = await import('@capacitor/network');
-    const status = await mod.Network.getStatus();
-    if (status.connected) deviceSaysUp(); else await onDeviceSaysDown();
+    await onNetworkStatus(await mod.Network.getStatus());
     const handler = await mod.Network.addListener('networkStatusChange', (s) => {
-      if (s.connected) deviceSaysUp(); else void onDeviceSaysDown();
+      void onNetworkStatus(s);
     });
     capUnsub = () => { try { (handler as any)?.remove?.(); } catch { /* ignore */ } };
   } catch {

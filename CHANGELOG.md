@@ -23,7 +23,8 @@ clean-machine install, Super Admin probe session and the performance / endurance
   task's filters (name, AHU, current stage); "Show all filters" lists every filter and keeps the task.
 - Fixed (tablet app): the app showed "offline" for some seconds when the reader was plugged in (and on other pauses).
   Android's "connected" means it has confirmed INTERNET access, which a plant Wi-Fi may not have. The app now asks the
-  FMS server first and shows offline only when that fails. Found in the code, not yet tried on the tablet.
+  FMS server first and shows offline only when that fails; on Wi-Fi without internet one slow answer is not enough. The
+  automatic search for a moved server now also runs on such a Wi-Fi. Found in the code, not yet tried on the tablet.
 - Added (tablet app): with a USB RFID reader connected Android hides the on-screen keyboard. Tapping a field now says so
   and opens the tablet's keyboard setting. NOT yet tried on a real tablet.
 

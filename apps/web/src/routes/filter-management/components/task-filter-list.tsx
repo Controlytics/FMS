@@ -8,9 +8,11 @@ import { useState } from 'react';
 
 const STEP = 50;
 
-export function TaskFilterList({ filters, loading, ahuNameOf, stageLabelOf }: {
+export function TaskFilterList({ filters, loading, failed, ahuNameOf, stageLabelOf }: {
   filters: any[];
   loading: boolean;
+  /** The filters could not be loaded: never say there are none. */
+  failed: boolean;
   ahuNameOf: (ahuId: string) => string | undefined;
   stageLabelOf: (key: string) => string;
 }) {
@@ -35,7 +37,7 @@ export function TaskFilterList({ filters, loading, ahuNameOf, stageLabelOf }: {
           className="w-56 max-w-full px-3 py-1.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500" />
       </div>
       {rows.length === 0 ? (
-        <p className="py-6 text-center text-sm text-slate-400">{loading ? 'Loading filters…' : q ? 'No matching filters' : 'No filters found'}</p>
+        <p className="py-6 text-center text-sm text-slate-400">{loading ? 'Loading filters…' : failed && filters.length === 0 ? 'The filters could not be loaded. Check the connection and open the page again.' : q ? 'No matching filters' : 'No filters found'}</p>
       ) : (
         <div className="max-h-80 overflow-auto">
           <table className="w-full text-sm">

@@ -8,7 +8,7 @@ import { getApiBase, setApiBase, clearApiBase } from '../api-base';
 const cap = vi.hoisted(() => ({
   scan: vi.fn(async (_o: { port: number; prefixes: string[]; timeoutMs: number; threads: number }): Promise<any> => ({ open: [] as string[] })),
   registerPlugin: vi.fn(),
-  netStatus: vi.fn(async (): Promise<{ connected: boolean }> => ({ connected: true })),
+  netStatus: vi.fn(async (): Promise<{ connected: boolean; connectionType?: string }> => ({ connected: true })),
 }));
 vi.mock('@capacitor/core', () => ({ registerPlugin: cap.registerPlugin }));
 vi.mock('@capacitor/network', () => ({ Network: { getStatus: cap.netStatus } }));
@@ -331,6 +331,15 @@ describe('native paths (no injected scan / health / connected)', () => {
     fetchMock.mockResolvedValue(json(200, { status: 'ok', serverId: ID }));
     expect(await maybeDiscoverServer(PROBE_FAILURES_BEFORE_DISCOVERY)).toBe(moved);
     expect(getApiBase()).toBe(moved);
+  });
+
+  it('automatic discovery also runs on a Wi-Fi without internet (Android: not connected, type wifi)', async () => {
+    setApiBase(base);
+    rememberServerId(ID);
+    cap.netStatus.mockResolvedValue({ connected: false, connectionType: 'wifi' });
+    cap.scan.mockResolvedValue({ open: ['192.168.1.61'] });
+    fetchMock.mockResolvedValue(json(200, { status: 'ok', serverId: ID }));
+    expect(await maybeDiscoverServer(PROBE_FAILURES_BEFORE_DISCOVERY)).toBe(moved);
   });
 
   it('finding the server at the address already in use is not a move', async () => {

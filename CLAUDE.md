@@ -754,7 +754,8 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   own `processRows`; a new row rule goes there, once.
 - 🔴 **The device's "not connected" is a question, never the answer (2026-12-25, `lib/connectivity.ts`).** Capacitor's
   `connected` = Android confirmed INTERNET access, false on a plant LAN without internet while the server answers. A
-  "down" event probes `/api/health` and only a failed probe shows offline. Never call `notify(false)` straight from it.
+  real loss (`connectionType: 'none'`) probes `/api/health` and only a failed probe shows offline; `connected: false` ON
+  a network never does (the poll's two failures decide). Never call `notify(false)` straight from it.
 - **A USB RFID reader hides Android's on-screen keyboard** (it counts as a keyboard); only the tablet's own setting shows
   both. `KeyboardPlugin.java` + `on-screen-keyboard-notice.tsx` (#111).
 - 🔴 **`reauth.execute` does not re-throw.** A callback failure reaches ONLY `onError`; with no handler

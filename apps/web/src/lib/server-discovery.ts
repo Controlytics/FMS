@@ -183,7 +183,10 @@ export function resetDiscoveryBackoff(): void {
 async function networkConnected(): Promise<boolean> {
   try {
     const mod = await import('@capacitor/network');
-    return !!(await mod.Network.getStatus()).connected;
+    // `connected` = Android confirmed INTERNET access; a plant Wi-Fi without it
+    // still reaches the server, so any network counts (2026-12-25).
+    const s = await mod.Network.getStatus();
+    return s.connected || (!!s.connectionType && s.connectionType !== 'none');
   } catch {
     return false;
   }
