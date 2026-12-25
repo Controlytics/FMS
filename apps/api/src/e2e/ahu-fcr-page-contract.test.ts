@@ -143,6 +143,9 @@ describe('FCR page (routes/fcr) against /api/fcr', () => {
     hasKeys(body, ['ahus', 'filters']);
     const a = body.ahus.find((x: any) => x.id === ahuA);
     hasKeys(a, ['id', 'name', 'areaId', 'areaName', 'blockId', 'blockName', 'runningState', 'openFcr']);
+    // The AHU sits under an AREA: its block is the area's (it was null, so the Block list stayed empty).
+    expect([a.blockName, a.areaName].every(Boolean), JSON.stringify(a)).toBe(true);
+    expect(a.blockId).toBeTruthy();
     const f = body.filters.find((x: any) => x.id === fB1);
     hasKeys(f, ['id', 'name', 'ahuId', 'openFcr']);
     expect([f.ahuId, f.openFcr]).toEqual([ahuB, false]);
@@ -178,6 +181,7 @@ describe('FCR page (routes/fcr) against /api/fcr', () => {
       for (const item of row.items) {
         hasKeys(item, ['id', 'type', 'itemType', 'filterId', 'filterName', 'ahuId', 'ahuName', 'areaId', 'areaName', 'blockId', 'blockName',
           'completedAt', 'progress', 'cleaningRunning', 'filters']);
+        expect(item.blockId && item.blockName, 'the item names the block of an AHU under an area').toBeTruthy();
       }
     }
     for (const status of ['PENDING', 'APPROVED', 'COMPLETED', 'REJECTED', undefined]) {

@@ -386,6 +386,21 @@ export async function decideRequests(ctx: RequestContext, input: FcrDecideInput)
 
 type ItemRow = { id: string; requestId: string; itemType: string; filterId: string | null; ahuId: string | null; coveredFilterIds: unknown; completedAt: Date | null };
 
+/**
+ * An AHU sits directly under a block (`blockId`) or under an area, and then its
+ * block is the AREA's (`ahus.block_id` is NULL). Reading only `ahu.block` left the
+ * FCR page's Block list without those blocks, and empty where every AHU has an area.
+ */
+const AHU_PLACE_SELECT = {
+  area: { select: { name: true, block: { select: { id: true, name: true } } } },
+  block: { select: { id: true, name: true } },
+} as const;
+type NamedNode = { id: string; name: string };
+function blockOfAhu(a: { block: NamedNode | null; area: { block: NamedNode | null } | null }) {
+  const block = a.block ?? a.area?.block ?? null;
+  return { blockId: block?.id ?? null, blockName: block?.name ?? null };
+}
+
 /** Names of every filter / AHU an item set refers to (covered places and their holders), with each AHU's area and block. */
 async function namesFor(items: ItemRow[], states: Map<string, FcrItemState>) {
   const filterIds = new Set<string>();
@@ -401,11 +416,11 @@ async function namesFor(items: ItemRow[], states: Map<string, FcrItemState>) {
     : [];
   for (const f of filterRows) if (f.parentId) ahuIds.add(f.parentId);
   const ahuRows = ahuIds.size
-    ? await prisma.ahu.findMany({ where: { id: { in: [...ahuIds] } }, select: { id: true, name: true, areaId: true, blockId: true, area: { select: { name: true } }, block: { select: { name: true } } } })
+    ? await prisma.ahu.findMany({ where: { id: { in: [...ahuIds] } }, select: { id: true, name: true, areaId: true, ...AHU_PLACE_SELECT } })
     : [];
   return {
     filter: new Map(filterRows.map((f) => [f.id, f])),
-    ahu: new Map(ahuRows.map((a) => [a.id, { id: a.id, name: a.name, areaId: a.areaId, areaName: a.area?.name ?? null, blockId: a.blockId, blockName: a.block?.name ?? null }])),
+    ahu: new Map(ahuRows.map((a) => [a.id, { id: a.id, name: a.name, areaId: a.areaId, areaName: a.area?.name ?? null, ...blockOfAhu(a) }])),
   };
 }
 
@@ -545,7 +560,7 @@ export async function listTasks(q: { from?: string; to?: string }) {
 export async function getScope() {
   const ahus = await prisma.ahu.findMany({
     where: { isActive: true },
-    select: { id: true, name: true, areaId: true, blockId: true, runningState: true, area: { select: { name: true } }, block: { select: { name: true } } },
+    select: { id: true, name: true, areaId: true, runningState: true, ...AHU_PLACE_SELECT },
     orderBy: { name: 'asc' },
   });
   const counted = await countedFiltersOf(ahus.map((a) => a.id));
@@ -572,7 +587,7 @@ export async function getScope() {
   }
   return {
     ahus: ahus.map((a) => ({
-      id: a.id, name: a.name, areaId: a.areaId, areaName: a.area?.name ?? null, blockId: a.blockId, blockName: a.block?.name ?? null,
+      id: a.id, name: a.name, areaId: a.areaId, areaName: a.area?.name ?? null, ...blockOfAhu(a),
       runningState: a.runningState, openFcr: openAhus.has(a.id),
     })),
     filters: ahus.flatMap((a) => (counted.get(a.id) ?? []).map((f) => ({ id: f.id, name: f.name, ahuId: a.id, openFcr: openFilters.has(f.id) }))),
