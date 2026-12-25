@@ -5,10 +5,10 @@
  * that filter, for a filter task), says so, keeps the context when a stage is
  * opened (the stage route used to drop the query, so even the existing ?ahuId=
  * link was lost on the first click), and chooses the cleaning reason FCR when the
- * cycle starts — over the PM default. "Show all filters" leaves the context.
+ * cycle starts — over the PM default. "Show all filters" lists every filter and keeps the task.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, fireEvent, waitFor, configure } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import { useLocation } from 'react-router-dom';
 import { installFakeIndexedDB, openAppDb } from '../hooks/__tests__/fake-indexeddb';
 
@@ -72,8 +72,23 @@ describe('the My Tasks FCR link', () => {
     fireEvent.click(screen.getByRole('button', { name: /Wash Out/ }));
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/filters/stage/WASH_OUT?ahuId=h1&filterId=f1&reason=FCR'));
     fireEvent.click(screen.getByRole('button', { name: 'Show all filters' }));
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/filters'));
-    expect(screen.queryByTestId('ops-task-context')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/filters?ahuId=h1&filterId=f1&reason=FCR&all=1'));
+    expect(screen.getByTestId('ops-task-context')).toHaveTextContent('the cleaning reason FCR');
+  });
+
+  // Operator 2026-12-25: "click on clean then show all filters, then nothing was showing".
+  it('lists the task\'s filters; "Show all filters" lists every one and keeps the reason; back again', async () => {
+    renderPage(<><FilterOperationsPage /><Where /></>, { route: '/filters?ahuId=h1&reason=FCR', user: OPERATOR, api: api() });
+    const names = () => within(screen.getByTestId('task-filter-list')).queryAllByText(/^F-00\d$/).map((e) => e.textContent);
+    await waitFor(() => expect(names()).toEqual(['F-001', 'F-002']));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all filters' }));
+    await waitFor(() => expect(names().sort()).toEqual(['F-001', 'F-002', 'F-003']));
+    fireEvent.change(screen.getByLabelText('Search filters'), { target: { value: '003' } });
+    expect(names()).toEqual(['F-003']);
+    fireEvent.click(screen.getByRole('button', { name: /Wash Out/ })); // the stage keeps the task
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/filters/stage/WASH_OUT?ahuId=h1&reason=FCR&all=1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Show only this task' }));
+    await waitFor(() => expect(names()).toEqual(['F-001', 'F-002']));
   });
 
   it('the existing ?ahuId= link (PM task) keeps its AHU too, and says where it came from', async () => {

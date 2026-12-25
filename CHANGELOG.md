@@ -18,6 +18,9 @@ clean-machine install, Super Admin probe session and the performance / endurance
 - Added: Replacement Schedule, "New Schedule": one row (AHU, micron, date, tolerance, reason) without a file, with the
   upload's rules, permission, signature and approval. Qty and dimensions come from the AHU's approved filters.
 - Fixed: two people adding the same replacement row at the same moment could both succeed (upload included).
+- Fixed: My Tasks, Clean, "Show all filters" showed nothing: Filter Operations had no filter list in its Cleaning view,
+  and the button also dropped the FCR reason, so the cleaning no longer completed the request. The page now lists the
+  task's filters (name, AHU, current stage); "Show all filters" lists every filter and keeps the task.
 - Added (tablet app): with a USB RFID reader connected Android hides the on-screen keyboard. Tapping a field now says so
   and opens the tablet's keyboard setting. NOT yet tried on a real tablet.
 

@@ -18,6 +18,7 @@ import { DryerDurationDialog } from './components/dryer-duration-dialog';
 import { normalizeRfidScan } from '@/lib/rfid-scan';
 import { ChecklistDialog } from './components/checklist-dialog';
 import { BlockChangeRequestDialog } from './components/block-change-request-dialog';
+import { TaskFilterList } from './components/task-filter-list';
 import { DryingFiltersPanel } from './components/drying-filters-panel';
 import { buildAhuBlockMap, filtersInBlock } from '@/lib/ahu-block-map';
 import { useFilterOperationsOfflineCache } from './hooks/use-filter-operations-offline-cache';
@@ -109,6 +110,8 @@ export function FilterOperationsPage() {
   // Optional ?ahuId= query param lets other pages (e.g. My Tasks) deep-link
   // here with the list pre-filtered to an AHU's child filters.
   const [searchParams] = useSearchParams();
+  // "Show all filters" (`all=1`) widens the list only; the task, and its FCR reason, stay.
+  const showAllFilters = searchParams.get('all') === '1';
   const ahuIdFilter = searchParams.get('ahuId');
   // My Tasks FCR "Clean" (2026-12-01): `/filters?ahuId=…[&filterId=…]&reason=FCR`
   // opens on that AHU (and that filter, for a filter task) with the cleaning
@@ -121,7 +124,7 @@ export function FilterOperationsPage() {
   // very first click.
   const taskQuery = (() => {
     const q = new URLSearchParams();
-    for (const k of ['ahuId', 'filterId', 'reason']) { const v = searchParams.get(k); if (v) q.set(k, v); }
+    for (const k of ['ahuId', 'filterId', 'reason', 'all']) { const v = searchParams.get(k); if (v) q.set(k, v); }
     const str = q.toString();
     return str ? `?${str}` : '';
   })();
@@ -419,6 +422,7 @@ export function FilterOperationsPage() {
 
   const allFilters = typedFilters.filter((f: any) => {
     if (f.isActive === false || f.status === 'Retired') return false;
+    if (showAllFilters) return true;
     if (ahuIdFilter && f.ahuId !== ahuIdFilter) return false;
     if (filterIdFilter && f.id !== filterIdFilter) return false;
     return true;
@@ -2534,14 +2538,29 @@ export function FilterOperationsPage() {
               const ahuName = ahuIdFilter ? (ahusResp?.data ?? []).find((a: any) => a.id === ahuIdFilter)?.name : null;
               const filterName = filterIdFilter ? typedFilters.find((f: any) => f.id === filterIdFilter)?.name : null;
               const scope = [ahuName ?? (ahuIdFilter ? 'the selected AHU' : null), filterName ?? (filterIdFilter ? 'the selected filter' : null)].filter(Boolean).join(' · ');
+              if (showAllFilters && scope) return <><span className="font-semibold">{scope}</span>, showing all filters</>;
               return scope ? <>showing <span className="font-semibold">{scope}</span></> : 'all filters';
             })()}
             {fcrReasonDefault && <> — the cleaning reason <span className="font-semibold">FCR</span> is chosen when a cycle starts.</>}
           </span>
-          <button onClick={() => navigate('/filters')} className="px-3 py-1 rounded-lg text-xs font-medium bg-white border border-brand-200 text-brand-700 hover:bg-brand-100">
-            Show all filters
-          </button>
+          {(ahuIdFilter || filterIdFilter) && <button onClick={() => {
+            const q = new URLSearchParams(searchParams);
+            if (showAllFilters) q.delete('all'); else q.set('all', '1');
+            navigate(`/filters?${q}`);
+          }} className="px-3 py-1 rounded-lg text-xs font-medium bg-white border border-brand-200 text-brand-700 hover:bg-brand-100">
+            {showAllFilters ? 'Show only this task' : 'Show all filters'}
+          </button>}
         </div>
+      )}
+
+      {(ahuIdFilter || filterIdFilter || fcrReasonDefault) && (
+        <TaskFilterList
+          key={showAllFilters ? 'all' : 'task'}
+          filters={allFilters}
+          loading={!typedFiltersResp && !typedFiltersError}
+          ahuNameOf={(id) => (ahusResp?.data ?? []).find((a: any) => a.id === id)?.name}
+          stageLabelOf={(k) => CLEANING_STAGES.find((s) => s.key === k)?.label ?? k.replace(/_/g, ' ')}
+        />
       )}
 
       {mode === 'operations' && (
