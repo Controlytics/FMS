@@ -6,6 +6,7 @@ import { swrConfig } from './lib/swr-config';
 import { ErrorBoundary } from './components/error-boundary';
 import { PwaReloadPrompt } from './components/pwa-reload-prompt';
 import { DocumentBranding } from './components/document-branding';
+import { OnScreenKeyboardNotice } from '@/components/on-screen-keyboard-notice';
 import { PageErrorBoundary } from './components/route-error-boundary';
 import { RequireRole } from './components/require-role';
 import { AppLayout } from './components/layout/app-layout';
@@ -173,6 +174,7 @@ createRoot(document.getElementById('root')!).render(
           router so it covers every surface (desktop, /m tablet, login) and
           exactly once — see components/document-branding.tsx. */}
       <DocumentBranding />
+      <OnScreenKeyboardNotice />
       <BrowserRouter>
         <Routes>
           {/* Mobile routes — standalone, no sidebar */}

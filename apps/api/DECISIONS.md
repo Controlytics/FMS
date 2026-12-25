@@ -2175,3 +2175,21 @@ taking the password and unpacking all 60 MB). Shared fixture: `lib/__tests__/zip
 - `/api/roles/active` public endpoint for contact-admin page
 
 See `CHANGELOG.md` for full details.
+
+## 111. A rejected wash starts again from Wash In; one replacement row without a file; the on-screen keyboard (2026-12-25)
+
+Operator 2026-12-25: "if shift officer reject any filter request after washout it should start from wash in again, if
+rejected at dryout, then it should start from dry in again"; "add single replacement schedule creation"; no on-screen
+keyboard once the reader is connected.
+
+- **Wash Out reject:** the filter waits at the position BEFORE Wash In (`stateAfterReject`, stage-approvals/service.ts):
+  the stage the cycle last really entered Wash In from, checked against the pipeline; `null` = START (cycle still
+  running, first stage to come). The rejection event keeps `toState: WASH_IN`, and so do the texts the OQ scripts quote.
+  Every existing path (tape, readings, checklists, offline replay, older APKs) then asks for Wash In as a real entry.
+  Until that scan the filter reads "To Be Cleaned". Rejected alternative: stay at Wash In with a "redo" flag, which every
+  client would have to learn. **Dry Out reject** unchanged: at Dry In, dryer cleared.
+- **New Schedule (replacement):** `POST /api/replacement-schedules/entries` runs the upload's own row rules
+  (`processRows`), never a copy. Audit action `CREATED` (target `replacement_schedule_entry`). Both writes lock the AHU
+  rows and re-check duplicates in the transaction (409 `REPLACEMENT_ROW_EXISTS`).
+- **Keyboard:** Android hides its keyboard while a hardware one is attached; the setting that allows both cannot be
+  changed by an app. `KeyboardPlugin.java` + `components/on-screen-keyboard-notice.tsx` explain it and open the setting.

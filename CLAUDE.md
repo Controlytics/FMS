@@ -745,6 +745,15 @@ informational, like the existing always-on actions. **2026-07-13 — Home sideba
   after it drifted (no select-all / bulk approve). The wrapper keeps only the offline notice and passes
   `overlayBackRef` so Android back closes the page's dialog. Never grow a second copy — guarded by
   `routes/mobile/__tests__/stage-approvals-single-implementation.test.ts`.
+- 🔴 **A filter rejected at Wash Out waits BEFORE Wash In (operator 2026-12-25, DECISIONS #111).** `stateAfterReject`
+  (`stage-approvals/service.ts`) sets the stage Wash In was entered from, usually `null` = START with the cycle still
+  running, so the next scan is Wash In. Never set `WASH_IN` there again: the next allowed scan was then Wash Out, and a
+  rejected wash came back unwashed. Dry Out goes back to Dry In with the dryer cleared. A null stage with a running cycle
+  is therefore normal: never read it as "no cycle", and never fall back from it to an older cached stage.
+- **One replacement row without a file: `POST /api/replacement-schedules/entries` (2026-12-25, #111)** runs the upload's
+  own `processRows`; a new row rule goes there, once.
+- **A USB RFID reader hides Android's on-screen keyboard** (it counts as a keyboard); only the tablet's own setting shows
+  both. `KeyboardPlugin.java` + `on-screen-keyboard-notice.tsx` (#111).
 - 🔴 **`reauth.execute` does not re-throw.** A callback failure reaches ONLY `onError`; with no handler
   the server's refusal vanishes, and it returns before the callback runs when a password prompt is
   needed — so state cleared "after" it is cleared on failure too. That is how a refused cycle START on

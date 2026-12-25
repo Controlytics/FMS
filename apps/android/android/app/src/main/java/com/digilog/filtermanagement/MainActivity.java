@@ -13,6 +13,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RfidPlugin.class);
         // Finds the API on the LAN after a DHCP address change (AUTO-IP-RECOVERY-PLAN)
         registerPlugin(ServerScanPlugin.class);
+        // Tells the page when a USB reader makes Android hide the on-screen keyboard
+        registerPlugin(KeyboardPlugin.class);
         super.onCreate(savedInstanceState);
     }
 

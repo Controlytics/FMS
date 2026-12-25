@@ -6,6 +6,20 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-25 - Four operator requests: FCR block list, re-wash after a rejection, on-screen keyboard, single replacement (DECISIONS #111)
+
+- Fixed: FCR page, the Block list stayed empty (or short) for AHUs that sit under an AREA: the server read only the
+  AHU's own block, which is empty there. It now takes the area's block; the Requests list shows it too.
+- Changed: a filter rejected at Wash Out starts again from WASH IN. It used to wait AT Wash In, so its next scan was
+  Wash Out and the wash could be sent for approval again without being done. A rejection at Dry Out still goes back to
+  Dry In with the dryer cleared. The tablet names the filter's real position when it had not yet heard of the rejection.
+  Filters already rejected before the upgrade keep the old next step (Wash Out).
+- Added: Replacement Schedule, "New Schedule": one row (AHU, micron, date, tolerance, reason) without a file, with the
+  upload's rules, permission, signature and approval. Qty and dimensions come from the AHU's approved filters.
+- Fixed: two people adding the same replacement row at the same moment could both succeed (upload included).
+- Added (tablet app): with a USB RFID reader connected Android hides the on-screen keyboard. Tapping a field now says so
+  and opens the tablet's keyboard setting. NOT yet tried on a real tablet.
+
 ### 2026-12-22 - The FMS data folder is locked against creating files; a first install looks at all of it (WAPT-49, DECISIONS #110)
 
 - Fixed: every Windows user could create files in `C:\ProgramData\DigiLog` (inherited from `C:\ProgramData`), and

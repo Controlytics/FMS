@@ -481,6 +481,12 @@ POST   /api/pm-executions                               PM_EXECUTE, Reauth START
 - **UTC dates.** A visit's year and month are read in UTC (planned dates are
   stored at UTC midnight).
 
+**`POST /api/replacement-schedules/entries`** — add ONE replacement row (the web New Schedule, 2026-12-25).
+`REPLACEMENT_SCHEDULE_UPLOAD` + the configured upload role, reauth `UPLOAD_REPLACEMENT_SCHEDULE`. Body `{ ahuId,
+filterMicron, scheduleDate, toleranceDays?, reason }`; Qty and dimensions are the AHU's own. 400 `VALIDATION` (row rule),
+400 `REMARKS_REQUIRED`, 409 `REPLACEMENT_ROW_EXISTS`, all before the signature. `GET
+/api/replacement-schedules/new-entry-options` (same permission) lists the AHUs and their microns.
+
 **`POST /api/pm-schedules/visits`** — add ONE visit (the web New Schedule
 dialog; operator decision 2026-10-22, D-OPS-10):
 ```
