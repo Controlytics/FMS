@@ -22,7 +22,7 @@ import { pmReviewSkippedBySuperAdmin } from './pm-submission.js';
 import { superAdminExemptionFields } from '../../lib/super-admin-own-work.js';
 import { qnnDay, qnnReason, qnnRemarks, qnnNextStep } from './qnn-message.js';
 import { syncDeviationWithVisit } from './pm-deviations.js';
-import { settlePmVisits, resolvePmReasonKeys } from './pm-shared.js';
+import { settlePmVisits, resolvePmReasonKeys, pmVisitMonth } from './pm-shared.js';
 import { getApprovedRecordEditMode, assertApprovedRecordEditable, approvedRecordWorkDoneError } from '../../lib/approved-record-edit.js';
 
 const MS_DAY = 86400000;
@@ -111,7 +111,7 @@ export async function listEntries(
     scheduleId: e.scheduleId,
     ahuId: e.schedule?.entityId,
     ahuName: ahuMap.get(e.schedule?.entityId) ?? '?',
-    month: e.month,
+    month: pmVisitMonth(e.plannedDate),
     plannedDate: e.plannedDate,
     toleranceDays: e.toleranceDays,
     windowStart: e.windowStart,
@@ -351,7 +351,7 @@ export async function approveEntries(ctx: RequestContext, entryIds: string[], co
           rejectionStage: null, rejectedBy: null, rejectedByName: null, rejectedAt: null,
           editedAfterApproval: false,
           ...(hasPendingEdit ? {
-            plannedDate: newPlannedDate, toleranceDays: newTolerance, windowStart, windowEnd,
+            plannedDate: newPlannedDate, month: pmVisitMonth(newPlannedDate), toleranceDays: newTolerance, windowStart, windowEnd,
             pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
           } : {}),
         },
@@ -468,7 +468,7 @@ export async function resubmitEntry(
     const u = await tx.pmScheduleEntry.update({
       where: { id: entryId },
       data: {
-        plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
+        plannedDate: planned, month: pmVisitMonth(planned), toleranceDays: tol, windowStart, windowEnd,
         approvalStatus: nextStatus,
         approvalRemarks: null,
         reviewedBy: null, reviewedByName: null, reviewedAt: null, reviewRemarks: null,
@@ -560,7 +560,7 @@ export async function editApprovedEntry(
     const u = await tx.pmScheduleEntry.update({
       where: { id: entryId },
       data: {
-        plannedDate: planned, toleranceDays: tol, windowStart, windowEnd,
+        plannedDate: planned, month: pmVisitMonth(planned), toleranceDays: tol, windowStart, windowEnd,
         pendingPlannedDate: null, pendingToleranceDays: null, pendingEditBy: null, pendingEditAt: null,
         ...(direct
           ? (saOwn ? { approvedBy: ctx.userSub, approvedByName: ctx.userId, approvedAt: now } : {})
@@ -642,7 +642,7 @@ export async function modifyReviewEntry(
       data: {
         ...(isEdit
           ? { pendingPlannedDate: planned, pendingToleranceDays: tol }
-          : { plannedDate: planned, toleranceDays: tol, windowStart, windowEnd }),
+          : { plannedDate: planned, month: pmVisitMonth(planned), toleranceDays: tol, windowStart, windowEnd }),
         // Record the reviewer touched it, but keep it in the review stage.
         reviewedBy: ctx.userSub, reviewedByName: ctx.userId, reviewedAt: new Date(),
       },

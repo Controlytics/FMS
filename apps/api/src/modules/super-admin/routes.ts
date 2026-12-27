@@ -20,6 +20,7 @@ import { checkPerformer, performerPreHandler, shownPerformer } from './performer
 import { computeChecksum } from '../filter-operations/helpers.js';
 import { assertSeparation } from '../pm-schedules/pm-separation-guard.js';
 import { syncDeviationWithVisit } from '../pm-schedules/pm-deviations.js';
+import { pmVisitMonth, pmVisitStatuses } from '../pm-schedules/pm-shared.js';
 import { buildContext } from '../../lib/build-context.js';
 import { ahuGatePreHandler, ahuIdsOfFilters, lockFiltersAndAssertAhusOffTx } from '../assets/ahu-gate-targets.js';
 import { supersedeOrphanedApprovalsTx } from '../stage-approvals/supersede.js';
@@ -1870,11 +1871,11 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     const q = req.query as any;
     // Search: the fields the console's PM Entries tab searched in the browser
     // (its month label, approval status, submitter, approver, notes).
-    return paginatedList(
+    const list = await paginatedList(
       prisma.pmScheduleEntry,
       req.query,
       { plannedDate: 'desc' },
-      { schedule: true },
+      { schedule: true, executions: { orderBy: { createdAt: 'desc' }, take: 1 } },
       withSearch(listWhere(q, 'plannedDate', { approvalStatus: q.approvalStatus }, true), q.search, (term) => {
         const lower = term.toLowerCase();
         const months = PM_MONTH_LABELS.flatMap((label, i) => (label.toLowerCase().includes(lower) ? [i + 1] : []));
@@ -1888,6 +1889,14 @@ export default async function superAdminRoutes(app: FastifyInstance) {
         ];
       }),
     );
+    // The PM Schedule page's status fields (2026-12-27): neither was sent, so this tab called every past visit Overdue.
+    const visits = await pmVisitStatuses(list.data.map((e: any) => ({ ...e, ahuId: e.schedule.entityId })));
+    return {
+      ...list,
+      data: list.data.map(({ executions, ...e }: any) => ({
+        ...e, execution: executions[0] ?? null, visitStatus: visits.get(e.id) ?? null,
+      })),
+    };
   });
 
   // DATE columns (planned_date / window_start / window_end, all NOT NULL) checked before the signature (2026-12-02).
@@ -1902,6 +1911,12 @@ export default async function superAdminRoutes(app: FastifyInstance) {
     for (const f of ['month', 'toleranceDays']) { if (body[f] !== undefined) data[f] = Number(body[f]); }
     for (const f of ['approvalStatus', 'approvalRemarks', 'submittedByName', 'approvedByName', 'notes']) { if (body[f] !== undefined) data[f] = body[f]; }
     for (const f of ['plannedDate', 'windowStart', 'windowEnd', 'approvedAt']) { if (body[f] !== undefined) data[f] = body[f] ? new Date(body[f]) : null; }
+    // The month label follows a moved planned date, unless this edit changes the month itself.
+    if (data.plannedDate instanceof Date && !Number.isNaN(data.plannedDate.getTime())
+      && data.plannedDate.getTime() !== existing.plannedDate.getTime()
+      && (data.month === undefined || data.month === existing.month || data.month === pmVisitMonth(existing.plannedDate))) {
+      data.month = pmVisitMonth(data.plannedDate);
+    }
     const badP = invalidEnum('pmScheduleEntry', data); if (badP) return reply.code(400).send(badP);
     // M50 (QA 2026-10-19): the visit-separation rule (two visits must never be
     // satisfiable by one cleaning — CLAUDE.md "PM schedules: many irregular

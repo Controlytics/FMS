@@ -35,6 +35,25 @@ describe('PM Entries tab', () => {
   const routes = (entries: unknown[] = [PM1, PM2, PM3, PM4, PM5, PM6], total?: number) =>
     [{ path: PM, body: { data: entries, ...(total !== undefined ? { total } : {}) } }];
 
+  /** The one card with this status chip, whose heading is the given month. */
+  const card = (chip: string, heading: RegExp): HTMLElement => {
+    const el = screen.getByText(chip, { selector: 'span.rounded-full' }).closest('div.group') as HTMLElement;
+    expect(el.querySelector('span.text-lg')!.textContent).toMatch(heading);
+    return el;
+  };
+
+  it('a finished visit reads Completed and a written-off one Not Performed, not Overdue (2026-12-27)', async () => {
+    const past = { windowStart: '2026-03-01T00:00:00.000Z', windowEnd: '2026-03-20T00:00:00.000Z', approvalStatus: 'APPROVED' };
+    renderFdm(routes([
+      { id: 'a', month: 12, plannedDate: '2026-03-10T00:00:00.000Z', ...past, visitStatus: 'complete', execution: { status: 'IN_PROGRESS' } },
+      { id: 'b', month: 2, plannedDate: '2026-02-10T00:00:00.000Z', ...past, visitStatus: 'not_performed', execution: null },
+    ], 2));
+    await openTab('PM Entries');
+    await screen.findByText('Completed', { selector: 'span.rounded-full' });
+    card('Completed', /^Mar/); // moved from December
+    card('Not Performed', /^Feb/);
+  });
+
   it('renders entry cards with the same status rules as the PM detail page', async () => {
     const api = renderFdm(routes(undefined, 6));
     await openTab('PM Entries');
@@ -68,10 +87,12 @@ describe('PM Entries tab', () => {
     expect(c2).not.toHaveTextContent('Window:');
     expect(c2).not.toHaveTextContent('Started:');
 
-    const c3 = pmCard(/^May/);
+    // The heading is the month of the planned day; the stored label (5, 6) is what these visits were first planned in.
+    const monthOf = (v: string) => new RegExp(`^${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(v.slice(5, 7)) - 1]}`);
+    const c3 = card('Overdue', monthOf(PM3.plannedDate));
     expect(c3).toHaveTextContent('Overdue');
     expect(within(c3).getByText('PENDING').className).toContain('text-amber-600');
-    expect(pmCard(/^Jun/)).toHaveTextContent('Due');
+    card('Due', monthOf(PM4.plannedDate));
     const c5 = pmCard('Month 13');
     expect(c5).toHaveTextContent('Scheduled');
     expect(c5).not.toHaveTextContent('Tolerance');

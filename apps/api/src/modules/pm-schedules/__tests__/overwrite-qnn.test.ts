@@ -36,6 +36,7 @@ vi.mock('../pm-shared.js', async (importOriginal) => ({
   checkPmEnabled: vi.fn(async () => {}),
   // The real reason rule (2026-12-01): an edit of an approved visit says why.
   requirePmReason: (await importOriginal<typeof import('../pm-shared.js')>()).requirePmReason,
+  pmVisitMonth: (await importOriginal<typeof import('../pm-shared.js')>()).pmVisitMonth,
   // 2026-12-07: no filter of the visit has been PM-cleaned for it (the edit is allowed).
   settlePmVisits: vi.fn(async () => new Map()),
   resolvePmReasonKeys: vi.fn(async () => null),

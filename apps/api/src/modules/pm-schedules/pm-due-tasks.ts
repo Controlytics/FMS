@@ -14,7 +14,7 @@ import { prisma } from '../../lib/prisma.js';
 import { COUNTED_FILTER_WHERE } from '../assets/filter-workflow.js';
 import { AppError } from '../../lib/errors.js';
 import { rangeStartOrThrow, rangeEndOrThrow, toDateColumnDay } from '../../lib/date-range-guard.js';
-import { checkPmEnabled, resolvePmReasonKeys, readPmSettings, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, settlePmVisits, countedAhuFrom } from './pm-shared.js';
+import { checkPmEnabled, resolvePmReasonKeys, readPmSettings, PM_ENTRY_IN_FORCE, pmWindowBounds, pmWindowPhase, settlePmVisits, countedAhuFrom, pmVisitStatus, isPmCycleRunningFor } from './pm-shared.js';
 import { getDeviationContextForEntries } from './pm-deviations.js';
 import type { DueFilterRow, DueFilterStatus, DueOverallStatus, DueTaskRow } from './pm-types.js';
 
@@ -280,36 +280,15 @@ export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; 
     childFilters = childFilters.filter(f => memberById.has(f.id));
 
     // The window runs from local midnight of its first day to the end of its
-    // last day (pmWindowBounds). Comparing with the raw DATE values put both
-    // edges at 05:30 in India: the last day read as Overdue from 05:30, and a
-    // cleaning before 05:30 on the first day was not credited (2026-10-24).
-    const { opensAt, closesAt } = pmWindowBounds(entry);
+    // last day (pmWindowBounds), never the raw DATE values (2026-10-24). An
+    // upcoming visit (a period reaching into the future) is pending, never
+    // overdue (2026-10-23).
     const phase = pmWindowPhase(entry, now);
-    const inWindow = phase === 'open';
-    // An overdue entry's window has already closed, so a clean performed NOW
-    // lands AFTER windowEnd. The strict in-window predicate below would miss it
-    // and the task could never clear ("Perform (overdue)" stuck at 0/N). For
-    // overdue entries we therefore also credit a LATE clean — matching the
-    // deviation predicate in pm-deviations.ts (completedAt >= windowStart, which
-    // covers in-window AND late cleaning). In-window behaviour is unchanged.
-    const windowClosed = phase === 'closed';
-    // A visit whose window has not opened yet (a My Tasks period reaching into
-    // the future) is upcoming. Nothing done today can be credited to it - the
-    // `cleaned` predicate needs completedAt >= windowStart - so it is pending,
-    // never overdue. Before 2026-10-23 it fell into the "window closed" branch
-    // below and every future visit in the period was listed as Overdue.
-    const notYetOpen = phase === 'upcoming';
 
     const filterStatuses: DueFilterRow[] = childFilters.map(f => {
       const cycles = cyclesByFilter.get(f.id) ?? [];
-      // IN_PROGRESS cycle: started during the window (in-window), or — for an
-      // overdue task — a catch-up clean started after the window closed. A
-      // cleaning running now belongs to the current visit, not an upcoming one.
-      const inProgress = !notYetOpen && cycles.find(c =>
-        c.status === 'IN_PROGRESS'
-        && (!pmReasonKeys || pmReasonKeys.has(c.cleaningReasonKey))
-        && (windowClosed ? c.startedAt >= opensAt : c.startedAt < closesAt),
-      );
+      // A PM cleaning running for this visit now (isPmCycleRunningFor, pm-shared.ts).
+      const inProgress = cycles.some(c => isPmCycleRunningFor(c, entry, pmReasonKeys, now));
       // The PM cleaning that counts toward this entry (settlePmVisits): with the
       // PM reason, on/after the window opened and — unless the task is already
       // overdue — before it closed (a late clean is exactly what resolves an
@@ -342,29 +321,14 @@ export async function getDueTasks(_ctx: RequestContext, opts?: { from?: string; 
     const skippedCount = filterStatuses.filter(s => s.status === 'skipped').length;
     const totalFilters = filterStatuses.length;
 
-    let overallStatus: DueOverallStatus;
-    // Written off wins outright. `skippedAt` lives on the ENTRY, so when it is
-    // set every filter row under it is 'skipped' — the task is finished
-    // business, but as a documented non-performance, never a completion.
-    if (skippedCount > 0 && skippedCount === totalFilters) {
-      overallStatus = 'not_performed';
-    } else if (notYetOpen) {
-      overallStatus = 'pending';
-    } else if (inWindow) {
-      if (totalFilters > 0 && cleanedCount === totalFilters) overallStatus = 'complete';
-      else if (cleanedCount + inProgressCount > 0) overallStatus = 'in_progress';
-      else overallStatus = 'pending';
-    } else {
-      // Window already closed (overdue). Late cleans now count (see windowClosed
-      // above), so an overdue task CAN reach fully-cleaned. When it does, surface
-      // it as a completed task — the operator gets the same "Completed"
-      // confirmation a normal task gets, and it drops out of the Overdue section
-      // (a 'complete' row routes into `active` below, not `overdue`). A partially
-      // (late-)cleaned task stays overdue, but its cleanedCount now reflects the
-      // late progress instead of being stuck at 0/N.
-      if (totalFilters > 0 && cleanedCount === totalFilters) overallStatus = 'complete';
-      else overallStatus = 'overdue';
-    }
+    // THE status rule (pmVisitStatus, pm-shared.ts), shared with the AHU's PM
+    // Schedule page. `skippedAt` lives on the ENTRY, so a written-off visit has
+    // every filter row 'skipped': finished business, never a completion. A late
+    // cleaning completes an overdue visit; a partly cleaned one stays overdue.
+    const overallStatus: DueOverallStatus = pmVisitStatus({
+      writtenOff: skippedCount > 0 && skippedCount === totalFilters,
+      phase, total: totalFilters, cleaned: cleanedCount, inProgress: inProgressCount,
+    });
 
     const { block, area } = resolveBlockArea(ahu.parentId);
 

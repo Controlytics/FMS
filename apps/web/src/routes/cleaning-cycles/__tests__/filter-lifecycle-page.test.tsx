@@ -194,9 +194,9 @@ describe('Filter Lifecycle Report — scope', () => {
     await pick(3, 'f3');
     expect(await screen.findByText(/replacement chain of 2, oldest first/)).toBeInTheDocument();
     expect(screen.getByText('FLT-NEW', { selector: 'span.font-semibold' })).toBeInTheDocument();
-    // two filters → groups are closed by default
+    // the chosen filter is open (OQ TS-02 13.8); the filter it replaced is closed
     expect(groupBtn('FLT-OLD')).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(groupBtn('FLT-NEW'));
+    expect(groupBtn('FLT-NEW')).toHaveAttribute('aria-expanded', 'true');
     expect(await screen.findByText('Created as replacement of FLT-OLD')).toBeInTheDocument();
     // in single-filter scope a cycle is an accordion
     const cycleBtn = await screen.findByRole('button', { name: /PM/ });
@@ -210,6 +210,19 @@ describe('Filter Lifecycle Report — scope', () => {
     expect(await screen.findByRole('dialog', { name: 'Edit cleaning record - detail-cNew1' })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('OQ TS-02 13.8: choosing one filter after its block opens the card already on the page; widening the scope closes it', async () => {
+    open();
+    await pick(0, 'b1');
+    expect(groupBtn('FLT-001')).toHaveAttribute('aria-expanded', 'false');
+    await pick(3, 'f1');
+    await waitFor(() => expect(groupBtn('FLT-001')).toHaveAttribute('aria-expanded', 'true'));
+    fireEvent.click(groupBtn('FLT-001')); // the user can still close it
+    expect(groupBtn('FLT-001')).toHaveAttribute('aria-expanded', 'false');
+    await pick(3, '');
+    await waitFor(() => expect(groupBtn('FLT-NEW')).toHaveAttribute('aria-expanded', 'false'));
+    expect(groupBtn('FLT-001')).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('a single filter outside any chain opens by default; a failing detail fetch offers Retry; a 403 does not', async () => {

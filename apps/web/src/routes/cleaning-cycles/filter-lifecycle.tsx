@@ -910,7 +910,9 @@ export function FilterLifecycleReportPage() {
   // ~38px next to a fixed 36px left the row's controls on different baselines.
   // h-9 matches the DateRangeFilter (md) fields in the same row.
   const selectCls = 'h-9 text-[13px]';
-  const singleFilter = filtersInScope.length === 1;
+  // The one filter in scope, or the filter picked by name (its replacement chain
+  // puts more cards in scope), opens by default (OQ TS-02 13.8).
+  const opensByDefault = (id: string) => filtersInScope.length === 1 || id === filterId;
 
   return (
     <div className="h-full flex flex-col">
@@ -1019,11 +1021,13 @@ export function FilterLifecycleReportPage() {
             <div className="space-y-2">
               {filtersInScope.map((f) => (
                 <FilterCyclesGroup
-                  key={f.id}
+                  // Part of the key: a card already on the page from a wider scope
+                  // must open when its filter is picked, not keep its closed state.
+                  key={`${f.id}:${opensByDefault(f.id)}`}
                   filter={f}
                   fromIso={fromIso}
                   toIso={toIso}
-                  defaultOpen={singleFilter}
+                  defaultOpen={opensByDefault(f.id)}
                   compact={!isSingleFilterScope}
                   lifecycle={buildLifecycle(f.id, retireMap, replByOld, replByNew, fromIso, toIso)}
                   fallback={lifecycleFallback(replByOld.get(f.id), retireMap.get(f.id))}

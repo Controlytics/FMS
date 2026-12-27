@@ -127,6 +127,52 @@ export function pmWindowPhase(e: { windowStart: Date; windowEnd: Date }, now: Da
   return now < closesAt ? 'open' : 'closed';
 }
 
+/**
+ * A visit's month label (1-12) IS the month of its planned day (stored at UTC
+ * midnight). `month` is a display copy of it: write it with every planned date,
+ * and read it from here, because a visit moved before 2026-12-27 still holds the
+ * month it was first planned in ("Dec" on a card planned in October).
+ */
+export function pmVisitMonth(plannedDate: Date): number {
+  return plannedDate.getUTCMonth() + 1;
+}
+
+export type PmVisitStatus = 'pending' | 'in_progress' | 'complete' | 'overdue' | 'not_performed';
+
+/**
+ * A visit's status: ONE rule for My Tasks and the AHU's PM Schedule page
+ * (2026-12-27; the page read only PmExecution, which never completes, and
+ * called a finished visit Overdue). A written-off visit outranks the cleaning
+ * that came later; a late cleaning completes an overdue visit.
+ */
+export function pmVisitStatus(v: {
+  writtenOff: boolean; phase: 'upcoming' | 'open' | 'closed'; total: number; cleaned: number; inProgress: number;
+}): PmVisitStatus {
+  if (v.writtenOff) return 'not_performed';
+  if (v.phase === 'upcoming') return 'pending';
+  if (v.total > 0 && v.cleaned === v.total) return 'complete';
+  if (v.phase === 'closed') return 'overdue';
+  return v.cleaned + v.inProgress > 0 ? 'in_progress' : 'pending';
+}
+
+/**
+ * Is this cycle a PM cleaning running for the visit now? Started before the
+ * window closed or, for an overdue visit, a catch-up started since it opened. A
+ * cleaning running now belongs to the current visit, never to an upcoming one.
+ */
+export function isPmCycleRunningFor(
+  c: { status: string; cleaningReasonKey: string; startedAt: Date },
+  e: { windowStart: Date; windowEnd: Date },
+  pmReasonKeys: Set<string> | null,
+  now: Date,
+): boolean {
+  const phase = pmWindowPhase(e, now);
+  if (phase === 'upcoming' || c.status !== 'IN_PROGRESS') return false;
+  if (pmReasonKeys && !pmReasonKeys.has(c.cleaningReasonKey)) return false;
+  const { opensAt, closesAt } = pmWindowBounds(e);
+  return phase === 'closed' ? c.startedAt >= opensAt : c.startedAt < closesAt;
+}
+
 export interface CountedAhu {
   ahuId: string;
   ahuName: string;
@@ -474,4 +520,41 @@ export async function resolvePmReasonKeys(): Promise<Set<string> | null> {
       .map((r: any) => r.key),
   );
   return keys.size > 0 ? keys : null;
+}
+
+/**
+ * Each visit's status by the rule My Tasks uses (settlePmVisits + pmVisitStatus),
+ * for a page that lists visits: the AHU's PM Schedule page and the Super Admin's
+ * PM Entries. No answer (the page then goes by the window alone) for a visit that
+ * is not in force, and for an AHU with no PM tasks (not live, or its filter set
+ * DISABLED).
+ */
+export async function pmVisitStatuses(entries: Array<{
+  id: string; ahuId: string; windowStart: Date; windowEnd: Date;
+  skippedAt: Date | null; approvalStatus: string; pendingPlannedDate: Date | null;
+}>): Promise<Map<string, PmVisitStatus>> {
+  const out = new Map<string, PmVisitStatus>();
+  const inForce = entries.filter(isPmEntryInForce);
+  if (inForce.length === 0) return out;
+  const now = new Date();
+  const keys = await resolvePmReasonKeys();
+  const visits = await settlePmVisits(inForce, keys, now);
+  const memberIds = [...new Set([...visits.values()].flatMap((v) => v.members.map((m) => m.id)))];
+  const running = memberIds.length === 0 ? [] : await prisma.cleaningCycle.findMany({
+    where: { filterId: { in: memberIds }, status: 'IN_PROGRESS' },
+    select: { filterId: true, status: true, cleaningReasonKey: true, startedAt: true },
+  });
+  for (const e of inForce) {
+    const visit = visits.get(e.id);
+    if (!visit || visit.ahu.mode === 'DISABLED') continue;
+    out.set(e.id, pmVisitStatus({
+      writtenOff: !!e.skippedAt,
+      phase: pmWindowPhase(e, now),
+      total: visit.members.length,
+      cleaned: visit.members.filter((m) => m.doneAt).length,
+      inProgress: visit.members.filter((m) => !m.doneAt
+        && running.some((c) => c.filterId === m.id && isPmCycleRunningFor(c, e, keys, now))).length,
+    }));
+  }
+  return out;
 }

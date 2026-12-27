@@ -8,7 +8,10 @@ import { auditLog } from '../../lib/audit.js';
 import { AppError } from '../../lib/errors.js';
 import type { Prisma } from '@prisma/client';
 import { assertNoHistoryLinks, HISTORY_LINKS_REASON } from '../../lib/history-links.js';
-import { checkPmEnabled, isPmEntryInForce, assertLiveAhu, assertPmYear, requirePmReason } from './pm-shared.js';
+import {
+  checkPmEnabled, isPmEntryInForce, assertLiveAhu, assertPmYear, requirePmReason,
+  pmVisitMonth, pmVisitStatuses,
+} from './pm-shared.js';
 import { assertSetSeparation } from './pm-separation-guard.js';
 import { getPmWorkflowConfig, assertPmRole } from './pm-workflow.js';
 import { nextScheduleVersion } from './pm-schedule-version.js';
@@ -25,7 +28,7 @@ export async function getByEntity(_ctx: RequestContext, entityId: string, year?:
     where: { entityId, year: targetYear, status: 'ACTIVE' },
     include: {
       entries: {
-        orderBy: { month: 'asc' },
+        orderBy: { plannedDate: 'asc' },
         include: { executions: { orderBy: { createdAt: 'desc' }, take: 1 } },
       },
     },
@@ -33,11 +36,14 @@ export async function getByEntity(_ctx: RequestContext, entityId: string, year?:
   });
 
   if (!schedule) return null;
+  const statuses = await pmVisitStatuses(schedule.entries.map((e) => ({ ...e, ahuId: entityId })));
 
   return {
     ...schedule,
     entries: schedule.entries.map(e => ({
       ...e,
+      month: pmVisitMonth(e.plannedDate),
+      visitStatus: statuses.get(e.id) ?? null,
       execution: e.executions[0] ?? null,
     })),
   };
@@ -150,7 +156,8 @@ type StoredVisit = {
 
 /** The body states a stored visit exactly: the same month, tolerance and notes (null / undefined / '' alike). */
 function sameVisit(stored: StoredVisit, incoming: any): boolean {
-  return stored.month === incoming.month
+  // The reads give the month of the planned day; a visit moved before 2026-12-27 still stores its first one.
+  return (stored.month === incoming.month || pmVisitMonth(stored.plannedDate) === incoming.month)
     && stored.toleranceDays === (incoming.toleranceDays ?? 0)
     && (stored.notes ?? '') === (incoming.notes ?? '');
 }
@@ -297,7 +304,7 @@ export async function update(ctx: RequestContext, id: string, data: any) {
     // A stored visit is written back from the LOCKED row, never from the body,
     // so the comparison above can never let a value drift.
     const carried = (e: (typeof existing.entries)[number]) => ({
-      month: e.month, plannedDate: e.plannedDate, toleranceDays: e.toleranceDays,
+      month: pmVisitMonth(e.plannedDate), plannedDate: e.plannedDate, toleranceDays: e.toleranceDays,
       windowStart: e.windowStart, windowEnd: e.windowEnd, notes: e.notes,
       approvalStatus: e.approvalStatus, approvalRemarks: e.approvalRemarks,
       approvedBy: e.approvedBy, approvedByName: e.approvedByName, approvedAt: e.approvedAt,

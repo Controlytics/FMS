@@ -6,7 +6,7 @@
 import ExcelJS from 'exceljs';
 import type { RequestContext } from '../../types/context.js';
 import { prisma } from '../../lib/prisma.js';
-import { checkPmEnabled } from './pm-shared.js';
+import { checkPmEnabled, pmVisitMonth } from './pm-shared.js';
 import { neutralizeRow } from '../../lib/spreadsheet-safe.js';
 import { getDatetimeConfig, formatDateTimeWith } from '../../lib/format-datetime.js';
 import { formatDateColumnWith } from '../../lib/format-date-column.js';
@@ -90,7 +90,7 @@ export async function exportEntriesXlsx(_ctx: RequestContext, year: number): Pro
     ws.addRow(neutralizeRow({
       sno: i + 1,
       ahu: ahuMap.get(e.schedule?.entityId) ?? '?',
-      month: MONTHS[(e.month ?? 1) - 1] ?? e.month,
+      month: MONTHS[pmVisitMonth(e.plannedDate) - 1],
       planned: fmt(e.plannedDate),
       tol: e.toleranceDays,
       ws: fmt(e.windowStart),

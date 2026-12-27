@@ -9,7 +9,7 @@ import { useCan } from '@/hooks/use-can';
 import { RejectionDetails } from './index';
 import { PageHeader } from '@/components/ui/page-header';
 import { DecisionRemarksDialog } from '@/components/decision-remarks-dialog';
-import { pmWindowPhase } from '@/lib/pm-window';
+import { pmVisitChip } from '@/lib/pm-window';
 import { formatDateColumn } from '@/lib/date-column';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -157,12 +157,12 @@ export function PmScheduleDetailPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {(schedule.entries ?? []).map((entry: any) => {
               const exec = entry.execution;
-              // Whole calendar days, the last one included (lib/pm-window.ts).
-              const phase = pmWindowPhase(entry.windowStart, entry.windowEnd);
-              const isOverdue = !exec && phase === 'closed';
-              const isDue = !exec && phase === 'open';
-              const isCompleted = exec?.status === 'COMPLETED';
-              const isInProgress = exec?.status === 'IN_PROGRESS';
+              const chip = pmVisitChip(entry);
+              const isNotPerformed = chip === 'Not Performed';
+              const isCompleted = chip === 'Completed';
+              const isInProgress = chip === 'In Progress';
+              const isOverdue = chip === 'Overdue';
+              const isDue = chip === 'Due';
 
               return (
                 <div key={entry.id} className={`bg-white border rounded-xl p-4 ${isOverdue ? 'border-red-600' : isDue ? 'border-amber-600' : isCompleted ? 'border-green-600' : isInProgress ? 'border-blue-600' : 'border-slate-200'}`}>
@@ -178,6 +178,7 @@ export function PmScheduleDetailPage() {
                         </span>
                       )}
                     </span>
+                    {isNotPerformed && <span className="px-2 py-0.5 text-xs bg-amber-50 text-amber-800 rounded-full">Not Performed</span>}
                     {isCompleted && <span className="px-2 py-0.5 text-xs bg-green-50 text-green-700 rounded-full">Completed</span>}
                     {isInProgress && <span className="px-2 py-0.5 text-xs bg-blue-50 text-blue-700 rounded-full">In Progress</span>}
                     {isOverdue && <span className="px-2 py-0.5 text-xs bg-red-50 text-red-700 rounded-full">Overdue</span>}
@@ -208,7 +209,7 @@ export function PmScheduleDetailPage() {
                       {exec.isWithinWindow === false && <span className="text-xs text-amber-600">Out of window</span>}
                     </div>
                   )}
-                  {canStartPm && !exec && (isDue || isOverdue) && (
+                  {canStartPm && (isDue || isOverdue) && (
                     <button onClick={() => setStartFor({ id: entry.id, label: formatDay(entry.plannedDate) })} disabled={starting === entry.id}
                       className="mt-3 w-full py-2 bg-cyan-600 text-white rounded-lg text-sm hover:bg-cyan-500 disabled:opacity-50">
                       {starting === entry.id ? 'Starting...' : 'Start PM'}

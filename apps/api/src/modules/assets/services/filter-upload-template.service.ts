@@ -52,7 +52,9 @@ export async function buildFilterUploadTemplate(target: FilterTemplateScope): Pr
     { key: 'ahuType', header: 'ahuType', options: opts.ahuType },
     { key: 'filterType', header: 'filterType', options: opts.filterType },
     { key: 'micronSize', header: 'micronSize', options: opts.micronSize, note: 'Micron size (µm).' },
-    { key: 'filterSize', header: 'Filter Dimensions', note: 'Physical filter dimensions (free text).' },
+    // 'filterSize', the name in the popup's Excel Columns list and in the approved OQ steps (TS-02, TS-06); a file
+    // headed 'Filter Dimensions' (the template until 2026-12-27) is still read.
+    { key: 'filterSize', header: 'filterSize', note: 'Physical filter dimensions (free text).' },
     { key: 'lastCleaningDate', header: 'lastCleaningDate', note: 'YYYY-MM-DD or NA. Optional.' },
   ];
 

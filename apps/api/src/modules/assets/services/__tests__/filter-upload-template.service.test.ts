@@ -15,7 +15,7 @@ async function loadBack(target: FilterTemplateScope) {
   return wb;
 }
 const headersOf = (wb: ExcelJS.Workbook) => (wb.getWorksheet('Filters')!.getRow(1).values as any[]).slice(1);
-const TAIL = ['filterSet', 'ahuType', 'filterType', 'micronSize', 'Filter Dimensions', 'lastCleaningDate'];
+const TAIL = ['filterSet', 'ahuType', 'filterType', 'micronSize', 'filterSize', 'lastCleaningDate'];
 
 describe('buildFilterUploadTemplate — columns follow the upload scope (2026-10-08)', () => {
   it('AHU scope: no ahu / area columns — every filter goes into that AHU', async () => {
@@ -58,7 +58,7 @@ describe('buildFilterUploadTemplate — dropdowns', () => {
     expect([lists.getCell(1, 4).value, lists.getCell(2, 4).value]).toEqual(['Process', 'Non Process']);
   });
 
-  it('leaves Filter Dimensions as free text', async () => {
+  it('leaves filterSize as free text', async () => {
     const ws = (await block()).getWorksheet('Filters')!;
     expect(ws.getCell(2, 8).dataValidation).toBeUndefined();
   });

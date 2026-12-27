@@ -87,7 +87,7 @@ describe('bulk upload — template download', () => {
     expect(ahu.status).toBe(200);
     expect(ahu.headers['content-type']).toBe(XLSX);
     expect(ahu.headers['content-disposition']).toBe('attachment; filename="filter-upload-template.xlsx"');
-    expect(await headersOf(ahu.raw)).toEqual(['name', 'filterSet', 'ahuType', 'filterType', 'micronSize', 'Filter Dimensions', 'lastCleaningDate']);
+    expect(await headersOf(ahu.raw)).toEqual(['name', 'filterSet', 'ahuType', 'filterType', 'micronSize', 'filterSize', 'lastCleaningDate']);
     const area = await bu.call('GET', `/api/assets/instances/filter-upload-template.xlsx?areaId=${areaId}`);
     expect((await headersOf(area.raw)).slice(0, 2)).toEqual(['name', 'ahu']);
     const block = await bu.call('GET', `/api/assets/instances/filter-upload-template.xlsx?blockId=${blockId}`);

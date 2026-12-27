@@ -6,6 +6,26 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-27 - Six places where the screens did not follow the approved OQ steps
+
+- Fixed (TS-02 13.8): Filter Lifecycle Report, a chosen Filter's card opens by itself, also when its Block was chosen
+  first or the filter is part of a replacement chain (only the chosen filter opens).
+- Fixed (TS-05 6.2, TS-08 6.4): a PM visit's month is the month of its planned day (`pmVisitMonth`, `pm-shared.ts`). A
+  visit moved from December to October still said "Dec". Every path that moves a date now stores the month, and the
+  pages and exports read it from the planned day, so visits moved earlier are right without a data change. The page
+  sorts by planned date. Limit: the Super Admin PM Entries SEARCH by month name still uses the stored label.
+- Fixed (TS-02, TS-06 6.2): the filter upload template's heading is "filterSize", as the popup's Excel Columns list
+  and the approved steps say (was "Filter Dimensions"). A file with the old heading is still read. The replacement
+  schedule template keeps "Filter Dimensions", as its steps say.
+- Fixed (TS-06 15.1): Stage Approvals shows the performer's date AND time.
+- Fixed (TS-07 15.3): Stage Approvals "Details" shows the filter's nine details above the stage record, web + tablet.
+- Fixed (TS-08 6.4): the PM Schedule page called a finished visit "Overdue" with a Start PM button. It read only the
+  Start PM record, which nothing ever completes. The server now sends `visitStatus` by the rule My Tasks uses
+  (`pmVisitStatus` / `pmVisitStatuses`, `pm-shared.ts`; web `pmVisitChip`, `lib/pm-window.ts`). A written-off visit
+  reads "Not Performed". The Super Admin's PM Entries tab had the same fault and uses the same rule.
+- No database change. Guards: `e2e/pm-page-matches-my-tasks.test.ts` and the page tests. The tablet shares the Stage
+  Approvals page, so tablets need a new APK for the last two Stage Approvals points; servers need a new Setup.
+
 ### 2026-12-27 - The Daily Cycles and Monthly Cycles charts show their bars
 
 - Fixed: the two bar charts on the Dashboard showed the numbers and dates but no bars (every bar was 0 pixels high: its

@@ -225,6 +225,26 @@ describe('PM detail — the year\'s visits', () => {
   });
 });
 
+describe('PM detail — the status My Tasks gives (visitStatus, OQ TS-08 6.4)', () => {
+  const running = { status: 'IN_PROGRESS', startedAt: at(-20) };
+  it.each([
+    ['a finished visit whose window closed', -30, 'complete', null, 'Completed', false],
+    ['a finished visit someone had pressed Start PM on', -30, 'complete', running, 'Completed', false],
+    ['a visit written off, cleaned later', -30, 'not_performed', null, 'Not Performed', false],
+    ['a cleaning running in the window', 0, 'in_progress', null, 'In Progress', false],
+    ['an overdue visit not started', -30, 'overdue', null, 'Overdue', true],
+    ['an overdue visit started', -30, 'overdue', running, 'In Progress', false],
+    ['a due visit not started', 0, 'pending', null, 'Due', true],
+    ['a visit still to come', 60, 'pending', null, null, false],
+  ])('%s', async (_what, offset, visitStatus, execution, chip, canStart) => {
+    open(EXECUTOR, { version: 1, status: 'ACTIVE', entries: [visit('v', offset, { month: 1, visitStatus, execution })] });
+    await screen.findByText('v1');
+    const chips = ['Completed', 'In Progress', 'Overdue', 'Due', 'Not Performed'].filter((t) => within(card('Jan')).queryByText(t));
+    expect(chips).toEqual(chip ? [chip] : []);
+    expect(screen.queryAllByRole('button', { name: 'Start PM' })).toHaveLength(canStart ? 1 : 0);
+  });
+});
+
 describe('PM detail — Start PM', () => {
   it('posts the execution for the visit and re-reads the schedule (global mutate)', async () => {
     await clearGlobalSwrCache();

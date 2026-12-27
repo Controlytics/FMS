@@ -119,7 +119,7 @@ describe('Stage Approvals — queue and archive', () => {
     expect(screen.getAllByText('Verify now')).toHaveLength(3);
     // The To Action tab counts every row in the queue.
     expect(screen.getByRole('button', { name: /To Action\s*3/ })).toBeInTheDocument();
-    expect(within(rowEl('FLT-a')).getByText('2026-10-20')).toBeInTheDocument();
+    expect(within(rowEl('FLT-a')).getByText('2026-10-20 09:15')).toBeInTheDocument();
     expect(api.unmatched).toEqual([]);
   });
 
@@ -196,6 +196,32 @@ describe('Stage Approvals — queue and archive', () => {
     expect(alert).toHaveTextContent('queue exploded');
     expect(screen.getByText('Load Error')).toBeInTheDocument(); // the non-blocking toast
     expect(screen.queryByText('Nothing awaiting your approval.')).toBeNull(); // D-OPS-6
+  });
+
+  it('OQ TS-06 15.1 / TS-07 15.3: a row says who asked with date and time; Details names the filter, then the stage record', async () => {
+    open();
+    await screen.findByText('FLT-a');
+    const el = rowEl('FLT-a');
+    expect(el).toHaveTextContent(/opr1.*2026.*09:15/);
+    fireEvent.click(within(el).getByRole('button', { name: 'Details' }));
+    const who = screen.getByTestId('stage-filter-details');
+    expect(Array.from(who.children).map((r) => Array.from(r.children).map((c) => c.textContent))).toEqual([
+      ['Filter', 'FLT-a'], ['Block', 'Block A'], ['Area', 'Area 1'], ['AHU', 'AHU-1'], ['AHU Type', 'Recirculation'],
+      ['Micron Size', '5'], ['Filter Type', 'HEPA'], ['Filter Dimensions', '610x610'], ['Filter Set', 'Set A'],
+    ]);
+    expect(who.compareDocumentPosition(screen.getByTestId('stage-details')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(el).getByRole('button', { name: 'Hide details' }));
+    expect(screen.queryByTestId('stage-filter-details')).toBeNull();
+    // the decision dialog lists them once
+    fireEvent.click(within(rowEl('FLT-a')).getByRole('button', { name: 'Verify & Approve' }));
+    expect(screen.getAllByText('Filter Dimensions')).toHaveLength(1);
+  });
+
+  it('a request with no saved filter details still opens its stage record', async () => {
+    open(DECIDER, routes([row('ns', { detailsSnapshot: null })]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Details' }));
+    expect(await screen.findByTestId('stage-details')).toBeInTheDocument();
+    expect(screen.queryByTestId('stage-filter-details')).toBeNull();
   });
 
   it('Details expands the server-derived stage details for a row and collapses again', async () => {

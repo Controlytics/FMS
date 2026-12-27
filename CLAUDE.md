@@ -1206,6 +1206,12 @@ the last) and, in a Prisma query on the DATE columns, `toDateColumnDay(now)`. Th
 copy is `apps/web/src/lib/pm-window.ts`; change one, change the other. The raw comparison
 made the last day Overdue from 05:30 and opened every deviation a day late.
 
+🔴 **A PM visit has ONE status rule and ONE month rule (2026-12-27, OQ TS-08 6.4 / TS-05 6.2).** Status: `pmVisitStatus`
+(`pm-shared.ts`), read by My Tasks and, as `visitStatus` through `pmVisitStatuses`, by the PM Schedule page and the Super
+Admin's PM Entries; the web chip is `pmVisitChip` (`lib/pm-window.ts`). Never decide it from `PmExecution`: nothing ever
+completes one, so a finished visit read Overdue. Month: `pmVisitMonth(plannedDate)`; the stored `month` is only a copy,
+written with every planned date.
+
 🔴 **A visit's deviation follows its date (operator decisions 2026-10-24: "Close as Rescheduled",
 then "Update the same deviation").** One deviation per visit (UNIQUE `pm_schedule_entry_id`), kept
 in step by `syncDeviationWithVisit` (`pm-deviations.ts`): new window not closed → an open deviation

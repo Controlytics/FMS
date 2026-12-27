@@ -24,3 +24,24 @@ export function pmWindowPhase(windowStart: string, windowEnd: string, now: Date 
   if (now < dayStart(windowStart)) return 'upcoming';
   return now < dayStart(windowEnd, 1) ? 'open' : 'closed';
 }
+
+export type PmVisitChip = 'Completed' | 'In Progress' | 'Overdue' | 'Due' | 'Not Performed';
+
+/**
+ * The status chip of a visit: ONE rule for the PM Schedule page and the Super
+ * Admin's PM Entries (2026-12-27, OQ TS-08 6.4). `visitStatus` is the server's
+ * answer by My Tasks' own rule: a Start PM record never completes, so the pages
+ * alone called a finished visit Overdue. A written-off visit outranks a later
+ * cleaning. null = still to come. Only Overdue and Due offer Start PM.
+ */
+export function pmVisitChip(entry: {
+  visitStatus?: string | null; execution?: { status?: string } | null; windowStart?: string | null; windowEnd?: string | null;
+}): PmVisitChip | null {
+  const started = entry.execution;
+  if (entry.visitStatus === 'not_performed') return 'Not Performed';
+  if (entry.visitStatus === 'complete' || started?.status === 'COMPLETED') return 'Completed';
+  if (entry.visitStatus === 'in_progress' || started?.status === 'IN_PROGRESS') return 'In Progress';
+  if (started || !entry.windowStart || !entry.windowEnd) return null;
+  const phase = pmWindowPhase(entry.windowStart, entry.windowEnd);
+  return phase === 'closed' ? 'Overdue' : phase === 'open' ? 'Due' : null;
+}

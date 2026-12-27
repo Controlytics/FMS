@@ -57,7 +57,7 @@ import { ReauthDialog } from '@/components/reauth-dialog';
 // and redone showed the rejected attempt here as well.
 import { transitionEndpoints, phaseSuffix, getStageInfo, cycleJustificationText, cycleTerminationText } from '@/lib/cleaning-cycle-report';
 import { ReasonBox, reasonOk } from '@/components/ui/reason-box';
-import { pmWindowPhase } from '@/lib/pm-window';
+import { pmVisitChip } from '@/lib/pm-window';
 import { LoadError, loadFailure } from '@/components/ui/load-error';
 import { auditDefaultFromDay } from '../audit/default-range';
 import { useDateColumnFormat, dateColumnDay } from '@/lib/date-column';
@@ -123,6 +123,9 @@ const BLOCK_CHANGE_STATUSES = BLOCK_CHANGE_OPTIONS.map(o => o.value);
 
 // PM entry helpers — month names + status derivation matches /pm-schedules/:entityId detail page
 const PM_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A visit's month is the month of its planned day (the stored label of a visit moved before 2026-12-27 is its first one). */
+const pmEntryMonth = (entry: { month?: number; plannedDate?: string | null }): number =>
+  Number(dateColumnDay(entry.plannedDate).slice(5, 7)) || (entry.month ?? 1);
 // Audit-trail Success/Fail: import the /audit page's own rule rather than
 // re-deriving it. The local copy this replaces claimed parity but used a
 // substring heuristic, so anything containing REJECT/DENIED (e.g.
@@ -173,13 +176,13 @@ const BLOCK_CHANGE_STATUS: Record<string, { label: string; bg: string; text: str
 };
 
 function getPmEntryStatus(entry: any): { label: string; bg: string; text: string; border: string; cardBorder: string } {
-  const exec = entry.execution;
-  // Whole calendar days, the last one included (lib/pm-window.ts).
-  const phase = entry.windowStart && entry.windowEnd ? pmWindowPhase(entry.windowStart, entry.windowEnd) : null;
-  if (exec?.status === 'COMPLETED') return { label: 'Completed', bg: 'bg-green-50', text: 'text-green-700', border: 'border-green-200', cardBorder: 'border-green-600' };
-  if (exec?.status === 'IN_PROGRESS') return { label: 'In Progress', bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200', cardBorder: 'border-blue-600' };
-  if (!exec && phase === 'closed') return { label: 'Overdue', bg: 'bg-red-50', text: 'text-red-700', border: 'border-red-200', cardBorder: 'border-red-600' };
-  if (!exec && phase === 'open') return { label: 'Due', bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-200', cardBorder: 'border-amber-600' };
+  // THE rule of the PM Schedule page (lib/pm-window.ts pmVisitChip).
+  const label = pmVisitChip(entry);
+  if (label === 'Completed') return { label, bg: 'bg-green-50', text: 'text-green-700', border: 'border-green-200', cardBorder: 'border-green-600' };
+  if (label === 'In Progress') return { label, bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200', cardBorder: 'border-blue-600' };
+  if (label === 'Overdue') return { label, bg: 'bg-red-50', text: 'text-red-700', border: 'border-red-200', cardBorder: 'border-red-600' };
+  if (label === 'Due') return { label, bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-200', cardBorder: 'border-amber-600' };
+  if (label === 'Not Performed') return { label, bg: 'bg-amber-50', text: 'text-amber-800', border: 'border-amber-300', cardBorder: 'border-amber-300' };
   return { label: 'Scheduled', bg: 'bg-slate-50', text: 'text-slate-600', border: 'border-slate-200', cardBorder: 'border-slate-200' };
 }
 
@@ -1004,7 +1007,7 @@ export function FilterDataManagementPage() {
     } else if (entity === 'pm-entry') {
       // pm-entry row — editable fields on the underlying pm_schedule_entries row
       setRowEditFields({
-        month: row.month ?? '',
+        month: row.month === undefined ? '' : pmEntryMonth(row),
         // DATE columns (2026-12-02, A14): the stored DAY in a date box. A
         // datetime box showed UTC midnight in the configured zone (the day before
         // west of UTC), and a midnight picked in India saved as the previous day.
@@ -2014,7 +2017,7 @@ export function FilterDataManagementPage() {
                   <div key={entry.id} className={`group bg-white border rounded-xl p-4 ${st.cardBorder}`}>
                     <div className="flex items-center justify-between mb-3">
                       <span className="inline-flex items-center gap-2 text-lg font-semibold text-slate-800">
-                        {PM_MONTHS[(entry.month ?? 1) - 1] ?? `Month ${entry.month}`}
+                        {PM_MONTHS[pmEntryMonth(entry) - 1] ?? `Month ${entry.month}`}
                         <ManualEntryBadge manual={entry.manualEntry} />
                       </span>
                       <span className={`px-2 py-0.5 text-xs font-bold rounded-full border ${st.bg} ${st.text} ${st.border}`}>{st.label}</span>
@@ -2064,12 +2067,12 @@ export function FilterDataManagementPage() {
                     <div className="mt-3 pt-2 border-t border-slate-100 flex items-center gap-2 justify-end opacity-60 group-hover:opacity-100 transition-opacity transition-opacity">
                       {/* The year of a DATE column is its UTC year (2026-12-02): the local
                           year of 1 Jan's UTC midnight is the year before west of UTC. */}
-                      <button onClick={() => openRowEdit(entry, 'pm-entry', `${PM_MONTHS[(entry.month ?? 1) - 1]} ${entry.plannedDate ? dateColumnDay(entry.plannedDate).slice(0, 4) : ''}`)}
+                      <button onClick={() => openRowEdit(entry, 'pm-entry', `${PM_MONTHS[pmEntryMonth(entry) - 1]} ${entry.plannedDate ? dateColumnDay(entry.plannedDate).slice(0, 4) : ''}`)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-slate-500 text-[11px] font-medium rounded-lg hover:bg-slate-100">
                         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                         Edit
                       </button>
-                      <button onClick={() => { setChangeReason(''); setConfirmDelete({ id: entry.id, name: `${PM_MONTHS[(entry.month ?? 1) - 1]} entry`, note: 'Refused while a cleaning cycle, a deviation or a PM execution record points to this visit.' }); }}
+                      <button onClick={() => { setChangeReason(''); setConfirmDelete({ id: entry.id, name: `${PM_MONTHS[pmEntryMonth(entry) - 1]} entry`, note: 'Refused while a cleaning cycle, a deviation or a PM execution record points to this visit.' }); }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-red-500 text-[11px] font-medium rounded-lg hover:bg-red-50">
                         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                         Delete
@@ -2605,7 +2608,7 @@ export function FilterDataManagementPage() {
                   <Field label="Approval Remarks" value={rowEditFields.approvalRemarks} onChange={v => setRowEditFields(p => ({ ...p, approvalRemarks: v }))} textarea />
                   <Field label="Notes" value={rowEditFields.notes} onChange={v => setRowEditFields(p => ({ ...p, notes: v }))} textarea />
                   <p className="text-[11px] text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                    Note: execution status (Completed / In Progress / Overdue / Due) is computed from the joined PM execution row + window dates and is not directly editable.
+                    Note: execution status (Completed / In Progress / Overdue / Due) is computed from the filters' PM cleanings, the Start PM record and the window dates, and is not directly editable.
                   </p>
                 </>
               ) : rowEditDialog.entity === 'notification' ? (

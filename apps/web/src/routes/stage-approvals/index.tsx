@@ -65,7 +65,7 @@ const ALL_LIST_MAX_PAGE = 5_000;
 export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps = {}) {
   const { toast } = useToast();
   const reauth = useReauth();
-  const { formatDate } = useDatetimeFormat();
+  const { formatDateTime } = useDatetimeFormat();
   // Phase 5C: button gating via useCan(). Both approve and reject share the
   // STAGE_APPROVAL_DECIDE backend permission (separate tree nodes for audit
   // granularity). A STAGE_APPROVAL_VIEW-only user previously saw Approve/Reject
@@ -289,7 +289,7 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
       </div>
       <div className="text-[12px] text-slate-600">
         <div>By: <span className="font-mono">{r.requestedByName}</span></div>
-        <div className="text-[11px] text-slate-400">{formatDate(r.requestedAt)}</div>
+        <div className="text-[11px] text-slate-400">{formatDateTime(r.requestedAt)}</div>
         {r.decidedByName && <div>{r.status === 'APPROVED' ? 'Approved' : 'Rejected'}: <span className="font-mono">{r.decidedByName}</span></div>}
       </div>
       <div>
@@ -329,7 +329,18 @@ export function StageApprovalsPage({ overlayBackRef }: StageApprovalsPageProps =
       </div>
     </div>
     {expanded.has(r.id) && (
-      <div className="px-4 pb-4 pt-1 bg-slate-50/40">
+      <div className="px-4 pb-4 pt-1 space-y-2 bg-slate-50/40">
+        {/* Which filter this is, before what the stage recorded (OQ TS-07 15.3); the decision dialog shows the same rows. */}
+        {r.detailsSnapshot && (
+          <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100" data-testid="stage-filter-details">
+            {detailRows(r.detailsSnapshot).map((row) => (
+              <div key={row.label} className="flex items-center justify-between gap-3 px-3 py-1.5">
+                <span className="text-[11px] text-slate-500 shrink-0">{row.label}</span>
+                <span className="text-[13px] font-medium text-slate-700 text-right break-words">{row.value}</span>
+              </div>
+            ))}
+          </div>
+        )}
         <StageApprovalDetailsCard stageKey={r.stageKey} details={r.stageDetails}
           decision={{ status: r.status, decidedByName: r.decidedByName, decidedAt: r.decidedAt, decisionRemarks: r.decisionRemarks }}
           onEdit={isSuperAdmin ? () => { if (cycleEditLoading !== r.id) void openCycleEdit(r); } : undefined} />

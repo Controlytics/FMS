@@ -48,9 +48,8 @@ async function sheet(scope: 'block' | 'area' | 'ahu', rows: Array<Record<string,
   await wb.xlsx.load(buf as any);
   const ws = wb.getWorksheet('Filters')!;
   const headers = (ws.getRow(1).values as any[]).slice(1) as string[];
-  const keyOf: Record<string, string> = { 'Filter Dimensions': 'filterSize' };
   rows.forEach((r, i) => headers.forEach((h, c) => {
-    const v = r[keyOf[h] ?? h];
+    const v = r[h];
     if (v !== undefined) ws.getCell(i + 2, c + 1).value = v;
   }));
   if (excelSaved) for (let r = rows.length + 2; r <= 1001; r++) ws.getCell(r, 1).numFmt = '@';
@@ -127,6 +126,16 @@ describe('bulk upload — row cap regression', () => {
 });
 
 describe('bulk upload — Block scope', () => {
+  it.each(['filterSize', 'Filter Dimensions'])('reads the dimensions under the heading "%s" (the template until 2026-12-27 said Filter Dimensions)', async (heading) => {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await sheet('block', [{ name: n('DIM-1'), ahu: n('AHU-D1'), filterSet: 'A', filterSize: '610x610' }]) as any);
+    const cell = (wb.getWorksheet('Filters')!.getRow(1).values as any[]).indexOf('filterSize');
+    wb.getWorksheet('Filters')!.getCell(1, cell).value = heading;
+    const res = await bulkUploadFilters(Buffer.from(await wb.xlsx.writeBuffer()), { blockId }, undefined, ctx, { validateOnly: true, canCreateHierarchy: true });
+    expect(res.failed).toBe(0);
+    expect(res.rows?.[0]).toMatchObject({ filterSize: '610x610' });
+  });
+
   it('dry-run reports what it would create and writes nothing', async () => {
     const res = await bulkUploadFilters(await sheet('block', [
       { name: n('DRY-1'), area: n('AREA-NEW-DRY'), ahu: n('AHU-NEW-DRY'), filterSet: 'A' },
