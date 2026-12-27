@@ -6,6 +6,12 @@ Release decision: **CONDITIONAL PASS** (test-results/FINAL-RELEASE-DECISION.md).
 clean-machine install, Super Admin probe session and the performance / endurance re-run were NOT run
 ("finish right now"); they are the go-live conditions.
 
+### 2026-12-27 - The Daily Cycles and Monthly Cycles charts show their bars
+
+- Fixed: the two bar charts on the Dashboard showed the numbers and dates but no bars (every bar was 0 pixels high: its
+  height was a percentage of a column with no height of its own). Web only (`routes/dashboard.tsx`), no data change.
+  Measured on a build of the fixed page: 116 px.
+
 ### 2026-12-25 - Restore of a large backup could stop at "The file could not be checked" (found by the sandbox test of Setup)
 
 - Fixed: Restore from Backup for a file over 100 MB (or a pg_dump script) could refuse a good backup. The server swaps

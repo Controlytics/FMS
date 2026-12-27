@@ -275,11 +275,16 @@ function BarChart({ data, labelKey, valueKey, color }: { data: any[]; labelKey: 
         const val = d[valueKey] ?? 0;
         const pct = (val / max) * 100;
         return (
-          <div key={i} className="flex flex-col items-center flex-1 min-w-0 group" title={`${d[labelKey]}: ${val}`}>
-            {/* Count is always shown (zeros hidden to avoid clutter); hover still
+          <div key={i} className="flex h-full flex-col items-center flex-1 min-w-0 group" title={`${d[labelKey]}: ${val}`}>
+            {/* The bar's % height needs a parent with a real height: without h-full
+                above and this flex-1 box every bar was 0 px tall (2026-12-27).
+                Count is always shown (zeros hidden to avoid clutter); hover still
                 shows the full label+value via the title tooltip above. */}
-            <span className="text-[9px] text-slate-600 font-semibold mb-0.5 leading-none">{val > 0 ? val : ''}</span>
-            <div className={`w-full ${color} rounded-t-sm transition-all hover:opacity-80`} style={{ height: `${Math.max(pct, val > 0 ? 4 : 1)}%` }} />
+            <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-end pt-3">
+              <div className={`relative w-full ${color} rounded-t-sm transition-all hover:opacity-80`} style={{ height: `${Math.max(pct, val > 0 ? 4 : 1)}%` }}>
+                <span className="absolute bottom-full left-0 mb-0.5 w-full text-center text-[9px] text-slate-600 font-semibold leading-none">{val > 0 ? val : ''}</span>
+              </div>
+            </div>
             <span className="text-[8px] text-slate-400 mt-1 truncate w-full text-center">{d[labelKey]}</span>
           </div>
         );
