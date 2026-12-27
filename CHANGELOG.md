@@ -12,6 +12,12 @@ clean-machine install, Super Admin probe session and the performance / endurance
   height was a percentage of a column with no height of its own). Web only (`routes/dashboard.tsx`), no data change.
   Measured on a build of the fixed page: 116 px.
 
+### 2026-12-26 - The FMS shortcut has its picture
+
+- Fixed: the FMS desktop shortcut showed a blank page. The Start menu entry, "Installed apps" and the Setup file had no
+  FMS picture either. All four now use `installer/fms.ico` (the dot ring of the logo). An upgrade replaces the old
+  shortcut. Guard: `windows-scripts.test.ts`.
+
 ### 2026-12-25 - Restore of a large backup could stop at "The file could not be checked" (found by the sandbox test of Setup)
 
 - Fixed: Restore from Backup for a file over 100 MB (or a pg_dump script) could refuse a good backup. The server swaps

@@ -166,6 +166,20 @@ describe('Windows scripts', () => {
   });
 });
 
+// 2026-12-26: the FMS shortcut showed a blank page: it opens a .url, which has no picture of its own.
+describe('The FMS picture', () => {
+  it('every shortcut to FMS, Installed apps and Setup itself use fms.ico, and Setup installs it', () => {
+    const iss = read('installer/DigiLog.iss');
+    const shortcuts = iss.split(/\r?\n/).filter((l) => /^Name: .*Filename: "\{app\}\\DigiLog\.url"/.test(l));
+    expect(shortcuts).toHaveLength(2);
+    for (const l of shortcuts) expect(l).toContain('IconFilename: "{app}\\fms.ico"');
+    expect(iss).toMatch(/^Source: "fms\.ico"; DestDir: "\{app\}"/m);
+    expect(iss).toMatch(/^SetupIconFile=fms\.ico\r?$/m);
+    expect(iss).toMatch(/^UninstallDisplayIcon=\{app\}\\fms\.ico\r?$/m);
+    expect([...readFileSync(join(REPO, 'installer/fms.ico')).subarray(0, 4)]).toEqual([0, 0, 1, 0]);
+  });
+});
+
 // Setup, 2026-12-04: the database administrator's name and both database
 // passwords are TYPED by the person installing. A typed password may hold
 // ' @ : / # % $ and must never reach a command line or a log.

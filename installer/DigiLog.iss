@@ -38,7 +38,9 @@ DefaultDirName={autopf}\DigiLog
 DefaultGroupName=FMS
 DisableProgramGroupPage=yes
 UninstallDisplayName=FMS
-UninstallDisplayIcon={app}\runtime\api\dist\app.js
+; fms.ico = the dot ring of the logo. app.js here showed a blank page in Installed apps.
+SetupIconFile=fms.ico
+UninstallDisplayIcon={app}\fms.ico
 OutputDir={#OutputDir}
 OutputBaseFilename=FMS-Setup-{#AppVersion}
 Compression=lzma2/max
@@ -87,6 +89,9 @@ Source: "{#StageDir}\scripts\*"; DestDir: "{app}\scripts"; Flags: recursesubdirs
 ; tablet by hand (with rootCA.pem from the certificate shortcut) and installed there.
 Source: "{#StageDir}\tablet\*"; DestDir: "{app}\tablet"; Flags: recursesubdirs createallsubdirs ignoreversion
 
+; The FMS picture of the shortcuts below and of Installed apps.
+Source: "fms.ico"; DestDir: "{app}"; Flags: ignoreversion
+
 [InstallDelete]
 ; Shortcuts made by installers before the FMS rename (<= 1.1.2). Without this an
 ; upgraded machine shows both a "DigiLog" and an "FMS" Start-menu group.
@@ -106,10 +111,11 @@ Name: "{commonappdata}\DigiLog\logs"
 Name: "{commonappdata}\DigiLog\config"
 
 [Icons]
-; Start-menu + desktop shortcut open the app in the default browser.
-Name: "{group}\FMS"; Filename: "{app}\DigiLog.url"
+; Start-menu + desktop shortcut open the app in the default browser. The icon is set on the
+; SHORTCUT: a .url has none of its own (blank page), and apply-addresses.ps1 rewrites that file.
+Name: "{group}\FMS"; Filename: "{app}\DigiLog.url"; IconFilename: "{app}\fms.ico"
 Name: "{group}\Uninstall FMS"; Filename: "{uninstallexe}"
-Name: "{commondesktop}\FMS"; Filename: "{app}\DigiLog.url"; Tasks: desktopicon
+Name: "{commondesktop}\FMS"; Filename: "{app}\DigiLog.url"; IconFilename: "{app}\fms.ico"; Tasks: desktopicon
 Name: "{group}\Install tablet certificate (rootCA.pem)"; Filename: "{commonappdata}\DigiLog\certs"; Comment: "Copy rootCA.pem to the tablet and install it under Settings > Security > Install certificate"
 Name: "{group}\Tablet app (FMS.apk)"; Filename: "{app}\tablet"; Comment: "Copy FMS.apk to the tablet and install it (install the certificate first)"
 ; The ONE file for this server's names / IPs / port, and the action that applies it
